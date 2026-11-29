@@ -16,7 +16,6 @@ public enum OptimisticField: String, Hashable, Sendable {
     case volume
     case muted
     case mediaState
-    case screenOff
     case inputSource
     case sleepMode
     case childLock
@@ -92,7 +91,7 @@ public extension OptimisticField {
         case .climate:
             return [.power, .hvacMode]
         case .tv:
-            return [.power, .mediaState, .screenOff]
+            return [.power, .mediaState]
         case .speaker:
             return [.mediaState]
         case .vacuum:
@@ -147,7 +146,6 @@ public extension OptimisticField {
             }
             if prev.volumePercent != next.volumePercent { changed.insert(.volume) }
             if prev.isMuted != next.isMuted { changed.insert(.muted) }
-            if prev.isScreenOff != next.isScreenOff { changed.insert(.screenOff) }
             if prev.currentSource != next.currentSource { changed.insert(.inputSource) }
         case (.camera(let prev), .camera(let next)):
             if prev.isOn != next.isOn { changed.insert(.power) }
@@ -240,7 +238,6 @@ public extension SmartDevice {
             }
             if lockedFields.contains(.volume) { spec.volumePercent = localSpec.volumePercent }
             if lockedFields.contains(.muted) { spec.isMuted = localSpec.isMuted }
-            if lockedFields.contains(.screenOff) { spec.isScreenOff = localSpec.isScreenOff }
             if lockedFields.contains(.inputSource) { spec.currentSource = localSpec.currentSource }
             merged.kind = .tv(spec)
         case (.camera(var spec), .camera(let localSpec)):

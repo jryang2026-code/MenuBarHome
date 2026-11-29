@@ -41,150 +41,7 @@ extension HomeStore {
         return haHost
     }
 
-    // MARK: - LG TV & Provider Events
-
-    func startLGWebOSIfNeeded(startImmediately: Bool = true) {
-        guard homeBackend != .demo, !isIdentityUncertain else { return }
-        let trustStore: LGCertificateTrust = if let credentialVault {
-            LGCertificateTrust(vault: credentialVault)
-        } else if userDefaults !== UserDefaults.standard {
-            LGCertificateTrust(defaults: userDefaults)
-        } else {
-            .shared
-        }
-        let clientID = UUID()
-        let client = LGWebOSClient(
-            config: lgConfig,
-            trustStore: trustStore,
-            onDeviceUpdated: { [weak self] dev in
-                Task { @MainActor [weak self] in
-                    self?.applyLGDeviceUpdate(dev, fromClientID: clientID)
-                }
-            },
-            onClientKeyRegistered: { [weak self] key in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    // The pairing only counts once the key is actually in the Keychain (#7);
-                    // `applyLGClientKey` owns both the success toast and the error.
-                    self.applyLGClientKey(key, fromClientID: clientID)
-                }
-            },
-            onSecurityFailure: { [weak self] message in
-                Task { @MainActor [weak self] in
-                    self?.applyLGSecurityFailure(message, fromClientID: clientID)
-                }
-            },
-            connectionOverrideForTesting: lgWebOSConnectionOverrideForTesting
-        )
-        let previousLG = self.lgWebOSClient
-        if let previousLG {
-            Task { await previousLG.shutdown() }
-        }
-        self.lgWebOSClient = client
-        self.lgWebOSClientID = clientID
-        let currentPollingContext = pollingContext
-        if startImmediately && !shouldSuppressBackgroundNetworkWork && lgConfig.isEnabled && lgConfig.hasConfiguredHost {
-            Task {
-                await client.setPollingContext(currentPollingContext)
-                await client.start()
-            }
-        }
-    }
-
-    func applyLGSecurityFailure(_ message: String, fromClientID clientID: UUID? = nil) {
-        if let clientID {
-            guard !isResumeShutdown, homeBackend != .demo, clientID == lgWebOSClientID else { return }
-        }
-        showToast(message, isError: true)
-    }
-
-    /// Applies a freshly registered LG pairing key. Returns false when the Keychain refused to store it,
-    /// rolling the live client back to the persisted `lgConfig` so client and store never diverge and the
-    /// caller never sees a "Paired" toast for a key that will be gone after relaunch (#7).
-    @discardableResult
-    func applyLGClientKey(_ key: String, fromClientID clientID: UUID? = nil) -> Bool {
-        if let clientID {
-            guard !isResumeShutdown, homeBackend != .demo, clientID == lgWebOSClientID else { return false }
-            // A key registered by the connection a trust reset is discarding must not restore trust (#262).
-            guard !lgTrustResetInFlight else { return false }
-        }
-        var updated = lgConfig
-        updated.clientKey = key
-        // Write before swapping the in-memory config so a refused write keeps the old pairing key.
-        guard updated.save(to: userDefaults, vault: credentialVault) else {
-            lgConfigSaveFailed = true
-            let persistedConfig = lgConfig
-            if let lgClient = lgWebOSClient {
-                Task { await lgClient.updateConfig(persistedConfig) }
-            }
-            showToast(
-                L10n.tr(
-                    "电视已确认配对，但配对密钥无法写入钥匙串；请授权钥匙串访问后重新配对",
-                    "The TV confirmed pairing, but the key could not be saved to Keychain; allow access and pair again"
-                ),
-                isError: true
-            )
-            return false
-        }
-        lgConfigSaveFailed = false
-        suppressNextLGConfigDidSetSave = true
-        defer { suppressNextLGConfigDidSetSave = false }
-        lgConfig = updated
-        showToast(L10n.tr("已成功配对 \(lgConfig.name)", "Paired with \(lgConfig.name)"))
-        return true
-    }
-
-    func applyLGDeviceUpdate(_ dev: SmartDevice, fromClientID clientID: UUID? = nil, favoritesNewCard: Bool = true) {
-        if let clientID {
-            guard !isResumeShutdown, clientID == lgWebOSClientID else { return }
-        }
-        // Demo mode never shows the LAN TV tile (#47), and a disabled or unconfigured TV drops it too.
-        guard homeBackend != .demo, lgConfig.isEnabled, lgConfig.hasConfiguredHost else {
-            latestLGDevice = nil
-            lastReportedDevices.removeValue(forKey: dev.id)
-            devices.removeAll { $0.id == dev.id }
-            return
-        }
-        // A closed TV type drops the card but keeps the report, so reopening the type restores it (#342).
-        guard capabilitySelection.enabledCategories.contains(.tv) else {
-            latestLGDevice = dev
-            lastReportedDevices.removeValue(forKey: dev.id)
-            devices.removeAll { $0.id == dev.id }
-            return
-        }
-        var dev = dev
-        if let matchedRoom = rooms.first(where: { $0.id == dev.roomId || $0.name == dev.roomName }) {
-            dev.roomId = matchedRoom.id
-        }
-        latestLGDevice = dev
-        rawDeviceNames[dev.id] = dev.name
-        lastReportedDevices[dev.id] = dev
-        let now = optimisticNow()
-        pruneExpiredOptimisticLocks(for: dev.id, at: now)
-        let lockedFields = activeLockedFields(for: dev.id, at: now)
-        let nextDev: SmartDevice
-        if !lockedFields.isEmpty, let idx = devices.firstIndex(where: { $0.id == dev.id }) {
-            nextDev = dev.mergingOptimisticFields(from: devices[idx], lockedFields: lockedFields)
-        } else {
-            nextDev = dev
-        }
-        if let idx = devices.firstIndex(where: { $0.id == dev.id }) {
-            devices[idx] = nextDev
-        } else {
-            devices.append(nextDev)
-            if favoritesNewCard, favoriteDeviceIds.contains(dev.id) == false, favoriteOrder.count < 8 {
-                favoriteDeviceIds.insert(dev.id)
-                favoriteOrder.insert(dev.id, at: 0)
-            }
-        }
-        applyDeviceAliases()
-        if !rooms.contains(where: { $0.id == dev.roomId || $0.name == dev.roomName }) {
-            rooms.append(RoomArea(id: dev.roomId, name: dev.roomName, sortOrder: 1))
-        }
-        if dev.isOnline, pausedScheduledCommands.contains(where: \.requiresTimerRevalidation) {
-            revalidatePausedTimers()
-        }
-    }
+    // MARK: - Provider Events
 
     public func startListening() {
         refreshGenericCameraCards()
@@ -290,7 +147,6 @@ extension HomeStore {
         guard next != pollingContext else { return }
         pollingContext = next
         pushPollingContext()
-        adapterPollingContextHandler?(next)
     }
 
     /// Re-derives the context after a preference that decides one of its decay inputs changes, and
@@ -303,12 +159,10 @@ extension HomeStore {
     private func pushPollingContext() {
         let previous = pollingContextSync
         let target = provider
-        let lgClient = lgWebOSClient
         let context = pollingContext
         pollingContextSync = Task {
             await previous?.value
             await target.setPollingContext(context)
-            await lgClient?.setPollingContext(context)
         }
     }
 
@@ -479,8 +333,6 @@ extension HomeStore {
                     }
                     if effectiveBackend == nil,
                        device.accountId == nil,
-                       !lgClientServes(device),
-                       device.id != LGWebOSProtocol.deviceId,
                        (homeBackend == .homeAssistant || indexedDevicesById[device.id]?.connection == .homeAssistant) {
                         return device.id
                     }
@@ -622,18 +474,8 @@ extension HomeStore {
             if localNetworkBlocks != snapshot.localNetworkBlockedFeatures {
                 localNetworkBlocks = snapshot.localNetworkBlockedFeatures
             }
-            var nextRooms = snapshot.rooms
-            if var lgDev = latestLGDevice, lgConfig.isEnabled, capabilitySelection.enabledCategories.contains(.tv) {
-                if let matchedRoom = nextRooms.first(where: { $0.id == lgDev.roomId || $0.name == lgDev.roomName }) {
-                    lgDev.roomId = matchedRoom.id
-                    latestLGDevice = lgDev
-                } else {
-                    nextRooms.append(RoomArea(id: lgDev.roomId, name: lgDev.roomName, sortOrder: 1))
-                }
-            }
-            if rooms != nextRooms { rooms = nextRooms }
+            if rooms != snapshot.rooms { rooms = snapshot.rooms }
             if homes != snapshot.homes { homes = snapshot.homes }
-            builtInHardwareIds = snapshot.deviceIdentities.compactMapValues { $0.macAddresses.isEmpty ? nil : $0.macAddresses }
             if environmentReadings != snapshot.environmentReadings {
                 environmentReadings = snapshot.environmentReadings
                 maybeRefreshProactiveSuggestionsInBackground()
@@ -743,24 +585,8 @@ extension HomeStore {
                     )
                 )
             }
-            if let lgDev = latestLGDevice, lgConfig.isEnabled, capabilitySelection.enabledCategories.contains(.tv),
-               !merged.contains(where: { $0.id == lgDev.id }) {
-                rawDeviceNames[lgDev.id] = lgDev.name
-                pruneExpiredOptimisticLocks(for: lgDev.id, at: now)
-                let lockedFields = activeLockedFields(for: lgDev.id, at: now)
-                if !lockedFields.isEmpty, let local = existingById[lgDev.id] {
-                    merged.insert(lgDev.mergingOptimisticFields(from: local, lockedFields: lockedFields), at: 0)
-                } else {
-                    merged.insert(lgDev, at: 0)
-                }
-            }
             // 更多设置 rows lock independently per controlId: a write in flight keeps only that
             // facet's local value until the lock expires or a read-back confirms it (#5).
-
-            if let lgDev = latestLGDevice, lgConfig.isEnabled, capabilitySelection.enabledCategories.contains(.tv),
-               reportedDevices[lgDev.id] == nil {
-                reportedDevices[lgDev.id] = lgDev
-            }
             lastReportedDevices = reportedDevices
             var nextFacets: [String: [FacetControl]] = [:]
             for device in snapshot.devices {
@@ -808,7 +634,7 @@ extension HomeStore {
             let facetsChanged = deviceFacets != nextFacets
             if facetsChanged { deviceFacets = nextFacets }
 
-            let nextDevices = devicesWithAliases(merged + genericCameraCards + adapterCards(excluding: merged))
+            let nextDevices = devicesWithAliases(merged + genericCameraCards)
             let devicesChanged = devices != nextDevices
             if devicesChanged {
                 devices = nextDevices
@@ -1416,11 +1242,7 @@ extension HomeStore {
             haPlaintextPrompt = nil
             // `offerHAAddress` refuses in demo; an offer made before the switch must not stay on screen.
             pendingHAAddressSuggestion = nil
-            // Strictly offline: stop any LAN TV and update work started by the previous backend (#47).
-            if let lgClient = lgWebOSClient {
-                Task { await lgClient.stop() }
-            }
-            latestLGDevice = nil
+            // Strictly offline: stop any update work started by the previous backend (#47).
             updateTask?.cancel()
             updateTask = nil
             activeUpdateAttemptID = nil
@@ -1439,19 +1261,6 @@ extension HomeStore {
                     .isEmpty
             }
             rebuildLiveProvider()
-            resumeLGWebOSAfterLeavingDemoIfNeeded(wasDemo: previousBackend == .demo)
-        }
-    }
-
-    /// Leaving demo mode resumes the LAN TV link that demo stopped; `start()` no-ops when the
-    /// config is disabled or has no host. A launch in demo mode never created the client, so
-    /// create it now instead of leaving a configured TV missing until relaunch.
-    private func resumeLGWebOSAfterLeavingDemoIfNeeded(wasDemo: Bool) {
-        guard wasDemo, homeBackend != .demo, !isIdentityUncertain else { return }
-        if let lgClient = lgWebOSClient {
-            Task { await lgClient.start() }
-        } else {
-            startLGWebOSIfNeeded()
         }
     }
 
@@ -1514,7 +1323,6 @@ extension HomeStore {
         let superseded = miLoginStartBackend.map { $0 != homeBackend } ?? false
         miLoginStartBackend = nil
         if superseded { return true }
-        let wasDemo = homeBackend == .demo
         invalidateUndoContext()
         self.hasHASource = !loadHAToken()
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1522,7 +1330,6 @@ extension HomeStore {
         self.homeBackend = .xiaomiCloud
         self.completeOnboarding()
         rebuildLiveProvider()
-        resumeLGWebOSAfterLeavingDemoIfNeeded(wasDemo: wasDemo)
         showToast(
             regionChanged
                 ? L10n.tr(
@@ -1855,7 +1662,6 @@ extension HomeStore {
                 invalidateUndoContext()
                 self.homeBackend = preferredLiveBackend
                 rebuildLiveProvider()
-                resumeLGWebOSAfterLeavingDemoIfNeeded(wasDemo: true)
             } else {
                 syncHistoryConnectionScopes()
                 syncScheduledCommandScopeIfNeeded()
@@ -1884,7 +1690,6 @@ extension HomeStore {
             self.completeOnboarding()
         }
         rebuildLiveProvider()
-        resumeLGWebOSAfterLeavingDemoIfNeeded(wasDemo: wasDemo)
         showToast(L10n.tr("已保存并重新连接 Home Assistant", "Saved and reconnecting to Home Assistant"))
         return true
     }
@@ -1971,204 +1776,6 @@ extension HomeStore {
         return found
     }
 
-    @discardableResult
-    public func updateLGWebOSConfig(_ newConfig: LGWebOSConfig) -> Bool {
-        // Write before swapping `lgConfig` or updating `lgWebOSClient` so a refused Keychain write
-        // never leaves unsaved config in memory, never connects with it, and never shows a success toast (#7).
-        guard newConfig.save(to: userDefaults, vault: credentialVault) else {
-            lgConfigSaveFailed = true
-            showToast(Self.lgKeychainSaveErrorMessage, isError: true)
-            return false
-        }
-        if newConfig.host != lgConfig.host || newConfig.isEnabled != lgConfig.isEnabled || newConfig.clientKey != lgConfig.clientKey {
-            invalidateUndoContext()
-        }
-        lgConfigSaveFailed = false
-        suppressNextLGConfigDidSetSave = true
-        self.lgConfig = newConfig
-        suppressNextLGConfigDidSetSave = false
-        if !newConfig.isEnabled || !newConfig.hasConfiguredHost {
-            latestLGDevice = nil
-            lastReportedDevices.removeValue(forKey: LGWebOSProtocol.deviceId)
-            devices.removeAll { $0.id == LGWebOSProtocol.deviceId }
-            localNetworkBlocks.remove(.lgWebOS)
-        }
-        // Demo mode persists the preference but never connects to the LAN (#47).
-        guard homeBackend != .demo else {
-            showToast(
-                newConfig.isEnabled
-                    ? L10n.tr("演示模式下不会连接局域网电视", "Demo Mode does not connect to LAN TVs")
-                    : L10n.tr("已停用 LG 电视局域网直连", "Disabled LG TV LAN direct connection")
-            )
-            return true
-        }
-        var lgStartedDuringRetry = false
-        if identityMigrationDiagnostic != nil {
-            guard retryIdentityMigration() else {
-                return true
-            }
-            lgStartedDuringRetry = lgWebOSClient != nil
-        }
-        if !lgStartedDuringRetry {
-            if let lgClient = lgWebOSClient {
-                Task {
-                    await lgClient.updateConfig(newConfig)
-                }
-            } else {
-                startLGWebOSIfNeeded()
-            }
-        }
-        if newConfig.isEnabled {
-            showToast(
-                newConfig.hasConfiguredHost
-                    ? L10n.tr("已保存并重连 \(newConfig.name)", "Saved and reconnecting to \(newConfig.name)")
-                    : L10n.tr("请先填写或扫描电视局域网 IP", "Please enter or scan the TV LAN IP first"),
-                isError: !newConfig.hasConfiguredHost
-            )
-        } else {
-            showToast(L10n.tr("已停用 LG 电视局域网直连", "Disabled LG TV LAN direct connection"))
-        }
-        return true
-    }
-
-    public func triggerLGWebOSPairing() {
-        guard homeBackend != .demo else {
-            showToast(L10n.tr("演示模式下不会连接局域网电视", "Demo Mode does not connect to LAN TVs"), isError: true)
-            return
-        }
-        guard lgConfig.hasConfiguredHost else {
-            showToast(L10n.tr("请先填写或扫描电视局域网 IP", "Please enter or scan the TV LAN IP first"), isError: true)
-            return
-        }
-        if lgWebOSClient == nil {
-            startLGWebOSIfNeeded()
-        }
-        guard let lgClient = lgWebOSClient else { return }
-        showToast(L10n.tr("已向电视发送配对请求，请在电视屏幕点击「接受」", "Pairing request sent; accept the prompt on your TV screen"))
-        Task {
-            await lgClient.triggerPairing()
-        }
-    }
-
-    /// Called only after Settings confirms discarding the saved TV identity.
-    @discardableResult
-    public func resetLGWebOSTrustAndPair() -> Task<Bool, Never>? {
-        guard homeBackend != .demo else {
-            showToast(L10n.tr("演示模式下不会连接局域网电视", "Demo Mode does not connect to LAN TVs"), isError: true)
-            return nil
-        }
-        guard lgConfig.hasConfiguredHost, let client = lgWebOSClient, !lgTrustResetInFlight else { return nil }
-        let host = lgConfig.host
-        // Closed synchronously with the task below: key callbacks from the pre-reset connection must
-        // not restore trust while the reset is suspended (#262).
-        lgTrustResetInFlight = true
-        return Task { @MainActor [weak self] () -> Bool in
-            guard let self else { return false }
-            defer { self.lgTrustResetInFlight = false }
-            guard !Task.isCancelled, self.lgWebOSClient === client, self.lgConfig.host == host else { return false }
-            let pairingVault: CredentialVault? = self.credentialVault
-                ?? (self.userDefaults === UserDefaults.standard ? .shared : nil)
-
-            // When trust and pairing key share a CredentialVault, clear both in one atomic Keychain
-            // commit before stopping the client. Otherwise persist the cleared key first, then
-            // reset trust (re-syncing storage to memory on error) so no failure leaves a split state.
-            // Neither branch touches `lgConfig` in memory: every await below can interleave with a
-            // Settings edit, so the final result is derived from the latest config after the last await.
-            if let pairingVault, await client.trustStoreSharesVault(pairingVault) {
-                do {
-                    _ = try await client.resetTrust(
-                        expectedHost: host,
-                        clearingPairingKeyInVault: pairingVault
-                    )
-                } catch {
-                    self.lgConfigSaveFailed = true
-                    self.showToast(Self.lgKeychainSaveErrorMessage, isError: true)
-                    return false
-                }
-            } else {
-                guard !Task.isCancelled, self.lgWebOSClient === client, self.lgConfig.host == host else { return false }
-                var clearedNow = self.lgConfig
-                clearedNow.clientKey = ""
-                guard clearedNow.save(to: self.userDefaults, vault: self.credentialVault) else {
-                    self.lgConfigSaveFailed = true
-                    self.showToast(Self.lgKeychainSaveErrorMessage, isError: true)
-                    return false
-                }
-                do {
-                    _ = try await client.resetTrust(expectedHost: host)
-                } catch {
-                    // Memory still holds the live config (including any edit made meanwhile).
-                    _ = self.lgConfig.save(to: self.userDefaults, vault: self.credentialVault)
-                    self.lgConfigSaveFailed = true
-                    let message: String = (error as? LGCertificateTrust.Failure == .unavailable)
-                        ? Self.lgKeychainSaveErrorMessage
-                        : error.localizedDescription
-                    self.showToast(message, isError: true)
-                    return false
-                }
-            }
-
-            await self.lgTrustResetSuspensionHookForTesting?()
-
-            // Apply only the pairing-key change to the latest config, so a newer Settings edit
-            // (disabled, renamed, moved to another TV) survives and a stale key is never written back.
-            let sameTV = self.lgWebOSClient === client && self.lgConfig.host == host
-            var final = self.lgConfig
-            final.clientKey = ""
-            guard final.save(to: self.userDefaults, vault: self.credentialVault) else {
-                _ = self.lgConfig.save(to: self.userDefaults, vault: self.credentialVault)
-                self.lgConfigSaveFailed = true
-                self.showToast(Self.lgKeychainSaveErrorMessage, isError: true)
-                return false
-            }
-            self.lgConfigSaveFailed = false
-            self.suppressNextLGConfigDidSetSave = true
-            self.lgConfig = final
-            self.suppressNextLGConfigDidSetSave = false
-
-            // The client must follow the store's latest config, never the snapshot taken before the
-            // await: re-push until no edit slipped in during the hop.
-            if let current = self.lgWebOSClient {
-                var pushed = final
-                await current.updateConfig(pushed)
-                while self.lgWebOSClient === current, self.lgConfig != pushed {
-                    pushed = self.lgConfig
-                    await current.updateConfig(pushed)
-                }
-            }
-
-            guard sameTV else {
-                self.showToast(
-                    L10n.tr(
-                        "电视设置在重置期间已更改，旧电视身份已清除；请确认当前电视后重新重置并配对",
-                        "TV settings changed during the reset; the old TV identity was cleared. Check the current TV, then reset and pair again"
-                    ),
-                    isError: true
-                )
-                return false
-            }
-            self.showToast(L10n.tr("旧电视身份已清除，请在电视上确认重新配对", "Saved TV identity cleared; confirm the new pairing on your TV"))
-            return true
-        }
-    }
-
-    public func lgWebOSDiscoveryFailureMessage(hostHint: String? = nil) -> String {
-        guard homeBackend != .demo else {
-            return L10n.tr("演示模式下不会连接局域网电视", "Demo Mode does not connect to LAN TVs")
-        }
-        let hint = (hostHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveHint = hint.isEmpty ? lgConfig.host : hint
-        return LGWebOSClient.discoveryFailureMessage(hostHint: effectiveHint)
-    }
-
-    public func discoverLGWebOSTVs(hostHint: String? = nil) async -> [LGWebOSDiscoveredTV] {
-        // Demo mode is strictly offline: no LAN discovery (#47).
-        guard homeBackend != .demo else { return [] }
-        let hint = (hostHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveHint = hint.isEmpty ? lgConfig.host : hint
-        return await LGWebOSClient.discoverOnLAN(hostHint: effectiveHint)
-    }
-
     private static func miHomeCacheKey(for homeId: String?) -> String {
         homeId ?? "__all__"
     }
@@ -2184,11 +1791,7 @@ extension HomeStore {
 
     private func cacheCurrentMiHomeSnapshot(forKey key: String) {
         let genericIds = Set(genericCameraCards.map(\.id))
-        let adapterIds = Set(adapterDevices.map(\.id))
-        let lgId = latestLGDevice?.id
-        let miDevices = devices.filter { dev in
-            !genericIds.contains(dev.id) && !adapterIds.contains(dev.id) && dev.id != lgId
-        }
+        let miDevices = devices.filter { !genericIds.contains($0.id) }
         let miIds = Set(miDevices.map(\.id))
         cachedMiHomeSnapshots[key] = CachedMiHomeSnapshot(
             rooms: rooms,
@@ -2202,26 +1805,13 @@ extension HomeStore {
     }
 
     private func applyCachedMiHomeSnapshot(_ cached: CachedMiHomeSnapshot) {
-        var nextRooms = cached.rooms
-        var baseDevices = cached.devices
-        if var lgDev = latestLGDevice, lgConfig.isEnabled, capabilitySelection.enabledCategories.contains(.tv) {
-            if let matchedRoom = nextRooms.first(where: { $0.id == lgDev.roomId || $0.name == lgDev.roomName }) {
-                lgDev.roomId = matchedRoom.id
-                latestLGDevice = lgDev
-            } else {
-                nextRooms.append(RoomArea(id: lgDev.roomId, name: lgDev.roomName, sortOrder: 1))
-            }
-            if !baseDevices.contains(where: { $0.id == lgDev.id }) {
-                baseDevices.insert(lgDev, at: 0)
-            }
-        }
-        rooms = nextRooms
+        rooms = cached.rooms
         deviceFacets = cached.deviceFacets
         deviceTransportDiagnostics = cached.deviceTransportDiagnostics
         lightGroupOwners = cached.lightGroupOwners
         environmentReadings = cached.environmentReadings
         scenes = cached.scenes
-        devices = devicesWithAliases(baseDevices + genericCameraCards + adapterCards(excluding: baseDevices))
+        devices = devicesWithAliases(cached.devices + genericCameraCards)
         expandedDeviceId = nil
         focusedDeviceId = nil
     }
@@ -2232,9 +1822,7 @@ extension HomeStore {
         if hasEnabledHASource {
             let keptDeviceIds = Set(devices.compactMap { dev -> String? in
                 if deviceBackends[dev.id] == .homeAssistant { return dev.id }
-                if dev.id == latestLGDevice?.id { return dev.id }
                 if genericCameraCards.contains(where: { $0.id == dev.id }) { return dev.id }
-                if adapterDevices.contains(where: { $0.id == dev.id }) { return dev.id }
                 return nil
             })
             devices.removeAll { !keptDeviceIds.contains($0.id) }
@@ -2245,19 +1833,13 @@ extension HomeStore {
             rooms.removeAll { MiAccountScope.owner(of: $0.id) != nil }
             scenes.removeAll { MiCloudScene.accountID(for: $0.entityId) != nil }
         } else {
-            var baseDevices: [SmartDevice] = []
-            var nextRooms: [RoomArea] = []
-            if let lgDev = latestLGDevice, lgConfig.isEnabled, capabilitySelection.enabledCategories.contains(.tv) {
-                baseDevices.append(lgDev)
-                nextRooms.append(RoomArea(id: lgDev.roomId, name: lgDev.roomName, sortOrder: 1))
-            }
-            rooms = nextRooms
+            rooms = []
             deviceFacets = [:]
             deviceTransportDiagnostics = [:]
             lightGroupOwners = [:]
             environmentReadings = []
             scenes = []
-            devices = devicesWithAliases(baseDevices + genericCameraCards + adapterCards(excluding: baseDevices))
+            devices = devicesWithAliases(genericCameraCards)
         }
     }
 
@@ -2296,13 +1878,8 @@ extension HomeStore {
             return
         }
         let targetProvider = provider
-        homeSwitchTask = Task { [weak self] in
+        homeSwitchTask = Task {
             await targetProvider.switchMiHome(generation: targetGeneration)
-            guard !Task.isCancelled, let self else { return }
-            if self.homeBackend != .demo, self.lgConfig.isEnabled, self.lgConfig.hasConfiguredHost,
-               let lgClient = self.lgWebOSClient {
-                await lgClient.start()
-            }
         }
     }
 
@@ -2310,23 +1887,14 @@ extension HomeStore {
         guard !allConfiguredSourcesTurnedOff, !isIdentityUncertain else { return }
         Task {
             await provider.refreshNow()
-            if homeBackend != .demo, lgConfig.isEnabled, lgConfig.hasConfiguredHost, let lgClient = lgWebOSClient {
-                await lgClient.start()
-            }
         }
     }
 
     @discardableResult
     public func retryDeviceLAN(_ deviceId: String) -> Task<Void, Never> {
         let targetProvider = provider
-        let lgClient = (homeBackend != .demo && lgConfig.isEnabled && lgConfig.hasConfiguredHost && deviceId == LGWebOSProtocol.deviceId)
-            ? lgWebOSClient
-            : nil
         return Task {
             await targetProvider.retryLAN(deviceId: deviceId)
-            if let lgClient {
-                await lgClient.start()
-            }
         }
     }
 }
@@ -2429,20 +1997,17 @@ extension HomeStore {
         for rawBlocks: Set<LocalNetworkBlockedFeature>,
         backend: HomeBackend? = nil,
         hasHA: Bool? = nil,
-        hasMi: Bool? = nil,
-        lgConfig: LGWebOSConfig? = nil
+        hasMi: Bool? = nil
     ) -> Set<LocalNetworkBlockedFeature> {
         let resolvedBackend = backend ?? homeBackend
         guard resolvedBackend != .demo else { return [] }
         let resolvedHasHA = hasHA ?? hasHASource
         let resolvedHasMi = hasMi ?? hasEnabledMiSource
-        let resolvedLG = lgConfig ?? self.lgConfig
         var blocks = rawBlocks
         // `isHAConnectionEnabled` already folds in `hasHASource`, so it stays meaningful when the
         // caller overrides the source flag with the pre-change value.
         if !resolvedHasHA || !isHAConnectionEnabled { blocks.remove(.homeAssistant) }
         if !resolvedHasMi { blocks.remove(.xiaomiLAN) }
-        if !resolvedLG.isEnabled || !resolvedLG.hasConfiguredHost { blocks.remove(.lgWebOS) }
         return blocks
     }
 
@@ -2481,7 +2046,6 @@ extension HomeStore {
             isDemo: homeBackend == .demo,
             hasHASource: hasEnabledHASource,
             hasMiSource: hasEnabledMiSource,
-            hasLGSource: hasConfiguredLGTVSource,
             miSessionBlocksControl: miSessionBlocksControl,
             miSessionShowsExpired: miSessionShowsExpired,
             haPlaintextDeclined: {
@@ -2525,7 +2089,6 @@ struct PanelHealthInput: Equatable, Sendable {
     var isDemo: Bool
     var hasHASource: Bool
     var hasMiSource: Bool
-    var hasLGSource: Bool = false
     var miSessionBlocksControl: Bool
     var miSessionShowsExpired: Bool
     var haPlaintextDeclined: Bool
@@ -2586,7 +2149,7 @@ enum PanelHealthResolver {
                 action: .openConnectionSettings
             )
         }
-        if !input.hasHASource && !input.hasMiSource && !input.hasLGSource {
+        if !input.hasHASource && !input.hasMiSource {
             return .notConfigured
         }
         if !input.localNetworkBlocks.isEmpty {
@@ -2610,12 +2173,6 @@ enum PanelHealthResolver {
                 }
                 return blockedVerdict
             }
-            if input.localNetworkBlocks.contains(.lgWebOS) {
-                return (miWorking || haWorking) ? .degraded(reason: L10n.tr("电视本地网络权限受阻", "TV local network access is blocked")) : blockedVerdict
-            }
-        }
-        if !input.hasHASource && !input.hasMiSource && input.hasLGSource {
-            return .ok
         }
         if input.miSessionShowsExpired, input.hasHASource,
            case .connected = input.connectionStatus, case .connected = input.haStatus {

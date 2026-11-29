@@ -55,7 +55,6 @@ public struct SettingsWindowView: View {
     @State private var tab: SettingsTab = .general
     @State private var advancedDisplay = GeneralSettingsDisclosure.State()
     @State private var connectionAdvancedDisclosure = ConnectionSettingsDisclosure.State()
-    @State private var lgWakeDisclosure = LGWebOSSettingsSaveGuard.WakeDisclosureState()
     @State private var safetyDisclosure = SafetySettingsDisclosure.State()
     @State private var aboutDisclosure = AboutSettingsDisclosure.State()
     @State private var anchorFocus = SettingsAnchorFocus()
@@ -306,8 +305,7 @@ public struct SettingsWindowView: View {
         case .connection:
             ConnectionSettingsTab(
                 store: store,
-                advancedConnections: $connectionAdvancedDisclosure,
-                lgWakeDisclosure: $lgWakeDisclosure
+                advancedConnections: $connectionAdvancedDisclosure
             )
         case .assistant:
             AssistantSettingsTab(store: store)
@@ -972,8 +970,6 @@ private struct GeneralSettingsTab: View {
 
             AutomationSettingsSection(store: store)
             EnergySettingsSection(store: store)
-            ExternalDisplaySettingsSection(displays: ExternalDisplayStore.shared)
-            TVBridgeSettingsSection(bridge: TVBridgeStore.shared)
         }
         .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }
         .onAppear {
@@ -1268,7 +1264,6 @@ struct HADisableConnectionConfirmation: Equatable {
 private struct ConnectionSettingsTab: View {
     let store: HomeStore
     @Binding var advancedConnections: ConnectionSettingsDisclosure.State
-    @Binding var lgWakeDisclosure: LGWebOSSettingsSaveGuard.WakeDisclosureState
     @State private var urlDraft: String = ""
     @State private var tokenDraft: String = ""
     @State private var tokenLookupWasUnavailable = false
@@ -1463,8 +1458,6 @@ private struct ConnectionSettingsTab: View {
                         .buttonStyle(.plain)
                     }
                 }
-
-                LGWebOSSettingsSection(store: store, wakeDisclosure: $lgWakeDisclosure)
 
                 SettingsSection(title: L10n.tr("高级连接选项", "Advanced Connection Options")) {
                     DisclosureGroup(isExpanded: $advancedConnections.isExpanded) {
@@ -3032,271 +3025,5 @@ private struct AboutSettingsTab: View {
         pasteboard.setString(diagnostics.text, forType: .string)
         guard let url = diagnostics.issueURL() else { return }
         NSWorkspace.shared.open(url)
-    }
-}
-
-// MARK: - LG webOS
-
-enum LGWebOSSettingsSaveGuard {
-    struct WakeDisclosureState: Equatable, Sendable {
-        var isExpanded: Bool = false
-        private(set) var hasAppliedInitialDefaults = false
-
-        init(isExpanded: Bool = false, hasAppliedInitialDefaults: Bool = false) {
-            self.isExpanded = isExpanded
-            self.hasAppliedInitialDefaults = hasAppliedInitialDefaults
-        }
-
-        mutating func applyInitialDefaultsIfNeeded(macAddress: String) {
-            guard !hasAppliedInitialDefaults else { return }
-            hasAppliedInitialDefaults = true
-            if !macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                isExpanded = true
-            }
-        }
-    }
-
-    @MainActor
-    @discardableResult
-    static func toggleEnabled(
-        _ newValue: Bool,
-        isEnabled: inout Bool,
-        hostDraft: String,
-        macDraft: String,
-        in store: HomeStore
-    ) -> Bool {
-        guard newValue != store.lgConfig.isEnabled else { return true }
-        var next = store.lgConfig
-        next.isEnabled = newValue
-        next.host = hostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        next.macAddress = macDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let saved = store.updateLGWebOSConfig(next)
-        isEnabled = store.lgConfig.isEnabled
-        return saved
-    }
-
-    @MainActor
-    @discardableResult
-    static func saveDrafts(
-        isEnabled: inout Bool,
-        hostDraft: inout String,
-        macDraft: inout String,
-        in store: HomeStore
-    ) -> Bool {
-        var next = store.lgConfig
-        next.isEnabled = isEnabled
-        next.host = hostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        next.macAddress = macDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let saved = store.updateLGWebOSConfig(next)
-        isEnabled = store.lgConfig.isEnabled
-        if saved {
-            hostDraft = store.lgConfig.host
-            macDraft = store.lgConfig.macAddress
-        }
-        return saved
-    }
-
-    @MainActor
-    @discardableResult
-    static func pairTV(
-        isEnabled: inout Bool,
-        hostDraft: inout String,
-        macDraft: inout String,
-        in store: HomeStore
-    ) -> Bool {
-        guard saveDrafts(isEnabled: &isEnabled, hostDraft: &hostDraft, macDraft: &macDraft, in: store) else {
-            return false
-        }
-        store.triggerLGWebOSPairing()
-        return true
-    }
-
-    @MainActor
-    @discardableResult
-    static func resetTrustAndPair(
-        isEnabled: inout Bool,
-        hostDraft: inout String,
-        macDraft: inout String,
-        in store: HomeStore
-    ) -> Task<Bool, Never>? {
-        guard saveDrafts(isEnabled: &isEnabled, hostDraft: &hostDraft, macDraft: &macDraft, in: store) else {
-            return nil
-        }
-        return store.resetLGWebOSTrustAndPair()
-    }
-}
-
-struct LGWebOSSettingsSection: View {
-    let store: HomeStore
-    @Binding var wakeDisclosure: LGWebOSSettingsSaveGuard.WakeDisclosureState
-    @State private var isEnabled: Bool = false
-    @State private var hostDraft: String = ""
-    @State private var macDraft: String = ""
-    @State private var isScanning: Bool = false
-    @State private var confirmsTrustReset = false
-
-    var body: some View {
-        let _ = store.effectiveLanguage
-        let isPaired = !store.lgConfig.clientKey.isEmpty
-        let hasHost = !hostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        SettingsSection(title: L10n.tr("LG 电视", "LG TV")) {
-            HStack(spacing: 10) {
-                Text(L10n.tr("启用 LG 电视局域网控制", "Enable LG TV LAN Control"))
-                    .font(.system(size: DesignTokens.TypeSize.body))
-                Spacer()
-                Text(isPaired
-                     ? L10n.tr("● 已配对密钥", "● Paired")
-                     : (isEnabled
-                        ? (hasHost ? L10n.tr("● 待电视确认", "● Awaiting TV Prompt") : L10n.tr("● 待填电视 IP", "● Enter TV IP"))
-                        : L10n.tr("● 已停用", "● Disabled")))
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    .foregroundStyle(isPaired ? .green : (isEnabled ? .orange : .secondary))
-                Toggle(L10n.tr("启用 LG 电视局域网控制", "Enable LG TV LAN Control"), isOn: $isEnabled)
-                    .labelsHidden()
-                    .glassLabelHidden()
-                    .toggleStyle(.glass)
-                    .controlSize(.regular)
-                    .onChange(of: isEnabled) { _, newValue in
-                        LGWebOSSettingsSaveGuard.toggleEnabled(
-                            newValue,
-                            isEnabled: &isEnabled,
-                            hostDraft: hostDraft,
-                            macDraft: macDraft,
-                            in: store
-                        )
-                    }
-            }
-
-            if isEnabled {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.tr("电视局域网 IP", "TV LAN IP"))
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                    TextField(L10n.tr("如 192.168.1.50", "e.g. 192.168.1.50"), text: $hostDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.regular)
-                        .font(.system(size: DesignTokens.TypeSize.body, design: .monospaced))
-                }
-
-                DisclosureGroup(isExpanded: $wakeDisclosure.isExpanded) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.tr("电视的网络硬件地址 (MAC)", "TV Network Hardware Address (MAC)"))
-                            .font(.system(size: DesignTokens.TypeSize.caption))
-                            .foregroundStyle(DesignTokens.secondaryText)
-                        TextField(L10n.tr("如 AA:BB:CC:DD:EE:FF", "e.g. AA:BB:CC:DD:EE:FF"), text: $macDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .controlSize(.regular)
-                            .font(.system(size: DesignTokens.TypeSize.body, design: .monospaced))
-                        Text(L10n.tr(
-                            "在电视「设置 → 网络」查看",
-                            "Find it in TV Settings → Network"
-                        ))
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.top, 4)
-                } label: {
-                    Text(L10n.tr(
-                        "高级：远程开机",
-                        "Advanced: Remote Power On"
-                    ))
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                }
-
-                HStack {
-                    Button(isScanning ? L10n.tr("查找中…", "Finding…") : L10n.tr("查找局域网电视", "Find TV on LAN")) {
-                        isScanning = true
-                        Task {
-                            let found = await store.discoverLGWebOSTVs(hostHint: hostDraft)
-                            isScanning = false
-                            Self.handleDiscoveryResult(found, hostHint: hostDraft, store: store) {
-                                hostDraft = $0
-                            }
-                        }
-                    }
-                    .buttonStyle(PillActionButtonStyle())
-                    .disabled(isScanning)
-
-                    Button(L10n.tr("发起电视配对", "Pair TV")) {
-                        LGWebOSSettingsSaveGuard.pairTV(
-                            isEnabled: &isEnabled,
-                            hostDraft: &hostDraft,
-                            macDraft: &macDraft,
-                            in: store
-                        )
-                    }
-                    .buttonStyle(PillActionButtonStyle())
-
-                    Button(L10n.tr("重新信任电视", "Trust TV Again")) {
-                        confirmsTrustReset = true
-                    }
-                    .buttonStyle(PillActionButtonStyle())
-                    .alert(L10n.tr("清除已保存的电视身份？", "Clear the saved TV identity?"), isPresented: $confirmsTrustReset) {
-                        Button(L10n.tr("取消", "Cancel"), role: .cancel) {}
-                        Button(L10n.tr("重新配对", "Pair Again"), role: .destructive) {
-                            LGWebOSSettingsSaveGuard.resetTrustAndPair(
-                                isEnabled: &isEnabled,
-                                hostDraft: &hostDraft,
-                                macDraft: &macDraft,
-                                in: store
-                            )
-                        }
-                    } message: {
-                        Text(L10n.tr("请先核对电视 IP。确认后将清除旧证书和配对密钥，下次连接会信任新的证书，并要求在电视上重新确认。", "Verify the TV IP first. This clears the saved certificate and pairing key, trusts the certificate on the next connection, and requires confirmation on the TV."))
-                    }
-
-                    Spacer()
-
-                    Button(L10n.tr("保存配置", "Save")) {
-                        saveDrafts()
-                    }
-                    .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-                }
-            }
-        }
-        .onAppear {
-            isEnabled = store.lgConfig.isEnabled
-            hostDraft = store.lgConfig.host
-            macDraft = store.lgConfig.macAddress
-            wakeDisclosure.applyInitialDefaultsIfNeeded(macAddress: macDraft)
-        }
-        .onChange(of: store.lgConfig.isEnabled) { _, newValue in
-            isEnabled = newValue
-            if newValue {
-                wakeDisclosure.applyInitialDefaultsIfNeeded(macAddress: macDraft)
-            }
-        }
-    }
-
-    static func handleDiscoveryResult(
-        _ found: [LGWebOSDiscoveredTV],
-        hostHint: String,
-        store: HomeStore,
-        applyHost: (String) -> Void
-    ) {
-        if let first = found.first {
-            applyHost(first.host)
-            store.showToast(L10n.tr(
-                "已发现：\(first.friendlyName) (\(first.host))",
-                "Found: \(first.friendlyName) (\(first.host))"
-            ))
-        } else {
-            store.showToast(
-                store.lgWebOSDiscoveryFailureMessage(hostHint: hostHint),
-                isError: true
-            )
-        }
-    }
-
-    @discardableResult
-    private func saveDrafts() -> Bool {
-        LGWebOSSettingsSaveGuard.saveDrafts(
-            isEnabled: &isEnabled,
-            hostDraft: &hostDraft,
-            macDraft: &macDraft,
-            in: store
-        )
     }
 }

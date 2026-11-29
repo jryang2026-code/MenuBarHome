@@ -198,8 +198,6 @@ struct KeychainCredentialTests {
     func migrationCoversLegacyKeys() {
         #expect(KeychainHelper.legacyPlaintextTokenKey == "ha_fallback_token")
         #expect(MiSessionStore.fallbackDefaultsKey == "mi_session_fallback_v1")
-        #expect(LGWebOSConfig.clientKeyDefaultsKey == "lg_webos_client_key")
-        #expect(LGWebOSConfig.clientKeyAccount == "lg_webos_client_key")
         #expect(KeychainHelper.secretFallbackKey(for: "assistant_api_key_openrouter_jev")
             == "keychain_fallback_assistant_api_key_openrouter_jev")
 

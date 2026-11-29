@@ -163,16 +163,7 @@ export function extractMiDeviceIdentities(records: readonly MiDeviceRecord[], sy
   }
   return out; }
 
-export function extractBuiltInDeviceMacs(
-  identities: Readonly<Record<string, DeviceSourceIdentity>> | null | undefined,
-): Record<string, readonly string[]> {
-  const out: Record<string, readonly string[]> = {};
-  if (!identities) return out;
-  for (const [id, identity] of Object.entries(identities)) {
-    if (identity.macAddresses.length > 0) out[id] = identity.macAddresses;
-  }
-  return out;
-} function readTuplePairs(raw: unknown): Array<[string, string]> { if (!Array.isArray(raw)) return [];
+function readTuplePairs(raw: unknown): Array<[string, string]> { if (!Array.isArray(raw)) return [];
   const pairs: Array<[string, string]> = []; for (const item of raw) { if (Array.isArray(item) && item.length >= 2) {
       const k = typeof item[0] === "string" ? item[0] : ""; const v = typeof item[1] === "string" ? item[1] : "";
       if (k && v) pairs.push([k, v]);

@@ -1203,9 +1203,7 @@ extension HomeStore {
             )
             return
         }
-        let hasLGRestore = prePartition.eligibleCommands.contains { lgClientServes($0) }
-        let hasMiRestore = prePartition.eligibleCommands.contains { !lgClientServes($0) }
-        if hasMiRestore, !hasLGRestore, rejectWritesBlockedByMiSession() {
+        if !prePartition.eligibleCommands.isEmpty, rejectWritesBlockedByMiSession() {
             setAssistantState(.failed(Self.miSessionBlockedMessage))
             return
         }
@@ -1238,9 +1236,7 @@ extension HomeStore {
             setAssistantState(.failed(screenLockBlockedMessage))
             return
         }
-        let postHasLG = postPartition.eligibleCommands.contains { lgClientServes($0) }
-        let postHasMi = postPartition.eligibleCommands.contains { !lgClientServes($0) }
-        if postHasMi, !postHasLG, rejectWritesBlockedByMiSession() {
+        if !postPartition.eligibleCommands.isEmpty, rejectWritesBlockedByMiSession() {
             setAssistantState(.failed(Self.miSessionBlockedMessage))
             return
         }
@@ -1396,11 +1392,9 @@ extension HomeStore {
         }
         let scopes = activeConnectionScopes
         // A timer made against the previous source's device list would be stamped with the new
-        // sources; wait for one snapshot after `startListening()` before offering to schedule. LG rows
-        // come from the LAN client, so an all-LG plan is current even without a cloud snapshot.
-        let needsCloudSnapshot = !planHasOnlyLGTargets(plan)
+        // sources; wait for one snapshot after `startListening()` before offering to schedule.
         guard !scopes.isEmpty,
-              !needsCloudSnapshot || snapshotGeneration != listeningSnapshotGeneration else {
+              snapshotGeneration != listeningSnapshotGeneration else {
             let message = L10n.tr(
                 "数据源尚未就绪，定时任务未创建",
                 "The home source is not ready; the timer was not created"
@@ -1428,20 +1422,9 @@ extension HomeStore {
 
     /// True when the rows on screen were produced by the connected sources. `startListening()` marks
     /// the generation at the switch and only the next snapshot advances it, so the list left over from
-    /// the previous home is exactly the equality `schedule()` refuses. LG rows come from the LAN client,
-    /// so an all-LG plan is current without a cloud snapshot.
+    /// the previous home is exactly the equality `schedule()` refuses.
     private func rowsBelongToConnectedSources(for plan: IntentPlan) -> Bool {
-        planHasOnlyLGTargets(plan) || snapshotGeneration != listeningSnapshotGeneration
-    }
-
-    /// True when every target is a local LG card. Those rows come from the LAN client rather than a
-    /// cloud snapshot, so a stale `snapshotGeneration` says nothing about their freshness.
-    private func planHasOnlyLGTargets(_ plan: IntentPlan) -> Bool {
-        !plan.intents.isEmpty && plan.intents.allSatisfy { intent in
-            guard let device = devices.first(where: { $0.id == intent.targetId }),
-                  case .tv(let spec) = device.kind else { return false }
-            return LGWebOSProtocol.isLGEntity(spec.mediaEntityId)
-        }
+        snapshotGeneration != listeningSnapshotGeneration
     }
 
     public var scheduledCommandsAffectedByDisable: [ScheduledCommand] {
@@ -1524,7 +1507,7 @@ extension HomeStore {
 
     func timerPlanCanResume(_ plan: IntentPlan) -> Bool {
         guard rowsBelongToConnectedSources(for: plan),
-              planHasOnlyLGTargets(plan) || (hasReceivedInitialSnapshot && !deviceValuesAreStale) else { return false }
+              hasReceivedInitialSnapshot && !deviceValuesAreStale else { return false }
         return plan.intents.allSatisfy { intent in
             if intent.operation == .activateScene {
                 return sourceStatuses[.homeAssistant]?.isConnected != false
@@ -1623,8 +1606,6 @@ extension HomeStore {
     }
 
     func timerScopeMatches(_ entry: ScheduledCommand) -> Bool {
-        // A plan whose targets are all LG LAN cards never depends on a cloud scope (ADR-0023).
-        if timerTargetsAreAllLGLan(entry.plan) { return true }
         guard let scopes = entry.effectiveSourceScopes else { return false }
         return Self.sourceScopesMatch(scopes, active: activeConnectionScopes)
     }
@@ -1718,10 +1699,7 @@ extension HomeStore {
                 continue
             }
             let entry = stored
-            // Disabling the last Mi account empties the active scope set, but a timer that only
-            // targets LG LAN cards is still driven locally and must stay armed (ADR-0023).
-            let lgOnly = timerTargetsAreAllLGLan(entry.plan)
-            guard lgOnly || (entry.effectiveSourceScopes.map { Self.sourceScopesMatch($0, active: scopes) } ?? false) else {
+            guard entry.effectiveSourceScopes.map({ Self.sourceScopesMatch($0, active: scopes) }) ?? false else {
                 foreign.append(entry)
                 continue
             }
@@ -1768,15 +1746,12 @@ extension HomeStore {
         }
         let generation = scheduledCommandsGeneration
         guard let entry = missedScheduledCommands.first(where: { $0.id == id }) else { return nil }
-        // Same exemption as the armed path: a plan targeting only LG LAN cards is driven locally, so
-        // an unrelated cloud scope being off must not block "Run Now" either (ADR-0023).
         // An unscoped legacy entry has no owner to match: the tap confirms that the home on screen
         // owns it (#22), so the run is bound to that home once due.
-        let lgOnly = timerTargetsAreAllLGLan(entry.plan)
         let entryScopes = entry.effectiveSourceScopes
         let tappedOwner: LegacyTimerOwner?
         if let entryScopes {
-            guard lgOnly || Self.sourceScopesMatch(entryScopes, active: activeConnectionScopes) else { return nil }
+            guard Self.sourceScopesMatch(entryScopes, active: activeConnectionScopes) else { return nil }
             tappedOwner = nil
         } else {
             guard entry.fireDate <= assistantNow(), let owner = currentLegacyTimerOwner() else { return nil }
@@ -1788,7 +1763,7 @@ extension HomeStore {
         if rejectControlWhileLocked() { return nil }
         guard scheduledCommandsCanWrite(generation: generation) else { return nil }
         if let entryScopes {
-            guard lgOnly || Self.sourceScopesMatch(entryScopes, active: activeConnectionScopes) else { return nil }
+            guard Self.sourceScopesMatch(entryScopes, active: activeConnectionScopes) else { return nil }
         } else {
             guard currentLegacyTimerOwner() == tappedOwner else { return nil }
             // The previous home's rows are still on screen right after a switch; running against them
@@ -2420,10 +2395,7 @@ extension HomeStore {
         case (.power(let on), .tv(var s)):
             guard s.powerWritable else { return nil }
             let wasOn = s.state != "off" && s.state != "standby"
-            let isLG = LGWebOSProtocol.isLGEntity(s.mediaEntityId)
-            let powerCommand: DeviceCommand = if isLG {
-                .setSwitch(entityId: LGWebOSProtocol.powerEntityId, isOn: on)
-            } else if on, let btnId = s.turnOnButtonId {
+            let powerCommand: DeviceCommand = if on, let btnId = s.turnOnButtonId {
                 .pressButton(entityId: btnId)
             } else if on, let actionId = s.powerOnActionId {
                 .pressButton(entityId: actionId)
@@ -2432,9 +2404,7 @@ extension HomeStore {
             } else {
                 .setSwitch(entityId: s.mediaEntityId, isOn: on)
             }
-            let restoreCommand: DeviceCommand = if isLG {
-                .setSwitch(entityId: LGWebOSProtocol.powerEntityId, isOn: wasOn)
-            } else if wasOn, let btnId = s.turnOnButtonId {
+            let restoreCommand: DeviceCommand = if wasOn, let btnId = s.turnOnButtonId {
                 .pressButton(entityId: btnId)
             } else if wasOn, let actionId = s.powerOnActionId {
                 .pressButton(entityId: actionId)
@@ -2444,7 +2414,6 @@ extension HomeStore {
                 .setSwitch(entityId: s.mediaEntityId, isOn: wasOn)
             }
             s.state = on ? "on" : "standby"
-            if on { s.isScreenOff = false }
             updated.kind = .tv(s)
             return AssistantEffect(
                 updated: updated,

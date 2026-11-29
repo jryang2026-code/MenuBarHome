@@ -427,40 +427,7 @@ struct PanelAlertsAndStatusTests {
             }
         }
 
-        // 4. Only LG TV online while Xiaomi is unavailable -> "米家暂不可用，LG 电视仍可控制"
-        do {
-            let (store, _) = makeIsolatedStore(backend: .xiaomiCloud, hasMi: true, hasHA: false)
-            store.connectionStatus = .disconnected("offline")
-            store.sourceStatuses = [.xiaomiCloud: .disconnected("offline")]
-            store.lgConfig = LGWebOSConfig(isEnabled: true, host: "192.168.1.55", clientKey: "lg-key")
-            store.devices = [
-                SmartDevice(
-                    id: LGWebOSProtocol.deviceId,
-                    name: "客厅 LG 电视",
-                    roomId: "living",
-                    roomName: "客厅",
-                    model: "lg.webos.tv",
-                    isOnline: true,
-                    kind: .tv(TVSpec(mediaEntityId: LGWebOSProtocol.mediaEntityId, state: "on", volumePercent: 20))
-                )
-            ]
-
-            L10n.$overrideLanguage.withValue(.zhHans) {
-                let status = PanelConnectionStatusPresentation.resolve(store: store)
-                #expect(status.text == "米家暂不可用，LG 电视仍可控制")
-                #expect(status.badge == .degraded)
-            }
-            L10n.$overrideLanguage.withValue(.zhHant) {
-                let status = PanelConnectionStatusPresentation.resolve(store: store)
-                #expect(status.text == "米家暫不可用，LG 電視仍可控制")
-            }
-            L10n.$overrideLanguage.withValue(.en) {
-                let status = PanelConnectionStatusPresentation.resolve(store: store)
-                #expect(status.text == "Xiaomi Home unavailable; LG TV still controllable")
-            }
-        }
-
-        // 5. Demo mode -> "示例家庭，不会控制真实设备" + "连接真实家庭"
+        // 4. Demo mode -> "示例家庭，不会控制真实设备" + "连接真实家庭"
         do {
             let (store, _) = makeIsolatedStore(backend: .demo, hasMi: false, hasHA: false)
 

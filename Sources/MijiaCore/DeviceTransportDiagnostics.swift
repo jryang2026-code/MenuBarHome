@@ -8,7 +8,7 @@ import Glibc
 import Network
 #endif
 
-public enum LocalNetworkBlockedFeature: String, Codable, Hashable, Sendable, CaseIterable { case xiaomiLAN, homeAssistant, lgWebOS }
+public enum LocalNetworkBlockedFeature: String, Codable, Hashable, Sendable, CaseIterable { case xiaomiLAN, homeAssistant }
 public enum DeviceTransportRoute: String, Codable, Equatable, Sendable, CaseIterable { case lan, cloud, cooldown, localNetworkBlocked }
 
 public enum LocalNetworkPermissionClassifier {

@@ -212,9 +212,6 @@ extension SmartDevice {
             return "\(playStr) · \(L10n.tr("音量 \(s.volumePercent)%", "Vol \(s.volumePercent)%"))"
 
         case .tv(let s):
-            if s.isPairingPromptActive {
-                return L10n.tr("请在电视上点击「允许」配对", "Accept pairing prompt on TV")
-            }
             if s.state == "off" || s.state == "standby" {
                 return L10n.tr("已关机 · 可唤醒", "Standby · Ready to Wake")
             }
@@ -223,9 +220,6 @@ extension SmartDevice {
                 parts.append(src)
             } else {
                 parts.append(L10n.tr("在线", "Online"))
-            }
-            if s.isScreenOff {
-                parts.append(L10n.tr("已熄屏", "Screen Off"))
             }
             if s.isMuted {
                 parts.append(L10n.tr("已静音", "Muted"))

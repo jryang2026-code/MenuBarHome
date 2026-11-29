@@ -307,8 +307,7 @@ struct MiAccountDisableTests {
             plan: IntentPlan(intents: [DeviceIntent(targetId: "cn-light", operation: .power(false)), DeviceIntent(targetId: "de-light", operation: .power(false))], reply: "关闭两盏灯", source: .local),
             sourceScope: Self.cn.id, sourceScopes: [Self.cn.id, Self.de.id]
         )
-        let lgTimer = Self.timer(id: LGWebOSProtocol.deviceId, scope: Self.cn.id, offset: 600, now: fixedNow)
-        ScheduledCommand.save([futureTimer, multiTimer, lgTimer], to: defaults)
+        ScheduledCommand.save([futureTimer, multiTimer], to: defaults)
         store.restoreScheduledCommands()
 
         let ruleStore = AutomationRuleStore(defaults: defaults)
@@ -335,7 +334,7 @@ struct MiAccountDisableTests {
 
         let confirmed = store.setMiAccountEnabled(false, id: Self.cn.id, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration, expectedPauseItemKeys: confirmedKeys)
         #expect(confirmed.disposition == .requiresPauseConfirmation && !store.isMiAccountEnabled(Self.cn.id))
-        #expect(store.scheduledCommands.map(\.id) == [lgTimer.id])
+        #expect(store.scheduledCommands.isEmpty)
         #expect(store.pausedScheduledCommands.count == 2)
         let rawRulesData = try #require(defaults.data(forKey: AutomationRuleStore.storageKey))
         let rawRules = try #require(try JSONSerialization.jsonObject(with: rawRulesData) as? [Any])

@@ -613,14 +613,6 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     unhideBtn.click();
     await setImmediate();
     assert.equal(panel("general").querySelector('[data-unhide-device="light.living_ceiling"]'), null);
-
-    // DDC/CI and TV Bridge cards sit in Settings -> General (macOS parity #571), not Safety.
-    const generalAfter = panel("general");
-    const safetyPanel = panel("safety");
-    assert.ok(generalAfter.querySelector('[data-settings-anchor="externalDisplayDdc"]'), "DDC card lives in General");
-    assert.ok(generalAfter.querySelector('[data-settings-anchor="tvBridge"]'), "TV Bridge card lives in General");
-    assert.equal(safetyPanel.querySelector('[data-settings-anchor="externalDisplayDdc"]'), null);
-    assert.equal(safetyPanel.querySelector('[data-settings-anchor="tvBridge"]'), null);
   });
 
   it("uses §1.2 vocabulary in 家居连接, provides 填入常用地址 without overwriting existing input, keeps haDisconnect visible outside folded details, moves dashboardTitle to 常规 › 基础显示, and syncs plaintext warning across draft restore", async () => {

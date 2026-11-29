@@ -88,7 +88,7 @@ struct UndoScopeTests {
 
     @Test("Connection context changes discard both undo entry points")
     func contextChangesDiscardUndo() async throws {
-        for change in 0..<5 {
+        for change in 0..<4 {
             let (store, _, suite) = try await makeStore()
             defer { store.userDefaults.removePersistentDomain(forName: suite) }
             _ = await store.runAssistantCommand("关闭所有灯")
@@ -99,11 +99,9 @@ struct UndoScopeTests {
             case 1: store.selectMiHome("test-other-home")
             case 2:
                 store.applyDiscoveredHAInstance(HADiscoveredInstance(baseURL: "http://127.0.0.1:1"), reconnectProvider: false)
-            case 3:
+            default:
                 store.homeBackend = .xiaomiCloud
                 store.logoutMiAccount()
-            default:
-                store.updateLGWebOSConfig(LGWebOSConfig(host: "127.0.0.1"))
             }
             #expect(store.undoBanner == nil)
             #expect(store.lastAssistantActionAt == nil)

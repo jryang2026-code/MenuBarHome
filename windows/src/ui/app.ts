@@ -207,9 +207,6 @@ import {
   type PendingMoodConfirmationPrompt,
 } from "./moods.js";
 import type { HotkeyExecutionOutcome } from "./hotkeyBindings.js";
-import { getTVBridgeController, isTVBridgeDeviceId, nonHijackingTVBridgeRows } from "./tvBridgeSection.js";
-
-const NO_BRIDGED_DEVICES: readonly SmartDevice[] = Object.freeze([]);
 
 export { undoBannerMs, undoDeviceCount } from "./undoTracker.js";
 
@@ -252,14 +249,9 @@ export class MenuMijiaWindowsApp {
   // identity checks such as the energy-history clear marker hold while cameras are filtered (#330).
   private filteredDevicesCache: {
     readonly source: SmartDevice[];
-    readonly bridged: readonly SmartDevice[];
     readonly camerasOn: boolean;
-    readonly builtInMacs: Readonly<Record<string, readonly string[]>>;
-    readonly dualIdentities: Readonly<Record<string, import("../core/dualSourceProvider.js").DeviceSourceIdentity>> | null;
     readonly devices: SmartDevice[];
   } | null = null;
-  /** Built-in device id → normalized hardware MACs from HA/MIoT snapshots for TV bridge dedup. */
-  public builtInDeviceMacs: Readonly<Record<string, readonly string[]>> = {};
   private devicesMutationScheduled = false;
   public energySession: HostEnergySession = createDefaultHostEnergySession();
   public autoSafetySession: HostAutoSafetySession = createDefaultHostAutoSafetySession();
@@ -288,41 +280,19 @@ export class MenuMijiaWindowsApp {
   public lastSessionFingerprint: string | null = null;
   public get devices(): SmartDevice[] {
     const camerasOn = this.cameraLive?.cameraCategoryEnabled !== false;
-    // Optional TV bridge rows (ADR-0026) follow the built-in rows; empty while the plugin is off.
-    const bridged = this.settings?.connectionMode === "demo" ? NO_BRIDGED_DEVICES : getTVBridgeController().panelDevices;
-    if (camerasOn && bridged.length === 0) return this._devices;
-    const dualIdentities = this.dualSourceCoordinator?.getLastMerged?.()?.deviceIdentities ?? null;
+    if (camerasOn) return this._devices;
     const cache = this.filteredDevicesCache;
-    if (
-      cache?.source !== this._devices ||
-      cache.bridged !== bridged ||
-      cache.camerasOn !== camerasOn ||
-      cache.builtInMacs !== this.builtInDeviceMacs ||
-      cache.dualIdentities !== dualIdentities
-    ) {
-      const base = camerasOn ? this._devices : this._devices.filter((device) => device.kind.kind !== "camera");
+    if (cache?.source !== this._devices || cache.camerasOn !== camerasOn) {
       this.filteredDevicesCache = {
         source: this._devices,
-        bridged,
         camerasOn,
-        builtInMacs: this.builtInDeviceMacs,
-        dualIdentities,
-        devices: bridged.length === 0 ? base : [...base, ...nonHijackingTVBridgeRows(bridged, base, {
-          macsFor: (row) => getTVBridgeController().macsFor(row.id),
-          builtInIdentifiers: (device) => [
-            device.id,
-            ...(this.builtInDeviceMacs[device.id] ?? []),
-            ...(dualIdentities?.[device.id]?.macAddresses ?? []),
-          ],
-        })],
+        devices: this._devices.filter((device) => device.kind.kind !== "camera"),
       };
     }
     return this.filteredDevicesCache!.devices;
   }
   public set devices(next: SmartDevice[]) {
-    this._devices = next.some((device) => isTVBridgeDeviceId(device.id))
-      ? next.filter((device) => !isTVBridgeDeviceId(device.id))
-      : next;
+    this._devices = next;
     notifyEnergyDevicesMutated(this);
     if (!this.devicesMutationScheduled) {
       this.devicesMutationScheduled = true;
@@ -417,7 +387,6 @@ export class MenuMijiaWindowsApp {
       },
     })) return false;
     this.cameraLive.setCameraCategoryEnabled(normalized.includes("camera"));
-    getTVBridgeController().onCapabilityGenerationChanged();
     // The demo home is synthesized locally, so nothing prunes it on refresh: it is rebuilt here.
     // Real sources refresh after the caller finishes pausing.
     if (this.settings.connectionMode === "demo" && !isDualSourceEnabled(this)) {

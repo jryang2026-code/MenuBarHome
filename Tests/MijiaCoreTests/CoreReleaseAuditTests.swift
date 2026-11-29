@@ -463,7 +463,7 @@ struct CoreReleaseAuditTests {
         haDefaults.set(HomeBackend.demo.rawValue, forKey: "home_backend")
         let storeHA = HomeStore(credentialVault: vault, defaults: haDefaults)
         storeHA.updateConnection(serverURL: "http://127.0.0.1:9", token: "")
-        #expect(storeHA.homeBackend == .homeAssistant && storeHA.lgWebOSClient != nil)
+        #expect(storeHA.homeBackend == .homeAssistant)
         storeHA.switchBackend(.demo)
 
         #expect(CoverSubtype(haDeviceClass: nil, name: "阳台智能晾衣架") == .clothesAirer)

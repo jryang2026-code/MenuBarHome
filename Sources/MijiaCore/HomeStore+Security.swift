@@ -58,7 +58,6 @@ struct ModalDeviceContext: Sendable {
     let deviceId: String
     let backend: HomeBackend
     let accountId: String?
-    let lgServed: Bool
     let hazardProfile: ManualControlHazardProfile
 }
 
@@ -71,7 +70,6 @@ extension HomeStore {
             deviceId: device.id,
             backend: deviceBackend(for: device.id),
             accountId: device.accountId,
-            lgServed: lgClientServes(device),
             hazardProfile: ManualControlHazardProfile(device)
         )
     }
@@ -90,11 +88,10 @@ extension HomeStore {
               capabilityGeneration == captured.capabilityGeneration,
               let current = devices.first(where: { $0.id == captured.deviceId }),
               deviceBackend(for: captured.deviceId) == captured.backend,
-              current.accountId == captured.accountId,
-              lgClientServes(current) == captured.lgServed else {
+              current.accountId == captured.accountId else {
             return nil
         }
-        guard !rejectWritesBlockedByMiSession(needsMi: !servedWithoutMiSession(current)) else { return nil }
+        guard !rejectWritesBlockedByMiSession() else { return nil }
         guard !rejectControlWhileLocked() else { return nil }
         if requireOnline, !current.isOnline {
             if showOfflineToast {
@@ -118,7 +115,6 @@ extension HomeStore {
         }
         return deviceBackend(for: captured.deviceId) == captured.backend
             && current.accountId == captured.accountId
-            && lgClientServes(current) == captured.lgServed
     }
 
     /// Verifies that after a confirmation gate on `captured`, `operation` on `current` neither
@@ -237,7 +233,7 @@ extension HomeStore {
               current.isOnline,
               current.isPrimaryToggleable,
               !isControlBlockedByScreenLock,
-              !(miSessionBlocksControl && !lgClientServes(current)),
+              !miSessionBlocksControl,
               ManualControlPolicy.wallSwitchMayControlLight(current) else {
             return false
         }

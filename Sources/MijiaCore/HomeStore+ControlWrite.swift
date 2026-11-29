@@ -123,18 +123,6 @@ final class CoverDragPlan: @unchecked Sendable {
 }
 
 extension HomeStore {
-    /// True when the LAN client answers this command, so an expired Mi session cannot block it.
-    func lgClientServes(_ command: DeviceCommand) -> Bool {
-        lgWebOSClient != nil && LGWebOSProtocol.isLGEntity(command.targetEntityId)
-    }
-
-    /// True when this row is an LG TV the LAN client controls, so its card and drawer writes need
-    /// no Mi session. A TV row without a running client falls back to the provider and does.
-    func lgClientServes(_ device: SmartDevice) -> Bool {
-        guard lgWebOSClient != nil, case .tv(let spec) = device.kind else { return false }
-        return LGWebOSProtocol.isLGEntity(spec.mediaEntityId)
-    }
-
     static func facetLockKey(_ deviceId: String, _ controlId: String) -> String {
         "\(deviceId).facet.\(controlId)"
     }
@@ -833,34 +821,22 @@ extension HomeStore {
         if let reason = haCommandWriteRejection(for: command.targetEntityId) {
             throw CapabilityControlBlockedError(reason: reason)
         }
-        if Self.isAdapterDeviceId(command.targetEntityId) {
-            // Out-of-process adapter rows (ADR-0026) never fall through to the Mi or HA provider.
-            guard homeBackend != .demo, !isControlBlockedByScreenLock, let adapterCommandHandler else {
-                throw MiotCommandError.unsupported(command.targetEntityId)
+        if rejectWritesBlockedByMiSession() {
+            throw MiSessionWriteBlocked()
+        }
+        if case .setSwitch = command, MiotAddress.parse(command.targetEntityId) != nil {
+            let precedingGate = MiCloudProvider.channelWriteStillAllowed
+            let context = controlContextID
+            let currentProvider = provider
+            let wasLocked = isControlBlockedByScreenLock
+            try await MiCloudProvider.$channelWriteStillAllowed.withValue({ [weak self] in
+                guard await precedingGate?() != false else { return false }
+                return await self?.channelWriteAllowed(command, context: context, wasLocked: wasLocked) == true
+            }) {
+                try await currentProvider.execute(command)
             }
-            try await adapterCommandHandler(command)
-        } else if homeBackend != .demo, LGWebOSProtocol.isLGEntity(command.targetEntityId), let lgClient = lgWebOSClient {
-            try await lgClient.execute(command)
         } else {
-            // The guard sits on the Mi provider call, not on every command: a LAN TV write does
-            // not depend on the expired Xiaomi Home session.
-            if rejectWritesBlockedByMiSession() {
-                throw MiSessionWriteBlocked()
-            }
-            if case .setSwitch = command, MiotAddress.parse(command.targetEntityId) != nil {
-                let precedingGate = MiCloudProvider.channelWriteStillAllowed
-                let context = controlContextID
-                let currentProvider = provider
-                let wasLocked = isControlBlockedByScreenLock
-                try await MiCloudProvider.$channelWriteStillAllowed.withValue({ [weak self] in
-                    guard await precedingGate?() != false else { return false }
-                    return await self?.channelWriteAllowed(command, context: context, wasLocked: wasLocked) == true
-                }) {
-                    try await currentProvider.execute(command)
-                }
-            } else {
-                try await provider.execute(command)
-            }
+            try await provider.execute(command)
         }
     }
 
@@ -1084,7 +1060,7 @@ extension HomeStore {
     func controllableDevice(_ deviceId: String) -> SmartDevice? {
         if rejectDeviceWriteIfCapabilityDisabled(deviceId: deviceId) != nil { return nil }
         guard let device = devices.first(where: { $0.id == deviceId }) else { return nil }
-        guard !rejectWritesBlockedByMiSession(needsMi: !servedWithoutMiSession(device)) else { return nil }
+        guard !rejectWritesBlockedByMiSession() else { return nil }
         guard !rejectControlWhileLocked() else { return nil }
         return device
     }
@@ -1104,8 +1080,7 @@ extension HomeStore {
     ) {
         guard let liveDevice = devices.first(where: { $0.id == previous.id }),
               liveDevice.accountId == previous.accountId,
-              lgClientServes(liveDevice) == lgClientServes(previous),
-              !rejectWritesBlockedByMiSession(needsMi: !servedWithoutMiSession(liveDevice)),
+              !rejectWritesBlockedByMiSession(),
               !rejectControlWhileLocked() else { return }
         guard liveDevice.isOnline else {
             showToast(ControlFailure.deviceOffline.message(deviceName: liveDevice.name, adjustment: debounceKey != nil), isError: true)
@@ -1346,7 +1321,6 @@ extension HomeStore {
     }
 
     private func sliderUsesLAN(_ command: DeviceCommand, device: SmartDevice) -> Bool {
-        if lgClientServes(device) { return true }
         if MiotAddress.parse(command.targetEntityId) != nil {
             return deviceTransportDiagnostics[device.id]?.route == .lan
         }

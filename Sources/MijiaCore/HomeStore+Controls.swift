@@ -19,7 +19,6 @@ extension HomeStore {
     }
 
     /// Shows the persistent expiry toast and returns true when the write must be refused.
-    /// `needsMi` is false for a command the LAN LG client answers, which needs no Mi session.
     @discardableResult
     func rejectWritesBlockedByMiSession(needsMi: Bool = true) -> Bool {
         guard needsMi, miSessionBlocksControl else { return false }
@@ -30,7 +29,7 @@ extension HomeStore {
     /// True when a primary toggle of this row would be sent over the Mi provider, so the expired
     /// session refuses it. Mirrors the gate at the top of `togglePrimary`.
     public func primaryToggleNeedsMiSession(_ device: SmartDevice) -> Bool {
-        !lgClientServes(device)
+        true
     }
 
     /// The external error for a failed toggle. The session refusal is decided by the session and
@@ -160,8 +159,7 @@ extension HomeStore {
         _ device: SmartDevice, offersSwitchLightMark: Bool, panelConfirmed: Bool
     ) -> Task<Bool, Never>? {
         if rejectDeviceWriteIfCapabilityDisabled(deviceId: device.id) != nil { return nil }
-        // A tap on an LG TV is answered over the LAN, so the expired Mi session does not refuse it.
-        guard !rejectWritesBlockedByMiSession(needsMi: !servedWithoutMiSession(device)) else { return nil }
+        guard !rejectWritesBlockedByMiSession() else { return nil }
         guard let idx = devices.firstIndex(where: { $0.id == device.id }) else { return nil }
         let initial = devices[idx]
         guard initial.isOnline else {
@@ -255,11 +253,8 @@ extension HomeStore {
 
         case (.tv(let mediaEid, let turnOn), .tv(var s)) where s.mediaEntityId == mediaEid && s.powerWritable:
             s.state = turnOn ? "on" : "standby"
-            if turnOn { s.isScreenOff = false }
             updated.kind = .tv(s)
-            if LGWebOSProtocol.isLGEntity(s.mediaEntityId) {
-                command = .setSwitch(entityId: LGWebOSProtocol.powerEntityId, isOn: turnOn)
-            } else if turnOn, let btnId = s.turnOnButtonId {
+            if turnOn, let btnId = s.turnOnButtonId {
                 command = .pressButton(entityId: btnId)
             } else if turnOn, let actionId = s.powerOnActionId {
                 command = .pressButton(entityId: actionId)
@@ -515,13 +510,6 @@ extension HomeStore {
             applyConfirmedPower(from: requested, deviceId: deviceId)
             lockOptimistic(deviceId, fields: [.coverPosition], duration: coverOptimisticLockDuration)
             return .matched
-        }
-        if case .tv(let spec) = requested.kind, LGWebOSProtocol.isLGEntity(spec.mediaEntityId) {
-            // The LAN client confirms TV writes; the cloud has no row for this device, and a
-            // stale provider snapshot must not revert the accepted power.
-            applyConfirmedPower(from: requested, deviceId: deviceId)
-            lockOptimistic(deviceId, fields: OptimisticField.primaryPowerFields(for: requested.kind), duration: .seconds(2.0))
-            return powerMatches(deviceId, requested: requested) ? .matched : .unmatched
         }
         let before = snapshotGeneration
         let read = await provider.readBack(deviceId: deviceId)
@@ -2171,15 +2159,9 @@ extension HomeStore {
     }
 
     public func toggleTVMute(_ deviceId: String) {
-        guard let previous = controllableDevice(deviceId), case .tv(var s) = previous.kind else { return }
-        let entityId: String
-        if LGWebOSProtocol.isLGEntity(s.mediaEntityId) {
-            entityId = LGWebOSProtocol.muteEntityId
-        } else if let muteEid = s.muteSwitchEntityId {
-            entityId = muteEid
-        } else {
-            return
-        }
+        guard let previous = controllableDevice(deviceId),
+              case .tv(var s) = previous.kind,
+              let entityId = s.muteSwitchEntityId else { return }
         let nextMuted = !s.isMuted
         var updated = previous
         s.isMuted = nextMuted
@@ -2196,36 +2178,11 @@ extension HomeStore {
         )
     }
 
-    public func toggleTVScreenOff(_ deviceId: String) {
-        guard let previous = controllableDevice(deviceId), case .tv(var s) = previous.kind else { return }
-        let nextScreenOff = !s.isScreenOff
-        var updated = previous
-        s.isScreenOff = nextScreenOff
-        if !nextScreenOff && (s.state == "off" || s.state == "standby") {
-            s.state = "on"
-        }
-        updated.kind = .tv(s)
-        commitManualWrite(
-            from: previous, to: updated,
-            command: .setSwitch(entityId: LGWebOSProtocol.screenOffEntityId, isOn: nextScreenOff),
-            lock: .seconds(2.2),
-            mutate: { device in
-                guard case .tv(var spec) = device.kind else { return }
-                spec.isScreenOff = nextScreenOff
-                if !nextScreenOff && (spec.state == "off" || spec.state == "standby") {
-                    spec.state = "on"
-                }
-                device.kind = .tv(spec)
-            }
-        )
-    }
-
     public func selectTVSource(_ deviceId: String, source: String) {
         guard let previous = controllableDevice(deviceId), case .tv(var s) = previous.kind else { return }
         var updated = previous
         s.currentSource = source
         s.state = "on"
-        s.isScreenOff = false
         updated.kind = .tv(s)
         commitManualWrite(
             from: previous, to: updated,
@@ -2235,7 +2192,6 @@ extension HomeStore {
                 guard case .tv(var spec) = device.kind else { return }
                 spec.currentSource = source
                 spec.state = "on"
-                spec.isScreenOff = false
                 device.kind = .tv(spec)
             }
         )

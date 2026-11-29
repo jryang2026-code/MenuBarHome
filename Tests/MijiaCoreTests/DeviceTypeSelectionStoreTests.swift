@@ -32,12 +32,6 @@ struct DeviceTypeSelectionStoreTests {
     )
     static let scene = HomeScene(id: "scene.movie", name: "观影", entityId: "scene.movie")
 
-    static let lgTV = SmartDevice(
-        id: LGWebOSProtocol.deviceId, name: "LG电视", roomId: "living", roomName: "客厅",
-        model: "lg.webos.oled42c2pca", isOnline: true,
-        kind: .tv(TVSpec(mediaEntityId: LGWebOSProtocol.mediaEntityId, state: "on", volumePercent: 12))
-    )
-
     static func homeSnapshot(devices: [SmartDevice] = [light, plug, leakSensor]) -> SynthesizedHome {
         var snapshot = SynthesizedHome(devices: devices, scenes: [scene])
         snapshot.isInitialLoadComplete = true
@@ -267,13 +261,8 @@ struct DeviceTypeSelectionStoreTests {
         }
         #expect(streamID == demoCamera.id)
 
-        store.lgWebOSClient = LGWebOSClient(
-            config: LGWebOSConfig(), onDeviceUpdated: { _ in }, onClientKeyRegistered: { _ in }, onSecurityFailure: { _ in }
-        )
-        let lanCommand = DeviceCommand.mediaSetVolume(entityId: LGWebOSProtocol.mediaEntityId, volumeLevel: 0.5)
-        try await store.executeDeviceCommand(lanCommand)
         #expect(await demoProvider.executedCommands == [
-            .setLightPower(entityId: "light.demo_living_ceiling", isOn: false), lanCommand,
+            .setLightPower(entityId: "light.demo_living_ceiling", isOn: false),
         ])
         #expect(await realProvider.executedCommands.isEmpty)
         #expect(store.capabilitySelection.enabledCategories == picked)
@@ -384,44 +373,6 @@ struct DeviceTypeSelectionStoreTests {
         _ = await store.runAssistantCommand("我要睡觉了")
         let reopenedCatalog = try #require(capturedBodies.last)
         #expect(reopenedCatalog.contains(Self.plug.name))
-    }
-
-    @Test("Closing TVs drops the LAN LG card and keeps it out across updates; reopening restores it")
-    func closingTVsDropsLGCard() async throws {
-        let provider = MockHomeProvider(snapshot: Self.homeSnapshot())
-        let store = try await makeStore(provider: provider)
-        store.lgConfig = LGWebOSConfig(isEnabled: true, host: "192.0.2.10")
-        store.applyLGDeviceUpdate(Self.lgTV)
-        #expect(store.filteredDevices.contains { $0.id == Self.lgTV.id })
-        #expect(store.panelVisibleDevices.contains { $0.id == Self.lgTV.id })
-        #expect(store.favoriteDeviceIds.contains(Self.lgTV.id), "a newly found TV is favorited once")
-
-        #expect(store.applyDeviceCategorySelection(allTypes.subtracting([.tv])) == .applied)
-        #expect(store.typeHiddenSafetyDevices.map(\.id) == [Self.lgTV.id], "a favorited TV keeps its offline alert")
-        #expect(store.applyDeviceCategorySelection(allTypes) == .applied)
-        store.toggleFavorite(Self.lgTV.id)
-        #expect(!store.favoriteDeviceIds.contains(Self.lgTV.id))
-
-        #expect(store.applyDeviceCategorySelection(allTypes.subtracting([.tv])) == .applied)
-        #expect(store.typeHiddenSafetyDevices.isEmpty, "an unfavorited TV leaves the safety set")
-        #expect(!store.devices.contains { $0.id == Self.lgTV.id })
-        #expect(!store.filteredDevices.contains { $0.id == Self.lgTV.id })
-        #expect(!store.panelVisibleDevices.contains { $0.id == Self.lgTV.id })
-
-        store.applyLGDeviceUpdate(Self.lgTV)
-        #expect(!store.devices.contains { $0.id == Self.lgTV.id }, "a fresh TV report stays hidden while TVs are closed")
-
-        var renamedLight = Self.light
-        renamedLight.name = "主灯"
-        await provider.updateSnapshot(Self.homeSnapshot(devices: [renamedLight, Self.plug, Self.leakSensor]))
-        try await awaitState { store.devices.contains { $0.name == "主灯" } }
-        #expect(!store.devices.contains { $0.id == Self.lgTV.id }, "a provider snapshot does not re-insert the TV")
-
-        #expect(store.applyDeviceCategorySelection(allTypes) == .applied)
-        #expect(store.filteredDevices.contains { $0.id == Self.lgTV.id }, "reopening TVs restores the card without a new report")
-        #expect(store.panelVisibleDevices.contains { $0.id == Self.lgTV.id })
-        #expect(!store.favoriteDeviceIds.contains(Self.lgTV.id), "reopening TVs keeps the user's unfavorite")
-        #expect(!store.favoriteOrder.contains(Self.lgTV.id))
     }
 }
 

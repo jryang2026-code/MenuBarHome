@@ -506,14 +506,6 @@ extension HomeStore {
         case .vacuum(var s):
             s.status = "returning"
             return (.vacuumAction(entityId: s.entityId, action: .returnToBase), .vacuumAction(entityId: s.entityId, action: .start), .vacuum(s))
-        case .tv(var s):
-            guard LGWebOSProtocol.isLGEntity(s.mediaEntityId) else { return nil }
-            s.state = "standby"
-            return (
-                .setSwitch(entityId: LGWebOSProtocol.powerEntityId, isOn: false),
-                .setSwitch(entityId: LGWebOSProtocol.powerEntityId, isOn: true),
-                .tv(s)
-            )
         case .camera(var s):
             s.isOn = false
             return (.setSwitch(entityId: s.entityId, isOn: false), .setSwitch(entityId: s.entityId, isOn: true), .camera(s))
@@ -533,7 +525,7 @@ extension HomeStore {
             guard s.closeWritable, s.isOpen else { return nil }
             s.isOpen = false
             return (.setSwitch(entityId: s.entityId, isOn: false), .setSwitch(entityId: s.entityId, isOn: true), .valve(s))
-        case .speaker, .fridge, .sensor, .cover, .generic:
+        case .speaker, .tv, .fridge, .sensor, .cover, .generic:
             return nil
         }
     }
@@ -547,9 +539,7 @@ extension HomeStore {
             showToast(L10n.tr("当前没有开启的设备", "No active devices are currently on"))
             return nil
         }
-        // Mixed LG + Mi runs: the batch refuses only the Mi rows. Refuse early only when no target
-        // can be sent at all, so an all-Mi tap does not flash its fabricated rows.
-        if targets.allSatisfy({ !lgClientServes($0) }), rejectWritesBlockedByMiSession() {
+        if rejectWritesBlockedByMiSession() {
             return Task { .refusedByMiSession }
         }
         recordOnboardingMilestone(.turnedAllOff)
@@ -1034,11 +1024,7 @@ extension HomeStore {
             ), isError: true)
             return nil
         }
-        // Only an undo whose restores are all Mi-dependent is refused outright. A mixed undo sends
-        // its LAN restores, keeps the refused Mi ones in the banner and leaves the expiry toast up.
-        let hasLGRestore = prePartition.eligibleCommands.contains { lgClientServes($0) }
-        let hasMiRestore = prePartition.eligibleCommands.contains { !lgClientServes($0) }
-        if hasMiRestore, !hasLGRestore, rejectWritesBlockedByMiSession() {
+        if !prePartition.eligibleCommands.isEmpty, rejectWritesBlockedByMiSession() {
             return nil
         }
         if banner.restoreCommands.isEmpty {
@@ -1092,9 +1078,7 @@ extension HomeStore {
             ), isError: true)
             return nil
         }
-        let postHasLG = postPartition.eligibleCommands.contains { lgClientServes($0) }
-        let postHasMi = postPartition.eligibleCommands.contains { !lgClientServes($0) }
-        if postHasMi, !postHasLG, rejectWritesBlockedByMiSession() {
+        if !postPartition.eligibleCommands.isEmpty, rejectWritesBlockedByMiSession() {
             return nil
         }
         let savedAssistantUndo = lastAssistantUndo?.actionId == banner.actionId ? lastAssistantUndo : nil

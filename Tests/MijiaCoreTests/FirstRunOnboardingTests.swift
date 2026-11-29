@@ -138,7 +138,6 @@ struct FirstRunOnboardingTests {
         #expect(KeychainHelper.saveToken("valid-ha-token", defaults: defaults, vault: seedVault))
         defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
         defaults.set("legacy-home-42", forKey: MiCloudProvider.selectedHomeKey)
-        #expect(LGWebOSConfig(isEnabled: true, host: "192.0.2.55").save(to: defaults, vault: seedVault))
 
         mem.readResult = .unavailable
         let haFactoryCalls = RequestCounter()
@@ -167,7 +166,7 @@ struct FirstRunOnboardingTests {
         #expect(store.shouldSuppressBackgroundNetworkWork && !store.shouldAutoDiscoverHomeAssistantOnLAN)
         #expect(defaults.object(forKey: "has_completed_onboarding") == nil)
         #expect(defaults.string(forKey: MiCloudProvider.selectedHomeKey) == "legacy-home-42")
-        #expect(haFactoryCalls.requests == 0 && miFactoryCalls.requests == 0 && store.lgWebOSClient == nil)
+        #expect(haFactoryCalls.requests == 0 && miFactoryCalls.requests == 0)
         if case .blocked(_, let action) = store.panelHealth {
             #expect(action == .retryIdentityMigration)
         } else {
@@ -194,7 +193,7 @@ struct FirstRunOnboardingTests {
         #expect(store.isMiAccountEnabled(acctAId) && store.isMiAccountEnabled(acctBId))
         let expectedScoped = MiAccountScope.id("legacy-home-42", account: acctAId)
         #expect(store.selectedMiHomeId == expectedScoped && defaults.string(forKey: MiCloudProvider.selectedHomeKey) == expectedScoped)
-        #expect(miFactoryCalls.requests >= 1 && store.lgWebOSClient != nil)
+        #expect(miFactoryCalls.requests >= 1)
         await store.shutdown()
 
         let corruptDefaults = InMemoryUserDefaults()

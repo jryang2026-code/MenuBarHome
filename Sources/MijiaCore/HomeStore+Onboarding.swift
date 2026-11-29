@@ -100,7 +100,6 @@ extension HomeStore {
         accountsResult: MiSessionStore.AccountsLoadResult,
         hasHASource: Bool,
         serverURLString: String,
-        lgHasConfiguredHost: Bool,
         isTestEnvironment: Bool,
         checkHATokenVault: Bool,
         legacyVoiceInput: Bool,
@@ -119,7 +118,6 @@ extension HomeStore {
             || defaults.object(forKey: "home_name") != nil
             || defaults.object(forKey: ConnectionRemovalStore.storageKey) != nil
             || defaults.object(forKey: URLDirectControl.allowDirectControlKey) != nil
-            || lgHasConfiguredHost
         let hasLocalData = !DevicePreferenceIndex.referencedIDs(defaults: defaults).isEmpty
             || defaults.object(forKey: ScheduledCommand.storageKey) != nil
             || defaults.object(forKey: AutomationRuleStore.storageKey) != nil
@@ -165,8 +163,6 @@ extension HomeStore {
                 // Leave that credential for the explicit recovery path.
                 if userDefaults.object(forKey: KeychainHelper.legacyPlaintextTokenKey) != nil,
                    vault.lookup(KeychainHelper.tokenAccount) == .missing { return false }
-                if userDefaults.object(forKey: LGWebOSConfig.clientKeyDefaultsKey) != nil,
-                   vault.lookup(LGWebOSConfig.clientKeyAccount) == .missing { return false }
                 if userDefaults.object(forKey: MiSessionStore.fallbackDefaultsKey) != nil,
                    vault.lookup(MiSessionStore.keychainAccount) == .missing { return false }
             }
@@ -195,12 +191,6 @@ extension HomeStore {
             ? KeychainHelper.loadToken(defaults: userDefaults, vault: credentialVault)
             : ""
         let reloadedHasHA = !reloadedHAToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let reloadedLGConfig = fromWake ? LGWebOSConfig.load(from: userDefaults, vault: vault) : lgConfig
-        if fromWake, reloadedLGConfig.isEnabled, reloadedLGConfig.hasConfiguredHost, let vault,
-           case .value(let data) = vault.lookup(LGWebOSConfig.clientKeyAccount),
-           String(data: data, encoding: .utf8) == nil {
-            return false
-        }
         let hasExplicitOnboardingFlag = userDefaults.object(forKey: "has_completed_onboarding") != nil
         let resolution = Self.resolveLaunchCapabilities(
             defaults: userDefaults,
@@ -208,7 +198,6 @@ extension HomeStore {
             accountsResult: reloadedAccountsResult,
             hasHASource: reloadedHasHA,
             serverURLString: serverURLString,
-            lgHasConfiguredHost: reloadedLGConfig.hasConfiguredHost,
             isTestEnvironment: isTestEnvironment,
             checkHATokenVault: needsHAToken,
             legacyVoiceInput: enableVoiceInput,
@@ -217,11 +206,6 @@ extension HomeStore {
         )
         if fromWake, resolution.retryDiagnostic == nil {
             wakeIdentityProviderGeneration = providerGeneration
-            if reloadedLGConfig != lgConfig {
-                suppressNextLGConfigDidSetSave = true
-                lgConfig = reloadedLGConfig
-                suppressNextLGConfigDidSetSave = false
-            }
         }
         capabilitySelection = resolution.selection
         capabilityResolutionMode = resolution.mode
@@ -274,7 +258,6 @@ extension HomeStore {
         wakeIdentityProviderGeneration = nil
         if !usesInjectedProvider && homeBackend != .demo {
             rebuildLiveProvider(migrateLegacyMiEnvelope: migrateLegacyMiEnvelope)
-            startLGWebOSIfNeeded()
         }
         showToast(L10n.tr("已恢复历史配置与凭据读取", "Restored settings and credential access"))
         return true

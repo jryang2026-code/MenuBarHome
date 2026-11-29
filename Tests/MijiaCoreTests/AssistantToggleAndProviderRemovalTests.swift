@@ -324,7 +324,6 @@ struct AssistantToggleAndProviderRemovalTests {
         let survivors = [
             MiSessionStore.keychainAccount: "mi-session",
             KeychainHelper.tokenAccount: "ha-token",
-            LGWebOSConfig.clientKeyAccount: "lg-key",
             KeychainHelper.assistantAPIKeyAccount: "sk-legacy",
         ]
         for (account, value) in survivors {
@@ -356,7 +355,6 @@ struct AssistantToggleAndProviderRemovalTests {
         let survivors = [
             MiSessionStore.keychainAccount: "mi-session",
             KeychainHelper.tokenAccount: "ha-token",
-            LGWebOSConfig.clientKeyAccount: "lg-key",
         ]
         for (account, value) in survivors {
             #expect(KeychainHelper.saveSecret(value, account: account, defaults: defaults, vault: vault))

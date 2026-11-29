@@ -1409,8 +1409,6 @@ export function cachedExtendedKind(k: HARow): DeviceKind {
         kind: "tv", mediaEntityId: reqStr(k.mediaEntityId), state: reqStr(k.state), volumePercent: reqNum(k.volumePercent),
         ...(k.isMuted !== undefined ? { isMuted: reqBool(k.isMuted) } : {}),
         ...(k.muteSwitchEntityId !== undefined ? { muteSwitchEntityId: nullStr(k.muteSwitchEntityId) } : {}),
-        ...(k.isScreenOff !== undefined ? { isScreenOff: reqBool(k.isScreenOff) } : {}),
-        ...(k.isPairingPromptActive !== undefined ? { isPairingPromptActive: reqBool(k.isPairingPromptActive) } : {}),
         currentSource: nullStr(k.currentSource), availableSources: reqStrs(k.availableSources),
         ...(k.turnOnButtonId !== undefined ? { turnOnButtonId: nullStr(k.turnOnButtonId) } : {}),
         ...(k.powerOnActionId !== undefined ? { powerOnActionId: nullStr(k.powerOnActionId) } : {}),

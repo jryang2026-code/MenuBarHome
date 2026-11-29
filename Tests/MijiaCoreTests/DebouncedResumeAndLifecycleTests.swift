@@ -424,29 +424,6 @@ struct DebouncedResumeAndLifecycleTests {
         await waitUntil { hookRan2 && !store2.isPerformingResumeRefresh }
         #expect(await oldProvider.refreshCount == 0, "old provider must not refresh after provider identity changed")
         #expect(await newProvider.refreshCount == 0, "stale resume must not refresh replacement provider")
-
-        // 3. Provider replacement during refreshNow() skips starting LGWebOSClient
-        let gatedProvider = GatedRefreshProvider()
-        let store3 = HomeStore(provider: gatedProvider, defaults: InMemoryUserDefaults())
-        try await store3.waitForTestSnapshot()
-        store3.resumeDebounceInterval = .zero
-        store3.lgConfig = LGWebOSConfig(isEnabled: true, host: "192.0.2.55")
-        let lgClient = LGWebOSClient(
-            config: store3.lgConfig,
-            onDeviceUpdated: { _ in },
-            onClientKeyRegistered: { _ in },
-            onSecurityFailure: { _ in }
-        )
-        store3.lgWebOSClient = lgClient
-
-        store3.scheduleDebouncedResume(reason: .systemWake)
-        await waitUntil { await gatedProvider.enteredRefresh }
-        store3.provider = CountingHomeProvider()
-        await gatedProvider.releaseRefresh()
-        await store3.flushResumeSync()
-        await waitUntil { !store3.isPerformingResumeRefresh }
-        #expect(await lgClient.hasConnectionLoopForTesting == false, "must not start LG client after provider swap during refresh")
-        await lgClient.shutdown()
     }
 
     // MARK: - Provider & Client Lifecycle Cleanup
@@ -536,37 +513,6 @@ struct DebouncedResumeAndLifecycleTests {
             }
         }
         await provider.shutdown()
-    }
-
-    @Test("LGWebOSClient shutdown is idempotent and clears session")
-    func lgWebOSClientShutdownIsIdempotent() async throws {
-        let client = LGWebOSClient(
-            config: LGWebOSConfig(isEnabled: true, host: "192.0.2.50"),
-            onDeviceUpdated: { _ in },
-            onClientKeyRegistered: { _ in },
-            onSecurityFailure: { _ in }
-        )
-        await client.start()
-        await waitUntil {
-            await client.createdSessionCountForTesting >= 1
-        }
-        await client.prepareSessionForTesting()
-        #expect(await client.hasActiveSessionForTesting)
-        let baselineInvalidations = await client.invalidatedSessionCountForTesting
-
-        await client.shutdown()
-        #expect(await client.isShutDownForTesting)
-        #expect(await client.hasActiveSessionForTesting == false)
-        #expect(await client.invalidatedSessionCountForTesting >= baselineInvalidations + 1)
-
-        // Second shutdown is idempotent and start() after shutdown is a no-op
-        let postShutdownInvalidations = await client.invalidatedSessionCountForTesting
-        let postShutdownCreations = await client.createdSessionCountForTesting
-        await client.shutdown()
-        await client.start()
-        #expect(await client.hasActiveSessionForTesting == false)
-        #expect(await client.createdSessionCountForTesting == postShutdownCreations)
-        #expect(await client.invalidatedSessionCountForTesting == postShutdownInvalidations)
     }
 
     @Test("DualSourceHomeProvider shutdown awaits both sources in parallel and is idempotent")

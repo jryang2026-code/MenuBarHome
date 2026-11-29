@@ -1,8 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod ddc_ci;
-use ddc_ci::{ddc_list_displays, ddc_set_brightness, ddc_set_input_source, ddc_set_volume, ddc_set_mute};
-
 mod home_assistant;
 mod ha_discovery;
 mod camera;
@@ -13,7 +10,6 @@ mod canonical_registry;
 mod desktop_shell;
 mod job_object;
 mod process_supervisor;
-mod tv_bridge;
 mod credentials;
 mod miio;
 mod miio_crypto;
@@ -376,11 +372,6 @@ fn main() {
             miio_discover,
             miio_shutdown,
             native_http,
-            ddc_list_displays,
-            ddc_set_brightness,
-            ddc_set_input_source,
-            ddc_set_volume,
-            ddc_set_mute,
             set_service_endpoints,
             secure_store_get,
             secure_store_set,
@@ -413,9 +404,6 @@ fn main() {
             focus_mode_status,
             set_system_event_watchers,
             wifi_current,
-            tv_bridge::tv_bridge_start,
-            tv_bridge::tv_bridge_request,
-            tv_bridge::tv_bridge_shutdown,
             set_tray_tooltip, send_desktop_notification,
             canonical_registry::load_canonical_registry,
             canonical_registry::save_canonical_registry,
@@ -570,7 +558,6 @@ fn main() {
         .expect("error while building MenuBarHome Windows application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                let _ = tv_bridge::tv_bridge_shutdown();
                 close_camera_pip_on_exit(app);
                 shutdown_system_event_watchers();
                 shutdown_single_instance_runtime();
