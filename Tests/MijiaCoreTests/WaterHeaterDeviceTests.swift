@@ -662,6 +662,7 @@ struct WaterHeaterDeviceTests {
         #expect(store.allOffTargets.map(\.id) == [device.id])
 
         store.turnAllOff()
+        store.pauseUndoBannerCountdown()
         await waitUntil { await mock.executedCommands.count == 1 }
         #expect(await mock.executedCommands == [.setSwitch(entityId: "miot:electric:2", isOn: false)])
         #expect(store.devices.first?.isActiveOn == false)

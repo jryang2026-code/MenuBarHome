@@ -352,7 +352,9 @@ struct ManualControlSafetyTests {
             kind: .light(LightSpec(entityId: "light.study", isOn: true))
         )
         let (store, mock) = try await makeStore([onLight])
-        _ = await store.turnAllOff()?.value
+        let allOff = store.turnAllOff()
+        store.pauseUndoBannerCountdown()
+        _ = await allOff?.value
         #expect(store.undoBanner != nil)
         let commandsAfterAllOff = await mock.executedCommands
 

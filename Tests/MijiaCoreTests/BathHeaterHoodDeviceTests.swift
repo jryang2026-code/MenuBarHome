@@ -256,8 +256,8 @@ struct BathHeaterHoodDeviceTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         store.setJoinsAllOff(true, deviceId: device.id)
-        store.pauseUndoBannerCountdown()
         store.turnAllOff()
+        store.pauseUndoBannerCountdown()
         await waitUntil { await mock.executedCommands.count == 1 }
         #expect(await mock.executedCommands == [.setSwitch(entityId: "miot:undo-appliance:5", isOn: false)])
         #expect(store.devices.first?.isActiveOn == false)
