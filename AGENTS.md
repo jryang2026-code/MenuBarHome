@@ -36,7 +36,7 @@ macOS 菜单栏（Swift / AppKit + SwiftUI）与 Windows 托盘（Tauri + TypeSc
 - 专项 Runbook（仅命中对应任务时读取）：
   - Issue/PR 编号、老号映射与协同脚本：[`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md)
   - 派活给其他模型时的固定说明行：[`docs/agents/delegation-brief.md`](docs/agents/delegation-brief.md)
-  - Windows 摄像机实时流、go2rtc/FFmpeg 与 Tauri 打包：[`docs/agents/windows-camera.md`](docs/agents/windows-camera.md)
+  - Windows Home Assistant 摄像机回环代理与 Tauri 打包：[`docs/agents/windows-camera.md`](docs/agents/windows-camera.md)
   - 应用内自更新链路与 Ed25519 验签：[`docs/agents/in-app-update.md`](docs/agents/in-app-update.md)
   - 发版前检查与文档同步清单：[`docs/agents/release-checklist.md`](docs/agents/release-checklist.md)
   - 大陆镜像 Release（Gitee/GitCode 同步、token 与仓库配置）：[`docs/agents/release-mirrors.md`](docs/agents/release-mirrors.md)

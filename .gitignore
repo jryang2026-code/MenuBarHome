@@ -31,16 +31,9 @@ node_modules
 windows/src-tauri/target/
 windows/src-tauri/gen/
 
-# Windows 摄像机内置组件在构建时下载/编译，不入库
-windows/src-tauri/camera-bin/*
-!windows/src-tauri/camera-bin/README.md
-
 # 本地 Paseo 配置（不随仓库分发）
 paseo.json
 
 # 本地诊断脚本与临时实验（摄像机 #97 排错脚本等，保留在本地磁盘）
 .scratch/
-
-# 本地构建的带云台补丁 go2rtc（scripts/go2rtc-ptz/build.sh）
-scripts/go2rtc-ptz/out/
 __pycache__/

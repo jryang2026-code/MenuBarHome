@@ -90,7 +90,7 @@ Add `--signer-workflow jryang2026-code/MenuBarHome/.github/workflows/release.yml
 
 The SBOMs are SPDX 2.3 JSON files:
 
-- `MenuBarHome-<version>-macos.spdx.json` describes the `.app` bundle inside the DMG, including the bundled `go2rtc`.
+- `MenuBarHome-<version>-macos.spdx.json` describes the `.app` bundle inside the DMG.
 - `MenuBarHome-<version>-windows-x64.spdx.json` describes the npm and Cargo dependency graph of the Windows build together with the EXE and MSI it produced.
 
 Both are generated in the release build with [syft](https://github.com/anchore/syft) and attached next to the installers.
@@ -127,13 +127,11 @@ Builds from before the manifest signature check are outside this area.
 
 ### Local services
 
-Camera live view starts a local go2rtc helper bound to `127.0.0.1`.
-
-The Windows app starts the same local bridge, plus a silent ffmpeg helper.
+Home Assistant camera live view uses an in-process local loopback relay bound to `127.0.0.1` on macOS (`CameraHLSLoopbackRelay`) and an in-process Rust loopback proxy bound to `127.0.0.1` on a random port on Windows (`windows/src-tauri/src/ha_camera_proxy.rs`, protected by a per-session 128-bit path token, DNS pinning, disabled redirects, and server-side Bearer token injection).
 
 Windows also keeps a host allowlist for its native HTTP client.
 
-A vulnerability in those local helpers, or in that allowlist, is in scope.
+A vulnerability in those local loopback relays/proxies, or in that allowlist, is in scope.
 
 ### AI action policy
 

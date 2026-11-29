@@ -285,7 +285,6 @@ MenuBarHome 是独立开源项目，并非小米官方客户端。米家云直�
 | 米家 / Xiaomi Home | 已登录账号的 `userId`、`cUserId`、`ssecurity`、`serviceToken`、云端地区与声明的到期时间（登录时即丢弃 `passToken`；macOS 与 Windows 均支持多账号） | macOS 钥匙串（一条通用密码项）或 Windows 凭据管理器（`mi_session` 与 `mi_session_<slotId>`） |
 | Home Assistant | 长期访问令牌（实例地址不属于机密） | macOS 钥匙串或 Windows 凭据管理器（`ha_token`） |
 | AI 助手 | 按服务商预设隔离保存的 API 密钥，以及非机密的导入来源标记、自定义端点绑定与已允许的云端授权地址 | 各服务商 API 密钥保存在 macOS 钥匙串或 Windows 凭据管理器（`assistant_api_key_<preset>`）；非机密元数据保存在应用偏好中 |
-| 只读通用摄像机 | 各 RTSP / ONVIF / ISAPI / 大华 / Tapo 摄像机凭据（仅在内存中传给 go2rtc，绝不写入 `go2rtc.yaml`） | macOS 钥匙串或 Windows 凭据管理器（`generic-camera:<id>`） |
 | LG webOS 电视（内置） | 电视签发的配对客户端密钥 | macOS 钥匙串 |
 | 多品牌电视桥（`mbh-tv-bridge`） | 宿主配置的桥接凭据（仅运行时注入插件）；插件 `pairing` 流程配对 LG webOS 电视时生成主机级 TLS 证书指纹钉扎（`.pin`）与配对密钥（`.key`） | macOS 钥匙串（`tvBridge.cred.<nativeId>`）或 Windows 凭据管理器（`tv-bridge:<id>`）；LG 配对文件位于宿主数据目录 `MBH_DATA_DIR/lg-pairing/`，权限 `0600`（Windows 继承用户目录 ACL） |
 
