@@ -143,7 +143,8 @@ public enum UpgradeCleanup150 {
 
         if let appSupport = environment.appSupportDirectory {
             let mijiaDir = appSupport.appendingPathComponent("MenuBarMijia", isDirectory: true)
-            if entryKind(at: mijiaDir) == .directory {
+            switch entryKind(at: mijiaDir) {
+            case .directory:
                 cleanRaycastSnapshots(in: mijiaDir, removedPaths: &removedPaths, failures: &failures)
                 await cleanHelperDirectory(
                     at: mijiaDir.appendingPathComponent("TVBridge", isDirectory: true),
@@ -157,11 +158,13 @@ public enum UpgradeCleanup150 {
                     processControl: environment.processControl,
                     removedPaths: &removedPaths, terminatedPIDs: &terminatedPIDs, failures: &failures
                 )
-            } else if entryKind(at: mijiaDir) == .symlink {
-                logger.notice("1.5.0 cleanup refused symlinked MenuBarMijia directory")
+            case .missing: break
+            case .symlink: logger.notice("1.5.0 cleanup refused symlinked MenuBarMijia directory")
+            case .file, .other: failures.append("stat_failed:MenuBarMijia")
             }
             let homeDir = appSupport.appendingPathComponent("MenuBarHome", isDirectory: true)
-            if entryKind(at: homeDir) == .directory {
+            switch entryKind(at: homeDir) {
+            case .directory:
                 let eventsDir = homeDir.appendingPathComponent("CameraEvents", isDirectory: true)
                 switch entryKind(at: eventsDir) {
                 case .missing, .symlink: break
@@ -170,8 +173,9 @@ public enum UpgradeCleanup150 {
                     else { failures.append("rmdir_failed:CameraEvents") }
                 case .file, .other: failures.append("unexpected_type:CameraEvents")
                 }
-            } else if entryKind(at: homeDir) == .symlink {
-                logger.notice("1.5.0 cleanup refused symlinked MenuBarHome directory")
+            case .missing: break
+            case .symlink: logger.notice("1.5.0 cleanup refused symlinked MenuBarHome directory")
+            case .file, .other: failures.append("stat_failed:MenuBarHome")
             }
         } else {
             failures.append("app_support_unavailable")
@@ -212,7 +216,10 @@ public enum UpgradeCleanup150 {
             }
         }
         removeFile(mijiaDir.appendingPathComponent("raycast-snapshot.json"))
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: mijiaDir.path) else { return }
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: mijiaDir.path) else {
+            failures.append("readdir_failed:MenuBarMijia")
+            return
+        }
         for name in entries where name.hasPrefix(".raycast-snapshot.tmp-") {
             removeFile(mijiaDir.appendingPathComponent(name))
         }
