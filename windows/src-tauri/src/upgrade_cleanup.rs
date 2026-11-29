@@ -232,8 +232,8 @@ mod win32_proc {
         if unsafe { TerminateProcess(handle, 1) } == 0 {
             return matches!(inspect_handle(handle, expected.pid), ProcessInspection::NotRunning);
         }
-        unsafe { WaitForSingleObject(handle, 2000) == WAIT_OBJECT_0 }
-            || matches!(inspect_handle(handle, expected.pid), ProcessInspection::NotRunning)
+        if unsafe { WaitForSingleObject(handle, 2000) } == WAIT_OBJECT_0 { return true; }
+        matches!(inspect_handle(handle, expected.pid), ProcessInspection::NotRunning)
     }
 }
 
