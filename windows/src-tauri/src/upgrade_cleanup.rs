@@ -207,6 +207,8 @@ mod win32_proc {
         }
         let count = (needed as usize / std::mem::size_of::<u32>()).min(pids.len());
         let self_pid = std::process::id();
+        // Skip system/elevated PIDs whose OpenProcess returns ERROR_ACCESS_DENIED; Windows still
+        // file-locks any running .exe in `dir`, so deletion fails closed if an inaccessible copy runs.
         Ok(pids[..count].iter().copied().filter(|&p| p != 0 && p != self_pid).filter_map(|pid| {
             match inspect_pid(pid) {
                 ProcessInspection::Running(s) if matches_owned_windows_helper(&s, dir, allowed_names, None, None) => Some(s),
@@ -259,8 +261,15 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     { use std::os::windows::fs::MetadataExt; if meta.file_attributes() & 0x0400 != 0 { return true; } }
     false
 }
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).map(|m| !is_symlink_or_reparse(&m) && m.is_dir()).unwrap_or(false)
+enum DirProbe { Present, Missing, SkipSymlink, Inaccessible }
+fn probe_dir(path: &Path) -> DirProbe {
+    match fs::symlink_metadata(path) {
+        Ok(m) if is_symlink_or_reparse(&m) => DirProbe::SkipSymlink,
+        Ok(m) if m.is_dir() => DirProbe::Present,
+        Ok(_) => DirProbe::Inaccessible,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => DirProbe::Missing,
+        Err(_) => DirProbe::Inaccessible,
+    }
 }
 fn remove_regular_file_no_follow(path: &Path, removed: &mut Vec<String>, failures: &mut Vec<String>) {
     let meta = match fs::symlink_metadata(path) {
@@ -281,7 +290,8 @@ fn remove_dir_no_follow(dir: &Path) -> bool {
     if is_symlink_or_reparse(&meta) || !meta.is_dir() { return false; }
     let Ok(entries) = fs::read_dir(dir) else { return false };
     let mut ok = true;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else { ok = false; continue; };
         let child = entry.path();
         let Ok(cmeta) = fs::symlink_metadata(&child) else { continue };
         if is_symlink_or_reparse(&cmeta) {
@@ -416,29 +426,44 @@ pub(crate) fn run_cleanup(
 
     if let Some(local_root) = &env.local_app_data {
         let mijia = local_root.join("MenuBarMijia");
-        if is_real_dir(&mijia) {
-            remove_regular_file_no_follow(&mijia.join("raycast-snapshot.json"), &mut removed_paths, &mut failures);
-            remove_regular_file_no_follow(&mijia.join("camera-pip-bounds.json"), &mut removed_paths, &mut failures);
-            if let Ok(entries) = fs::read_dir(&mijia) {
-                for entry in entries.flatten() {
-                    if entry.file_name().to_string_lossy().starts_with(".raycast-snapshot.tmp-") {
-                        remove_regular_file_no_follow(&entry.path(), &mut removed_paths, &mut failures);
+        match probe_dir(&mijia) {
+            DirProbe::Present => {
+                remove_regular_file_no_follow(&mijia.join("raycast-snapshot.json"), &mut removed_paths, &mut failures);
+                remove_regular_file_no_follow(&mijia.join("camera-pip-bounds.json"), &mut removed_paths, &mut failures);
+                match fs::read_dir(&mijia) {
+                    Ok(entries) => {
+                        for entry in entries {
+                            match entry {
+                                Ok(e) if e.file_name().to_string_lossy().starts_with(".raycast-snapshot.tmp-") => {
+                                    remove_regular_file_no_follow(&e.path(), &mut removed_paths, &mut failures);
+                                }
+                                Ok(_) => {}
+                                Err(_) => failures.push("readdir_entry_failed:MenuBarMijia".into()),
+                            }
+                        }
                     }
+                    Err(_) => failures.push("readdir_failed:MenuBarMijia".into()),
                 }
+                clean_target_dir(&mijia.join("bin"), &["go2rtc.exe", "ffmpeg-silent.exe", "ffmpeg.exe"], true, procs, &mut removed_paths, &mut terminated_pids, &mut failures);
+                clean_target_dir(&mijia.join("CameraEvents"), &[], false, procs, &mut removed_paths, &mut terminated_pids, &mut failures);
             }
-            clean_target_dir(&mijia.join("bin"), &["go2rtc.exe", "ffmpeg-silent.exe"], true, procs, &mut removed_paths, &mut terminated_pids, &mut failures);
-            clean_target_dir(&mijia.join("CameraEvents"), &[], false, procs, &mut removed_paths, &mut terminated_pids, &mut failures);
+            DirProbe::Missing | DirProbe::SkipSymlink => {}
+            DirProbe::Inaccessible => failures.push("stat_failed:MenuBarMijia".into()),
         }
         let home_dir = local_root.join("MenuBarHome");
-        if is_real_dir(&home_dir) {
-            clean_target_dir(&home_dir.join("TVBridge"), &["mbh-tv-bridge.exe"], false, procs, &mut removed_paths, &mut terminated_pids, &mut failures);
+        match probe_dir(&home_dir) {
+            DirProbe::Present => clean_target_dir(&home_dir.join("TVBridge"), &["mbh-tv-bridge.exe"], false, procs, &mut removed_paths, &mut terminated_pids, &mut failures),
+            DirProbe::Missing | DirProbe::SkipSymlink => {}
+            DirProbe::Inaccessible => failures.push("stat_failed:MenuBarHome".into()),
         }
     } else { failures.push("local_app_data_unavailable".into()); }
 
     if let Some(roaming_root) = &env.roaming_app_data {
         let roaming_mijia = roaming_root.join("MenuBarMijia");
-        if is_real_dir(&roaming_mijia) {
-            remove_regular_file_no_follow(&roaming_mijia.join("camera-pip-bounds.json"), &mut removed_paths, &mut failures);
+        match probe_dir(&roaming_mijia) {
+            DirProbe::Present => remove_regular_file_no_follow(&roaming_mijia.join("camera-pip-bounds.json"), &mut removed_paths, &mut failures),
+            DirProbe::Missing | DirProbe::SkipSymlink => {}
+            DirProbe::Inaccessible => failures.push("stat_failed:roaming_MenuBarMijia".into()),
         }
     } else { failures.push("roaming_app_data_unavailable".into()); }
 
