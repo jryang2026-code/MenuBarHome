@@ -102,7 +102,7 @@
 
 - **米家。** 在 `propKeys`／`collectMiotPropKeys` 和 LAN/云端分流前删去关闭类型无消费者的键，跳过相应补充查询和专属合成。登录、拓扑、房间和规格索引的固定成本按实测保留。分类确凿且无消费者时可推迟完整规格读取，未知时按需只读识别。单源、双源与多账号共用计划。每账号每轮云端每 100 键一批，无 LAN 分流和失败重试时批数为 `ceil(K / 100)`，例如 500→200 键为 5→2 批，90→40 仍为一批。依据 `Sources/MijiaCore/MiCloud/MiCloudProvider.swift:603–620,684–741,1065–1076`、`Sources/MijiaCore/MiCloud/MiCloudClient.swift:222,790–799`、`windows/src/ui/cloudRefresh.ts:62–83,230–264,1176–1188`、`windows/src/core/miCloud/client.ts:671–675`。
 - **HA。** macOS 继续全量拉取及订阅 `state_changed`，在本机对无消费者的实体跳过展开和合成，也不因此触发发布。Windows 保持原生拉取 registry 和状态的链路，先在 TS 跳过无消费者的状态展开和合成。两端 HA 链路级网络收益按 **0%** 验收，本轮不承诺 Windows IPC 字节下降。保留 registry 排除与 states fallback 去重，避免上游已隐藏或禁用的实体复现。独立推迟 `subscribe_entities` 实验。依据 `Sources/MijiaCore/HomeProvider.swift:612–623`、`Sources/MijiaCore/HAHomeSnapshot.swift:38–99`、`windows/src-tauri/src/home_assistant.rs:240–259`、`windows/src/core/homeAssistant.ts:1511–1517`、`CODING_STANDARDS.md:9–11`。
-- **扫描。** 保留用户主动的只读扫描，仅扫描有效连接，可取消并按代次丢弃结果。诊断分别解释用户停用、连接不可用、上游隐藏或禁用及确实不支持，必要时按需读识别规格。依据 `Sources/MenuBarMijiaApp/UnsupportedDeviceScanner.swift:35–129`、`windows/src/core/diagnosticsAndScanner.ts:601`。
+- **扫描。** 保留用户主动的只读扫描，仅扫描有效连接，可取消并按代次丢弃结果。诊断分别解释用户停用、连接不可用、上游隐藏或禁用及确实不支持，必要时按需读识别规格（未显示设备扫描器与旧版反馈诊断生成器已于 1.5.0 P5 移除，现仅保留本机「复制诊断信息」脱敏摘要）。
 
 ### 宿主写入门
 
