@@ -310,7 +310,9 @@ export function DownloadSection({ copy, os, onChangeOs, unsupportedOs = false }:
               )}
             </div>
 
-            <div className="metric-mono metric-mono-accent">{copy.footprintNote}</div>
+            <div className="metric-mono metric-mono-accent">
+              {os === 'windows' ? copy.footprintNoteWin : copy.footprintNote}
+            </div>
           </div>
         </div>
       </div>

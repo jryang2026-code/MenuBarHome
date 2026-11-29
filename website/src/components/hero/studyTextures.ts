@@ -555,7 +555,6 @@ export interface IMacScreenDrawParams {
   acOn: boolean;
   acTemp: number;
   plugOn: boolean;
-  pipPinned: boolean;
   searchQuery: string;
   focused: boolean;
 }
@@ -690,7 +689,7 @@ export function drawIMacDisplayCanvas(
     ctx.fillText(line, edX + 26, edY + 84 + i * 33);
   });
 
-  // In overview mode, show a subtle clean desktop cue badge; in focused mode mirror Liquid Glass pills inside the desktop
+  // In overview mode, show a subtle clean desktop cue badge; in focused mode mirror Classic panel tiles inside the desktop
   if (!params.focused) {
     const hintW = 360;
     const hintH = 122;
@@ -715,7 +714,7 @@ export function drawIMacDisplayCanvas(
     ctx.font = '400 13px "Inter Variable", system-ui, sans-serif';
     ctx.fillText(`${activeCount} active · Click iMac to control`, hx + 72, hy + 76);
   } else {
-    // Floating translucent Liquid Glass pill summaries on right side of iMac desktop
+    // Classic panel tile summaries on right side of iMac desktop
     const px = w - 392;
     const items = [
       { name: 'Mi Desk Lamp 1S', sub: params.lampOn ? `${params.lampBrightness}% · ${params.lampKelvin}K` : 'Off', on: params.lampOn, orb: '#ff9500' },
@@ -747,21 +746,7 @@ export function drawIMacDisplayCanvas(
     });
   }
 
-  if (params.pipPinned) {
-    ctx.fillStyle = 'rgba(24, 22, 20, 0.92)';
-    roundRect(ctx, edX + 362, edY + 340, 204, 142, 14);
-    ctx.fill();
-    ctx.strokeStyle = '#4a78ab';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = '#f6f2eb';
-    ctx.font = '600 12px "Inter Variable", system-ui, sans-serif';
-    ctx.fillText('FRONT DOOR · PiP', edX + 378, edY + 366);
-    ctx.fillStyle = '#9ebbd8';
-    ctx.fillText('LIVE · VIDEO ONLY', edX + 378, edY + 464);
-  }
-
-  // Translucent macOS Liquid Glass Dock centered at bottom
+  // Translucent macOS Dock centered at bottom
   const dockW = 360;
   const dockH = 52;
   const dockX = (w - dockW) / 2;

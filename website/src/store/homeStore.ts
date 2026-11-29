@@ -5,9 +5,9 @@ export type CameraFocus = 'overview' | 'imac';
 export type LightControlTab = 'desk' | 'ceiling';
 export type PanelAppearance = 'light' | 'dark';
 export type RoomFilter = 'all' | 'study' | 'living' | 'entry';
-export type CameraFeedId = 'doorbell' | 'study' | 'balcony' | 'garage';
-export type CameraLens = 'wide' | 'tele';
-export type CameraViewTab = 'live' | 'wall' | 'events';
+export type CameraFeedId = 'doorbell' | 'study';
+export type CameraRotationDeg = 0 | 90 | 180 | 270;
+export type CameraNightMode = 'auto' | 'on' | 'off';
 export type ExpandableDeviceId = 'lamp' | 'ceiling' | 'curtains' | null;
 export type HoverTarget =
   | 'lamp'
@@ -57,7 +57,7 @@ export interface HomeState {
   monolithOn: boolean;
   preset: ScenePreset;
 
-  // Camera focus & Popover / HUD / PiP interactive state
+  // Camera focus & Popover / Live Camera interactive state
   cameraFocus: CameraFocus;
   activeLightTab: LightControlTab;
   panelAppearance: PanelAppearance;
@@ -66,16 +66,15 @@ export interface HomeState {
   quickDrawerOpen: boolean;
   cameraOpen: boolean;
   cameraFeed: CameraFeedId;
-  cameraLens: CameraLens;
-  cameraViewTab: CameraViewTab;
-  cameraPan: number; // -45..45 deg
-  cameraTilt: number; // -22..22 deg
-  voiceHudMessage: string | null;
+  cameraRotation: CameraRotationDeg;
+  cameraPinnedOnTop: boolean;
+  cameraLensOn: boolean;
+  cameraMotionOn: boolean;
+  cameraNightMode: CameraNightMode;
+  hudMessage: string | null;
   hoveredTarget: HoverTarget;
   selectedTarget: HoverTarget;
   searchQuery: string;
-  pipPinned: boolean;
-  pipGhosting: boolean;
   activeKeycap: string | null;
   soundEnabled: boolean;
   undoSnapshot: UndoSnapshot | null;
@@ -123,14 +122,13 @@ export interface HomeState {
   openCamera: (feed?: CameraFeedId) => void;
   closeCamera: () => void;
   setCameraFeed: (feed: CameraFeedId) => void;
-  setCameraLens: (lens: CameraLens) => void;
-  setCameraViewTab: (tab: CameraViewTab) => void;
-  setCameraPtz: (pan: number, tilt: number) => void;
-  nudgeCameraPtz: (dPan: number, dTilt: number) => void;
-  resetCameraPtz: () => void;
-  showVoiceHud: (msg: string, durationMs?: number) => void;
+  rotateCamera: () => void;
+  toggleCameraPinnedOnTop: () => void;
+  toggleCameraLens: () => void;
+  toggleCameraMotion: () => void;
+  cycleCameraNightMode: () => void;
+  showHudMessage: (msg: string, durationMs?: number) => void;
 
-  togglePip: () => void;
   setHoveredTarget: (target: HoverTarget) => void;
   setSelectedTarget: (target: HoverTarget) => void;
   setSearchQuery: (q: string) => void;
@@ -140,10 +138,10 @@ export interface HomeState {
 }
 
 let keycapTimer: number | undefined;
-let pipGhostTimer: number | undefined;
-let voiceHudTimer: number | undefined;
+let hudTimer: number | undefined;
 
 const ROOM_ORDER: RoomFilter[] = ['all', 'study', 'living', 'entry'];
+const NIGHT_MODES: CameraNightMode[] = ['auto', 'on', 'off'];
 
 function anyNonProtectedOn(s: {
   lampOn: boolean;
@@ -184,16 +182,15 @@ export const useHomeStore = create<HomeState>((set, get) => ({
   quickDrawerOpen: false,
   cameraOpen: false,
   cameraFeed: 'doorbell',
-  cameraLens: 'wide',
-  cameraViewTab: 'live',
-  cameraPan: 0,
-  cameraTilt: 0,
-  voiceHudMessage: null,
+  cameraRotation: 0,
+  cameraPinnedOnTop: true,
+  cameraLensOn: true,
+  cameraMotionOn: true,
+  cameraNightMode: 'auto',
+  hudMessage: null,
   hoveredTarget: null,
   selectedTarget: 'lamp',
   searchQuery: '',
-  pipPinned: false,
-  pipGhosting: false,
   activeKeycap: null,
   soundEnabled: false,
   undoSnapshot: null,
@@ -506,44 +503,29 @@ export const useHomeStore = create<HomeState>((set, get) => ({
       cameraFocus: 'imac',
     })),
   closeCamera: () => set({ cameraOpen: false }),
-  setCameraFeed: (cameraFeed) => set({ cameraFeed, cameraPan: 0, cameraTilt: 0 }),
-  setCameraLens: (cameraLens) => set({ cameraLens }),
-  setCameraViewTab: (cameraViewTab) => set({ cameraViewTab }),
-  setCameraPtz: (pan, tilt) =>
-    set({
-      cameraPan: Math.max(-45, Math.min(45, Math.round(pan))),
-      cameraTilt: Math.max(-22, Math.min(22, Math.round(tilt))),
-    }),
-  nudgeCameraPtz: (dPan, dTilt) =>
+  setCameraFeed: (cameraFeed) => set({ cameraFeed, cameraRotation: 0 }),
+  rotateCamera: () =>
     set((s) => ({
-      cameraPan: Math.max(-45, Math.min(45, Math.round(s.cameraPan + dPan))),
-      cameraTilt: Math.max(-22, Math.min(22, Math.round(s.cameraTilt + dTilt))),
+      cameraRotation: (((s.cameraRotation + 90) % 360) as CameraRotationDeg),
     })),
-  resetCameraPtz: () => set({ cameraPan: 0, cameraTilt: 0 }),
-  showVoiceHud: (msg, durationMs = 2800) => {
-    set({ voiceHudMessage: msg });
+  toggleCameraPinnedOnTop: () =>
+    set((s) => ({ cameraPinnedOnTop: !s.cameraPinnedOnTop })),
+  toggleCameraLens: () =>
+    set((s) => ({ cameraLensOn: !s.cameraLensOn })),
+  toggleCameraMotion: () =>
+    set((s) => ({ cameraMotionOn: !s.cameraMotionOn })),
+  cycleCameraNightMode: () =>
+    set((s) => {
+      const idx = NIGHT_MODES.indexOf(s.cameraNightMode);
+      return { cameraNightMode: NIGHT_MODES[(idx + 1) % NIGHT_MODES.length] };
+    }),
+  showHudMessage: (msg, durationMs = 2800) => {
+    set({ hudMessage: msg });
     if (typeof window !== 'undefined') {
-      window.clearTimeout(voiceHudTimer);
-      voiceHudTimer = window.setTimeout(() => {
-        set((s) => (s.voiceHudMessage === msg ? { voiceHudMessage: null } : s));
+      window.clearTimeout(hudTimer);
+      hudTimer = window.setTimeout(() => {
+        set((s) => (s.hudMessage === msg ? { hudMessage: null } : s));
       }, durationMs);
-    }
-  },
-
-  togglePip: () => {
-    const next = !get().pipPinned;
-    if (typeof window !== 'undefined') {
-      window.clearTimeout(pipGhostTimer);
-    }
-    if (next) {
-      set({ pipGhosting: true, pipPinned: true });
-      if (typeof window !== 'undefined') {
-        pipGhostTimer = window.setTimeout(() => {
-          set({ pipGhosting: false });
-        }, 280);
-      }
-    } else {
-      set({ pipPinned: false, pipGhosting: false });
     }
   },
 

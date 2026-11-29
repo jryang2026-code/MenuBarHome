@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Command, Cpu, Terminal, Workflow } from 'lucide-react';
+import { Link2, Terminal } from 'lucide-react';
 import type { PlatformOS, SiteDictionary } from '../../content/siteCopy';
 
 interface ShortcutsSectionProps {
@@ -7,7 +7,7 @@ interface ShortcutsSectionProps {
   os: PlatformOS;
 }
 
-const ECO_ICONS = [Command, Terminal, Workflow, Cpu] as const;
+const SURFACE_ICONS = [Terminal, Link2] as const;
 
 function renderEditorialHeading(text: string): ReactNode {
   const splitPatterns = [', ', '，', ' and ', ' & ', '与', '和'];
@@ -83,18 +83,18 @@ export function ShortcutsSection({ copy, os }: ShortcutsSectionProps) {
         })}
       </dl>
 
-      {/* Companion Ecosystem Strip aligned strictly to gap-x-10 2-col grid */}
+      {/* Built-in Control Surfaces Strip (2-col balanced row) */}
       <div className="mt-9">
-        <div className="editorial-eyebrow mb-3">{copy.ecosystemLabel}</div>
+        <div className="editorial-eyebrow mb-3">{copy.surfacesLabel}</div>
         <div
           data-ui="true"
           className="grid grid-cols-1 gap-x-10 gap-y-3 md:grid-cols-2"
         >
-          {copy.ecosystemItems.map((eco, idx) => {
-            const Icon = ECO_ICONS[idx % ECO_ICONS.length];
+          {copy.surfaces.map((surface, idx) => {
+            const Icon = SURFACE_ICONS[idx % SURFACE_ICONS.length];
             return (
               <div
-                key={eco.name}
+                key={surface.name}
                 className="hairline-paper editorial-card-hover flex items-center gap-3.5 rounded-2xl px-4 py-3"
               >
                 <span className="flex size-8.5 shrink-0 items-center justify-center rounded-xl bg-[#eee7dc] text-[#9a4a12] shadow-[inset_0_0_0_1px_rgba(38,30,22,0.08)]">
@@ -102,10 +102,10 @@ export function ShortcutsSection({ copy, os }: ShortcutsSectionProps) {
                 </span>
                 <div className="min-w-0">
                   <div className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1e1a16]">
-                    {eco.name}
+                    {surface.name}
                   </div>
                   <div className="mt-0.5 font-mono text-[13px] text-[#4a433b] tabular-nums">
-                    {eco.detail}
+                    {surface.detail}
                   </div>
                 </div>
               </div>

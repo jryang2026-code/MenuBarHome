@@ -11,12 +11,12 @@ import {
   Blinds,
   ChevronDown,
   ChevronRight,
+  Clock,
   Droplets,
   Home,
   LampDesk,
   LayoutGrid,
   Lightbulb,
-  Mic,
   Monitor,
   Moon,
   PlugZap,
@@ -26,7 +26,6 @@ import {
   Search,
   ShieldCheck,
   Snowflake,
-  Sparkles,
   Sun,
   Thermometer,
   Video,
@@ -140,14 +139,12 @@ function ClimateSparkline({
 }
 
 /**
- * Authentic Native MenuBarHome macOS Panel (`v1.4.0`)
- * Faithfully mirrors `macos-panel-themes-light.png`, `macos-panel-themes-dark.png`,
- * `macos-keyboard-search.png`, `macos-hold-to-talk.png`, and `macos-all-off-undo.png`:
+ * Authentic Native MenuBarHome macOS Classic Panel (`v1.5.0`)
  * - Simulated macOS Menu Bar anchor pill (`house + 25.8°C`)
- * - Light & Dark native Classic skins (`0.5pt` specular rims, neutral wells, vivid semantic orbs)
+ * - Light & Dark Classic panel appearance
  * - Compact 2-column bento tiles with click-orb-to-toggle + click-body-to-expand inline drawers
- * - Interactive 0.5s Voice Dictation (`LocalIntentParser`), `⌘K` Quick Scenes / For You drawer
- * - Inline Mi Wall AC stepper, Protected Smart Plug, 24h Climate Sparkline, and Clickable Live Camera Card
+ * - Omnibar for pinyin search (`sftd`) + local one-line commands, `⌘K` Shortcuts & Recently Used drawer
+ * - Inline Mi Wall AC stepper, Protected Smart Plug, 24h Climate Sparkline, and Clickable HA Live Camera Card
  */
 export function MenuBarPopover({
   copy,
@@ -204,14 +201,11 @@ export function MenuBarPopover({
   const openCamera = useHomeStore((s) => s.openCamera);
   const closeCamera = useHomeStore((s) => s.closeCamera);
   const setSearchQuery = useHomeStore((s) => s.setSearchQuery);
-  const showVoiceHud = useHomeStore((s) => s.showVoiceHud);
+  const showHudMessage = useHomeStore((s) => s.showHudMessage);
   const exitFocus = useHomeStore((s) => s.exitFocus);
 
   const [holdProgress, setHoldProgress] = useState(0);
   const [isHolding, setIsHolding] = useState(false);
-  const [voiceActive, setVoiceActive] = useState(false);
-  const [voiceTranscript, setVoiceTranscript] = useState('');
-  const [voiceCycleIdx, setVoiceCycleIdx] = useState(0);
   const [focusedIndex, setFocusedIndex] = useState<number>(-1);
   const [sparkHoverIdx, setSparkHoverIdx] = useState<number | null>(null);
   const [refreshSpin, setRefreshSpin] = useState(false);
@@ -220,7 +214,6 @@ export function MenuBarPopover({
   const holdTimerRef = useRef<number | null>(null);
   const holdStartRef = useRef(0);
   const holdFiredRef = useRef(false);
-  const voiceTimersRef = useRef<number[]>([]);
 
   const isDark = panelAppearance === 'dark';
 
@@ -229,11 +222,6 @@ export function MenuBarPopover({
     const id = window.setInterval(tickUndoCountdown, 500);
     return () => window.clearInterval(id);
   }, [undoSnapshot, tickUndoCountdown]);
-
-  const clearVoiceTimers = () => {
-    voiceTimersRef.current.forEach((id) => window.clearTimeout(id));
-    voiceTimersRef.current = [];
-  };
 
   const cancelHold = () => {
     if (holdRafRef.current !== null) {
@@ -279,58 +267,11 @@ export function MenuBarPopover({
   useEffect(
     () => () => {
       cancelHold();
-      clearVoiceTimers();
     },
     []
   );
 
-  // Trigger interactive Hold-to-Talk LocalIntentParser simulation (matching macos-hold-to-talk.png)
-  const triggerVoiceCommand = () => {
-    clearVoiceTimers();
-    if (voiceActive) {
-      setVoiceActive(false);
-      setVoiceTranscript('');
-      return;
-    }
-
-    const cmd = nativeCopy.voiceCommands[voiceCycleIdx % nativeCopy.voiceCommands.length];
-    setVoiceCycleIdx((idx) => idx + 1);
-    setVoiceActive(true);
-    setVoiceTranscript('');
-    playTactileSound('click', soundEnabled);
-
-    const chars = Array.from(cmd.transcript);
-    const stepMs = Math.max(28, Math.floor(620 / Math.max(chars.length, 1)));
-    chars.forEach((_, idx) => {
-      const tId = window.setTimeout(() => {
-        setVoiceTranscript(chars.slice(0, idx + 1).join(''));
-      }, 140 + idx * stepMs);
-      voiceTimersRef.current.push(tId);
-    });
-
-    const execTimer = window.setTimeout(() => {
-      const store = useHomeStore.getState();
-      if (cmd.action === 'ceiling40') {
-        store.setCeilingBrightness(40);
-      } else if (cmd.action === 'curtain50') {
-        store.setCurtainOpen(50);
-      } else {
-        store.setLampBrightness(Math.max(store.lampBrightness, 60));
-        store.setLampKelvin(2200);
-      }
-      playTactileSound('relayOn', store.soundEnabled);
-      store.showVoiceHud(`${nativeCopy.voiceParserBadge} · ${cmd.feedback}`, 3200);
-    }, 920);
-    voiceTimersRef.current.push(execTimer);
-
-    const doneTimer = window.setTimeout(() => {
-      setVoiceActive(false);
-      setVoiceTranscript('');
-    }, 1750);
-    voiceTimersRef.current.push(doneTimer);
-  };
-
-  // Run natural-language LocalIntentParser when hitting Return on non-matching text
+  // Run local one-line command when hitting Return on non-matching text
   const runLocalIntentQuery = (raw: string): boolean => {
     const text = raw.trim().toLowerCase();
     if (!text) return false;
@@ -340,16 +281,16 @@ export function MenuBarPopover({
       const val = Number(pctMatch[1]);
       if (text.includes('ceil') || text.includes('吸顶') || text.includes('xdd')) {
         store.setCeilingBrightness(val);
-        showVoiceHud(`${nativeCopy.voiceParserBadge} · ${copy.ceilingName} → ${val}%`);
+        showHudMessage(`${nativeCopy.localCommandBadge} · ${copy.ceilingName} → ${val}%`);
         return true;
       }
       if (text.includes('curt') || text.includes('窗帘') || text.includes('cl')) {
         store.setCurtainOpen(val);
-        showVoiceHud(`${nativeCopy.voiceParserBadge} · ${copy.curtainsName} → ${val}%`);
+        showHudMessage(`${nativeCopy.localCommandBadge} · ${copy.curtainsName} → ${val}%`);
         return true;
       }
       store.setLampBrightness(val);
-      showVoiceHud(`${nativeCopy.voiceParserBadge} · ${copy.lampName} → ${val}%`);
+      showHudMessage(`${nativeCopy.localCommandBadge} · ${copy.lampName} → ${val}%`);
       return true;
     }
     if (text.includes('undo') || text.includes('撤销')) {
@@ -358,7 +299,7 @@ export function MenuBarPopover({
     }
     if (text.includes('warm') || text.includes('暖')) {
       store.setLampKelvin(2200);
-      showVoiceHud(`${nativeCopy.voiceParserBadge} · ${copy.lampName} → 2200K`);
+      showHudMessage(`${nativeCopy.localCommandBadge} · ${copy.lampName} → 2200K`);
       return true;
     }
     return false;
@@ -412,7 +353,7 @@ export function MenuBarPopover({
       : matchesRoom('study'));
   const showCamera =
     (q
-      ? 'cam sxt ml doorbell video pip ptz go2rtc 摄像头 门铃 前门 玄关'.includes(q) ||
+      ? 'cam sxt ml doorbell video ha camera 摄像头 摄像机 门铃 前门 玄关'.includes(q) ||
         nativeCopy.cameraCardTitle.toLowerCase().includes(q)
       : matchesRoom('entry'));
 
@@ -449,7 +390,7 @@ export function MenuBarPopover({
     else if (id === 'curtains') cycleCurtains();
     else if (id === 'lightBar') toggleLightBar();
     else if (id === 'camera') openCamera();
-    else if (id === 'plug') showVoiceHud(nativeCopy.plugProtectedNote, 1800);
+    else if (id === 'plug') showHudMessage(nativeCopy.plugProtectedNote, 1800);
     playTactileSound('click', soundEnabled);
   };
 
@@ -564,7 +505,7 @@ export function MenuBarPopover({
   const hoveredClimate =
     sparkHoverIdx !== null ? STUDY_CLIMATE_24H[sparkHoverIdx] : STUDY_CLIMATE_24H[STUDY_CLIMATE_24H.length - 1];
 
-  const handleForYouChip = (
+  const handleRecentlyUsedChip = (
     id: 'ceiling40' | 'curtainsHalf' | 'acCool25' | 'nightLamp'
   ) => {
     if (id === 'ceiling40') {
@@ -612,7 +553,7 @@ export function MenuBarPopover({
       <div
         data-ui="true"
         style={shellStyle}
-        className={`${isDark ? '[&_:focus-visible]:outline-[#fbbf24]' : 'classic-lg-shell'} w-full rounded-[24px] p-3 ${textPrimary}`}
+        className={`${isDark ? '[&_:focus-visible]:outline-[#fbbf24]' : 'classic-panel-shell'} w-full rounded-[24px] p-3 ${textPrimary}`}
         aria-label={nativeCopy.a11y.panel}
       >
         {/* 1. Native Header: Orange House Orb + Title + Demo Pill + Hold All Off with Excl. Sub-Note */}
@@ -678,7 +619,7 @@ export function MenuBarPopover({
               className={`btn-tactile relative inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold whitespace-nowrap ${
                 isDark
                   ? 'bg-white/[0.11] text-[#f6f4f0] ring-1 ring-white/14 hover:bg-white/[0.16]'
-                  : 'liquid-glass-pill text-[#1a1612]'
+                  : 'classic-pill text-[#1a1612]'
               }`}
             >
               <span className="relative flex size-4 items-center justify-center">
@@ -717,100 +658,55 @@ export function MenuBarPopover({
           </div>
         </div>
 
-        {/* 2. Native Search + Click/Hold-to-Talk Voice Dictation Pill */}
+        {/* 2. Native Search & Local One-Line Command Pill */}
         <div className="relative mb-2">
           <label htmlFor={`${uid}-mbh-hero-search`} className="visually-hidden">
             {nativeCopy.searchPlaceholder}
           </label>
 
-          {voiceActive ? (
-            <div
-              className={`flex h-8.5 w-full items-center justify-between gap-2 rounded-full px-3 text-[12px] font-medium ring-[1.5px] ring-[#ff453a]/70 ${
-                isDark ? 'bg-[#2a2224]/90 text-white' : 'bg-white/90 text-[#1a1612]'
-              }`}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                {/* Tiny live waveform bars matching macos-hold-to-talk.png */}
-                <span className="flex items-end gap-[2px]" aria-hidden="true">
-                  <span className="h-2.5 w-[2px] animate-pulse rounded-full bg-[#ff453a]" />
-                  <span className="h-3.5 w-[2px] animate-pulse rounded-full bg-[#ff453a]" />
-                  <span className="h-2 w-[2px] animate-pulse rounded-full bg-[#ff453a]" />
-                </span>
-                <span className="truncate">
-                  {voiceTranscript || nativeCopy.voiceListening}
-                </span>
+          <Search
+            className={`pointer-events-none absolute top-1/2 left-3 z-10 size-3.5 -translate-y-1/2 ${textSecondary}`}
+            aria-hidden="true"
+          />
+          <input
+            ref={searchInputRef}
+            id={`${uid}-mbh-hero-search`}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
+            placeholder={nativeCopy.searchPlaceholder}
+            className={`h-8.5 w-full rounded-full pr-14 pl-8.5 text-[12px] font-medium ${
+              isDark
+                ? 'bg-white/[0.08] text-[#f6f4f0] ring-1 ring-white/12 placeholder:text-[#8c8881] focus-visible:ring-[1.6px] focus-visible:ring-[#0a84ff]'
+                : 'classic-pill text-[#1a1612] placeholder:text-[#6b6258] focus-visible:ring-[1.6px] focus-visible:ring-[#007aff]'
+            }`}
+          />
+          {searchQuery && (
+            <div className="absolute top-1/2 right-2.5 z-10 flex -translate-y-1/2 items-center gap-1">
+              <span className={`text-[10px] font-medium tabular-nums ${textMuted}`}>
+                {nativeCopy.searchMatches(totalVisibleDevices)}
               </span>
               <button
                 type="button"
-                onClick={triggerVoiceCommand}
-                aria-label={nativeCopy.a11y.stopDictation}
-                className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[#ff453a] text-white"
+                aria-label={nativeCopy.a11y.clearSearch}
+                onClick={() => setSearchQuery('')}
+                className={`rounded-full p-0.5 ${textSecondary} hover:opacity-100`}
               >
-                <span className="size-1.5 rounded-[1.5px] bg-white" />
+                <X className="size-3.5" aria-hidden="true" />
               </button>
             </div>
-          ) : (
-            <>
-              <Search
-                className={`pointer-events-none absolute top-1/2 left-3 z-10 size-3.5 -translate-y-1/2 ${textSecondary}`}
-                aria-hidden="true"
-              />
-              <input
-                ref={searchInputRef}
-                id={`${uid}-mbh-hero-search`}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                placeholder={nativeCopy.searchPlaceholder}
-                className={`h-8.5 w-full rounded-full pr-16 pl-8.5 text-[12px] font-medium ${
-                  isDark
-                    ? 'bg-white/[0.08] text-[#f6f4f0] ring-1 ring-white/12 placeholder:text-[#8c8881] focus-visible:ring-[1.6px] focus-visible:ring-[#0a84ff]'
-                    : 'liquid-glass-pill text-[#1a1612] placeholder:text-[#6b6258] focus-visible:ring-[1.6px] focus-visible:ring-[#007aff]'
-                }`}
-              />
-              <div className="absolute top-1/2 right-2 z-10 flex -translate-y-1/2 items-center gap-1">
-                {searchQuery && (
-                  <>
-                    <span className={`text-[10px] font-medium tabular-nums ${textMuted}`}>
-                      {nativeCopy.searchMatches(totalVisibleDevices)}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={nativeCopy.a11y.clearSearch}
-                      onClick={() => setSearchQuery('')}
-                      className={`rounded-full p-0.5 ${textSecondary} hover:opacity-100`}
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={triggerVoiceCommand}
-                  title={nativeCopy.voiceHoldHint}
-                  aria-label={nativeCopy.voiceHoldHint}
-                  className={`btn-tactile flex size-6 items-center justify-center rounded-full transition-colors ${
-                    isDark
-                      ? 'text-[#60a5fa] hover:bg-white/10'
-                      : 'text-[#007aff] hover:bg-[#007aff]/10'
-                  }`}
-                >
-                  <Mic className="size-3.5" strokeWidth={2.2} aria-hidden="true" />
-                </button>
-              </div>
-            </>
           )}
         </div>
 
-        {/* 3. Native Room Filter Segmented Bar + ⌘K Quick Drawer & Light/Dark Theme Icons */}
+        {/* 3. Native Room Filter Segmented Bar + ⌘K Shortcuts Drawer & Light/Dark Theme Icons */}
         <div className="mb-2 flex items-center justify-between gap-1.5">
           <div
             role="tablist"
             aria-label={nativeCopy.a11y.roomFilter}
             onKeyDown={(e) => handleTablistKeyDown(e, ROOMS, roomFilter, selectRoom)}
             className={`flex flex-1 items-center gap-0.5 rounded-full p-0.5 ${
-              isDark ? 'bg-white/[0.07]' : 'liquid-glass-track'
+              isDark ? 'bg-white/[0.07]' : 'classic-track'
             }`}
           >
             {ROOMS.map((room) => {
@@ -839,7 +735,7 @@ export function MenuBarPopover({
             })}
           </div>
 
-          {/* ⌘K Quick Actions / For You Drawer Button */}
+          {/* ⌘K Shortcuts & Recently Used Drawer Button */}
           <button
             type="button"
             aria-pressed={quickDrawerOpen}
@@ -854,7 +750,7 @@ export function MenuBarPopover({
                 ? 'bg-[#007aff] text-white shadow-xs'
                 : isDark
                   ? 'bg-white/[0.09] text-[#d6d2cb] hover:bg-white/[0.15]'
-                  : 'liquid-glass-pill text-[#3b332b]'
+                  : 'classic-pill text-[#3b332b]'
             }`}
           >
             <LayoutGrid className="size-3.5" aria-hidden="true" />
@@ -872,7 +768,7 @@ export function MenuBarPopover({
             className={`btn-tactile flex size-7 shrink-0 items-center justify-center rounded-full ${
               isDark
                 ? 'bg-white/[0.09] text-[#fbbf24] hover:bg-white/[0.15]'
-                : 'liquid-glass-pill text-[#3b332b]'
+                : 'classic-pill text-[#3b332b]'
             }`}
           >
             {isDark ? (
@@ -883,7 +779,7 @@ export function MenuBarPopover({
           </button>
         </div>
 
-        {/* Collapsible ⌘K Quick Scenes & "For You" Drawer */}
+        {/* Collapsible ⌘K Shortcuts & "Recently Used" Drawer */}
         {quickDrawerOpen && (
           <div
             className={`mb-2 rounded-[16px] p-2.5 ${
@@ -894,17 +790,17 @@ export function MenuBarPopover({
           >
             <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold">
               <span className="inline-flex items-center gap-1 text-[#007aff]">
-                <Sparkles className="size-3" aria-hidden="true" />
-                <span>{nativeCopy.forYouLabel}</span>
+                <Clock className="size-3" aria-hidden="true" />
+                <span>{nativeCopy.recentlyUsedLabel}</span>
               </span>
               <span className={`font-mono text-[9.5px] ${textMuted}`}>⌘K</span>
             </div>
             <div className="mb-2 flex flex-wrap gap-1">
-              {nativeCopy.forYouChips.map((chip) => (
+              {nativeCopy.recentlyUsedChips.map((chip) => (
                 <button
                   key={chip.id}
                   type="button"
-                  onClick={() => handleForYouChip(chip.id)}
+                  onClick={() => handleRecentlyUsedChip(chip.id)}
                   className={`btn-tactile rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
                     isDark
                       ? 'bg-white/[0.10] text-[#f5f3ef] hover:bg-white/[0.17]'
@@ -994,7 +890,7 @@ export function MenuBarPopover({
           aria-labelledby={`${uid}-popover-room-tab-${roomFilter}`}
           className="max-h-[calc(100svh-360px)] space-y-2 overflow-y-auto pr-0.5"
         >
-          {/* Empty Search Fallback → LocalIntentParser hint (matches macos-hold-to-talk.png) */}
+          {/* Empty Search Fallback → Local one-line command hint */}
           {totalVisibleDevices === 0 && (
             <div
               className={`rounded-[16px] px-3 py-5 text-center ${
@@ -1477,7 +1373,7 @@ export function MenuBarPopover({
                 <button
                   type="button"
                   onClick={() => {
-                    showVoiceHud(nativeCopy.plugProtectedNote, 2000);
+                    showHudMessage(nativeCopy.plugProtectedNote, 2000);
                     playTactileSound('tick', soundEnabled);
                   }}
                   className={`${tileClasses(plugOn, focusedId === 'plug')} btn-tactile flex items-center gap-2 p-2.5 text-left`}
@@ -1559,7 +1455,7 @@ export function MenuBarPopover({
             </div>
           )}
 
-          {/* Row 5: STANDOUT CLICKABLE CAMERA & VIDEO DOORBELL CARD (Opens Full Interactive PTZ / PiP View!) */}
+          {/* Row 5: Clickable Home Assistant Live Camera Card */}
           {showCamera && (
             <button
               type="button"

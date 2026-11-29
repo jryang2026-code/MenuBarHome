@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MotionConfig } from 'motion/react';
 import { ReactLenis, type LenisRef } from 'lenis/react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
@@ -179,7 +178,7 @@ export function App() {
   const copy = SITE_COPY[locale];
 
   return (
-    <MotionConfig reducedMotion="user">
+    <>
       {!reducedMotion && (
         <ReactLenis
           root
@@ -228,7 +227,7 @@ export function App() {
 
         <FooterSection copy={copy.footer} locale={locale} />
       </div>
-    </MotionConfig>
+    </>
   );
 }
 

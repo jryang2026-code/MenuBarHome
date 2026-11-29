@@ -9,7 +9,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from 'react';
-import { ArrowDownToLine, ArrowLeft, Download, Mic, Monitor, Star, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, Download, Monitor, Star, Terminal, X } from 'lucide-react';
 import { kelvinToHex, useHomeStore } from '../../store/homeStore';
 import { formatStatCount, useGitHubStats } from '../../hooks/useGitHubStats';
 import { playTactileSound } from '../../utils/tactileSound';
@@ -24,7 +24,7 @@ import {
 import { FancyStarButton } from '../shared/FancyStarButton';
 import { MenuBarPopover } from './MenuBarPopover';
 import { CameraLiveDrawer } from './CameraLiveDrawer';
-import { DoorbellPiPCard, SmokedGlassHud } from './SmokedGlassHud';
+import { SmokedGlassHud } from './SmokedGlassHud';
 import { NATIVE_POPOVER_COPY } from './nativePopoverCopy';
 
 const StudyScene3D = lazy(() => import('./StudyScene3D'));
@@ -98,8 +98,7 @@ export function HeroSection({
   const curtainOpen = useHomeStore((s) => s.curtainOpen);
   const cameraFocus = useHomeStore((s) => s.cameraFocus);
   const cameraOpen = useHomeStore((s) => s.cameraOpen);
-  const pipPinned = useHomeStore((s) => s.pipPinned);
-  const voiceHudMessage = useHomeStore((s) => s.voiceHudMessage);
+  const hudMessage = useHomeStore((s) => s.hudMessage);
   const exitFocus = useHomeStore((s) => s.exitFocus);
   const toggleCameraFocus = useHomeStore((s) => s.toggleCameraFocus);
 
@@ -146,7 +145,7 @@ export function HeroSection({
   // Native Keyboard-First Parity (PanelKeyRouter.swift):
   // - Layered Esc dismiss: Camera -> Quick Drawer -> Search -> Expanded Drawer -> Exit iMac Focus
   // - ⌥M / Alt+M focuses iMac + search
-  // - ⌘K / Ctrl+K toggles Quick Scenes & For You drawer when focused
+  // - ⌘K / Ctrl+K toggles Shortcuts & Recently Used drawer when focused
   // - ←/→ dims active light; typing `sftd` jumps directly to Desk Lamp
   useEffect(() => {
     let buffer = '';
@@ -424,35 +423,17 @@ export function HeroSection({
         </div>
       )}
 
-      {/* Non-Activating Native Voice / Snapshot HUD Toast (matches macos-hold-to-talk.png corner HUD) */}
-      {voiceHudMessage && (
+      {/* Non-Activating Local Command / Status HUD Toast */}
+      {hudMessage && (
         <div
           role="status"
           aria-live="polite"
           className="pointer-events-none absolute bottom-[114px] left-5 z-40 sm:left-10"
         >
           <div className="inline-flex items-center gap-2 rounded-full bg-[#1a1816]/92 px-3.5 py-2 text-[12px] font-medium text-[#fbf9f5] shadow-[0_14px_34px_-12px_rgba(14,10,6,0.6)] ring-1 ring-white/12 backdrop-blur-xl">
-            <Mic className="size-3.5 text-[#ff9500]" aria-hidden="true" />
-            <span className="tabular-nums">{voiceHudMessage}</span>
+            <Terminal className="size-3.5 text-[#ff9500]" aria-hidden="true" />
+            <span className="tabular-nums">{hudMessage}</span>
           </div>
-        </div>
-      )}
-
-      {/* Always-on-Top Pinned Doorbell PiP when user closed the full Live Camera Window */}
-      {pipPinned && !cameraOpen && (
-        <div
-          className={`pointer-events-auto absolute z-40 ${
-            isFocused
-              ? 'bottom-[114px] left-5 sm:left-10 lg:right-[428px] lg:left-auto'
-              : 'top-[78px] right-5 sm:right-10'
-          }`}
-        >
-          <DoorbellPiPCard
-            doorbellName={copy.hero.popover.doorbellName}
-            videoOnlyLabel={copy.hero.popover.videoOnly}
-            pinnedLabel={copy.hero.popover.doorbellPinned}
-            a11y={NATIVE_POPOVER_COPY[locale].a11y}
-          />
         </div>
       )}
 
@@ -555,7 +536,7 @@ export function HeroSection({
             )}
 
             {/* Right-Docked Native MenuBarHome macOS Popover */}
-            <div className="lg-popover-enter pointer-events-auto w-[372px] shrink-0">
+            <div className="panel-popover-enter pointer-events-auto w-[372px] shrink-0">
               <MenuBarPopover
                 copy={copy.hero.popover}
                 presetsCopy={copy.hero.presets}

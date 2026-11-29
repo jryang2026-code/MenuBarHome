@@ -1,21 +1,16 @@
 import {
   Camera,
-  LampDesk,
-  Maximize2,
   Monitor,
-  Pin,
   Power,
   RotateCcw,
   SlidersHorizontal,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
-import { kelvinToHex, useHomeStore, type ScenePreset } from '../../store/homeStore';
+import { useHomeStore, type ScenePreset } from '../../store/homeStore';
 import { playTactileSound } from '../../utils/tactileSound';
-import { useUkClock } from '../../hooks/useUkClock';
 import type { Locale, SiteDictionary } from '../../content/siteCopy';
-import { NATIVE_POPOVER_COPY, type NativePopoverStrings } from './nativePopoverCopy';
+import { NATIVE_POPOVER_COPY } from './nativePopoverCopy';
 
 interface SmokedGlassHudProps {
   copy: SiteDictionary['hero'];
@@ -254,153 +249,5 @@ export function SmokedGlassHud({ copy, locale, onFocusSearch }: SmokedGlassHudPr
         <span className="hidden md:inline">{soundEnabled ? copy.soundOn : copy.soundOff}</span>
       </button>
     </div>
-  );
-}
-
-/**
- * Always-on-Top Pinned Front Doorbell PiP Card
- * Persists even after closing the full CameraLiveDrawer; click to expand back into live PTZ view,
- * or toggle the pinned porch/study lamp directly from the floating card!
- */
-export function DoorbellPiPCard({
-  doorbellName,
-  videoOnlyLabel,
-  pinnedLabel,
-  a11y,
-}: {
-  doorbellName: string;
-  videoOnlyLabel: string;
-  pinnedLabel: string;
-  a11y: NativePopoverStrings['a11y'];
-}) {
-  const pipPinned = useHomeStore((s) => s.pipPinned);
-  const pipGhosting = useHomeStore((s) => s.pipGhosting);
-  const lampOn = useHomeStore((s) => s.lampOn);
-  const lampKelvin = useHomeStore((s) => s.lampKelvin);
-  const soundEnabled = useHomeStore((s) => s.soundEnabled);
-  const togglePip = useHomeStore((s) => s.togglePip);
-  const toggleLamp = useHomeStore((s) => s.toggleLamp);
-  const openCamera = useHomeStore((s) => s.openCamera);
-  const clock = useUkClock(pipPinned);
-
-  if (!pipPinned) return null;
-
-  const lampHex = kelvinToHex(lampKelvin);
-
-  return (
-    <aside
-      data-ui="true"
-      aria-label={a11y.pipRegion(doorbellName)}
-      className={`w-[244px] overflow-hidden rounded-[16px] bg-[#161412]/94 text-[#f6f2eb] shadow-[0_22px_52px_-14px_rgba(16,12,8,0.62),inset_0_0_0_1px_rgba(255,245,230,0.14)] backdrop-blur-xl transition-[opacity,transform,filter] duration-300 [&_button:focus-visible]:outline-[#fbbf24] ${
-        pipGhosting ? 'pip-ghost' : 'pip-pinned'
-      }`}
-    >
-      <div className="relative h-[126px] w-full overflow-hidden bg-[#181512]">
-        {/* Architectural Sunset Porch SVG (synced live to lampOn!) */}
-        <svg
-          viewBox="0 0 260 134"
-          className="h-full w-full object-cover"
-          aria-hidden="true"
-          preserveAspectRatio="xMidYMid slice"
-        >
-          <defs>
-            <linearGradient id="pipSky" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#2f3c56" />
-              <stop offset="55%" stopColor="#9c563f" />
-              <stop offset="100%" stopColor="#e29e58" />
-            </linearGradient>
-            <radialGradient id="pipGlow" cx="72%" cy="34%" r="52%">
-              <stop offset="0%" stopColor={lampHex} stopOpacity={lampOn ? 0.65 : 0.08} />
-              <stop offset="100%" stopColor={lampHex} stopOpacity="0" />
-            </radialGradient>
-          </defs>
-          <rect width="260" height="134" fill="url(#pipSky)" />
-          <polygon points="74,0 260,0 260,104 74,96" fill="#3a322b" />
-          <rect x="106" y="14" width="60" height="86" rx="2" fill="#825b3a" stroke="#342519" strokeWidth="2" />
-          <rect x="180" y="34" width="9" height="18" rx="3" fill={lampOn ? lampHex : '#554d45'} />
-          <polygon points="0,96 260,102 260,134 0,134" fill="#2e2823" />
-          {/* Delivery parcel on doorstep */}
-          <polygon points="134,94 156,92 165,98 143,100" fill="#d4aa78" />
-          <polygon points="143,100 165,98 165,112 143,114" fill="#b78a58" />
-          <rect width="260" height="134" fill="url(#pipGlow)" />
-          <rect
-            width="260"
-            height="134"
-            fill="linear-gradient(180deg, transparent 55%, rgba(0,0,0,0.72) 100%)"
-            opacity="0"
-          />
-        </svg>
-
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/82 via-black/40 to-transparent"
-        />
-
-        {/* Top-left PiP Status Pill */}
-        <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1.5 rounded-full bg-black/62 px-2 py-0.5 text-[10px] font-medium text-[#7dd3fc] backdrop-blur-md">
-          <Pin className="size-2.5" aria-hidden="true" />
-          <span>{pinnedLabel}</span>
-        </div>
-
-        {/* Top-right Expand to Full Live PTZ + Close buttons */}
-        <div className="absolute top-2 right-2 flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              openCamera('doorbell');
-              playTactileSound('click', soundEnabled);
-            }}
-            aria-label={a11y.openFullCamera}
-            className="btn-tactile flex size-6 items-center justify-center rounded-full bg-black/62 text-[#e4ded4] hover:bg-black/85 hover:text-white"
-          >
-            <Maximize2 className="size-3" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              togglePip();
-              playTactileSound('tick', soundEnabled);
-            }}
-            aria-label={a11y.closePip}
-            className="btn-tactile flex size-6 items-center justify-center rounded-full bg-black/62 text-[#e4ded4] hover:bg-black/85 hover:text-white"
-          >
-            <X className="size-3" aria-hidden="true" />
-          </button>
-        </div>
-
-        {/* Bottom HUD: Name, Video only + clock, and live Porch Lamp quick orb */}
-        <div className="absolute right-2 bottom-2 left-2 flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
-          <button
-            type="button"
-            onClick={() => {
-              openCamera('doorbell');
-              playTactileSound('click', soundEnabled);
-            }}
-            className="min-w-0 text-left hover:underline"
-          >
-            <div className="truncate font-semibold text-[#fbf9f5]">{doorbellName}</div>
-            <div className="truncate font-mono text-[9.5px] text-[#cfc7bc]">
-              {videoOnlyLabel} · {clock}
-            </div>
-          </button>
-          <button
-            type="button"
-            aria-label={a11y.togglePorchLampFromPip}
-            aria-pressed={lampOn}
-            onClick={() => {
-              toggleLamp();
-              playTactileSound(lampOn ? 'relayOff' : 'relayOn', soundEnabled);
-            }}
-            className="btn-tactile flex size-6.5 shrink-0 items-center justify-center rounded-full transition-colors"
-            style={{
-              backgroundColor: lampOn ? '#ff9500' : 'rgba(255,255,255,0.16)',
-              color: '#ffffff',
-            }}
-          >
-            <LampDesk className="size-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    </aside>
   );
 }

@@ -374,7 +374,7 @@ function AdaptivePerformanceScaler({ onDprChange }: { onDprChange: (dpr: number)
  * - Overview: balanced unobstructed golden-hour room framing Oak Slat Wall, Wall AC, Blue M4 iMac,
  *   4 Framed 2026 Album Covers, Apple Store Oak Table, Mi Desk Lamp, Ceiling Light & Sunset Curtains.
  * - Focus iMac: glides right up over the oak desk so the complete Blue iMac + wool-felt desk mat +
- *   keyboard + light bar + lamp arm + framed art edge sit cleanly beside the Liquid Glass popover!
+ *   keyboard + light bar + lamp arm + framed art edge sit cleanly beside the Classic panel popover.
  */
 function StudyCameraRig({ reducedMotion }: { reducedMotion: boolean }) {
   const { camera, gl, invalidate } = useThree();
@@ -744,7 +744,6 @@ function GoldenHourStudyContent({ onReady }: { onReady: () => void }) {
       acOn: s.acOn,
       acTemp: s.acTemp,
       plugOn: s.plugOn,
-      pipPinned: s.pipPinned,
       searchQuery: s.searchQuery,
       focused: s.cameraFocus === 'imac',
     });
@@ -762,7 +761,7 @@ function GoldenHourStudyContent({ onReady }: { onReady: () => void }) {
     let prevKey = '';
     let prevAcKey = '';
     const unsub = useHomeStore.subscribe((s) => {
-      const key = `${s.lampOn}|${s.lampBrightness}|${s.lampKelvin}|${s.ceilingOn}|${s.ceilingBrightness}|${s.ceilingKelvin}|${s.lightBarOn}|${s.curtainOpen}|${s.acOn}|${s.acTemp}|${s.plugOn}|${s.pipPinned}|${s.searchQuery}|${s.cameraFocus}`;
+      const key = `${s.lampOn}|${s.lampBrightness}|${s.lampKelvin}|${s.ceilingOn}|${s.ceilingBrightness}|${s.ceilingKelvin}|${s.lightBarOn}|${s.curtainOpen}|${s.acOn}|${s.acTemp}|${s.plugOn}|${s.searchQuery}|${s.cameraFocus}`;
       if (key !== prevKey) {
         prevKey = key;
         drawIMacDisplayCanvas(iMacCanvas, {
@@ -777,7 +776,6 @@ function GoldenHourStudyContent({ onReady }: { onReady: () => void }) {
           acOn: s.acOn,
           acTemp: s.acTemp,
           plugOn: s.plugOn,
-          pipPinned: s.pipPinned,
           searchQuery: s.searchQuery,
           focused: s.cameraFocus === 'imac',
         });
@@ -1198,7 +1196,7 @@ function GoldenHourStudyContent({ onReady }: { onReady: () => void }) {
         </mesh>
       </group>
 
-      {/* ==================== Centerpiece: Latest Blue M4 iMac 24" (Click to Focus macOS + Reveal Liquid Glass!) ==================== */}
+      {/* ==================== Centerpiece: Latest Blue M4 iMac 24" (Click to Focus macOS + Reveal Classic Panel) ==================== */}
       <group
         position={[0.02, 0.72, -0.28]}
         onClick={(e) => {

@@ -37,51 +37,51 @@ Get-FileHash .\\${ASSET_PREFIX}-windows-x64-setup.exe -Algorithm SHA256`,
 } as const;
 
 export interface FeatureCopy {
-  id: string;
+  id: 'bridge' | 'search' | 'all-off' | 'privacy';
   title: string;
   body: string;
   theme: 'sand' | 'paper';
-  badge?: string;
   /** Windows-specific wording when the macOS copy names macOS-only behaviour. */
   winTitle?: string;
   winBody?: string;
 }
 
-export interface CameraEventItem {
-  time: string;
-  title: string;
-  zone: string;
-}
-
 export interface CameraSpotlightCopy {
   eyebrow: string;
   title: string;
-  titlePrefix: string;
-  titleAccent: string;
   body: string;
+  winBody: string;
   ctaOpen: string;
-  ctaHint: string;
   specs: string[];
   modalTitle: string;
   modalSubtitle: string;
   liveBadge: string;
   loopbackBadge: string;
   videoOnlyBadge: string;
-  ptzDragHint: string;
-  resetView: string;
-  lensWide: string;
-  lensTele: string;
-  modeLive: string;
-  modePip: string;
-  modeWall: string;
-  pinnedSwitchesLabel: string;
-  porchLightLabel: string;
-  deskLampLabel: string;
-  eventsTitle: string;
-  eventsMeta: string;
+  rotateLabel: string;
+  controlsTitle: string;
+  lensOnLabel: string;
+  lensOffLabel: string;
+  sleepTitle: string;
+  wakeAction: string;
+  motionLabel: string;
+  nightLabel: string;
+  nightAuto: string;
+  nightOn: string;
+  nightOff: string;
+  audioTitle: string;
+  audioNote: string;
+  platformTitle: string;
+  platformMac: string;
+  platformWin: string;
+  platformMiNote: string;
   closeLabel: string;
-  autoOpenNote: string;
-  events: CameraEventItem[];
+  cameras: Array<{
+    id: 'entry' | 'study';
+    name: string;
+    room: string;
+    streamLabel: string;
+  }>;
 }
 
 export interface GitHubStatsCopy {
@@ -140,11 +140,9 @@ export interface SiteDictionary {
     focusImacLabel: string;
     exitFocusLabel: string;
     focusBannerHint: string;
-    specLine: string;
     stageHint: string;
     soundOn: string;
     soundOff: string;
-    launch3D: string;
     presets: {
       evening: string;
       focus: string;
@@ -153,36 +151,21 @@ export interface SiteDictionary {
     hud: {
       open: string;
       step: string;
-      pinyin: string;
-      dragHint: string;
     };
     popover: {
-      homeTitle: string;
-      activeSuffix: string;
       allOffLabel: string;
       holdHint: string;
-      holdingLabel: string;
-      searchPlaceholder: string;
-      deskTab: string;
-      ceilingTab: string;
       lampName: string;
       ceilingName: string;
       lightBarName: string;
-      lightBarOn: string;
       curtainsName: string;
       curtainsOpen: string;
       curtainsHalf: string;
       curtainsClosed: string;
-      curtainSunHint: string;
       acName: string;
       acOff: string;
       acCool: string;
       plugName: string;
-      plugProtected: string;
-      doorbellName: string;
-      doorbellPin: string;
-      doorbellPinned: string;
-      videoOnly: string;
       brightness: string;
       kelvin: string;
       undoBannerPrefix: string;
@@ -206,8 +189,8 @@ export interface SiteDictionary {
     h2: string;
     lead: string;
     items: ShortcutItem[];
-    ecosystemLabel: string;
-    ecosystemItems: Array<{ name: string; detail: string }>;
+    surfacesLabel: string;
+    surfaces: Array<{ name: string; detail: string }>;
   };
   download: {
     h2: string;
@@ -232,6 +215,7 @@ export interface SiteDictionary {
     signingMac: string;
     signingWin: string;
     footprintNote: string;
+    footprintNoteWin: string;
     stats: GitHubStatsCopy;
     starInvite: StarInviteCopy;
   };
@@ -308,58 +292,41 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       h1: 'Smart home, in the menu bar.',
       h1Prefix: 'Smart home, in the ',
       h1Accent: 'menu bar.',
-      lead: 'Direct Mi Home QR or Home Assistant for lights, AC, curtains, and PTZ cameras.',
+      lead: 'Direct Mi Home QR or Home Assistant for lights, AC, curtains, and live cameras.',
       downloadMac: 'Download for macOS',
       downloadWin: 'Download for Windows',
       switchToWin: 'Also for Windows 11',
       switchToMac: 'Also for macOS',
-      secondaryCta: 'Focus iMac',
-      focusImacLabel: 'Focus iMac',
+      secondaryCta: 'Inspect Panel',
+      focusImacLabel: 'Inspect Panel',
       exitFocusLabel: 'Back to Study',
-      focusBannerHint: 'Blue iMac focused · Esc to return',
-      specLine: `v${APP_VERSION} · 1.2% idle CPU · MIT`,
-      stageHint: 'Click the Blue iMac to open macOS',
+      focusBannerHint: 'Blue iMac view · Esc to return',
+      stageHint: 'Click the Blue iMac to open the panel',
       soundOn: 'Sound On',
       soundOff: 'Sound Off',
-      launch3D: 'Launch 3D Study',
       presets: {
         evening: 'Sunset',
-        focus: 'Focus',
+        focus: 'Daylight',
         movie: 'Cinema',
       },
       hud: {
         open: 'Search',
         step: 'Dim',
-        pinyin: 'sftd → Lamp',
-        dragHint: 'Drag to orbit',
       },
       popover: {
-        homeTitle: 'Golden-Hour Study',
-        activeSuffix: 'on',
         allOffLabel: 'Hold All Off',
         holdHint: 'Hold 0.6s',
-        holdingLabel: 'Holding...',
-        searchPlaceholder: 'Search room or pinyin (sftd)',
-        deskTab: 'Desk Lamp',
-        ceilingTab: 'Ceiling Light',
         lampName: 'Mi Desk Lamp 1S',
         ceilingName: 'Mi Ceiling Light',
         lightBarName: 'Monitor Light Bar',
-        lightBarOn: 'Asymmetric desk wash',
         curtainsName: 'Motorized Curtains',
         curtainsOpen: 'Open · Sunset in',
         curtainsHalf: 'Half · Soft sun',
         curtainsClosed: 'Closed · Cozy',
-        curtainSunHint: 'Sunset',
         acName: 'Mi Wall AC',
         acOff: 'Standby',
         acCool: 'Cool',
         plugName: 'Mi Smart Plug',
-        plugProtected: 'Protected · 42W',
-        doorbellName: 'Front Doorbell',
-        doorbellPin: 'Pin PiP',
-        doorbellPinned: 'Pinned',
-        videoOnly: 'Video only',
         brightness: 'Brightness',
         kelvin: 'Warmth',
         undoBannerPrefix: 'Turned off',
@@ -373,138 +340,116 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       h2: 'Every room, one keystroke.',
       h2Prefix: 'Every room, ',
       h2Accent: 'one keystroke.',
-      lead: 'Native desktop control built around your keyboard, LAN, and live cameras.',
+      lead: 'Native desktop control built around your keyboard, LAN, and Home Assistant live cameras.',
       pauseDemos: 'Pause motion',
       resumeDemos: 'Play motion',
       cameraSpotlight: {
-        eyebrow: 'go2rtc loopback',
-        title: 'Live cameras, drag PTZ, and doorbell PiP',
-        titlePrefix: 'Live cameras, drag PTZ, and ',
-        titleAccent: 'doorbell PiP',
-        body: 'Stream Xiaomi cameras via local go2rtc with drag PTZ, dual-lens zoom, and 3:4 doorbell PiP.',
-        ctaOpen: 'Open live camera',
-        ctaHint: 'Click to test PTZ drag, dual-lens & PiP',
-        specs: ['go2rtc 127.0.0.1', 'PTZ + Dual-Lens', '3:4 Doorbell PiP'],
-        modalTitle: 'Front Doorbell & Study Camera',
-        modalSubtitle: 'go2rtc loopback · Muted by default',
+        eyebrow: 'Home Assistant live view',
+        title: 'Live HA cameras, routed over loopback',
+        body: 'Click a Home Assistant camera card for a pinned floating window on macOS (HLS loopback relay + MJPEG/snapshot fallback) or an in-panel live modal on Windows, muted by default.',
+        winBody: 'Click a Home Assistant camera card for an in-panel live modal backed by a pure-Rust 127.0.0.1 loopback proxy (per-session 128-bit path token, DNS pinning, MJPEG & snapshot fallback).',
+        ctaOpen: 'Preview live view',
+        specs: ['127.0.0.1 Loopback', 'HLS · MJPEG · Snapshot', '90° Rotate · Muted'],
+        modalTitle: 'Home Assistant Live Camera',
+        modalSubtitle: '127.0.0.1 loopback · Listen-only audio muted by default',
         liveBadge: 'LIVE',
-        loopbackBadge: '127.0.0.1 · Basic Auth',
+        loopbackBadge: 'HA · 127.0.0.1',
         videoOnlyBadge: 'Video only',
-        ptzDragHint: 'Drag viewport or tap arrows to pan and tilt',
-        resetView: 'Center PTZ',
-        lensWide: '1× Wide',
-        lensTele: '3× Telephoto',
-        modeLive: 'Live PTZ',
-        modePip: '3:4 Doorbell PiP',
-        modeWall: '2×2 Still Wall',
-        pinnedSwitchesLabel: 'Pinned switches (up to 2)',
-        porchLightLabel: 'Entry Porch Light',
-        deskLampLabel: 'Mi Desk Lamp 1S',
-        eventsTitle: 'Local Event History',
-        eventsMeta: '7d · 500 local',
-        closeLabel: 'Close camera',
-        autoOpenNote: 'Auto-open PiP countdown: 30s default',
-        events: [
-          { time: '17:41:12', title: 'Doorbell pressed · Auto-open PiP', zone: 'Front Entry' },
-          { time: '17:18:04', title: 'Motion detected · Sunset glare filtered', zone: 'Porch' },
-          { time: '16:05:39', title: 'Parcel placed at door', zone: 'Front Entry' },
+        rotateLabel: 'Rotate 90°',
+        controlsTitle: 'Camera controls',
+        lensOnLabel: 'Lens on',
+        lensOffLabel: 'Lens sleep',
+        sleepTitle: 'Camera is in sleep mode',
+        wakeAction: 'Wake lens & watch live',
+        motionLabel: 'Motion detection',
+        nightLabel: 'Night vision',
+        nightAuto: 'Auto',
+        nightOn: 'On',
+        nightOff: 'Off',
+        audioTitle: 'Listen-only audio',
+        audioNote: 'Starts muted when an audio track exists; MJPEG, snapshot, and no-audio streams stay labeled Video only.',
+        platformTitle: 'Platform notes',
+        platformMac: 'macOS: pinned floating window (HLS loopback relay + MJPEG/snapshot fallback).',
+        platformWin: 'Windows: in-panel live modal (pure-Rust 127.0.0.1 proxy + MJPEG/snapshot fallback).',
+        platformMiNote: 'Xiaomi Cloud cameras keep power (confirmed), night vision, and motion controls without live video.',
+        closeLabel: 'Close camera preview',
+        cameras: [
+          { id: 'entry', name: 'Front Entry Camera', room: 'Entry', streamLabel: 'HLS / MJPEG' },
+          { id: 'study', name: 'Study Camera', room: 'Study', streamLabel: 'HLS / MJPEG' },
         ],
       },
       items: [
         {
           id: 'bridge',
-          title: 'Mi Home QR, zero home server',
-          body: 'Scan one QR across six Xiaomi regions or fuse Home Assistant over local UDP 54321.',
+          title: 'Mi Home QR & Home Assistant, merged',
+          body: 'Scan one QR across six Xiaomi regions or fuse Home Assistant with automatic dedup, LAN miIO UDP 54321, and a first-connection Demo wizard.',
           theme: 'paper',
-          badge: 'UDP 54321',
         },
         {
           id: 'search',
-          title: 'Pinyin search, zero focus theft',
-          body: 'Press ⌥M, type sftd to toggle Desk Lamp, and dim via ←/→ inside a non-activating NSPanel.',
+          title: 'Pinyin search & local one-line commands',
+          body: 'Press ⌥M inside a non-activating NSPanel to find devices (sftd), open ⌘K Recently Used, or run local one-line commands with inline diff preview.',
           theme: 'sand',
-          badge: '⌥M · sftd',
-          winBody: 'Press Alt+M, type sftd to toggle Desk Lamp, and dim via ←/→ from the Windows 11 tray panel.',
-        },
-        {
-          id: 'voice',
-          title: 'Hold to talk, zero API key',
-          body: 'Hold ⌥M 0.5s for offline LocalIntentParser commands, with optional Apple Intelligence, Ollama, or DeepSeek.',
-          theme: 'sand',
-          badge: '0.5s · 0 API',
-          winTitle: 'Hands-free voice, zero API key',
-          winBody: 'Click the mic in the command bar for hands-free dictation parsed by the local intent parser, with optional Ollama or DeepSeek. Hold-to-talk is macOS-only.',
-        },
-        {
-          id: 'context',
-          title: '23 desktop triggers, LIFO restore',
-          body: 'React to displays, lid sleep, mic, camera, and meetings; a 32-frame stack restores prior lights.',
-          theme: 'paper',
-          badge: '23 triggers',
-          winTitle: 'Desktop triggers, LIFO restore',
-          winBody: 'React to displays, lock, power, mic, camera, and Focus; a 32-frame stack restores prior lights.',
+          winBody: 'Press Alt+M in the Windows 11 tray panel to find devices (sftd), open Ctrl+K Recently Used, or run local one-line commands with inline diff preview.',
         },
         {
           id: 'all-off',
-          title: 'Guarded 0.6s Hold All Off',
-          body: 'A 0.6s hold dims lights while plugs, cameras, and valves stay protected, with 10–15s Undo.',
-          theme: 'paper',
-          badge: '0.6s · 10–15s Undo',
+          title: 'Guarded controls, 10–15s Undo & alerts',
+          body: 'Hold 0.6s for All Off (plugs, cameras, vacuums & covers protected) with 10–15s Undo, second confirmation on risky loads, plus doorbell and safety alerts.',
+          theme: 'sand',
         },
         {
           id: 'privacy',
-          title: 'Native 1.2% CPU and local MCP',
-          body: 'Swift 6 (112–113 MB RAM, 0 deps) with Keychain storage, Raycast, and read-only MCP.',
-          theme: 'sand',
-          badge: '1.2% CPU · MCP',
-          winTitle: 'Native Tauri v2 and local MCP',
-          winBody: 'Tauri v2 with Windows Credential Manager storage, Raycast, and read-only MCP.',
+          title: 'Native Classic panel, locked down by default',
+          body: 'Swift 6 with zero third-party deps, Keychain storage, lock-screen block on by default, direct URL control off by default, and Ed25519 updates.',
+          theme: 'paper',
+          winTitle: 'Tauri v2 Classic tray, locked down by default',
+          winBody: 'Tauri v2 Classic panel, Windows Credential Manager, lock-screen block on by default, direct URL control off by default, and Ed25519 updates.',
         },
       ],
     },
     shortcuts: {
-      h2: 'MenuBarHome shortcuts and CLI tools.',
-      lead: 'Open, search by pinyin, dim lights, and run moods from the keyboard.',
+      h2: 'Keyboard shortcuts and local commands.',
+      lead: 'Open, search by pinyin, dim lights, and run local one-line commands from the keyboard.',
       items: [
-        { label: 'Toggle panel', macKeys: ['⌥', 'M'], winKeys: ['Alt', 'M'] },
-        {
-          label: 'Hold to talk (0.5s)',
-          winLabel: 'Hands-free dictation (command bar mic)',
-          macKeys: ['Hold ⌥', 'M'],
-          winKeys: ['Click mic'],
-        },
-        { label: 'Name or pinyin search', macKeys: ['s', 'f', 't', 'd'], winKeys: ['s', 'f', 't', 'd'] },
+        { label: 'Toggle panel (customizable)', macKeys: ['⌥', 'M'], winKeys: ['Alt', 'M'] },
+        { label: 'Name, room, or pinyin search', macKeys: ['s', 'f', 't', 'd'], winKeys: ['s', 'f', 't', 'd'] },
+        { label: 'Run local one-line command', macKeys: ['↩'], winKeys: ['Enter'] },
         { label: 'Toggle focused device', macKeys: ['↩'], winKeys: ['Enter'], note: 'Space' },
         { label: 'Step brightness, Kelvin, or temp', macKeys: ['←', '→'], winKeys: ['←', '→'] },
-        { label: 'Scenes and Moods drawer', macKeys: ['⌘', 'K'], winKeys: ['Ctrl', 'K'] },
+        { label: 'Shortcuts & Recently Used drawer', macKeys: ['⌘', 'K'], winKeys: ['Ctrl', 'K'] },
+        { label: 'Cycle room tabs', macKeys: ['Tab'], winKeys: ['Tab'] },
         {
           label: 'Jump to top 9 devices',
           winLabel: 'Switch room',
           macKeys: ['1', '…', '9'],
           winKeys: ['1', '…', '9'],
         },
-        { label: 'Custom global hotkeys', macKeys: ['8 slots'], winKeys: ['8 slots'] },
         { label: 'Hold All Off with 10–15s Undo', macKeys: ['Hold 0.6s'], winKeys: ['Hold 0.6s'] },
-        { label: 'CLI, Raycast, Shortcuts, and MCP', macKeys: ['mijia-mcp'], winKeys: ['mijia-mcp'] },
+        { label: 'Clear search, close drawer, or dismiss', macKeys: ['Esc'], winKeys: ['Esc'] },
       ],
-      ecosystemLabel: 'Companion stack',
-      ecosystemItems: [
-        { name: 'Raycast', detail: '3 views · 3 hotkeys · 3 AI tools' },
-        { name: 'Python CLI', detail: 'scripts/mijia · Alfred & SwiftBar' },
-        { name: 'Apple Shortcuts', detail: '7 App Intents · menubarhome://' },
-        { name: 'Local MCP', detail: 'scripts/mijia-mcp --read-only' },
+      surfacesLabel: 'Built-in control surfaces',
+      surfaces: [
+        {
+          name: 'Local one-line commands',
+          detail: 'Power, dimming, Kelvin, AC, fans, covers & state queries · inline diff preview',
+        },
+        {
+          name: 'URL scheme control',
+          detail: 'menubarhome:// · confirms by default (direct URL switch off by default)',
+        },
       ],
     },
     download: {
       h2: 'Get MenuBarHome.',
-      lead: 'MIT open source for macOS 14+ and Windows 11, with offline Demo Mode on first launch.',
+      lead: 'MIT open source for macOS 14+ and Windows 11, with a first-connection wizard and offline Demo Home.',
       macTab: 'macOS 14+ Universal',
       winTab: 'Windows 11 x64',
       macCta: 'Download for macOS',
-      macSize: `v${APP_VERSION} .dmg · 36.7\u00A0MB · arm64 & x86_64 · Swift 6`,
+      macSize: `v${APP_VERSION} .dmg · arm64 & x86_64 · Swift 6`,
       winCta: 'Download for Windows',
-      winSize: `v${APP_VERSION} .exe · 11.5\u00A0MB · Tauri v2 · Fluent 2 & Classic`,
-      winMsiLink: 'Windows .msi installer (15.4\u00A0MB)',
+      winSize: `v${APP_VERSION} .exe · Tauri v2 · Classic panel`,
+      winMsiLink: 'Windows .msi installer',
       msiShaLink: '.msi SHA-256',
       platformAria: 'Target operating system',
       unsupportedOsNote:
@@ -520,7 +465,8 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
         'Locally signed without paid Apple notarization. Allow first launch in System Settings → Privacy & Security → Open Anyway (or xattr -dr com.apple.quarantine /Applications/MenuBarHome.app); updates verify offline Ed25519.',
       signingWin:
         'Unsigned open-source installer. On SmartScreen prompt, choose More info → Run anyway and verify the release SHA-256 checksum.',
-      footprintNote: '1.2% idle CPU · 112–113\u00A0MB RSS · 0 Swift deps',
+      footprintNote: 'Native Swift 6 · 0 third-party Swift deps · Ed25519 updates',
+      footprintNoteWin: 'Tauri v2 Classic panel · Rust loopback proxy · Ed25519 updates',
       stats: EN_STATS,
       starInvite: EN_STAR_INVITE,
     },
@@ -528,7 +474,7 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       meta: `MenuBarHome ${APP_VERSION} · MIT License · Unaffiliated with Xiaomi`,
       links: {
         github: 'GitHub',
-        devices: 'Supported Devices (32+)',
+        devices: 'Supported Devices',
         faq: 'FAQ',
         security: 'Security & Privacy',
         zhReadme: '中文 README',
@@ -560,58 +506,41 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       h1: '把家留在菜单栏。',
       h1Prefix: '把家留在',
       h1Accent: '菜单栏。',
-      lead: '米家扫码或融合 Home Assistant，用键盘直控灯光、空调、窗帘与云台摄像头。',
+      lead: '米家扫码或融合 Home Assistant，用键盘直控灯光、空调、窗帘与实时摄像机。',
       downloadMac: '下载 macOS 版',
       downloadWin: '下载 Windows 11 版',
       switchToWin: '也有 Windows 11 版',
       switchToMac: '也有 macOS 版',
-      secondaryCta: '聚焦操控 iMac',
-      focusImacLabel: '聚焦 iMac',
+      secondaryCta: '体验控制面板',
+      focusImacLabel: '体验面板',
       exitFocusLabel: '返回书房',
-      focusBannerHint: '已聚焦蓝色 iMac · 按 Esc 返回',
-      specLine: `v${APP_VERSION} · 空闲 1.2% CPU · MIT`,
-      stageHint: '点击蓝色 iMac 操控 macOS',
+      focusBannerHint: '已展开蓝色 iMac 视角 · 按 Esc 返回',
+      stageHint: '点击蓝色 iMac 体验控制面板',
       soundOn: '音效开',
       soundOff: '音效关',
-      launch3D: '启动 3D 书房',
       presets: {
         evening: '日落傍晚',
-        focus: '专注办公',
+        focus: '日光办公',
         movie: '拉帘观影',
       },
       hud: {
         open: '搜索',
         step: '调光',
-        pinyin: 'sftd → 台灯',
-        dragHint: '拖拽微调视角',
       },
       popover: {
-        homeTitle: '傍晚书房',
-        activeSuffix: '台开启',
         allOffLabel: '长按全关',
         holdHint: '长按 0.6 秒',
-        holdingLabel: '长按中...',
-        searchPlaceholder: '搜索房间或拼音首字母 (sftd)',
-        deskTab: '米家台灯',
-        ceilingTab: '米家吸顶灯',
         lampName: '米家台灯 1S',
         ceilingName: '米家吸顶灯',
         lightBarName: '显示器挂灯',
-        lightBarOn: '非对称桌面补光',
         curtainsName: '米家电动窗帘',
         curtainsOpen: '全开 · 落日洒入',
         curtainsHalf: '半开 · 柔和余晖',
         curtainsClosed: '闭合 · 静谧室内',
-        curtainSunHint: '落日开合',
         acName: '米家壁挂空调',
         acOff: '已待机',
         acCool: '制冷',
         plugName: '米家智能插座',
-        plugProtected: '受保护 · 42W',
-        doorbellName: '前门门铃',
-        doorbellPin: '置顶画中画',
-        doorbellPinned: '已置顶',
-        videoOnly: '仅视频',
         brightness: '亮度',
         kelvin: '色温',
         undoBannerPrefix: '已关闭',
@@ -621,142 +550,120 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       },
     },
     features: {
-      eyebrow: '核心长板',
+      eyebrow: '核心能力',
       h2: '全屋设备，一步直达。',
       h2Prefix: '全屋设备，',
       h2Accent: '一步直达。',
-      lead: '围绕键盘效率、局域网直连与桌面情境打造的原生控制中心。',
+      lead: '围绕键盘效率、局域网直连与 Home Assistant 实时画面打造的原生控制中心。',
       pauseDemos: '暂停演示动效',
       resumeDemos: '播放演示动效',
       cameraSpotlight: {
-        eyebrow: 'go2rtc 本地回环',
-        title: '实时摄像头、拖拽云台与门铃画中画',
-        titlePrefix: '实时摄像头、拖拽云台与',
-        titleAccent: '门铃画中画',
-        body: '内置本地 go2rtc 桥接，桌面直开拖拽云台、广角长焦双摄与 3:4 置顶门铃画中画。',
-        ctaOpen: '打开实时画面',
-        ctaHint: '点击体验拖拽云台、双摄切换与快捷开关',
-        specs: ['go2rtc 本地回环', '云台 + 双摄切换', '3:4 门铃画中画'],
-        modalTitle: '前门门铃与书房摄像机',
-        modalSubtitle: 'go2rtc 本地回环 · 默认静音',
+        eyebrow: 'Home Assistant 实时画面',
+        title: 'HA 摄像机实时画面，本地回环直看',
+        body: '点击 Home Assistant 摄像机卡片即可观看实时画面：macOS 为置顶悬浮小窗（HLS 回环中继 + MJPEG/抓拍兜底），Windows 为面板内实时弹窗，默认静音。',
+        winBody: '点击 Home Assistant 摄像机卡片在面板内打开实时弹窗，走纯 Rust 127.0.0.1 回环代理（单次会话 128 位路径令牌、DNS 钉扎），支持 MJPEG 与抓拍兜底。',
+        ctaOpen: '体验实时画面',
+        specs: ['127.0.0.1 本地回环', 'HLS · MJPEG · 抓拍', '90° 旋转 · 默认静音'],
+        modalTitle: 'Home Assistant 实时摄像机',
+        modalSubtitle: '127.0.0.1 本地回环 · 仅收听声音默认静音',
         liveBadge: '实时',
-        loopbackBadge: '127.0.0.1 · Basic Auth',
-        videoOnlyBadge: '仅视频',
-        ptzDragHint: '拖拽画面或点方向键控制云台转动',
-        resetView: '云台回中',
-        lensWide: '1× 广角',
-        lensTele: '3× 长焦',
-        modeLive: '实时云台',
-        modePip: '3:4 门铃画中画',
-        modeWall: '2×2 画面墙',
-        pinnedSwitchesLabel: '画中画快捷开关（最多 2 个）',
-        porchLightLabel: '玄关门廊灯',
-        deskLampLabel: '米家台灯 1S',
-        eventsTitle: '本地事件记录',
-        eventsMeta: '7 天 · 500 条',
-        closeLabel: '关闭画面',
-        autoOpenNote: '门铃按响自动弹窗倒计时：默认 30 秒',
-        events: [
-          { time: '17:41:12', title: '前门门铃按响 · 自动弹起画中画', zone: '入户门廊' },
-          { time: '17:18:04', title: '检测到门口移动 · 已过滤夕阳反光', zone: '玄关外侧' },
-          { time: '16:05:39', title: '快递已放置门口', zone: '入户门廊' },
+        loopbackBadge: 'HA · 127.0.0.1',
+        videoOnlyBadge: '仅画面',
+        rotateLabel: '旋转 90°',
+        controlsTitle: '摄像机控制',
+        lensOnLabel: '镜头 开',
+        lensOffLabel: '镜头休眠',
+        sleepTitle: '摄像机处于物理休眠状态',
+        wakeAction: '唤醒镜头并观看',
+        motionLabel: '移动侦测',
+        nightLabel: '夜视模式',
+        nightAuto: '自动',
+        nightOn: '开',
+        nightOff: '关',
+        audioTitle: '仅收听声音',
+        audioNote: '检测到音轨时默认静音，可按需开启声音；MJPEG、抓拍与无音轨流标注「仅画面」。',
+        platformTitle: '双端说明',
+        platformMac: 'macOS：置顶悬浮小窗（HLS 回环中继 + MJPEG/抓拍兜底）。',
+        platformWin: 'Windows：面板内实时弹窗（纯 Rust 127.0.0.1 代理 + MJPEG/抓拍兜底）。',
+        platformMiNote: '米家云端摄像机保留电源（二次确认）、夜视与移动侦测控制，不提供实时视频画面。',
+        closeLabel: '关闭画面预览',
+        cameras: [
+          { id: 'entry', name: '前门摄像机', room: '玄关', streamLabel: 'HLS / MJPEG' },
+          { id: 'study', name: '书房摄像机', room: '书房', streamLabel: 'HLS / MJPEG' },
         ],
       },
       items: [
         {
           id: 'bridge',
-          title: '米家扫码直连，免家庭服务器',
-          body: '扫码直连小米云 6 大区域或融合 Home Assistant，支持局域网 AES UDP 54321 直控。',
+          title: '米家扫码与 Home Assistant 双源融合',
+          body: '扫码直连小米云 6 大区域或融合 Home Assistant 自动去重，支持局域网 miIO UDP 54321，首次启动内置连接向导与离线演示家。',
           theme: 'paper',
-          badge: 'UDP 54321',
         },
         {
           id: 'search',
-          title: '拼音首字母秒搜，不抢焦点',
-          body: '按 ⌥M 输入 sftd 直达书房台灯，方向键调光；非激活 NSPanel 不打断当前窗口。',
+          title: '拼音秒搜与本地一句话口令',
+          body: '按 ⌥M 在不抢焦点的 NSPanel 中输入 sftd 找设备、⌘K 打开最近常用，或输入本地口令执行（多设备/高风险先看变更预览）。',
           theme: 'sand',
-          badge: '⌥M · sftd',
-          winBody: '按 Alt+M 输入 sftd 直达书房台灯，方向键调光，全程在 Windows 11 托盘面板完成。',
-        },
-        {
-          id: 'voice',
-          title: '长按 0.5s 说话，零 API Key',
-          body: '长按 ⌥M 0.5 秒离线执行 LocalIntentParser 指令，可选接 Apple Intelligence 或 Ollama。',
-          theme: 'sand',
-          badge: '0.5s · 0 API',
-          winTitle: '免手持语音，零 API Key',
-          winBody: '点击命令栏麦克风即可免手持听写，由本地意图解析执行，可选接 Ollama 或 DeepSeek；长按说话仅限 macOS。',
-        },
-        {
-          id: 'context',
-          title: '23 项桌面触发器，会后还原',
-          body: '响应外接屏、合盖、摄像头与会议自动补光，32 帧 LIFO 栈在结束后还原灯光。',
-          theme: 'paper',
-          badge: '23 触发器',
-          winTitle: '桌面触发器，结束后还原',
-          winBody: '响应外接屏、锁屏、电源、麦克风、摄像头与专注模式，32 帧 LIFO 栈在结束后还原灯光。',
+          winBody: '按 Alt+M 在 Windows 11 托盘面板输入 sftd 找设备、Ctrl+K 打开最近常用，或输入本地口令执行（多设备/高风险先看变更预览）。',
         },
         {
           id: 'all-off',
-          title: '0.6s 长按全关，10–15 秒撤销',
-          body: '长按 0.6 秒才触发全关，插座、摄像头与水阀默认受保护，10–15 秒内可一键撤销。',
-          theme: 'paper',
-          badge: '0.6s · 10–15s 撤销',
+          title: '防误触确认、10–15 秒撤销与安全提醒',
+          body: '长按 0.6 秒全关（默认保护插座、摄像机、扫地机与窗帘）并支持 10–15 秒撤销，高风险操作二次确认，内置门铃与安全提醒。',
+          theme: 'sand',
         },
         {
           id: 'privacy',
-          title: '1.2% 轻量占用与本地 MCP',
-          body: 'Swift 6 零依赖（112–113 MB），凭据独存钥匙串，支持 Raycast 与只读 MCP。',
-          theme: 'sand',
-          badge: '1.2% CPU · MCP',
-          winTitle: 'Tauri v2 原生托盘与本地 MCP',
-          winBody: 'Tauri v2 原生托盘，凭据存入 Windows 凭据管理器，支持 Raycast 与只读 MCP。',
+          title: '原生经典面板，安全边界默认收紧',
+          body: 'Swift 6 零第三方依赖，凭据独存钥匙串；默认开启锁屏拦截、关闭外部链接直控，应用内更新采用离线 Ed25519 验签。',
+          theme: 'paper',
+          winTitle: 'Tauri v2 经典托盘，安全边界默认收紧',
+          winBody: 'Tauri v2 经典托盘面板，凭据存入 Windows 凭据管理器；默认开启锁屏拦截、关闭外部链接直控，更新采用 Ed25519 验签。',
         },
       ],
     },
     shortcuts: {
-      h2: 'MenuBarHome 快捷键与工具链。',
-      lead: '呼出面板、拼音搜索、调光与切换氛围，全程双手不离键盘。',
+      h2: '快捷键与本地口令。',
+      lead: '呼出面板、拼音搜索、调光与输入本地一句话口令，全程双手不离键盘。',
       items: [
-        { label: '打开或收起面板', macKeys: ['⌥', 'M'], winKeys: ['Alt', 'M'] },
-        {
-          label: '长按说话（0.5 秒）',
-          winLabel: '免手持听写（命令栏麦克风）',
-          macKeys: ['长按 ⌥', 'M'],
-          winKeys: ['点击麦克风'],
-        },
-        { label: '名称或拼音首字母搜索', macKeys: ['s', 'f', 't', 'd'], winKeys: ['s', 'f', 't', 'd'] },
+        { label: '打开或收起面板（可自定义）', macKeys: ['⌥', 'M'], winKeys: ['Alt', 'M'] },
+        { label: '名称、房间或拼音首字母搜索', macKeys: ['s', 'f', 't', 'd'], winKeys: ['s', 'f', 't', 'd'] },
+        { label: '执行本地一句话口令', macKeys: ['↩'], winKeys: ['Enter'] },
         { label: '切换选中设备开关', macKeys: ['↩'], winKeys: ['Enter'], note: 'Space' },
         { label: '调节亮度、色温或温度', macKeys: ['←', '→'], winKeys: ['←', '→'] },
-        { label: '场景与氛围抽屉', macKeys: ['⌘', 'K'], winKeys: ['Ctrl', 'K'] },
+        { label: '快捷操作与最近常用抽屉', macKeys: ['⌘', 'K'], winKeys: ['Ctrl', 'K'] },
+        { label: '轮转切换房间标签', macKeys: ['Tab'], winKeys: ['Tab'] },
         {
           label: '直达置顶前 9 台设备',
           winLabel: '切换房间',
           macKeys: ['1', '…', '9'],
           winKeys: ['1', '…', '9'],
         },
-        { label: '自定义全局热键', macKeys: ['8 组'], winKeys: ['8 组'] },
         { label: '长按全关与 10–15 秒撤销', macKeys: ['长按 0.6s'], winKeys: ['长按 0.6s'] },
-        { label: 'CLI、Raycast、快捷指令与 MCP', macKeys: ['mijia-mcp'], winKeys: ['mijia-mcp'] },
+        { label: '清空搜索、收起抽屉或关闭面板', macKeys: ['Esc'], winKeys: ['Esc'] },
       ],
-      ecosystemLabel: '开放生态栈',
-      ecosystemItems: [
-        { name: 'Raycast 扩展', detail: '3 视图 · 3 热键 · 3 AI 工具' },
-        { name: 'Python CLI', detail: 'scripts/mijia · Alfred & SwiftBar' },
-        { name: 'Apple 快捷指令', detail: '7 项 App Intents · menubarhome://' },
-        { name: '本地 MCP 服务', detail: 'scripts/mijia-mcp --read-only' },
+      surfacesLabel: '内置控制入口',
+      surfaces: [
+        {
+          name: '本地一句话口令',
+          detail: '开关、调光、色温、空调、风速、窗帘与状态查询 · 执行前变更预览',
+        },
+        {
+          name: 'URL Scheme 控制',
+          detail: 'menubarhome:// · 默认弹窗确认（外部链接直控开关默认关闭）',
+        },
       ],
     },
     download: {
       h2: '获取 MenuBarHome。',
-      lead: 'MIT 开源免费，支持 macOS 14+ 与 Windows 11，首次启动可免登录体验离线 Demo。',
+      lead: 'MIT 开源免费，支持 macOS 14+ 与 Windows 11，首次启动内置连接向导与离线演示家。',
       macTab: 'macOS 14+ 通用版',
       winTab: 'Windows 11 x64',
       macCta: '下载 macOS 安装包',
-      macSize: `v${APP_VERSION} .dmg · 36.7\u00A0MB · arm64 & x86_64 · Swift 6`,
+      macSize: `v${APP_VERSION} .dmg · arm64 & x86_64 · Swift 6`,
       winCta: '下载 Windows 安装包',
-      winSize: `v${APP_VERSION} .exe · 11.5\u00A0MB · Tauri v2 · Fluent 2 与 Classic`,
-      winMsiLink: 'Windows .msi 企业安装包（15.4\u00A0MB）',
+      winSize: `v${APP_VERSION} .exe · Tauri v2 · 经典面板`,
+      winMsiLink: 'Windows .msi 企业安装包',
       msiShaLink: '.msi SHA-256',
       platformAria: '目标操作系统',
       unsupportedOsNote: 'MenuBarHome 目前仅支持 macOS 14+ 与 Windows 11，请在对应电脑上下载安装。',
@@ -771,7 +678,8 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
         '个人开源项目采用本地签名，首次打开请在「系统设置 → 隐私与安全性」点击「仍要打开」（或运行 xattr -dr com.apple.quarantine /Applications/MenuBarHome.app）；更新支持离线 Ed25519 验签。',
       signingWin:
         '无商业代码签名证书。若 SmartScreen 提示，点「更多信息 → 仍要运行」并核对官方 SHA-256 校验值。',
-      footprintNote: '空闲 1.2% CPU · 112–113\u00A0MB 内存 · 零第三方 Swift 依赖',
+      footprintNote: '原生 Swift 6 · 零第三方 Swift 依赖 · Ed25519 验签更新',
+      footprintNoteWin: 'Tauri v2 经典面板 · 纯 Rust 回环代理 · Ed25519 验签更新',
       stats: ZH_STATS,
       starInvite: ZH_STAR_INVITE,
     },
@@ -779,7 +687,7 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       meta: `MenuBarHome ${APP_VERSION} · MIT 开源协议 · 与小米官方无隶属关系`,
       links: {
         github: 'GitHub',
-        devices: '支持设备清单 (32+)',
+        devices: '支持设备清单',
         faq: '常见问题',
         security: '安全与隐私',
         zhReadme: '中文说明',
