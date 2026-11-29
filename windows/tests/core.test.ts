@@ -3211,6 +3211,68 @@ describe("全关 leaves plugs and vacuums alone unless asked (#23)", () => {
     );
     assert.deepEqual(overrides, snapshot, "legacy overrides are ignored without mutating/deleting them");
   });
+
+  it("never includes HA or MIoT camera devices in 全关 even when legacy allOffOverrides has true", () => {
+    const cameraDevices: SmartDevice[] = [
+      {
+        id: "camera.living",
+        name: "客厅摄像头",
+        roomId: "study",
+        roomName: "书房",
+        model: "chuangmi.camera.81ac1",
+        isOnline: true,
+        kind: {
+          kind: "camera",
+          entityId: "switch.camera_living_power",
+          isOn: true,
+          nightShot: null,
+          availableNightShots: [],
+          motionDetectionEntityId: null,
+          isMotionDetectionOn: null,
+          streamEntityId: "camera.living",
+          snapshotPath: "/api/camera_proxy/camera.living",
+          supportsLiveView: true,
+          powerWritable: true,
+        },
+      },
+      {
+        id: "mi_cam_entry",
+        name: "玄关摄像头",
+        roomId: "study",
+        roomName: "书房",
+        model: "chuangmi.camera.069a01",
+        isOnline: true,
+        kind: {
+          kind: "camera",
+          entityId: "miot:mi_cam_entry:2",
+          isOn: true,
+          nightShot: null,
+          availableNightShots: [],
+          motionDetectionEntityId: null,
+          isMotionDetectionOn: null,
+          streamEntityId: null,
+          supportsLiveView: false,
+          powerWritable: true,
+        },
+      },
+    ];
+
+    const overrides: Record<string, boolean> = Object.fromEntries(
+      cameraDevices.map((d) => [d.id, true]),
+    );
+    const snapshot = { ...overrides };
+
+    for (const camera of cameraDevices) {
+      assert.equal(joinsAllOffByDefault(camera), false);
+      assert.equal(joinsAllOff(camera, overrides), false, `${camera.id} must ignore legacy true override`);
+    }
+    assert.deepEqual(
+      allOffTargets([lamp, ...cameraDevices], overrides).map((d) => d.id),
+      ["lamp"],
+      "only the light enters allOffTargets while cameras are ignored",
+    );
+    assert.deepEqual(overrides, snapshot, "legacy camera overrides are ignored without mutating/deleting them");
+  });
 });
 
 describe("Xiaomi cloud regions (#37)", () => {

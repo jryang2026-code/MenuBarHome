@@ -91,6 +91,16 @@ struct SettingsSafetyAndAboutTests {
             model: "lumi.curtain.v1", isOnline: true,
             kind: .cover(CoverSpec(entityId: "cover.1", subtype: .curtain, positionPercent: 80, positionWritable: true))
         )
+        let haCamera = SmartDevice(
+            id: "cam_ha", name: "客厅摄像头", roomId: "living", roomName: "客厅",
+            model: "chuangmi.camera.81ac1", isOnline: true,
+            kind: .camera(CameraSpec(entityId: "switch.cam_ha_power", isOn: true, streamEntityId: "camera.cam_ha", powerWritable: true))
+        )
+        let miCamera = SmartDevice(
+            id: "cam_mi", name: "玄关摄像头", roomId: "living", roomName: "客厅",
+            model: "chuangmi.camera.069a01", isOnline: true,
+            kind: .camera(CameraSpec(entityId: "miot:cam_mi:2", isOn: true, powerWritable: true))
+        )
 
         #expect(HomeStore.canConfigureAllOff(light))
         #expect(HomeStore.canConfigureAllOff(plug))
@@ -98,10 +108,13 @@ struct SettingsSafetyAndAboutTests {
         #expect(HomeStore.canConfigureAllOff(closedWritableValve))
         #expect(!HomeStore.canConfigureAllOff(readOnlyValve))
         #expect(!HomeStore.canConfigureAllOff(curtain))
+        #expect(!HomeStore.canConfigureAllOff(haCamera))
+        #expect(!HomeStore.canConfigureAllOff(miCamera))
 
+        defaults.set([haCamera.id: true, miCamera.id: true], forKey: ViewPreferenceKeys.allOffOverrides)
         let mock = MockHomeProvider(snapshot: SynthesizedHome(
             rooms: [room],
-            devices: [light, hiddenLight, plug, vacuum, closedWritableValve, readOnlyValve, curtain]
+            devices: [light, hiddenLight, plug, vacuum, closedWritableValve, readOnlyValve, curtain, haCamera, miCamera]
         ))
         let store = HomeStore(provider: mock, defaults: defaults)
         try await store.waitForTestSnapshot()
@@ -109,6 +122,8 @@ struct SettingsSafetyAndAboutTests {
 
         #expect(store.allOffConfigurableDevices.map(\.id) == ["light_1", "plug_1", "vac_1", "valve_closed"])
         #expect(store.allOffIncludedDevices.map(\.id) == ["light_1"])
+        #expect(store.allOffOverrides[haCamera.id] == true)
+        #expect(store.allOffOverrides[miCamera.id] == true)
 
         store.setJoinsAllOff(true, deviceId: plug.id)
         store.setJoinsAllOff(true, deviceId: closedWritableValve.id)

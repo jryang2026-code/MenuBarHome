@@ -1032,7 +1032,7 @@ function renderMiSessionNoteAndSignOut(ctx: SettingsViewContext): string {
 /** 安全与提醒: lock-screen blocking, scheduled commands, external URL control, high-risk writes, energy, automation/alerts, and All Off scope. */
 function renderSafetyPanel(ctx: SettingsViewContext): string {
   const allOffCandidates = ctx.devices.filter(
-    (d) => d.kind.kind !== "sensor" && d.kind.kind !== "fridge" && d.kind.kind !== "cover",
+    (d) => d.kind.kind !== "sensor" && d.kind.kind !== "fridge" && d.kind.kind !== "cover" && d.kind.kind !== "camera",
   );
   return `
     <div class="cc-settings-group-card">

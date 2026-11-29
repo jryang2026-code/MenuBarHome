@@ -40,7 +40,7 @@ public struct DeviceCardView: View {
     }
 
     public static func showsAllOffMenuOption(for device: SmartDevice) -> Bool {
-        !device.kind.isGenericDevice && !device.kind.isCover
+        !device.kind.isGenericDevice && !device.kind.isCover && !device.kind.isCamera
     }
 
     private var panelLayout: PanelLayoutStore { PanelLayoutStore.shared(for: store.userDefaults) }

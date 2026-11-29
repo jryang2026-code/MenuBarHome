@@ -1,4 +1,5 @@
 import Foundation
+import PreferencesTestSupport
 import Testing
 @testable import MijiaCore
 
@@ -95,6 +96,63 @@ struct TurnAllOffTests {
         // Choosing the default again removes the override instead of storing it.
         store.setJoinsAllOff(true, deviceId: "light_bed")
         #expect(store.allOffOverrides == ["plug_router": true])
+    }
+
+    @Test("Legacy allOffOverrides=true on HA or Mi camera is ignored, preserved, and cannot be re-written")
+    @MainActor
+    func legacyCameraOverrideIsIgnored() async throws {
+        let haCamera = SmartDevice(
+            id: "cam_ha", name: "客厅摄像头", roomId: "study", roomName: "书房",
+            model: "chuangmi.camera.81ac1", isOnline: true,
+            kind: .camera(CameraSpec(
+                entityId: "switch.cam_ha_power",
+                isOn: true,
+                streamEntityId: "camera.cam_ha",
+                snapshotPath: "/api/camera_proxy/camera.cam_ha",
+                powerWritable: true
+            ))
+        )
+        let miCamera = SmartDevice(
+            id: "cam_mi", name: "玄关摄像头", roomId: "study", roomName: "书房",
+            model: "chuangmi.camera.069a01", isOnline: true,
+            kind: .camera(CameraSpec(entityId: "miot:cam_mi:2", isOn: true, powerWritable: true))
+        )
+
+        let defaults = InMemoryUserDefaults()
+        defaults.set([haCamera.id: true, miCamera.id: true], forKey: ViewPreferenceKeys.allOffOverrides)
+
+        let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [Self.studyLight, haCamera, miCamera]))
+        let store = HomeStore(provider: mock, defaults: defaults)
+        try await store.waitForTestSnapshot()
+
+        #expect(store.joinsAllOff(haCamera) == false)
+        #expect(store.joinsAllOff(miCamera) == false)
+        #expect(HomeStore.allOffChange(for: haCamera) == nil)
+        #expect(HomeStore.allOffChange(for: miCamera) == nil)
+        #expect(!HomeStore.canConfigureAllOff(haCamera))
+        #expect(!HomeStore.canConfigureAllOff(miCamera))
+        #expect(store.allOffConfigurableDevices.map(\.id) == [Self.studyLight.id])
+        #expect(store.allOffTargets.map(\.id) == [Self.studyLight.id])
+        #expect(store.allOffOverrides[haCamera.id] == true)
+        #expect(store.allOffOverrides[miCamera.id] == true)
+
+        let cleanStore = HomeStore(
+            provider: MockHomeProvider(snapshot: SynthesizedHome(devices: [Self.studyLight, haCamera, miCamera])),
+            defaults: InMemoryUserDefaults()
+        )
+        try await cleanStore.waitForTestSnapshot()
+        cleanStore.setJoinsAllOff(true, deviceId: haCamera.id)
+        cleanStore.setJoinsAllOff(true, deviceId: miCamera.id)
+        #expect(cleanStore.allOffOverrides[haCamera.id] == nil)
+        #expect(cleanStore.allOffOverrides[miCamera.id] == nil)
+
+        let task = store.turnAllOff()
+        _ = await task?.value
+        #expect(store.devices.first { $0.id == Self.studyLight.id }?.isActiveOn == false)
+        #expect(store.devices.first { $0.id == haCamera.id }?.isActiveOn == true)
+        #expect(store.devices.first { $0.id == miCamera.id }?.isActiveOn == true)
+        let sent = await mock.executedCommands
+        #expect(sent == [.setLightPower(entityId: "light.study", isOn: false)])
     }
 
     @Test("The undo banner lasts 10 seconds for one or two devices and 15 seconds from three")

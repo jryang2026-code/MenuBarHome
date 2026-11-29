@@ -859,7 +859,7 @@ export function joinsAllOffByDefault(device: SmartDevice): boolean {
 }
 
 export function joinsAllOff(device: SmartDevice, overrides: Readonly<Record<string, boolean>>): boolean {
-  if (device.kind.kind === "cover") return false;
+  if (device.kind.kind === "cover" || device.kind.kind === "camera") return false;
   return overrides[device.id] ?? joinsAllOffByDefault(device);
 }
 
@@ -869,7 +869,12 @@ export function allOffTargets(
   overrides: Readonly<Record<string, boolean>>
 ): SmartDevice[] {
   return visible.filter(
-    (d) => d.kind.kind !== "cover" && isDeviceActiveOn(d) && joinsAllOff(d, overrides) && deviceCanTogglePower(d),
+    (d) =>
+      d.kind.kind !== "cover" &&
+      d.kind.kind !== "camera" &&
+      isDeviceActiveOn(d) &&
+      joinsAllOff(d, overrides) &&
+      deviceCanTogglePower(d),
   );
 }
 

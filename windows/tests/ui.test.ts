@@ -5347,6 +5347,109 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.equal(app.settings.allOffOverrides["cover.garage_door"], true, "old override stays untouched");
   });
 
+  it("excludes HA and MIoT cameras from hold All Off even when legacy allOffOverrides has true", async () => {
+    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
+      connectionMode: "demo",
+      hasCompletedOnboarding: true,
+      panelTheme: "fluent",
+      allOffOverrides: {
+        "camera.living": true,
+        "mi_cam_entry": true,
+      },
+    }));
+    const app = new MenuMijiaWindowsApp(element("#app"));
+    const haCamera: SmartDevice = {
+      id: "camera.living",
+      name: "客厅摄像头",
+      roomId: "living",
+      roomName: "客厅",
+      model: "chuangmi.camera.81ac1",
+      isOnline: true,
+      kind: {
+        kind: "camera",
+        entityId: "switch.camera_living_power",
+        isOn: true,
+        nightShot: null,
+        availableNightShots: [],
+        motionDetectionEntityId: null,
+        isMotionDetectionOn: null,
+        streamEntityId: "camera.living",
+        snapshotPath: "/api/camera_proxy/camera.living",
+        supportsLiveView: true,
+        powerWritable: true,
+      },
+    };
+    const miCamera: SmartDevice = {
+      id: "mi_cam_entry",
+      name: "玄关摄像头",
+      roomId: "living",
+      roomName: "客厅",
+      model: "chuangmi.camera.069a01",
+      isOnline: true,
+      kind: {
+        kind: "camera",
+        entityId: "miot:mi_cam_entry:2",
+        isOn: true,
+        nightShot: null,
+        availableNightShots: [],
+        motionDetectionEntityId: null,
+        isMotionDetectionOn: null,
+        streamEntityId: null,
+        supportsLiveView: false,
+        powerWritable: true,
+      },
+    };
+    const lamp: SmartDevice = {
+      id: "light.living_ceiling",
+      name: "客厅主灯",
+      roomId: "living",
+      roomName: "客厅",
+      model: "yeelink.light.ceiling22",
+      isOnline: true,
+      kind: {
+        kind: "light",
+        entityId: "light.living_ceiling",
+        isOn: true,
+        brightnessPercent: 80,
+        colorTempKelvin: 4000,
+        minKelvin: 2700,
+        maxKelvin: 6500,
+        currentEffect: null,
+        availableEffects: [],
+      },
+    };
+    app.devices = [haCamera, miCamera, lamp];
+    app.render();
+
+    assert.deepEqual(app.allOffTargets.map((d) => d.id), ["light.living_ceiling"]);
+    assert.match(textOf("#btn-all-off"), /全关 \(1\)/);
+
+    const dispatched: string[] = [];
+    const origApply = app.applyCommand.bind(app);
+    app.applyCommand = async (cmd, readBack) => {
+      dispatched.push(`${cmd.kind}:${"entityId" in cmd ? cmd.entityId : ""}`);
+      return origApply(cmd, readBack);
+    };
+
+    element("#btn-all-off").dispatchEvent(new Event("pointerdown"));
+    await flushPendingTimeouts();
+    await waitFor(() => {
+      const lampNow = app.devices.find((d) => d.id === "light.living_ceiling");
+      return lampNow?.kind.kind === "light" && !lampNow.kind.isOn;
+    });
+    await setImmediate();
+
+    assert.deepEqual(dispatched, ["setLightPower:light.living_ceiling"]);
+    const updatedHaCam = app.devices.find((d) => d.id === "camera.living")!;
+    const updatedMiCam = app.devices.find((d) => d.id === "mi_cam_entry")!;
+    const updatedLamp = app.devices.find((d) => d.id === "light.living_ceiling")!;
+    assert.equal(updatedHaCam.kind.kind === "camera" ? updatedHaCam.kind.isOn : false, true);
+    assert.equal(updatedMiCam.kind.kind === "camera" ? updatedMiCam.kind.isOn : false, true);
+    assert.equal(updatedLamp.kind.kind === "light" ? updatedLamp.kind.isOn : true, false);
+    assert.equal(app.settings.allOffOverrides["camera.living"], true, "old HA camera override stays untouched");
+    assert.equal(app.settings.allOffOverrides["mi_cam_entry"], true, "old MIoT camera override stays untouched");
+  });
+
   it("hides the undo control after 10 seconds, and after 15 seconds when three devices are involved", () => {
     const app = startDemoApp();
     const started = Date.now();
