@@ -2,20 +2,30 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+@_silgen_name("openat")
+private func glibcOpenAt(_ dirfd: Int32, _ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32
 #endif
 import Foundation
 import os
 
+@inline(__always)
+private func posixOpenAt(_ dirfd: Int32, _ path: String, _ oflag: Int32) -> Int32 {
+    #if canImport(Glibc)
+    path.withCString { glibcOpenAt(dirfd, $0, oflag) }
+    #else
+    openat(dirfd, path, oflag)
+    #endif
+}
+
 /// One-shot 1.4.x → 1.5.0 upgrade cleanup (PC).
 ///
-/// Idempotent and non-blocking: removes retired secrets, retired files/directories, verified orphan
-/// helper processes inside app-support `bin/` or `TVBridge/`, retired UserDefaults keys, and macOS
-/// Spotlight items. Sets `doneKey` only when every required step succeeded so an unreadable Keychain
-/// or unverifiable helper process retries on the next launch without touching preserved data.
+/// Idempotent and non-blocking: removes retired secrets, retired files/directories (via held
+/// `O_NOFOLLOW` directory descriptors), verified orphan helper processes, retired UserDefaults keys,
+/// and macOS Spotlight items. Sets `doneKey` only when every required step succeeded.
 public enum UpgradeCleanup150 {
     public static let doneKey = "upgrade_cleanup_1_5_0_done"
     private static let logger = Logger(subsystem: "com.jryang1997.MenuBarMijia", category: "UpgradeCleanup150")
-
+    private static let trustedBundledAppNames: Set<String> = ["MenuBarHome.app", "MenuBarMijia.app"]
     private static let retiredAssistantPresets: [String] = [
         "openrouter_jev", "native_jev", "deepseek", "siliconflow", "dashscope", "zhipu_glm",
         "moonshot_kimi", "openai", "gemini", "groq", "ollama", "custom",
@@ -59,22 +69,28 @@ public enum UpgradeCleanup150 {
         public let executablePath: String
         public let startSeconds: UInt64?
         public let startMicroseconds: UInt64?
-        public init(pid: Int32, executablePath: String, startSeconds: UInt64? = nil, startMicroseconds: UInt64? = nil) {
+        public let parentPID: Int32
+        public init(
+            pid: Int32, executablePath: String,
+            startSeconds: UInt64? = nil, startMicroseconds: UInt64? = nil, parentPID: Int32 = 1
+        ) {
             self.pid = pid; self.executablePath = executablePath
             self.startSeconds = startSeconds; self.startMicroseconds = startMicroseconds
+            self.parentPID = parentPID
         }
     }
 
     public enum ProcessInspection: Equatable, Sendable { case notRunning, running(ProcessSnapshot), unverifiable }
+    public enum ProcessOwnershipCheck: Equatable, Sendable { case owned, gone, unverifiable }
 
     public struct ProcessControl: Sendable {
         public var inspect: @Sendable (Int32) -> ProcessInspection
         public var listOwnedProcessesInDirectory: @Sendable (URL, Set<String>) -> [ProcessSnapshot]?
-        public var terminate: @Sendable (Int32, @escaping @Sendable () -> Bool) async -> Bool
+        public var terminate: @Sendable (Int32, @escaping @Sendable () -> ProcessOwnershipCheck) async -> Bool
         public init(
             inspect: @escaping @Sendable (Int32) -> ProcessInspection,
             listOwnedProcessesInDirectory: @escaping @Sendable (URL, Set<String>) -> [ProcessSnapshot]?,
-            terminate: @escaping @Sendable (Int32, @escaping @Sendable () -> Bool) async -> Bool
+            terminate: @escaping @Sendable (Int32, @escaping @Sendable () -> ProcessOwnershipCheck) async -> Bool
         ) {
             self.inspect = inspect; self.listOwnedProcessesInDirectory = listOwnedProcessesInDirectory
             self.terminate = terminate
@@ -82,7 +98,7 @@ public enum UpgradeCleanup150 {
         public static let live = ProcessControl(
             inspect: { UpgradeCleanup150.liveInspect(pid: $0) },
             listOwnedProcessesInDirectory: { UpgradeCleanup150.liveListOwnedProcesses(in: $0, allowedNames: $1) },
-            terminate: { await UpgradeCleanup150.liveTerminate(pid: $0, whileOwned: $1) }
+            terminate: { await UpgradeCleanup150.liveTerminate(pid: $0, checkOwnership: $1) }
         )
     }
 
@@ -91,19 +107,21 @@ public enum UpgradeCleanup150 {
         public var defaults: UserDefaults
         public var defaultsKeys: @Sendable () -> [String]
         public var appSupportDirectory: URL?
+        public var currentAppBundleURL: URL?
         public var processControl: ProcessControl
         public var clearSpotlight: @Sendable () async -> Bool
         public init(
             vault: CredentialVault = .shared, defaults: UserDefaults = .standard,
             defaultsKeys: (@Sendable () -> [String])? = nil,
             appSupportDirectory: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            currentAppBundleURL: URL? = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL : nil,
             processControl: ProcessControl = .live,
             clearSpotlight: @escaping @Sendable () async -> Bool = { true }
         ) {
             self.vault = vault; self.defaults = defaults
             let capturedDefaults = UncheckedUserDefaults(defaults)
             self.defaultsKeys = defaultsKeys ?? { Array(capturedDefaults.defaults.dictionaryRepresentation().keys) }
-            self.appSupportDirectory = appSupportDirectory
+            self.appSupportDirectory = appSupportDirectory; self.currentAppBundleURL = currentAppBundleURL
             self.processControl = processControl; self.clearSpotlight = clearSpotlight
         }
     }
@@ -142,40 +160,57 @@ public enum UpgradeCleanup150 {
         }
 
         if let appSupport = environment.appSupportDirectory {
-            let mijiaDir = appSupport.appendingPathComponent("MenuBarMijia", isDirectory: true)
-            switch entryKind(at: mijiaDir) {
-            case .directory:
-                cleanRaycastSnapshots(in: mijiaDir, removedPaths: &removedPaths, failures: &failures)
-                await cleanHelperDirectory(
-                    at: mijiaDir.appendingPathComponent("TVBridge", isDirectory: true),
-                    allowedBinaryNames: ["mbh-tv-bridge"], readGo2RTCMetadata: false,
-                    processControl: environment.processControl,
-                    removedPaths: &removedPaths, terminatedPIDs: &terminatedPIDs, failures: &failures
-                )
-                await cleanHelperDirectory(
-                    at: mijiaDir.appendingPathComponent("bin", isDirectory: true),
-                    allowedBinaryNames: ["go2rtc", "ffmpeg-silent"], readGo2RTCMetadata: true,
-                    processControl: environment.processControl,
-                    removedPaths: &removedPaths, terminatedPIDs: &terminatedPIDs, failures: &failures
-                )
-            case .missing: break
-            case .symlink: logger.notice("1.5.0 cleanup refused symlinked MenuBarMijia directory")
-            case .file, .other: failures.append("stat_failed:MenuBarMijia")
-            }
-            let homeDir = appSupport.appendingPathComponent("MenuBarHome", isDirectory: true)
-            switch entryKind(at: homeDir) {
-            case .directory:
-                let eventsDir = homeDir.appendingPathComponent("CameraEvents", isDirectory: true)
-                switch entryKind(at: eventsDir) {
-                case .missing, .symlink: break
-                case .directory:
-                    if removeDirectoryNoFollow(at: eventsDir) { removedPaths.append(eventsDir.path) }
-                    else { failures.append("rmdir_failed:CameraEvents") }
-                case .file, .other: failures.append("unexpected_type:CameraEvents")
+            let appSupportFD = open(appSupport.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            if appSupportFD < 0 {
+                if errno != ENOENT { failures.append("stat_failed:ApplicationSupport") }
+            } else {
+                defer { close(appSupportFD) }
+                let mijiaDir = appSupport.appendingPathComponent("MenuBarMijia", isDirectory: true)
+                switch openDirNoFollow(parentFD: appSupportFD, name: "MenuBarMijia") {
+                case .opened(let mijiaFD):
+                    defer { close(mijiaFD) }
+                    cleanRaycastSnapshots(inFD: mijiaFD, displayDir: mijiaDir, removedPaths: &removedPaths, failures: &failures)
+                    await cleanHelperDirectory(
+                        parentFD: mijiaFD, name: "TVBridge",
+                        displayURL: mijiaDir.appendingPathComponent("TVBridge", isDirectory: true),
+                        allowedBinaryNames: ["mbh-tv-bridge"], readGo2RTCMetadata: false,
+                        currentAppBundleURL: environment.currentAppBundleURL,
+                        processControl: environment.processControl,
+                        removedPaths: &removedPaths, terminatedPIDs: &terminatedPIDs, failures: &failures
+                    )
+                    await cleanHelperDirectory(
+                        parentFD: mijiaFD, name: "bin",
+                        displayURL: mijiaDir.appendingPathComponent("bin", isDirectory: true),
+                        allowedBinaryNames: ["go2rtc", "ffmpeg", "ffmpeg-silent"], readGo2RTCMetadata: true,
+                        currentAppBundleURL: environment.currentAppBundleURL,
+                        processControl: environment.processControl,
+                        removedPaths: &removedPaths, terminatedPIDs: &terminatedPIDs, failures: &failures
+                    )
+                case .missing: break
+                case .symlink: logger.notice("1.5.0 cleanup refused symlinked MenuBarMijia directory")
+                case .notDirectory, .failed: failures.append("stat_failed:MenuBarMijia")
                 }
-            case .missing: break
-            case .symlink: logger.notice("1.5.0 cleanup refused symlinked MenuBarHome directory")
-            case .file, .other: failures.append("stat_failed:MenuBarHome")
+
+                let homeDir = appSupport.appendingPathComponent("MenuBarHome", isDirectory: true)
+                switch openDirNoFollow(parentFD: appSupportFD, name: "MenuBarHome") {
+                case .opened(let homeFD):
+                    defer { close(homeFD) }
+                    switch openDirNoFollow(parentFD: homeFD, name: "CameraEvents") {
+                    case .opened(let eventsFD):
+                        let ok = removeDirectoryContentsNoFollow(fd: eventsFD)
+                        close(eventsFD)
+                        if ok && (unlinkat(homeFD, "CameraEvents", AT_REMOVEDIR) == 0 || errno == ENOENT) {
+                            removedPaths.append(homeDir.appendingPathComponent("CameraEvents", isDirectory: true).path)
+                        } else {
+                            failures.append("rmdir_failed:CameraEvents")
+                        }
+                    case .missing, .symlink: break
+                    case .notDirectory, .failed: failures.append("unexpected_type:CameraEvents")
+                    }
+                case .missing: break
+                case .symlink: logger.notice("1.5.0 cleanup refused symlinked MenuBarHome directory")
+                case .notDirectory, .failed: failures.append("stat_failed:MenuBarHome")
+                }
             }
         } else {
             failures.append("app_support_unavailable")
@@ -190,13 +225,16 @@ public enum UpgradeCleanup150 {
                        removedPaths: removedPaths, terminatedPIDs: terminatedPIDs, failures: failures)
     }
 
-    // MARK: - Filesystem (No Symlink Following)
+    // MARK: - Filesystem (Held FD, No Symlink Following)
 
     private enum EntryKind { case missing, file, directory, symlink, other }
+    private enum DirOpenResult { case opened(Int32), missing, symlink, notDirectory, failed }
 
-    private static func entryKind(at url: URL) -> EntryKind {
+    private static func entryKind(inFD parentFD: Int32, name: String) -> EntryKind {
         var st = stat()
-        guard lstat(url.path, &st) == 0 else { return errno == ENOENT ? .missing : .other }
+        guard fstatat(parentFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+            return errno == ENOENT ? .missing : .other
+        }
         switch st.st_mode & S_IFMT {
         case S_IFLNK: return .symlink
         case S_IFDIR: return .directory
@@ -205,41 +243,91 @@ public enum UpgradeCleanup150 {
         }
     }
 
-    private static func cleanRaycastSnapshots(in mijiaDir: URL, removedPaths: inout [String], failures: inout [String]) {
-        func removeFile(_ url: URL) {
-            switch entryKind(at: url) {
-            case .missing, .symlink: return
-            case .file:
-                if unlink(url.path) == 0 || errno == ENOENT { removedPaths.append(url.path) }
-                else { failures.append("unlink_failed:\(url.lastPathComponent)") }
-            case .directory, .other: failures.append("unexpected_type:\(url.lastPathComponent)")
+    private static func openDirNoFollow(parentFD: Int32, name: String) -> DirOpenResult {
+        let fd = posixOpenAt(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if fd >= 0 { return .opened(fd) }
+        let err = errno
+        if err == ENOENT { return .missing }
+        if err == ELOOP { return .symlink }
+        if err == ENOTDIR { return entryKind(inFD: parentFD, name: name) == .symlink ? .symlink : .notDirectory }
+        return .failed
+    }
+
+    private static func listDirectoryEntries(fd: Int32) -> [String]? {
+        let dupFD = dup(fd)
+        guard dupFD >= 0 else { return nil }
+        guard let dirPtr = fdopendir(dupFD) else { close(dupFD); return nil }
+        defer { closedir(dirPtr) }
+        rewinddir(dirPtr)
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(dirPtr) else { return errno == 0 ? names : nil }
+            var dName = entry.pointee.d_name
+            let name = withUnsafeBytes(of: &dName) { raw -> String in
+                guard let base = raw.baseAddress else { return "" }
+                return String(cString: base.assumingMemoryBound(to: CChar.self))
             }
-        }
-        removeFile(mijiaDir.appendingPathComponent("raycast-snapshot.json"))
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: mijiaDir.path) else {
-            failures.append("readdir_failed:MenuBarMijia")
-            return
-        }
-        for name in entries where name.hasPrefix(".raycast-snapshot.tmp-") {
-            removeFile(mijiaDir.appendingPathComponent(name))
+            if name != "." && name != ".." { names.append(name) }
         }
     }
 
-    private static func removeDirectoryNoFollow(at dir: URL) -> Bool {
-        guard entryKind(at: dir) == .directory,
-              let children = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return false }
-        var ok = true
-        for name in children {
-            let child = dir.appendingPathComponent(name)
-            switch entryKind(at: child) {
-            case .missing: continue
-            case .directory: if !removeDirectoryNoFollow(at: child) { ok = false }
-            case .file, .symlink, .other:
-                if unlink(child.path) != 0 && errno != ENOENT { ok = false }
+    private static func cleanRaycastSnapshots(
+        inFD mijiaFD: Int32, displayDir: URL, removedPaths: inout [String], failures: inout [String]
+    ) {
+        func removeFile(_ name: String) {
+            switch entryKind(inFD: mijiaFD, name: name) {
+            case .missing, .symlink: return
+            case .file:
+                if unlinkat(mijiaFD, name, 0) == 0 || errno == ENOENT {
+                    removedPaths.append(displayDir.appendingPathComponent(name).path)
+                } else {
+                    failures.append("unlink_failed:\(name)")
+                }
+            case .directory, .other: failures.append("unexpected_type:\(name)")
             }
         }
-        if ok && rmdir(dir.path) != 0 && errno != ENOENT { ok = false }
+        removeFile("raycast-snapshot.json")
+        guard let entries = listDirectoryEntries(fd: mijiaFD) else {
+            failures.append("readdir_failed:MenuBarMijia")
+            return
+        }
+        for name in entries where name.hasPrefix(".raycast-snapshot.tmp-") { removeFile(name) }
+    }
+
+    private static func removeDirectoryContentsNoFollow(fd: Int32) -> Bool {
+        guard let children = listDirectoryEntries(fd: fd) else { return false }
+        var ok = true
+        for name in children {
+            switch entryKind(inFD: fd, name: name) {
+            case .missing: continue
+            case .directory:
+                switch openDirNoFollow(parentFD: fd, name: name) {
+                case .opened(let childFD):
+                    let childOK = removeDirectoryContentsNoFollow(fd: childFD)
+                    close(childFD)
+                    if !childOK || (unlinkat(fd, name, AT_REMOVEDIR) != 0 && errno != ENOENT) { ok = false }
+                case .missing: continue
+                case .symlink:
+                    if unlinkat(fd, name, 0) != 0 && errno != ENOENT { ok = false }
+                case .notDirectory, .failed: ok = false
+                }
+            case .file, .symlink, .other:
+                if unlinkat(fd, name, 0) != 0 && errno != ENOENT { ok = false }
+            }
+        }
         return ok
+    }
+
+    private static func canonicalPath(forFD fd: Int32, fallback: URL) -> String {
+        #if canImport(Darwin)
+        var buf = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+        if fcntl(fd, F_GETPATH, &buf) == 0, let end = buf.firstIndex(of: 0), end > 0 {
+            let raw = String(decoding: buf[..<end], as: UTF8.self)
+            return canonicalDirectoryPath(URL(fileURLWithPath: raw, isDirectory: true))
+        }
+        #endif
+        return canonicalDirectoryPath(fallback)
     }
 
     // MARK: - Helper Process Verification & Termination
@@ -254,72 +342,94 @@ public enum UpgradeCleanup150 {
 
     private static func terminateVerified(_ snap: ProcessSnapshot, using control: ProcessControl) async -> Bool {
         await control.terminate(snap.pid) {
-            guard case .running(let current) = control.inspect(snap.pid) else { return false }
-            return current == snap
+            switch control.inspect(snap.pid) {
+            case .notRunning: return .gone
+            case .unverifiable: return .unverifiable
+            case .running(let current):
+                return (current == snap && current.parentPID == 1) ? .owned : .gone
+            }
         }
     }
 
-    private static func cleanHelperDirectory(
-        at dir: URL, allowedBinaryNames: Set<String>, readGo2RTCMetadata: Bool,
-        processControl: ProcessControl, removedPaths: inout [String],
-        terminatedPIDs: inout [Int32], failures: inout [String]
-    ) async {
-        switch entryKind(at: dir) {
-        case .missing, .symlink: return
-        case .directory: break
-        case .file, .other: failures.append("unexpected_type:\(dir.lastPathComponent)"); return
-        }
+    private static func hasHelperBinaryFile(inFD helperFD: Int32, allowedBinaryNames: Set<String>) -> Bool {
+        if allowedBinaryNames.contains(where: { entryKind(inFD: helperFD, name: $0) == .file }) { return true }
+        guard case .opened(let nestedBinFD) = openDirNoFollow(parentFD: helperFD, name: "bin") else { return false }
+        defer { close(nestedBinFD) }
+        return allowedBinaryNames.contains(where: { entryKind(inFD: nestedBinFD, name: $0) == .file })
+    }
 
-        let canonicalDir = canonicalDirectoryPath(dir)
+    private static func cleanHelperDirectory(
+        parentFD: Int32, name: String, displayURL: URL,
+        allowedBinaryNames: Set<String>, readGo2RTCMetadata: Bool,
+        currentAppBundleURL: URL?, processControl: ProcessControl,
+        removedPaths: inout [String], terminatedPIDs: inout [Int32], failures: inout [String]
+    ) async {
+        let helperFD: Int32
+        switch openDirNoFollow(parentFD: parentFD, name: name) {
+        case .missing, .symlink: return
+        case .notDirectory, .failed: failures.append("unexpected_type:\(name)"); return
+        case .opened(let fd): helperFD = fd
+        }
+        defer { close(helperFD) }
+
+        let canonicalDir = canonicalPath(forFD: helperFD, fallback: displayURL)
         var blocked = false, handledPIDs: Set<Int32> = []
 
         if readGo2RTCMetadata {
-            for candidate in readGo2RTCRecordedProcesses(in: dir) {
+            for candidate in readGo2RTCRecordedProcesses(inFD: helperFD) {
                 handledPIDs.insert(candidate.pid)
                 if candidate.pid <= 1 || candidate.pid == getpid() {
-                    blocked = true; failures.append("process_not_owned:\(dir.lastPathComponent)"); continue
+                    blocked = true; failures.append("process_not_owned:\(name)"); continue
                 }
                 switch processControl.inspect(candidate.pid) {
                 case .notRunning: continue
                 case .unverifiable:
-                    blocked = true; failures.append("process_unverifiable:\(dir.lastPathComponent)")
+                    blocked = true; failures.append("process_unverifiable:\(name)")
                 case .running(let snap):
                     guard matchesOwnedHelper(
                         snap, canonicalDir: canonicalDir, allowedNames: allowedBinaryNames,
                         expectedPath: candidate.executablePath,
                         expectedStartSeconds: candidate.startSeconds,
-                        expectedStartMicroseconds: candidate.startMicroseconds
+                        expectedStartMicroseconds: candidate.startMicroseconds,
+                        allowBundledResourcePath: true, currentAppBundleURL: currentAppBundleURL
                     ) else {
-                        blocked = true; failures.append("process_not_owned:\(dir.lastPathComponent)"); continue
+                        blocked = true
+                        let reason = snap.parentPID != 1 ? "process_has_live_parent" : "process_not_owned"
+                        failures.append("\(reason):\(name)")
+                        continue
                     }
                     if await terminateVerified(snap, using: processControl) { terminatedPIDs.append(snap.pid) }
-                    else { blocked = true; failures.append("process_terminate_failed:\(dir.lastPathComponent)") }
+                    else { blocked = true; failures.append("process_terminate_failed:\(name)") }
                 }
             }
         }
 
-        if let scanned = processControl.listOwnedProcessesInDirectory(dir, allowedBinaryNames) {
+        let scanDir = URL(fileURLWithPath: canonicalDir, isDirectory: true)
+        if let scanned = processControl.listOwnedProcessesInDirectory(scanDir, allowedBinaryNames) {
             for snap in scanned where !handledPIDs.contains(snap.pid) {
                 guard snap.pid > 1, snap.pid != getpid(),
-                      matchesOwnedHelper(snap, canonicalDir: canonicalDir, allowedNames: allowedBinaryNames,
-                                         expectedPath: nil, expectedStartSeconds: nil, expectedStartMicroseconds: nil) else { continue }
+                      matchesHelperPath(snap, canonicalDir: canonicalDir, allowedNames: allowedBinaryNames) else { continue }
+                guard snap.parentPID == 1 else {
+                    blocked = true; failures.append("process_has_live_parent:\(name)"); continue
+                }
                 if await terminateVerified(snap, using: processControl) { terminatedPIDs.append(snap.pid) }
-                else { blocked = true; failures.append("process_terminate_failed:\(dir.lastPathComponent)") }
+                else { blocked = true; failures.append("process_terminate_failed:\(name)") }
             }
-        } else if allowedBinaryNames.contains(where: {
-            entryKind(at: dir.appendingPathComponent($0)) == .file
-                || entryKind(at: dir.appendingPathComponent("bin").appendingPathComponent($0)) == .file
-        }) {
-            blocked = true; failures.append("process_scan_unavailable:\(dir.lastPathComponent)")
+        } else if hasHelperBinaryFile(inFD: helperFD, allowedBinaryNames: allowedBinaryNames) {
+            blocked = true; failures.append("process_scan_unavailable:\(name)")
         }
 
         guard !blocked else { return }
-        if removeDirectoryNoFollow(at: dir) { removedPaths.append(dir.path) }
-        else { failures.append("rmdir_failed:\(dir.lastPathComponent)") }
+        if removeDirectoryContentsNoFollow(fd: helperFD),
+           unlinkat(parentFD, name, AT_REMOVEDIR) == 0 || errno == ENOENT {
+            removedPaths.append(displayURL.path)
+        } else {
+            failures.append("rmdir_failed:\(name)")
+        }
     }
 
-    private static func readSmallRegularFileNoFollow(at url: URL, maxBytes: Int = 8192) -> Data? {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    private static func readSmallRegularFileNoFollow(inFD dirFD: Int32, name: String, maxBytes: Int = 8192) -> Data? {
+        let fd = posixOpenAt(dirFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var st = stat()
@@ -337,9 +447,9 @@ public enum UpgradeCleanup150 {
         return decoded
     }
 
-    private static func readGo2RTCRecordedProcesses(in binDir: URL) -> [RecordedProcess] {
+    private static func readGo2RTCRecordedProcesses(inFD binFD: Int32) -> [RecordedProcess] {
         var byPID: [Int32: RecordedProcess] = [:]
-        if let pidData = readSmallRegularFileNoFollow(at: binDir.appendingPathComponent("go2rtc.pid")) {
+        if let pidData = readSmallRegularFileNoFollow(inFD: binFD, name: "go2rtc.pid") {
             if let decoded = try? JSONDecoder().decode(PIDFilePayload.self, from: pidData), decoded.pid > 0 {
                 byPID[decoded.pid] = RecordedProcess(
                     pid: decoded.pid, executablePath: decoded.executablePath,
@@ -350,7 +460,7 @@ public enum UpgradeCleanup150 {
                 byPID[pid] = RecordedProcess(pid: pid, executablePath: nil, startSeconds: nil, startMicroseconds: nil)
             }
         }
-        if let ownerData = readSmallRegularFileNoFollow(at: binDir.appendingPathComponent("go2rtc.owner")),
+        if let ownerData = readSmallRegularFileNoFollow(inFD: binFD, name: "go2rtc.owner"),
            let text = String(data: ownerData, encoding: .utf8) {
             var fields: [String: String] = [:]
             for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
@@ -376,15 +486,48 @@ public enum UpgradeCleanup150 {
         return resolved.hasSuffix("/") ? resolved : resolved + "/"
     }
 
-    static func matchesOwnedHelper(
-        _ snapshot: ProcessSnapshot, canonicalDir: String, allowedNames: Set<String>,
-        expectedPath: String?, expectedStartSeconds: UInt64?, expectedStartMicroseconds: UInt64?
+    private static func isTrustedBundledBinaryPath(
+        _ resolvedExe: String, allowedNames: Set<String>, currentAppBundleURL: URL?
+    ) -> Bool {
+        let exeURL = URL(fileURLWithPath: resolvedExe)
+        guard allowedNames.contains(exeURL.lastPathComponent) else { return false }
+        let binDir = exeURL.deletingLastPathComponent()
+        let resourcesDir = binDir.deletingLastPathComponent()
+        let contentsDir = resourcesDir.deletingLastPathComponent()
+        let bundleDir = contentsDir.deletingLastPathComponent()
+        guard binDir.lastPathComponent == "bin", resourcesDir.lastPathComponent == "Resources",
+              contentsDir.lastPathComponent == "Contents" else { return false }
+        if let currentAppBundleURL,
+           bundleDir.path == currentAppBundleURL.resolvingSymlinksInPath().standardizedFileURL.path {
+            return true
+        }
+        return trustedBundledAppNames.contains(bundleDir.lastPathComponent)
+    }
+
+    private static func matchesHelperPath(
+        _ snapshot: ProcessSnapshot, canonicalDir: String, allowedNames: Set<String>
     ) -> Bool {
         let rawExe = snapshot.executablePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawExe.isEmpty else { return false }
         let resolvedExe = URL(fileURLWithPath: rawExe).resolvingSymlinksInPath().standardizedFileURL.path
-        guard resolvedExe.hasPrefix(canonicalDir),
-              allowedNames.contains(URL(fileURLWithPath: resolvedExe).lastPathComponent) else { return false }
+        return resolvedExe.hasPrefix(canonicalDir)
+            && allowedNames.contains(URL(fileURLWithPath: resolvedExe).lastPathComponent)
+    }
+
+    static func matchesOwnedHelper(
+        _ snapshot: ProcessSnapshot, canonicalDir: String, allowedNames: Set<String>,
+        expectedPath: String?, expectedStartSeconds: UInt64?, expectedStartMicroseconds: UInt64?,
+        allowBundledResourcePath: Bool = false, currentAppBundleURL: URL? = nil
+    ) -> Bool {
+        guard snapshot.parentPID == 1 else { return false }
+        let rawExe = snapshot.executablePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawExe.isEmpty else { return false }
+        let resolvedExe = URL(fileURLWithPath: rawExe).resolvingSymlinksInPath().standardizedFileURL.path
+        let inCanonicalDir = resolvedExe.hasPrefix(canonicalDir)
+            && allowedNames.contains(URL(fileURLWithPath: resolvedExe).lastPathComponent)
+        let inTrustedBundle = allowBundledResourcePath && expectedPath != nil
+            && isTrustedBundledBinaryPath(resolvedExe, allowedNames: allowedNames, currentAppBundleURL: currentAppBundleURL)
+        guard inCanonicalDir || inTrustedBundle else { return false }
         if let expectedPath, !expectedPath.isEmpty {
             let resolvedExpected = URL(fileURLWithPath: expectedPath).resolvingSymlinksInPath().standardizedFileURL.path
             if resolvedExpected != resolvedExe { return false }
@@ -417,7 +560,8 @@ public enum UpgradeCleanup150 {
               after.pbi_uid == before.pbi_uid else { return .unverifiable }
         return .running(ProcessSnapshot(
             pid: pid, executablePath: String(decoding: buffer[..<end], as: UTF8.self),
-            startSeconds: after.pbi_start_tvsec, startMicroseconds: after.pbi_start_tvusec
+            startSeconds: after.pbi_start_tvsec, startMicroseconds: after.pbi_start_tvusec,
+            parentPID: Int32(after.pbi_ppid)
         ))
         #else
         return .unverifiable
@@ -436,9 +580,7 @@ public enum UpgradeCleanup150 {
         let canonicalDir = canonicalDirectoryPath(dir), selfPID = getpid()
         return pids.prefix(Int(bytesRead) / MemoryLayout<pid_t>.size).compactMap { pid in
             guard pid > 1, pid != selfPID, case .running(let snap) = liveInspect(pid: pid),
-                  matchesOwnedHelper(snap, canonicalDir: canonicalDir, allowedNames: allowedNames,
-                                     expectedPath: nil, expectedStartSeconds: nil, expectedStartMicroseconds: nil)
-            else { return nil }
+                  matchesHelperPath(snap, canonicalDir: canonicalDir, allowedNames: allowedNames) else { return nil }
             return snap
         }
         #else
@@ -446,13 +588,22 @@ public enum UpgradeCleanup150 {
         #endif
     }
 
-    private static func liveTerminate(pid: Int32, whileOwned: @escaping @Sendable () -> Bool) async -> Bool {
-        guard whileOwned() else { return true }
-        _ = kill(pid, SIGTERM)
-        for _ in 0..<15 { guard whileOwned() else { return true }; try? await Task.sleep(for: .milliseconds(50)) }
-        guard whileOwned() else { return true }
-        _ = kill(pid, SIGKILL)
-        for _ in 0..<10 { guard whileOwned() else { return true }; try? await Task.sleep(for: .milliseconds(50)) }
-        return !whileOwned()
+    static func liveTerminate(
+        pid: Int32, checkOwnership: @escaping @Sendable () -> ProcessOwnershipCheck
+    ) async -> Bool {
+        func sendAndWait(_ sig: Int32, polls: Int) async -> ProcessOwnershipCheck {
+            let before = checkOwnership()
+            guard before == .owned else { return before }
+            _ = kill(pid, sig)
+            for _ in 0..<polls {
+                let state = checkOwnership()
+                if state != .owned { return state }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return checkOwnership()
+        }
+        let afterTerm = await sendAndWait(SIGTERM, polls: 15)
+        if afterTerm != .owned { return afterTerm == .gone }
+        return await sendAndWait(SIGKILL, polls: 10) == .gone
     }
 }

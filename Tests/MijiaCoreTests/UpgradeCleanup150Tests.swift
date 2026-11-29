@@ -9,6 +9,7 @@ private final class FakeProcessControl: @unchecked Sendable {
     var inspections: [Int32: UpgradeCleanup150.ProcessInspection] = [:]
     var scannedByDirName: [String: [UpgradeCleanup150.ProcessSnapshot]]? = [:]
     var terminateSucceeds = true
+    var onTerminate: (@Sendable (Int32) -> Void)?
     private(set) var terminatedPIDs: [Int32] = []
 
     var control: UpgradeCleanup150.ProcessControl {
@@ -17,8 +18,14 @@ private final class FakeProcessControl: @unchecked Sendable {
             listOwnedProcessesInDirectory: { [self] dir, _ in
                 lock.withLock { scannedByDirName?[dir.lastPathComponent] ?? (scannedByDirName == nil ? nil : []) }
             },
-            terminate: { [self] pid, whileOwned in
-                guard whileOwned() else { return true }
+            terminate: { [self] pid, checkOwnership in
+                switch checkOwnership() {
+                case .gone: return true
+                case .unverifiable: return false
+                case .owned: break
+                }
+                let hook = lock.withLock { onTerminate }
+                hook?(pid)
                 return lock.withLock {
                     terminatedPIDs.append(pid)
                     if terminateSucceeds { inspections[pid] = .notRunning }
@@ -37,9 +44,34 @@ private final class CounterBox: @unchecked Sendable {
     func tick() -> Bool { lock.withLock { _count += 1; return nextResult } }
 }
 
+private final class CheckedLegacyItems: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data]
+    var failDeletes: Set<String>
+    init(_ items: [String: Data], failDeletes: Set<String> = []) { self.items = items; self.failDeletes = failDeletes }
+    var remaining: [String: Data] { lock.withLock { items } }
+    func clearFailures() { lock.withLock { failDeletes.removeAll() } }
+    var legacy: CredentialVault.LegacyItems {
+        CredentialVault.LegacyItems(
+            accounts: { [self] in lock.withLock { items.keys.sorted() } },
+            read: { [self] acc in lock.withLock { items[acc] } },
+            delete: { [self] acc in lock.withLock { if !failDeletes.contains(acc) { items[acc] = nil } } },
+            deleteResult: { [self] acc in
+                lock.withLock {
+                    if failDeletes.contains(acc) { return false }
+                    items[acc] = nil
+                    return true
+                }
+            }
+        )
+    }
+}
+
+private struct DefaultsBox: @unchecked Sendable { let value: InMemoryUserDefaults }
+
 private func defaultsKeysProvider(_ defaults: InMemoryUserDefaults) -> @Sendable () -> [String] {
-    nonisolated(unsafe) let box = defaults
-    return { Array(box.storedValues().keys) }
+    let box = DefaultsBox(value: defaults)
+    return { Array(box.value.storedValues().keys) }
 }
 
 private func makeTempRoot() throws -> URL {
@@ -91,6 +123,7 @@ struct UpgradeCleanup150Tests {
         let tvBridge = mijia.appendingPathComponent("TVBridge", isDirectory: true)
         let events = root.appendingPathComponent("MenuBarHome/CameraEvents", isDirectory: true)
         let go2rtcPath = bin.appendingPathComponent("go2rtc")
+        let ffmpegPath = bin.appendingPathComponent("ffmpeg")
         let tvBridgeBin = tvBridge.appendingPathComponent("bin/mbh-tv-bridge")
         let keepFiles = [
             mijia.appendingPathComponent("canonical-devices.json"),
@@ -100,7 +133,7 @@ struct UpgradeCleanup150Tests {
         let dropFiles = [
             mijia.appendingPathComponent("raycast-snapshot.json"),
             mijia.appendingPathComponent(".raycast-snapshot.tmp-12-1"),
-            go2rtcPath, bin.appendingPathComponent("go2rtc.yaml"), bin.appendingPathComponent("go2rtc.log"),
+            go2rtcPath, ffmpegPath, bin.appendingPathComponent("go2rtc.yaml"), bin.appendingPathComponent("go2rtc.log"),
             tvBridgeBin, events.appendingPathComponent("events.json"), events.appendingPathComponent("snapshot-1.jpeg"),
         ]
         for f in keepFiles + dropFiles { try writeFile(f, "data") }
@@ -111,9 +144,11 @@ struct UpgradeCleanup150Tests {
 
         let proc = FakeProcessControl()
         let tvSnap = UpgradeCleanup150.ProcessSnapshot(pid: 7777, executablePath: tvBridgeBin.path, startSeconds: 300, startMicroseconds: 400)
+        let ffmpegSnap = UpgradeCleanup150.ProcessSnapshot(pid: 5555, executablePath: ffmpegPath.path, startSeconds: 500, startMicroseconds: 600)
         proc.inspections[4242] = .running(.init(pid: 4242, executablePath: go2rtcPath.path, startSeconds: 100, startMicroseconds: 200))
+        proc.inspections[5555] = .running(ffmpegSnap)
         proc.inspections[7777] = .running(tvSnap)
-        proc.scannedByDirName = ["TVBridge": [tvSnap]]
+        proc.scannedByDirName = ["TVBridge": [tvSnap], "bin": [ffmpegSnap]]
         let spotlight = CounterBox()
         let env = UpgradeCleanup150.Environment(
             vault: vault, defaults: defaults, defaultsKeys: defaultsKeysProvider(defaults),
@@ -131,7 +166,7 @@ struct UpgradeCleanup150Tests {
         #expect(defaults.bool(forKey: "assistant_habit_learning_enabled"))
         #expect(defaults.string(forKey: "panel_theme") == "classic")
         for k in dropDefaults { #expect(defaults.object(forKey: k) == nil) }
-        #expect(Set(proc.terminatedPIDs) == [4242, 7777])
+        #expect(Set(proc.terminatedPIDs) == [4242, 5555, 7777])
         for p in [mijia.appendingPathComponent("raycast-snapshot.json"), mijia.appendingPathComponent(".raycast-snapshot.tmp-12-1"), bin, tvBridge, events] {
             #expect(!FileManager.default.fileExists(atPath: p.path))
         }
@@ -170,15 +205,15 @@ struct UpgradeCleanup150Tests {
         #expect(storage.storedItems == ["ha_access_token": Data("ha".utf8)])
     }
 
-    @Test("PID outside bin/, mismatched start time, or unverifiable is never killed and keeps the binary")
+    @Test("Foreign, live-parent, mismatched start time, or unverifiable PID is never killed and keeps the binary")
     func foreignOrUnverifiablePIDIsNotKilledAndBinaryKept() async throws {
-        for scenario in ["foreignPath", "startTimeMismatch", "unverifiable"] {
+        for scenario in ["foreignPath", "startTimeMismatch", "liveParent", "unverifiable"] {
             let root = try makeTempRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let bin = root.appendingPathComponent("MenuBarMijia/bin", isDirectory: true)
             let go2rtcPath = bin.appendingPathComponent("go2rtc")
             try writeFile(go2rtcPath, "bin")
-            if scenario == "startTimeMismatch" {
+            if scenario == "startTimeMismatch" || scenario == "liveParent" {
                 try writeFile(bin.appendingPathComponent("go2rtc.pid"),
                               #"{"pid":9999,"executablePath":"\#(go2rtcPath.path)","startSeconds":100,"startMicroseconds":200}"#)
             } else {
@@ -190,6 +225,7 @@ struct UpgradeCleanup150Tests {
             proc.inspections[9999] = switch scenario {
             case "foreignPath": .running(.init(pid: 9999, executablePath: "/opt/homebrew/bin/go2rtc", startSeconds: 1, startMicroseconds: 2))
             case "startTimeMismatch": .running(.init(pid: 9999, executablePath: go2rtcPath.path, startSeconds: 999, startMicroseconds: 200))
+            case "liveParent": .running(.init(pid: 9999, executablePath: go2rtcPath.path, startSeconds: 100, startMicroseconds: 200, parentPID: 8888))
             default: .unverifiable
             }
             let defaults = InMemoryUserDefaults()
@@ -201,33 +237,62 @@ struct UpgradeCleanup150Tests {
             #expect(FileManager.default.fileExists(atPath: go2rtcPath.path))
             #expect(!defaults.bool(forKey: UpgradeCleanup150.doneKey))
         }
+        // Unverifiable mid-termination never treats the process as exited.
+        #expect(await UpgradeCleanup150.liveTerminate(pid: 999_999) { .unverifiable } == false)
     }
 
-    @Test("Never follows symlinked bin/ out of app support; Spotlight failure leaves done unset without throwing")
-    func symlinkRefusalAndSpotlightRetry() async throws {
+    @Test("Held FD resists mid-flight parent symlink swap; handles bundled go2rtc and pre-1.1.0 checked delete retry")
+    func parentSymlinkSwapBundledGo2RTCAndLegacyRetry() async throws {
         let root = try makeTempRoot(), outside = try makeTempRoot()
         defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: outside) }
-        let outsideFile = outside.appendingPathComponent("keep.txt")
-        try writeFile(outsideFile, "safe")
-        let mijia = root.appendingPathComponent("MenuBarMijia", isDirectory: true)
-        try FileManager.default.createDirectory(at: mijia, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: mijia.appendingPathComponent("bin"), withDestinationURL: outside)
+        let outsideVictim = outside.appendingPathComponent("bin/victim.txt")
+        try writeFile(outsideVictim, "safe")
 
+        let mijia = root.appendingPathComponent("MenuBarMijia", isDirectory: true)
+        let tvBin = mijia.appendingPathComponent("TVBridge/mbh-tv-bridge")
+        let binDir = mijia.appendingPathComponent("bin", isDirectory: true)
+        try writeFile(tvBin, "tv")
+        let bundledGo2RTC = "/Applications/MenuBarHome.app/Contents/Resources/bin/go2rtc"
+        try writeFile(binDir.appendingPathComponent("go2rtc.pid"),
+                      #"{"pid":6161,"executablePath":"\#(bundledGo2RTC)","startSeconds":77,"startMicroseconds":88}"#)
+
+        let proc = FakeProcessControl()
+        let tvSnap = UpgradeCleanup150.ProcessSnapshot(pid: 6060, executablePath: tvBin.path, startSeconds: 11, startMicroseconds: 22)
+        proc.inspections[6060] = .running(tvSnap)
+        proc.inspections[6161] = .running(.init(pid: 6161, executablePath: bundledGo2RTC, startSeconds: 77, startMicroseconds: 88))
+        proc.scannedByDirName = ["TVBridge": [tvSnap]]
+        let movedMijia = root.appendingPathComponent("MenuBarMijia.moved", isDirectory: true)
+        proc.onTerminate = { pid in
+            guard pid == 6060 else { return }
+            try? FileManager.default.moveItem(at: mijia, to: movedMijia)
+            try? FileManager.default.createSymbolicLink(at: mijia, withDestinationURL: outside)
+        }
+
+        let storage = MemoryVaultStorage()
+        let checkedLegacy = CheckedLegacyItems(
+            ["ha_access_token": Data("ha".utf8), "assistant_api_key": Data("ai".utf8)],
+            failDeletes: ["assistant_api_key"]
+        )
+        let vault = CredentialVault(storage: storage.storage, legacy: checkedLegacy.legacy)
         let defaults = InMemoryUserDefaults(), spotlight = CounterBox()
         spotlight.nextResult = false
         let env = UpgradeCleanup150.Environment(
-            vault: CredentialVault(storage: MemoryVaultStorage().storage), defaults: defaults,
-            defaultsKeys: defaultsKeysProvider(defaults), appSupportDirectory: root,
-            processControl: FakeProcessControl().control, clearSpotlight: { spotlight.tick() }
+            vault: vault, defaults: defaults, defaultsKeys: defaultsKeysProvider(defaults),
+            appSupportDirectory: root, processControl: proc.control, clearSpotlight: { spotlight.tick() }
         )
-        let failed = await UpgradeCleanup150.run(environment: env)
-        #expect(!failed.completed && failed.failures == ["spotlight_clear_failed"])
-        #expect(!defaults.bool(forKey: UpgradeCleanup150.doneKey))
-        #expect(FileManager.default.fileExists(atPath: outsideFile.path))
 
+        let first = await UpgradeCleanup150.run(environment: env)
+        #expect(!first.completed && first.failures.contains("vault_write_failed") && first.failures.contains("spotlight_clear_failed"))
+        #expect(storage.writes == 1 && storage.storedItems == ["ha_access_token": Data("ha".utf8)])
+        #expect(Set(proc.terminatedPIDs) == [6060, 6161])
+        #expect(FileManager.default.fileExists(atPath: outsideVictim.path))
+        #expect(!defaults.bool(forKey: UpgradeCleanup150.doneKey))
+
+        checkedLegacy.clearFailures()
         spotlight.nextResult = true
-        let ok = await UpgradeCleanup150.run(environment: env)
-        #expect(ok.completed && defaults.bool(forKey: UpgradeCleanup150.doneKey))
-        #expect(FileManager.default.fileExists(atPath: outsideFile.path))
+        let second = await UpgradeCleanup150.run(environment: env)
+        #expect(second.completed && defaults.bool(forKey: UpgradeCleanup150.doneKey))
+        #expect(checkedLegacy.remaining.isEmpty && storage.writes == 1)
+        #expect(FileManager.default.fileExists(atPath: outsideVictim.path))
     }
 }

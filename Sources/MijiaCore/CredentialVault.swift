@@ -217,49 +217,95 @@ public final class CredentialVault: @unchecked Sendable {
         return true
     }
 
+    private func deleteMatchingLegacyChecked(_ accounts: [String]) -> (removed: Int, failed: Bool) {
+        var removed = 0
+        var failed = false
+        for account in accounts {
+            let deleted = legacy.deleteResult?(account) ?? { legacy.delete(account); return true }()
+            if deleted { removed += 1 } else { failed = true }
+        }
+        return (removed, failed)
+    }
+
+    private func applyLegacyCleanupUnlocked(
+        keptItems: [String: Data], keptLegacy: [String], matchingStandalone: [String], removedFromItems: Int
+    ) -> BulkRemovalOutcome {
+        if !keptItems.isEmpty {
+            guard persist(keptItems) else { return .writeFailed }
+            for kept in keptLegacy { legacy.delete(kept) }
+        }
+        let result = deleteMatchingLegacyChecked(matchingStandalone)
+        if result.failed { return .writeFailed }
+        if keptItems.isEmpty { state = .loaded([:]) }
+        return .updated(max(removedFromItems, result.removed))
+    }
+
     /// Atomically removes every account matching `predicate` from the single-item vault (one write-back)
-    /// and deletes matching pre-1.1.0 standalone items. Skips without writing when the vault or legacy
-    /// listing is unreadable, and never creates a vault item when nothing matched.
+    /// and deletes matching pre-1.1.0 standalone items. Verifies readability before any write or delete,
+    /// skips without side effects when unreadable, and never creates a vault item when nothing kept needs it.
     @discardableResult
     public func removeAccounts(matching predicate: (String) -> Bool) -> BulkRemovalOutcome {
         lock.lock()
         defer { lock.unlock() }
-        guard let writable = itemsForWriteUnlocked(retryingUnavailable: false),
-              let standaloneAccounts = legacy.accounts() else {
+
+        if case .unloaded = state {
+            switch storage.read() {
+            case .found(let blob):
+                guard let decoded = Self.decode(blob) else { state = .unavailable; return .unavailable }
+                state = .loaded(decoded)
+            case .unavailable:
+                state = .unavailable
+                return .unavailable
+            case .notFound:
+                guard let accounts = legacy.accounts() else { state = .unavailable; return .unavailable }
+                let matching = accounts.filter(predicate)
+                guard !matching.isEmpty else { return .unchanged }
+                let keptAccounts = accounts.filter { !predicate($0) }
+                var keptItems: [String: Data] = [:], unreadable: Set<String> = []
+                for account in keptAccounts {
+                    if let data = legacy.read(account) { keptItems[account] = data } else { unreadable.insert(account) }
+                }
+                guard unreadable.isEmpty else {
+                    state = .partialLegacy(items: keptItems, unreadable: unreadable, allLegacyAccounts: Set(accounts))
+                    return .unavailable
+                }
+                return applyLegacyCleanupUnlocked(
+                    keptItems: keptItems, keptLegacy: keptAccounts, matchingStandalone: matching, removedFromItems: 0
+                )
+            }
+        }
+
+        switch state {
+        case .loaded(var items):
+            guard let standaloneAccounts = legacy.accounts() else { return .unavailable }
+            var removedFromVault = 0
+            for account in Array(items.keys) where predicate(account) {
+                items.removeValue(forKey: account)
+                removedFromVault += 1
+            }
+            let matchingStandalone = standaloneAccounts.filter(predicate)
+            if removedFromVault == 0 && matchingStandalone.isEmpty { return .unchanged }
+            if removedFromVault > 0 { guard persist(items) else { return .writeFailed } }
+            let result = deleteMatchingLegacyChecked(matchingStandalone)
+            return result.failed ? .writeFailed : .updated(removedFromVault + result.removed)
+
+        case .partialLegacy(let items, let unreadable, let allLegacyAccounts):
+            guard unreadable.isEmpty, let standaloneAccounts = legacy.accounts() else { return .unavailable }
+            let matchingSet = Set(standaloneAccounts).union(allLegacyAccounts).filter(predicate)
+            var keptItems = items, removedFromItems = 0
+            for account in Array(keptItems.keys) where predicate(account) {
+                keptItems.removeValue(forKey: account)
+                removedFromItems += 1
+            }
+            if removedFromItems == 0 && matchingSet.isEmpty { return .unchanged }
+            return applyLegacyCleanupUnlocked(
+                keptItems: keptItems, keptLegacy: Array(allLegacyAccounts.subtracting(matchingSet)),
+                matchingStandalone: matchingSet.sorted(), removedFromItems: removedFromItems
+            )
+
+        case .unloaded, .unavailable:
             return .unavailable
         }
-        var items = writable.items
-        var removedFromVault = 0
-        for account in Array(items.keys) where predicate(account) {
-            items.removeValue(forKey: account)
-            removedFromVault += 1
-        }
-        let matchingStandalone = standaloneAccounts.filter(predicate)
-        if removedFromVault == 0 && writable.legacyAccounts.isEmpty && matchingStandalone.isEmpty {
-            return .unchanged
-        }
-        if removedFromVault > 0 || !writable.legacyAccounts.isEmpty {
-            guard persist(items) else { return .writeFailed }
-            for legacyAccount in writable.legacyAccounts {
-                legacy.delete(legacyAccount)
-            }
-        }
-        var removedStandalone = 0
-        var standaloneFailed = false
-        for account in matchingStandalone where !writable.legacyAccounts.contains(account) {
-            let deleted = legacy.deleteResult?(account) ?? {
-                legacy.delete(account)
-                return true
-            }()
-            if deleted {
-                removedStandalone += 1
-            } else {
-                standaloneFailed = true
-            }
-        }
-        if standaloneFailed { return .writeFailed }
-        let total = removedFromVault + removedStandalone
-        return total > 0 ? .updated(total) : .unchanged
     }
 
     /// Adds the value only when the account is empty; an existing credential always wins over a migrated one.
