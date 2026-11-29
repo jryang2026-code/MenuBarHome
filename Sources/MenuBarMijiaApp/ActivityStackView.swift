@@ -70,18 +70,12 @@ enum ActivityStackPolicy {
 /// Persistent activity surface; transient undo and toast state belongs to TransientStackView.
 struct ActivityStackView<Content: View>: View {
     let activities: [PanelActivity]
-    var missedTimers: [ScheduledCommand] = []
     let store: HomeStore
     @Binding var isExpanded: Bool
     var expandedViewportHeight: CGFloat? = nil
     var theme: PanelTheme = .liquidGlass
     let dismiss: (PanelActivity) -> Void
     let clear: () -> Void
-    var runMissedTimer: ((UUID) -> Void)? = nil
-    /// 确认 on a legacy timer saved before scopes existed (#22): stamps the sources on screen at
-    /// the tap and arms the timer for its own `fireDate` instead of running it.
-    var confirmMissedTimer: ((UUID) -> Void)? = nil
-    var dismissMissedTimer: ((UUID) -> Void)? = nil
     let label: (PanelActivity) -> String
     @ViewBuilder let content: (PanelActivity) -> Content
     @Environment(\.effectiveReduceMotion) private var reduceMotion
@@ -92,7 +86,7 @@ struct ActivityStackView<Content: View>: View {
 
     var body: some View {
         let tiered = ActivityStackPolicy.partition(activities: activities, store: store)
-        if !tiered.pinned.isEmpty || !missedTimers.isEmpty || !tiered.ordinary.isEmpty {
+        if !tiered.pinned.isEmpty || !tiered.ordinary.isEmpty {
             let stack = stackContent(tiered: tiered)
             if theme == .classic, let maxHeight = expandedViewportHeight {
                 BoundedActivityStackLayout(maxHeight: maxHeight) {
@@ -112,11 +106,9 @@ struct ActivityStackView<Content: View>: View {
     private func stackContent(tiered: TieredPanelActivities) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(tiered.pinned) { pinnedCard($0) }
-            ForEach(missedTimers) { missedTimerCard($0) }
             if !tiered.ordinary.isEmpty { ordinaryReminderSection(tiered.ordinary) }
         }
         .animation(animation, value: activities.map(\.id))
-        .animation(animation, value: missedTimers.map(\.id))
     }
 
     private func pinnedCard(_ activity: PanelActivity) -> some View {
@@ -149,54 +141,6 @@ struct ActivityStackView<Content: View>: View {
                 Button(L10n.tr("清除", "Dismiss")) { dismiss(activity) }
             }
         }
-    }
-
-    private func missedTimerCard(_ entry: ScheduledCommand) -> some View {
-        // A timer saved before scopes existed has no recorded owner. It is not a missed timer of
-        // this home: while it is still ahead it offers 确认 (arm for its own time), and once due it
-        // can be run once. Neither path arms it automatically (#22).
-        let unscoped = entry.effectiveSourceScopes == nil
-        let awaitsConfirmation = unscoped && entry.fireDate > Date()
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Label(
-                    unscoped
-                        ? L10n.tr("来源待确认：\(entry.reply)", "Source unverified: \(entry.reply)")
-                        : L10n.tr("已错过的定时：\(entry.reply)", "Missed timer: \(entry.reply)"),
-                    systemImage: unscoped ? "questionmark.circle.fill" : "exclamationmark.clock.fill"
-                )
-                .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                .foregroundStyle(.primary)
-                Spacer(minLength: 4)
-            }
-            HStack(spacing: 8) {
-                if awaitsConfirmation {
-                    Button(L10n.tr("确认", "Confirm")) { confirmMissedTimer?(entry.id) }
-                        .themedPillButtonStyle(theme, isSelected: true, tintColor: .orange)
-                        .help(L10n.tr(
-                            "确认这个定时属于当前家庭，到点后照常执行",
-                            "Confirm this timer belongs to the current home; it runs at its set time"
-                        ))
-                } else {
-                    Button(L10n.tr("立即执行", "Run Now")) { runMissedTimer?(entry.id) }
-                        .themedPillButtonStyle(theme, isSelected: true, tintColor: .orange)
-                }
-                Button(L10n.tr("忽略", "Dismiss")) {
-                    withAnimation(animation) { dismissMissedTimer?(entry.id) }
-                }
-                .themedPillButtonStyle(theme)
-                .accessibilityLabel(Text(L10n.tr(
-                    unscoped ? "忽略来源待确认的定时" : "忽略已错过的定时",
-                    unscoped ? "Dismiss unverified timer" : "Dismiss missed timer"
-                )))
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .themedAdaptiveGlass(theme, in: shape)
-        .clipShape(shape)
-        .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
-        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder

@@ -948,7 +948,6 @@ private struct GeneralSettingsTab: View {
                 }
             }
 
-            AutomationSettingsSection(store: store)
             EnergySettingsSection(store: store)
         }
         .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }
@@ -1234,8 +1233,8 @@ struct HADisableConnectionConfirmation: Equatable {
         let names = itemsToPause.prefix(6).map(\.name).joined(separator: sep)
         let suffix = itemsToPause.count > 6 ? "…" : ""
         return L10n.format(
-            "停用 Home Assistant 连接后，以下受影响的定时、自动化或快捷动作将暂停保留，重新启用连接后自动复验恢复：%@%@",
-            "Turning off the Home Assistant connection will pause and keep the following affected timers, automations, or quick actions until you turn it back on: %@%@",
+            "停用 Home Assistant 连接后，以下受影响的快捷动作将暂停保留，重新启用连接后自动复验恢复：%@%@",
+            "Turning off the Home Assistant connection will pause and keep the following affected quick actions until you turn it back on: %@%@",
             names, suffix
         )
     }
@@ -1334,13 +1333,13 @@ private struct ConnectionSettingsTab: View {
         let message: String
         if kinds.contains(.corruptedReferenceStore) {
             message = L10n.tr(
-                "无法停用该连接：本地保存的定时、自动化或布局数据已损坏。请先在对应页面修复或删除这些数据后重试",
-                "Could not turn off this connection: saved timers, automations or layout data are damaged. Fix or delete them in their pages and try again"
+                "无法停用该连接：本地保存的快捷动作或布局数据已损坏。请先修复或删除这些数据后重试",
+                "Could not turn off this connection: saved quick actions or layout data are damaged. Fix or delete them and try again"
             )
         } else if kinds.contains(.unresolvedReferenceOwnership) {
             message = L10n.tr(
-                "无法停用该连接：有定时或自动化无法确认目标属于哪个连接。请先在这些项目里重新选择目标",
-                "Could not turn off this connection: a timer or automation has targets that cannot be attributed to a connection. Reselect their targets first"
+                "无法停用该连接：有快捷动作无法确认目标属于哪个连接。请先重新选择目标",
+                "Could not turn off this connection: a quick action has targets that cannot be attributed to a connection. Reselect its targets first"
             )
         } else if kinds.contains(.stalePreviewGeneration) {
             message = L10n.tr(
@@ -2017,8 +2016,8 @@ struct NotificationRationaleCard: View {
             .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
 
             Text(L10n.tr(
-                "用于推送安全提醒与定时通知",
-                "Used for safety alerts and timer notices"
+                "用于推送安全与门铃提醒",
+                "Used for safety and doorbell alerts"
             ))
             .font(.system(size: DesignTokens.TypeSize.caption))
             .foregroundStyle(DesignTokens.secondaryText)
@@ -2097,13 +2096,6 @@ private struct PrivacySettingsTab: View {
                         set: { store.blockControlWhileLocked = $0 }
                     )
                 )
-                Text(L10n.tr(
-                    "不影响定时任务与自动化规则",
-                    "Timers and automation rules still run"
-                ))
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
             }
 
             SettingsSection(title: L10n.tr("守护提醒与通知", "Safety Alerts & Notifications")) {

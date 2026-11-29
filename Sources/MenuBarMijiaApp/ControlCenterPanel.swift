@@ -502,7 +502,7 @@ public struct ControlCenterPanel: View {
             let quickIndexBadges = quickIndex.badges
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    if !store.panelActivities.isEmpty || !store.missedScheduledCommands.isEmpty {
+                    if !store.panelActivities.isEmpty {
                         activityStack
                             .accessibilityIdentifier("panel-system-notice")
                     }

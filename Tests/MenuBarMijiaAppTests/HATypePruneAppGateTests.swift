@@ -97,8 +97,8 @@ struct HATypePruneAppGateTests {
     @Test("A background change to the pause list requires a separate review before Apply")
     func refreshingThePickerDoesNotConfirmNewPauses() async throws {
         let (store, _) = try await Self.makeStore()
-        store.capabilitySelection.enabledCategories.insert(.plug)
-        let picked = store.capabilitySelection.enabledCategories.subtracting([.plug])
+        store.capabilitySelection.enabledCategories.insert(.climate)
+        let picked = store.capabilitySelection.enabledCategories.subtracting([.climate])
         let original = store.previewDeviceCategorySelection(picked)
         #expect(original.pauseItemKeys.isEmpty)
         var review = DeviceTypeSelectionReview(original)
@@ -115,14 +115,14 @@ struct HATypePruneAppGateTests {
         #expect(!review.needsReview)
         #expect(review.confirm(shown: original, latest: moreVisibleCards, reviewOnly: false) == .apply)
 
-        let timer = ScheduledCommand(
-            reply: "关阳台取暖器", fireDate: .distantFuture,
-            plan: IntentPlan(intents: [.init(targetId: Self.hiddenPlug.id, operation: .power(false))], reply: "", source: .local),
-            sourceScope: store.homeAssistantScopeIdentifier, sourceScopes: [store.homeAssistantScopeIdentifier]
+        let haClimate = SmartDevice(
+            id: "dev_ac", name: "卧室空调", roomId: "bedroom", roomName: "卧室",
+            model: "ha.climate", isOnline: true,
+            kind: .climate(ClimateSpec(entityId: "climate.bedroom", isOn: true, hvacMode: "cool", availableModes: ["cool", "off"], targetTemperature: 24))
         )
-        store.scheduledCommands = [timer]
+        store.handleProviderEvent(.snapshotUpdated(SynthesizedHome(devices: [unaffectedLight, haClimate])))
         let updated = store.previewDeviceCategorySelection(picked)
-        #expect(updated.pauseItemKeys == ["waitingTimer:\(timer.id.uuidString)"])
+        #expect(updated.pauseItemKeys == ["quickAction:\(QuickAction.climateSleepOff.rawValue)"])
         #expect(updated.generation == original.generation)
 
         review.shown = updated
@@ -132,6 +132,6 @@ struct HATypePruneAppGateTests {
         #expect(review.confirm(shown: updated, latest: updated, reviewOnly: true) == .reviewed)
         #expect(review.confirm(shown: updated, latest: updated, reviewOnly: true) == .reviewed)
         #expect(review.confirm(shown: updated, latest: updated, reviewOnly: false) == .apply)
-        #expect(store.pausedScheduledCommands.isEmpty)
+        #expect(store.pausedQuickActionIDs.isEmpty)
     }
 }

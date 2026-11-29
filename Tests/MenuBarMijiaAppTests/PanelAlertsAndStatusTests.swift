@@ -83,7 +83,7 @@ struct PanelAlertsAndStatusTests {
         )
     }
 
-    @Test("Alert tiering pins hazards, doorbell, missed timers, active away-aware sensors, and high-power/long-run alerts while routing offline & low-battery into the 32pt ordinary capsule")
+    @Test("Alert tiering pins hazards, doorbell, active away-aware sensors, and high-power/long-run alerts while routing offline & low-battery into the 32pt ordinary capsule")
     func alertTieringAndAwayCondition() {
         let (store, _) = makeIsolatedStore()
 
@@ -164,7 +164,7 @@ struct PanelAlertsAndStatusTests {
         #expect(contactOffPinnedIds.contains(motion.id))
     }
 
-    @Test("Classic activity stack caps height at expandedViewportHeight when 6 pinned alerts + 2 missed timers are present and keeps intrinsic height when small")
+    @Test("Classic activity stack caps height at expandedViewportHeight when 6 pinned alerts are present and keeps intrinsic height when small")
     func classicActivityStackBoundedHeight() {
         _ = NSApplication.shared
         let (store, _) = makeIsolatedStore()
@@ -177,27 +177,10 @@ struct PanelAlertsAndStatusTests {
             recordedSafety(id: "longrun:ac-1", title: "卧室空调已连续运行 4 小时", turnOffCommand: .setClimatePower(entityId: "climate.ac1", isOn: false, fallbackMode: "cool")),
             recordedSafety(id: "longrun:kettle-1", title: "厨房电水壶持续高功率运行", turnOffCommand: .setSwitch(entityId: "switch.kettle1", isOn: false)),
         ]
-        let missedTimers = [
-            ScheduledCommand(
-                id: UUID(),
-                reply: "关闭客厅吸顶灯",
-                fireDate: Self.fixedNow.addingTimeInterval(-120),
-                plan: IntentPlan(intents: [DeviceIntent(targetId: "d1", operation: .power(false))], reply: "关闭客厅吸顶灯", source: .local),
-                sourceScope: store.connectionScopeIdentifier
-            ),
-            ScheduledCommand(
-                id: UUID(),
-                reply: "关闭卧室空调",
-                fireDate: Self.fixedNow.addingTimeInterval(-60),
-                plan: IntentPlan(intents: [DeviceIntent(targetId: "d2", operation: .power(false))], reply: "关闭卧室空调", source: .local),
-                sourceScope: store.connectionScopeIdentifier
-            ),
-        ]
 
         let compactCap: CGFloat = 230
         let heavyStack = ActivityStackView(
             activities: pinnedAlerts,
-            missedTimers: missedTimers,
             store: store,
             isExpanded: .constant(false),
             expandedViewportHeight: compactCap,
@@ -220,7 +203,6 @@ struct PanelAlertsAndStatusTests {
 
         let singleStack = ActivityStackView(
             activities: [pinnedAlerts[0]],
-            missedTimers: [],
             store: store,
             isExpanded: .constant(false),
             expandedViewportHeight: compactCap,
@@ -235,29 +217,9 @@ struct PanelAlertsAndStatusTests {
         singleHost.layoutSubtreeIfNeeded()
         #expect(singleHost.fittingSize.height > 0)
         #expect(singleHost.fittingSize.height < 100)
-
-        // Missed timers alone (with zero safety/notice activities) render in both Classic and Liquid Glass activity stacks.
-        for theme in PanelTheme.allCases {
-            let missedOnlyStack = ActivityStackView(
-                activities: [],
-                missedTimers: missedTimers,
-                store: store,
-                isExpanded: .constant(false),
-                expandedViewportHeight: theme == .classic ? compactCap : nil,
-                theme: theme,
-                dismiss: { _ in },
-                clear: {},
-                label: { _ in "" },
-                content: { _ in EmptyView() }
-            )
-            .frame(width: 340)
-            let missedOnlyHost = NSHostingView(rootView: missedOnlyStack)
-            missedOnlyHost.layoutSubtreeIfNeeded()
-            #expect(missedOnlyHost.fittingSize.height > 80)
-        }
     }
 
-    @Test("Ordinary reminder capsule summary and one-click clear leave pinned cards and missed timers untouched")
+    @Test("Ordinary reminder capsule summary and one-click clear leave pinned cards untouched")
     func ordinaryCapsuleSummaryAndClearIsolation() {
         let (store, _) = makeIsolatedStore()
 
@@ -272,18 +234,6 @@ struct PanelAlertsAndStatusTests {
         let batteryAlert = SafetyAlert(id: "battery:d2", deviceId: "d2", title: "卧室传感器电量低 (9%)", body: "body")
 
         store.recordSafetyAlerts([smokeAlert, offlineAlert, batteryAlert], now: Self.fixedNow)
-        let missed = ScheduledCommand(
-            id: UUID(),
-            reply: "关闭客厅吸顶灯",
-            fireDate: Self.fixedNow.addingTimeInterval(-60),
-            plan: IntentPlan(
-                intents: [DeviceIntent(targetId: "d1", operation: .power(false))],
-                reply: "关闭客厅吸顶灯",
-                source: .local
-            ),
-            sourceScope: store.connectionScopeIdentifier
-        )
-        store.missedScheduledCommands = [missed]
 
         let labels = ["客厅吸顶灯已离线", "卧室传感器电量低 (9%)"]
         L10n.$overrideLanguage.withValue(.zhHans) {
@@ -301,14 +251,13 @@ struct PanelAlertsAndStatusTests {
         #expect(before.pinned.count == 1)
         #expect(before.ordinary.count == 2)
 
-        // Clearing ordinary reminders must only dismiss the ordinary tier, keeping pinned smoke & missed timer intact.
+        // Clearing ordinary reminders must only dismiss the ordinary tier, keeping pinned smoke intact.
         for item in before.ordinary {
             store.dismissActivity(item)
         }
         let after = ActivityStackPolicy.partition(activities: store.panelActivities, store: store)
         #expect(after.ordinary.isEmpty)
         #expect(after.pinned.map(\.id) == ["sensor:smoke:s1#smoke"])
-        #expect(store.missedScheduledCommands.map(\.id) == [missed.id])
     }
 
     @Test("A sole source shows its real disconnect instead of connecting forever")
@@ -719,12 +668,12 @@ struct PanelAlertsAndStatusTests {
             account: account,
             itemsToPause: [
                 AffectedReferenceItem(
-                    kind: .waitingTimer, id: "t1", name: "Timer One",
+                    kind: .quickAction, id: "qa1", name: "Action One",
                     connectionScopes: [account.id], affectedTargetIds: ["d1"],
                     affectedCapabilities: [.connection(.xiaomiCloud)]
                 ),
                 AffectedReferenceItem(
-                    kind: .automationRule, id: "r1", name: "Rule Two",
+                    kind: .quickAction, id: "qa2", name: "Action Two",
                     connectionScopes: [account.id], affectedTargetIds: ["d1"],
                     affectedCapabilities: [.connection(.xiaomiCloud)]
                 ),
@@ -733,11 +682,11 @@ struct PanelAlertsAndStatusTests {
         )
 
         L10n.$overrideLanguage.withValue(.en) {
-            #expect(confirmation.messageText.contains("Timer One, Rule Two"))
+            #expect(confirmation.messageText.contains("Action One, Action Two"))
             #expect(!confirmation.messageText.contains("、"))
         }
         L10n.$overrideLanguage.withValue(.zhHans) {
-            #expect(confirmation.messageText.contains("Timer One、Rule Two"))
+            #expect(confirmation.messageText.contains("Action One、Action Two"))
         }
         L10n.$overrideLanguage.withValue(.zhHant) {
             #expect(L10n.tr("添加账号", "Add Account") == "新增帳號")

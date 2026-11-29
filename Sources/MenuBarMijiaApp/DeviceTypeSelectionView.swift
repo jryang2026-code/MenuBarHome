@@ -240,10 +240,6 @@ struct DeviceTypeSelectionView: View {
 
     static func kindTitle(_ kind: AffectedReferenceKind) -> String {
         switch kind {
-        case .waitingTimer: L10n.tr("等待中的定时", "waiting timer")
-        case .missedTimer: L10n.tr("错过的定时", "missed timer")
-        case .foreignTimer: L10n.tr("其他来源的定时", "timer from another source")
-        case .automationRule: L10n.tr("自动化规则", "automation rule")
         case .quickAction: L10n.tr("快捷动作", "quick action")
         }
     }

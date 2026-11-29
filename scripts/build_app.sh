@@ -257,16 +257,6 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <array>
         <string>_home-assistant._tcp</string>
     </array>
-    <key>NSLocationUsageDescription</key>
-    <string>用于读取当前 Wi-Fi 名称，以便按网络自动执行规则。</string>
-    <key>NSLocationWhenInUseUsageDescription</key>
-    <string>用于读取当前 Wi-Fi 名称，以便按网络自动执行规则。</string>
-    <key>NSFocusStatusUsageDescription</key>
-    <string>用于在专注模式切换时自动执行规则。</string>
-    <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。</string>
-    <key>NSCalendarsUsageDescription</key>
-    <string>用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
@@ -281,21 +271,11 @@ PLIST
 mkdir -p "$APP_DIR/Contents/Resources/zh-Hans.lproj"
 cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'STRINGS_ZH'
 "NSLocalNetworkUsageDescription" = "用于局域网自动发现并直连控制米家设备、实时摄像机、Home Assistant 及智能电视。";
-"NSLocationUsageDescription" = "用于读取当前 Wi-Fi 名称，以便按网络自动执行规则。";
-"NSLocationWhenInUseUsageDescription" = "用于读取当前 Wi-Fi 名称，以便按网络自动执行规则。";
-"NSFocusStatusUsageDescription" = "用于在专注模式切换时自动执行规则。";
-"NSCalendarsFullAccessUsageDescription" = "用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。";
-"NSCalendarsUsageDescription" = "用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。";
 STRINGS_ZH
 
 mkdir -p "$APP_DIR/Contents/Resources/en.lproj"
 cat > "$APP_DIR/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS_EN'
 "NSLocalNetworkUsageDescription" = "Used to discover and control Xiaomi Home devices, live cameras, Home Assistant, and smart TVs directly on your local network.";
-"NSLocationUsageDescription" = "Used to read the current Wi-Fi network name so rules can run by network.";
-"NSLocationWhenInUseUsageDescription" = "Used to read the current Wi-Fi network name so rules can run by network.";
-"NSFocusStatusUsageDescription" = "Used to run rules when Focus mode changes.";
-"NSCalendarsFullAccessUsageDescription" = "Used to run rules before calendar meetings. Only event start times are read; calendar events are never modified.";
-"NSCalendarsUsageDescription" = "Used to run rules before calendar meetings. Only event start times are read; calendar events are never modified.";
 STRINGS_EN
 
 if [ -n "$MACOS_CERT_SHA1" ] && [ "$SIGN_IDENTITY" != "-" ]; then
@@ -311,7 +291,7 @@ if [ "$SIGN_IDENTITY" = "-" ]; then
     fi
     codesign --force --sign - "$APP_DIR"
 else
-    # 正式签名：开启 Hardened Runtime（苹果公证的前提），并声明日历与定位权限。
+    # 正式签名：开启 Hardened Runtime（苹果公证的前提）。
     # 只有 Apple 签发的证书才向苹果申请时间戳；自签名证书没有 Apple 信任链，申请会失败。
     CODESIGN_ARGS=(--force --options runtime)
     if security find-certificate -c "$SIGN_IDENTITY" -p 2>/dev/null \
@@ -322,9 +302,7 @@ else
     if [ -f "$APP_DIR/Contents/Resources/bin/go2rtc" ]; then
         codesign "${CODESIGN_ARGS[@]}" --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/go2rtc"
     fi
-    codesign "${CODESIGN_ARGS[@]}" \
-        --entitlements "$ROOT/scripts/MenuBarMijia.entitlements" \
-        --sign "$SIGN_IDENTITY" "$APP_DIR"
+    codesign "${CODESIGN_ARGS[@]}" --sign "$SIGN_IDENTITY" "$APP_DIR"
 fi
 echo "✅ 已打包完成：$APP_DIR"
 
