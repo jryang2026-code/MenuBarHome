@@ -72,6 +72,14 @@ public final class CredentialVault: @unchecked Sendable {
         case aborted(String)
     }
 
+    /// Result of an atomic bulk removal of retired accounts (`removeAccounts(matching:)`).
+    public enum BulkRemovalOutcome: Equatable, Sendable {
+        case updated(Int)
+        case unchanged
+        case unavailable
+        case writeFailed
+    }
+
     /// The single Keychain item that holds the encoded vault.
     public struct Storage: Sendable {
         public enum ReadResult: Equatable, Sendable {
@@ -92,6 +100,7 @@ public final class CredentialVault: @unchecked Sendable {
         var read: @Sendable (String) -> Data?
         var delete: @Sendable (String) -> Void
         var readForRecovery: (@Sendable (String) -> Data?)? = nil
+        var deleteResult: (@Sendable (String) -> Bool)? = nil
 
         static let none = LegacyItems(accounts: { [] }, read: { _ in nil }, delete: { _ in })
     }
@@ -206,6 +215,51 @@ public final class CredentialVault: @unchecked Sendable {
             legacy.delete(legacyAccount)
         }
         return true
+    }
+
+    /// Atomically removes every account matching `predicate` from the single-item vault (one write-back)
+    /// and deletes matching pre-1.1.0 standalone items. Skips without writing when the vault or legacy
+    /// listing is unreadable, and never creates a vault item when nothing matched.
+    @discardableResult
+    public func removeAccounts(matching predicate: (String) -> Bool) -> BulkRemovalOutcome {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let writable = itemsForWriteUnlocked(retryingUnavailable: false),
+              let standaloneAccounts = legacy.accounts() else {
+            return .unavailable
+        }
+        var items = writable.items
+        var removedFromVault = 0
+        for account in Array(items.keys) where predicate(account) {
+            items.removeValue(forKey: account)
+            removedFromVault += 1
+        }
+        let matchingStandalone = standaloneAccounts.filter(predicate)
+        if removedFromVault == 0 && writable.legacyAccounts.isEmpty && matchingStandalone.isEmpty {
+            return .unchanged
+        }
+        if removedFromVault > 0 || !writable.legacyAccounts.isEmpty {
+            guard persist(items) else { return .writeFailed }
+            for legacyAccount in writable.legacyAccounts {
+                legacy.delete(legacyAccount)
+            }
+        }
+        var removedStandalone = 0
+        var standaloneFailed = false
+        for account in matchingStandalone where !writable.legacyAccounts.contains(account) {
+            let deleted = legacy.deleteResult?(account) ?? {
+                legacy.delete(account)
+                return true
+            }()
+            if deleted {
+                removedStandalone += 1
+            } else {
+                standaloneFailed = true
+            }
+        }
+        if standaloneFailed { return .writeFailed }
+        let total = removedFromVault + removedStandalone
+        return total > 0 ? .updated(total) : .unchanged
     }
 
     /// Adds the value only when the account is empty; an existing credential always wins over a migrated one.
@@ -329,9 +383,12 @@ public final class CredentialVault: @unchecked Sendable {
     /// launch retries the whole move; the readable ones still serve this session, while the unreadable ones report
     /// `.unavailable` and block partial vault writes until they can be read.
     private func adoptLegacyItems() {
+        guard let accounts = legacy.accounts() else {
+            state = .unavailable
+            return
+        }
         var items: [String: Data] = [:]
         var unreadable: Set<String> = []
-        let accounts = legacy.accounts() ?? []
         for account in accounts {
             if let data = legacy.read(account) {
                 items[account] = data
@@ -463,7 +520,12 @@ extension CredentialVault.LegacyItems {
                 let query = keychainQuery(service: service, account: account)
                 _ = SystemKeychainAccess.perform { SecItemDelete(query as CFDictionary) }
             },
-            readForRecovery: { account in SystemKeychainAccess.readWithoutInteraction(onFailure: nil) { read(account: account) } }
+            readForRecovery: { account in SystemKeychainAccess.readWithoutInteraction(onFailure: nil) { read(account: account) } },
+            deleteResult: { account in
+                let query = keychainQuery(service: service, account: account)
+                let status = SystemKeychainAccess.perform { SecItemDelete(query as CFDictionary) }
+                return status == errSecSuccess || status == errSecItemNotFound
+            }
         )
         #else
         return .none

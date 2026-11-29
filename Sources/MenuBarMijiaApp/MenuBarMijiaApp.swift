@@ -1,6 +1,8 @@
 import SwiftUI
 import AppKit
+import CoreSpotlight
 import MijiaCore
+import os
 
 @main
 @MainActor
@@ -21,6 +23,21 @@ struct MenuBarMijiaApp: App {
         HotkeyAndNotificationManager.shared.start(with: sharedStore)
         SystemActivityMonitor.shared.start(with: sharedStore)
         CameraLivePanelController.shared.install(with: sharedStore)
+        Task.detached(priority: .utility) {
+            await UpgradeCleanup150.run(environment: UpgradeCleanup150.Environment(
+                clearSpotlight: {
+                    guard Bundle.main.bundleURL.pathExtension == "app" else { return true }
+                    do {
+                        try await CSSearchableIndex.default().deleteAllSearchableItems()
+                        return true
+                    } catch {
+                        Logger(subsystem: "com.jryang1997.MenuBarMijia", category: "UpgradeCleanup150")
+                            .notice("1.5.0 Spotlight cleanup failed: \(error.localizedDescription, privacy: .public)")
+                        return false
+                    }
+                }
+            ))
+        }
     }
 
     var body: some Scene {
