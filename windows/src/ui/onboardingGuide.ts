@@ -143,7 +143,6 @@ export interface OnboardingRenderViewHost extends SettingsEventsHost {
   dualSourceCoordinator?: DualSourceCoordinator | null;
   dualSourceEnabledOverride?: boolean | null;
   submitServiceEndpoints?(force?: boolean): void;
-  apiKeyFor?(baseURL: string): string;
   escapeHtml?(value: string): string;
 }
 

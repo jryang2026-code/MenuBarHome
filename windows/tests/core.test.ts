@@ -206,10 +206,10 @@ describe("Secure credential storage (#28 / #27 / #49)", () => {
       miSession: session,
       haToken: "ha-token",
       openRouterApiKey: "sk-live",
-      assistantBaseURL: "https://openrouter.ai/api/v1",
+      haBaseURL: "http://homeassistant.local:8123",
     });
     assert.equal(stored["connectionMode"], "xiaomiCloud");
-    assert.equal(stored["assistantBaseURL"], "https://openrouter.ai/api/v1");
+    assert.equal(stored["haBaseURL"], "http://homeassistant.local:8123");
     assert.equal("miSession" in stored, false);
     assert.equal("haToken" in stored, false);
     assert.equal("openRouterApiKey" in stored, false);

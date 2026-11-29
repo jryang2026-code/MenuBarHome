@@ -8,7 +8,7 @@
  *    keep their cadence on the same tick.
  * 2. A suggestion run that is in flight when the switch closes is dropped (proactive epoch).
  * 3. A brand-new install resolves its switches from `Shared/capability-manifest.json`
- *    (`ai-assistant: false`, `proactive-suggestions: true`), while upgrades keep what they had
+ *    (`proactive-suggestions: true`), while upgrades keep what they had
  *    and an uncertain identity read changes nothing (fail-closed).
  * 4. zh-Hans / zh-Hant / en wording ships for every new string.
  */
@@ -141,6 +141,15 @@ describe("P5b-W acceptance 1: 主动建议 is a switch of its own", () => {
 
   it("keeps safety, undo and timers running on the shared tick while suggestions stay off", async () => {
     const app = mountDemoApp();
+    app.settings.connectionMode = "xiaomiCloud";
+    app.settings.miSession = {
+      userId: "10001",
+      cUserId: "",
+      serviceToken: "tok",
+      ssecurity: "sec",
+      passToken: "",
+      region: "cn",
+    };
     app.settings.proactiveSuggestionsEnabled = false;
     app.settings.eventAutomationEnabled = false;
     app.refreshDevices = async () => {};
@@ -270,16 +279,19 @@ describe("P5b-W acceptance 2: fresh installs follow the manifest, upgrades keep 
   });
 
   it("changes nothing when the identity read fails (fail-closed)", async () => {
-    const unreadable = mountApp(null);
-    Object.defineProperty(unreadable, "credentialVault", {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
       value: {
-        load: async () => {
-          throw new Error("credential manager unavailable");
+        invoke: async (cmd: string) => {
+          if (cmd === "secure_store_get") throw new Error("credential manager unavailable");
+          return null;
         },
-        didLastCredentialLoadFail: () => false,
       },
     });
+    const unreadable = mountApp(null);
+    await settle();
+    assert.equal(unreadable.identityMigrationDiagnostic, "credential_vault_read_failed");
+    assert.equal(unreadable.settings.proactiveSuggestionsEnabled, undefined);
     await unreadable.retryIdentityMigration();
     await settle();
     assert.equal(unreadable.settings.proactiveSuggestionsEnabled, undefined);

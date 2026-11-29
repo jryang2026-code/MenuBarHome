@@ -26,7 +26,7 @@ import { facetValue } from "../src/core/miotFacetText.js";
 import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import { joinsAllOffByDefault, type ApplianceSpec, type FacetControl, type SmartDevice } from "../src/core/models.js";
 import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore } from "../src/core/scheduledCommands.js";
-import { CredentialVault } from "../src/core/secureStore.js";
+import { CredentialVault, serializeMiSession } from "../src/core/secureStore.js";
 
 let dom: Window;
 
@@ -527,8 +527,9 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
     assert.equal(capturedTemp, 18);
   });
 
-  it("5-1: persistCredentials called while hydrateCredentials is awaiting vault.load does not clobber unhydrated preset keys", async () => {
-    const vaultStore = new Map<string, string>([["assistant_api_key_openai", "sk-saved-openai"]]);
+  it("5-1: persistCredentials called while hydrateCredentials is awaiting vault.load does not clobber unhydrated credentials", async () => {
+    const serializedSession = serializeMiSession(TEST_SESSION);
+    const vaultStore = new Map<string, string>([["mi_session", serializedSession]]);
     const loadGate: { release?: () => void } = {};
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
@@ -536,7 +537,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
         invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
           const name = String(args.name ?? "");
           if (cmd === "secure_store_get") {
-            if (name === "assistant_api_key_openai" && !loadGate.release) {
+            if (name === "mi_session" && !loadGate.release) {
               await new Promise<void>((resolve) => { loadGate.release = resolve; });
             }
             return vaultStore.get(name) ?? null;
@@ -548,7 +549,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
       },
     });
 
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, assistantBaseURL: "https://openrouter.ai/api/v1" }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }));
     const app = new MenuMijiaWindowsApp(element("#app"));
     await flushAsync();
     assert.ok(loadGate.release);
@@ -559,7 +560,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
     await flushAsync();
     await flushAsync();
 
-    assert.equal(vaultStore.get("assistant_api_key_openai"), "sk-saved-openai");
+    assert.equal(vaultStore.get("mi_session"), serializedSession);
     assert.equal(vaultStore.get("ha_token"), "ha-tok-early");
   });
 

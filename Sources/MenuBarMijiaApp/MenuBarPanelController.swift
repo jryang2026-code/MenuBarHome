@@ -11,12 +11,10 @@ import MijiaCore
 /// selectors, ivar scanning and window class-name sniffing. Owning the `NSStatusItem` and a borderless
 /// `NSPanel` puts every capability the extra provided on public API:
 ///
-/// - icon + text from `HomeStore.menuBarSymbolName` / `menuBarText`, with the listening waveform and
-///   the live transcript while `SpeechInputController` records;
+/// - icon + text from `HomeStore.menuBarSymbolName` / `menuBarText`;
 /// - tooltip and accessibility label from `MenuBarStatusSummary`;
-/// - a left click toggles the panel, holding the left button starts hold-to-talk, and a right click
-///   opens the app menu;
-/// - the panel closes on an outside click or when the app deactivates (unless dictation is running);
+/// - a left click toggles the panel, and a right click opens the app menu;
+/// - the panel closes on an outside click or when the app deactivates;
 /// - it becomes key, so arrow keys, Esc, ⌘, and its text fields behave as they did before;
 /// - it is anchored under the item's own screen and stays on screen across display changes;
 /// - its geometry follows `PanelTheme`: the classic card is 376 pt wide and `PanelHeight` tall,
@@ -1102,13 +1100,11 @@ final class MenuBarPanelController: NSObject {
 
     // MARK: - Status Item Gesture
 
-    /// A short left click toggles the panel, a left hold starts dictation, and a right click opens
-    /// the native context menu.
+    /// A left click toggles the panel and a right click opens the native context menu.
     /// On macOS 26+, the system menu bar (`NSMenuBarNavigationSceneExtension`) hosts status items
-    /// out-of-process: it delivers holds via `setLongPressAction:` (`_performSecondaryAction:type:`)
-    /// and delivers short clicks as a synthesized mouseDown+mouseUp pair upon release. Combining
-    /// button actions, `setLongPressAction:`, and mouse-down monitors covers both in-process and
-    /// out-of-process menu bar hosts.
+    /// out-of-process and delivers clicks as a synthesized mouseDown+mouseUp pair upon release.
+    /// Combining button actions and mouse-down monitors covers both in-process and out-of-process
+    /// menu bar hosts.
     @objc func handleStatusItemPress() {
         handleStatusItemEvent(
             eventType: NSApp.currentEvent?.type,
@@ -1614,8 +1610,8 @@ final class MenuBarPanelController: NSObject {
 
     /// Non-activating panels do not trigger `didResignActive` when the user switches apps or clicks
     /// away, so `NSWindow.didResignKeyNotification` drives dismissal with explicit exemptions for
-    /// dictation/hold, modal high-risk alerts, panel-owned popovers/menus/sheets, camera window,
-    /// and status-item clicks.
+    /// active status-item press, modal high-risk alerts, panel-owned popovers/menus/sheets, camera
+    /// window, and status-item clicks.
     func handlePanelDidResignKey() {
         PanelTransientUIState.shared.cancelAllOffHold()
         PanelTransientUIState.shared.cancelDeviceControlGesture()
@@ -1640,8 +1636,7 @@ final class MenuBarPanelController: NSObject {
     func handleApplicationResignActive() {
         guard isPanelVisible else { return }
         let now = statusItemUptime()
-        // A TCC prompt (microphone/speech) deactivates the app mid-dictation; keep the panel.
-        // An out-of-process menu bar (macOS 26+ MenuBarAgent) also deactivates the app on
+        // An out-of-process menu bar (macOS 26+ MenuBarAgent) deactivates the app on
         // mouse-down ~60–90 ms before delivering `NSMenuBarNavigateAction` to the status item.
         if isVoiceOrPressInteractionActive
             || isModalConfirmationActiveProvider()

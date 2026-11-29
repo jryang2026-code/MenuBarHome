@@ -166,13 +166,10 @@ interface MockLifecycleHost extends ResumeRecoveryHost {
   settings: {
     connectionMode: string;
     miSession: unknown;
-    assistantBaseURL: string;
-    cloudConsentEndpoints: string[];
   };
   activeSheet: string;
   isSyncingCloud: boolean;
   isPollingQR: boolean;
-  isRefreshingProactive: boolean;
   lastCloudRefreshAt: number | null;
   cloudValuesStale: boolean;
   haConnectionError: string | null;
@@ -187,13 +184,11 @@ interface MockLifecycleHost extends ResumeRecoveryHost {
   renderCalls: number;
   backgroundRenderCalls: number;
   panelVisible: boolean;
-  apiKeyFor(baseURL: string): string;
   isPanelVisible(): boolean;
   refreshDevices(silent?: boolean): Promise<void>;
   render(): void;
   queueBackgroundRender(): void;
   hasBlockingPanelInteraction(): boolean;
-  maybeRefreshProactiveInBackground(): void;
 }
 
 function createMockHost(overrides: Partial<MockLifecycleHost> = {}): MockLifecycleHost {
@@ -201,13 +196,10 @@ function createMockHost(overrides: Partial<MockLifecycleHost> = {}): MockLifecyc
     settings: {
       connectionMode: "xiaomiCloud",
       miSession: { userId: "123456", serviceToken: "tok", ssecurity: "sec", region: "cn" },
-      assistantBaseURL: "https://openrouter.ai/api/v1",
-      cloudConsentEndpoints: [],
     },
     activeSheet: "none",
     isSyncingCloud: false,
     isPollingQR: false,
-    isRefreshingProactive: false,
     lastCloudRefreshAt: null,
     cloudValuesStale: false,
     haConnectionError: null,
@@ -220,9 +212,6 @@ function createMockHost(overrides: Partial<MockLifecycleHost> = {}): MockLifecyc
     renderCalls: 0,
     backgroundRenderCalls: 0,
     panelVisible: true,
-    apiKeyFor() {
-      return "";
-    },
     isPanelVisible() {
       return host.panelVisible;
     },
@@ -239,7 +228,6 @@ function createMockHost(overrides: Partial<MockLifecycleHost> = {}): MockLifecyc
     hasBlockingPanelInteraction() {
       return false;
     },
-    maybeRefreshProactiveInBackground() {},
     ...overrides,
   };
   return host;
@@ -465,8 +453,6 @@ describe("ResumeRecoveryController deterministic lifecycle hardening", () => {
       settings: {
         connectionMode: "homeAssistant",
         miSession: null,
-        assistantBaseURL: "https://openrouter.ai/api/v1",
-        cloudConsentEndpoints: [],
       },
       lastCloudRefreshAt: 9_800,
       cloudValuesStale: true,
