@@ -58,13 +58,6 @@ function startFluentDemo(): MenuMijiaWindowsApp {
   return app;
 }
 
-async function flushTimerLoopTick(): Promise<void> {
-  for (const handler of [...capturedIntervals.values()]) {
-    handler();
-  }
-  await setImmediate();
-}
-
 async function flushPendingTimeouts(): Promise<void> {
   for (const [id, entry] of [...capturedTimeouts.entries()]) {
     capturedTimeouts.delete(id);
