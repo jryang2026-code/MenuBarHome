@@ -261,16 +261,6 @@ struct PanelSplitTilesTests {
         #expect(partition.online.map(\.id) == ["on_light"])
         #expect(partition.offline.map(\.id) == ["off_lamp"])
 
-        let offlineStack = DeviceStack(
-            id: PanelDeviceOrganizer.offlineSectionId,
-            source: .offline,
-            title: "离线或未通电",
-            devices: [offlineLamp]
-        )
-        #expect(!offlineStack.isOpen(expandedStacks: []))
-        #expect(offlineStack.isOpen(expandedStacks: [PanelDeviceOrganizer.offlineSectionId]))
-        #expect(offlineStack.canCollapse())
-
         // Respects existing hideOfflineDevices preference.
         store.hideOfflineDevices = true
         let hiddenPartition = PanelDeviceOrganizer.partition(store.visibleDevices, customOrder: [])

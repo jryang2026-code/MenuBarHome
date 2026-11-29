@@ -33,8 +33,7 @@ struct IdlePanelCPUTests {
         }
     }
 
-    @Test("Hiding the panel removes mouse monitors immediately and unmounts NSHostingView after warm-unload expiry in both themes", arguments: [
-        PanelTheme.liquidGlass,
+    @Test("Hiding the panel removes mouse monitors immediately and unmounts NSHostingView after warm-unload expiry", arguments: [
         PanelTheme.classic,
     ])
     func hiddenPanelUnmountsHostingViewAndMouseMonitors(theme: PanelTheme) async throws {
@@ -86,83 +85,6 @@ struct IdlePanelCPUTests {
             controller.hidePanel(animated: false)
             scheduledUnloads.last?.work.perform()
         }
-    }
-
-    @Test("Animated Liquid Glass close removes monitors on completion and unmounts after warm-unload expiry")
-    func animatedLiquidGlassCloseUnmountsOnCompletion() async throws {
-        _ = NSApplication.shared
-        let (store, defaults) = try await Self.makeStore(theme: .liquidGlass)
-
-        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let controller = MenuBarPanelController(statusItem: statusItem, userDefaults: defaults)
-        controller.presentsActively = true
-        controller.shouldReduceMotion = { true }
-        var scheduledUnloads: [(delay: TimeInterval, work: DispatchWorkItem)] = []
-        controller.warmUnloadScheduler = { delay, work in
-            scheduledUnloads.append((delay, work))
-        }
-        controller.install(with: store)
-        defer { controller.uninstall() }
-
-        controller.showPanel()
-        Self.pumpMainRunLoop(seconds: 0.25)
-
-        let panel = try #require(controller.panelWindow)
-        _ = try #require(panel.contentView)
-        #expect(controller.hasActiveMouseMonitors)
-
-        controller.hidePanel(animated: true)
-        #expect(controller.isClosing == true)
-        #expect(store.pollingContext.panelVisible == false)
-
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while (controller.isClosing || panel.isVisible) && ContinuousClock.now < deadline {
-            Self.pumpMainRunLoop(seconds: 0.01)
-            await Task.yield()
-        }
-        #expect(controller.isClosing == false)
-        #expect(panel.isVisible == false)
-        #expect(!controller.hasActiveMouseMonitors)
-        #expect(controller.isWarmUnloadPending)
-        #expect(panel.contentView != nil)
-
-        let unload = try #require(scheduledUnloads.last)
-        #expect(unload.delay == MenuBarPanelController.warmUnloadDelay)
-        unload.work.perform()
-
-        #expect(panel.contentView == nil)
-        #expect(controller.hostedPanelTheme == nil)
-    }
-
-    @Test("Reopening during an animated close cancels teardown and keeps the panel mounted")
-    func reopenDuringAnimatedCloseKeepsPanelMounted() async throws {
-        _ = NSApplication.shared
-        let (store, defaults) = try await Self.makeStore(theme: .liquidGlass)
-
-        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let controller = MenuBarPanelController(statusItem: statusItem, userDefaults: defaults)
-        controller.presentsActively = true
-        controller.shouldReduceMotion = { true }
-        controller.install(with: store)
-        defer { controller.uninstall() }
-
-        controller.showPanel()
-        Self.pumpMainRunLoop(seconds: 0.25)
-
-        let panel = try #require(controller.panelWindow)
-        controller.hidePanel(animated: true)
-        #expect(controller.isClosing == true)
-
-        controller.showPanel()
-        #expect(controller.isClosing == false)
-        #expect(controller.isPanelVisible == true)
-        #expect(store.pollingContext.panelVisible == true)
-
-        Self.pumpMainRunLoop(seconds: 0.35)
-        #expect(controller.isPanelVisible == true)
-        #expect(panel.isVisible == true)
-        #expect(panel.contentView != nil)
-        #expect(controller.hasActiveMouseMonitors)
     }
 }
 }

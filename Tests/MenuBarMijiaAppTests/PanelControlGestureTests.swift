@@ -69,7 +69,7 @@ struct PanelControlGestureTests {
         }
         let quickIndex = PanelQuickIndexState()
         quickIndex.register(.init(deviceIds: [device.id]))
-        quickIndex.select(1, store: store, theme: .liquidGlass)
+        quickIndex.select(1, store: store, theme: .classic)
         #expect(promptCount == 1)
         #expect(await provider.executedCommands.isEmpty)
         approved = true

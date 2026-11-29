@@ -68,7 +68,6 @@ struct UnsupportedDevicesQuietRowTests {
         let zeroHost = NSHostingView(rootView: UnsupportedDevicesQuietRow(count: 0) {}.frame(width: 320))
         #expect(zeroHost.fittingSize.height == 0)
 
-        _ = NSHostingView(rootView: ControlCenterPanel(store: store).frame(width: 360, height: 500))
         _ = NSHostingView(rootView: ClassicControlCenterPanel(store: store).frame(width: 360, height: 500))
         #expect(await recorder.callCount == 0)
 

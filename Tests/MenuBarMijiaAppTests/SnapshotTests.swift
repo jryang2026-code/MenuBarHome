@@ -19,7 +19,7 @@ struct SnapshotTests {
         ProcessInfo.processInfo.environment["SNAPSHOT_RECORD"] == "1"
     }
 
-    @Test("Panel renders in both themes")
+    @Test("Panel renders in classic theme")
     func panelSnapshot() async throws {
         let fixture = try await SnapshotFixture()
         defer { fixture.restore() }
@@ -192,8 +192,6 @@ struct SnapshotTests {
         switch theme {
         case .classic:
             return AnyView(ClassicControlCenterPanel(store: store))
-        case .liquidGlass:
-            return AnyView(ControlCenterPanel(store: store))
         }
     }
 
@@ -206,13 +204,14 @@ struct SnapshotTests {
         switch theme {
         case .classic:
             return AnyView(ClassicDeviceCardView(device: device, store: store, showRoomBadge: showRoomBadge))
-        case .liquidGlass:
-            return AnyView(DeviceCardView(device: device, store: store, showRoomBadge: showRoomBadge))
         }
     }
 
     private func themedName(_ theme: PanelTheme, _ name: String) -> String {
-        "\(theme == .classic ? "classic" : "liquid")-\(name)"
+        switch theme {
+        case .classic:
+            return "classic-\(name)"
+        }
     }
 
     private func snapshotReady<V: View>(_ view: V, scheme: ColorScheme = .light, reduceMotion: Bool = true) -> some View {
@@ -299,7 +298,6 @@ struct SnapshotFixture {
     private let previousRoomOrder: String?
     private let previousRoomAliases: String?
     private let previousKindOrder: String?
-    private let previousPanelGrouping: String?
     private let previousGroups: String?
     private let previousAliases: String?
     private let previousPanelTheme: String?
@@ -318,7 +316,6 @@ struct SnapshotFixture {
         previousRoomOrder = UserDefaults.standard.string(forKey: RoomPrefs.orderKey)
         previousRoomAliases = UserDefaults.standard.string(forKey: RoomPrefs.aliasesKey)
         previousKindOrder = UserDefaults.standard.string(forKey: KindOrderPrefs.orderKey)
-        previousPanelGrouping = UserDefaults.standard.string(forKey: PanelGrouping.storageKey)
         previousGroups = UserDefaults.standard.string(forKey: GroupPrefs.groupsKey)
         previousAliases = UserDefaults.standard.string(forKey: GroupPrefs.aliasesKey)
         previousPanelTheme = UserDefaults.standard.string(forKey: PanelTheme.storageKey)
@@ -330,7 +327,6 @@ struct SnapshotFixture {
         UserDefaults.standard.set(TemperatureUnitPreference.celsius.rawValue, forKey: TemperatureUnitPreference.storageKey)
         UserDefaults.standard.set(PanelTheme.classic.rawValue, forKey: PanelTheme.storageKey)
         UserDefaults.standard.set(PanelHeight.standard.rawValue, forKey: PanelHeight.storageKey)
-        UserDefaults.standard.set(PanelGrouping.room.rawValue, forKey: PanelGrouping.storageKey)
         UserDefaults.standard.removeObject(forKey: RoomPrefs.orderKey)
         UserDefaults.standard.removeObject(forKey: RoomPrefs.aliasesKey)
         UserDefaults.standard.removeObject(forKey: KindOrderPrefs.orderKey)
@@ -405,11 +401,6 @@ struct SnapshotFixture {
             UserDefaults.standard.set(previousKindOrder, forKey: KindOrderPrefs.orderKey)
         } else {
             UserDefaults.standard.removeObject(forKey: KindOrderPrefs.orderKey)
-        }
-        if let previousPanelGrouping {
-            UserDefaults.standard.set(previousPanelGrouping, forKey: PanelGrouping.storageKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: PanelGrouping.storageKey)
         }
         if let previousGroups {
             UserDefaults.standard.set(previousGroups, forKey: GroupPrefs.groupsKey)

@@ -183,7 +183,6 @@ struct PanelLayersAndWarmUnloadTests {
 
     @Test("P0-7: Warm-unload timer keeps hosting warm before 45 s, cancels on re-show, and unloads at 45 s", arguments: [
         PanelTheme.classic,
-        PanelTheme.liquidGlass,
     ])
     func warmUnloadTimerCancelsOnReshowAndUnloadsAfter45Seconds(theme: PanelTheme) async throws {
         let (store, defaults) = try await makeStore(theme: theme)
@@ -258,7 +257,7 @@ struct PanelLayersAndWarmUnloadTests {
 
     @Test("P0-7: Memory pressure (.warning / .critical) unloads immediately when hidden and skips when visible")
     func memoryPressureUnloadsOnlyWhenHidden() async throws {
-        let (store, defaults) = try await makeStore(theme: .liquidGlass)
+        let (store, defaults) = try await makeStore(theme: .classic)
         let controller = MenuBarPanelController(userDefaults: defaults)
         controller.presentsActively = false
         var scheduled: [DispatchWorkItem] = []
