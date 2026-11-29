@@ -191,8 +191,7 @@ export function shouldKeepPopoverPinned(host: MenuMijiaWindowsApp): boolean {
     host.ctxMenu !== null ||
     host.pendingHighRisk !== null ||
     (host.cameraLive.activeLiveCameraId !== null &&
-      !host.cameraLive.liveCameraHidden &&
-      !host.cameraLive.isDetachedPipActive)
+      !host.cameraLive.liveCameraHidden)
   );
 }
 

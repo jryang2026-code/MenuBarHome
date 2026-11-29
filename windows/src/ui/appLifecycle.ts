@@ -1550,8 +1550,7 @@ export function bindGlobalKeys(
       }
       if (
         host.cameraLive.activeLiveCameraId !== null &&
-        !host.cameraLive.liveCameraHidden &&
-        !host.cameraLive.isDetachedPipActive
+        !host.cameraLive.liveCameraHidden
       ) {
         e.preventDefault();
         host.cameraLive.hideCameraLiveView();

@@ -7,7 +7,6 @@ import {
   type MiAccountSessionState,
 } from "../core/emptyPanelDiagnosis.js";
 import { normalizeDeviceCategorySelection } from "../core/deviceTypeSelection.js";
-import { genericCameraToSmartDevice } from "../core/genericCameras.js";
 import { isEventAutomationEnabled } from "../core/freshInstallDefaults.js";
 import { type HAInvoke } from "../core/homeAssistant.js";
 import { DualSourceCoordinator } from "../core/dualSourceProvider.js";
@@ -101,7 +100,6 @@ import { createTransport, invokeTauriVoid } from "./transport.js";
 import { evaluateLegacyOnboardingMigration, loadSettings } from "./settings.js";
 import { appDiagnosticsLog } from "../core/diagnosticsAndScanner.js";
 import { CameraLiveController } from "./cameraLive.js";
-import { CameraPipWindowApp } from "./cameraPipWindow.js";
 import { renderDeviceTile as renderDeviceTileView, renderEnvironmentStrip as renderEnvironmentStripView } from "./deviceViews.js";
 import { renderContextMenu, renderHomeMenu, renderOnboardingModal, renderPrompt, renderSettingsModal } from "./menuViews.js";
 import { bindDeckEvents, bindEvents as bindEventsImpl, toggleDeviceForHost } from "./bindEvents.js";
@@ -188,13 +186,6 @@ import {
 } from "./panelSplitTiles.js";
 
 import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore, isScheduledCommandsEnabled } from "../core/scheduledCommands.js";
-import {
-  CameraEventStore,
-  StillWallCaptureThrottler,
-  createTauriCameraEventPersistence,
-  selectStillWallCameras,
-  type CameraStillWallRenderState,
-} from "../core/cameraEventStore.js";
 import { scheduledCommandIdentity, setScheduledCommandsRunning } from "./scheduledCommands.js";
 import { loadMoodSnapshots, MOOD_SNAPSHOTS_STORAGE_KEY, type MoodSnapshot } from "../core/moodSnapshot.js";
 import {
@@ -259,8 +250,6 @@ export class MenuMijiaWindowsApp {
     this.settings.miCloudRegion,
   );
   public sensorHistoryUi: SensorHistoryUiState = createSensorHistoryUiState();
-  public readonly cameraEventStore: CameraEventStore;
-  public readonly stillWallThrottler: StillWallCaptureThrottler;
   public activityCenter: HostActivityCenter | null = null;
   public activityWindowLifecycleAbort: AbortController | null = null;
   public miAccountsStore: MiAccountsStore | null = null;
@@ -753,15 +742,6 @@ export class MenuMijiaWindowsApp {
       this.settings.cachedModelTypes,
     );
     this.cameraLive = new CameraLiveController(this);
-    this.cameraEventStore = new CameraEventStore({
-      persistence: createTauriCameraEventPersistence(),
-    });
-    this.stillWallThrottler = new StillWallCaptureThrottler({
-      isLiveActive: () => this.cameraLive.activeLiveCameraId !== null,
-    });
-    void this.cameraEventStore.load().then((loaded) => {
-      if (loaded.length > 0) this.queueBackgroundRender();
-    });
     const initialSelection = resolveHostMiSelectionState(this);
     if (initialSelection.mode !== "freshInstall") {
       this.cameraLive.setCameraCategoryEnabled(initialSelection.selection.enabledCategories.includes("camera"));
@@ -842,7 +822,6 @@ export class MenuMijiaWindowsApp {
     // Alt+Tab hides the popover without a button blur; a hold started before it must not finish.
     const onBlurCancelAllOff = () => this.cancelAllOffHold();
     window.addEventListener("blur", onBlurCancelAllOff);
-    this.appDisposers.push(this.cameraLive.bindPipWindowEvents(window));
     const unsubscribeHaLifecycle = subscribeHaScopeLifecycle(() => {
       if (!this.root.isConnected) return;
       this.queueBackgroundRender();
@@ -1222,23 +1201,8 @@ export class MenuMijiaWindowsApp {
     this.render();
   }
 
-  private get allDevicesIncludingGenericCameras(): SmartDevice[] {
-    const generic = this.settings.genericCameras ?? [];
-    if (generic.length === 0 || !this.cameraLive.cameraCategoryEnabled) return this.devices;
-    const seen = new Set(this.devices.map((d) => d.id));
-    const merged = [...this.devices];
-    for (const cam of generic) {
-      const synth = genericCameraToSmartDevice(cam, tr3("通用摄像机", "通用攝影機", "Generic Cameras"));
-      if (!seen.has(synth.id)) {
-        seen.add(synth.id);
-        merged.push(synth);
-      }
-    }
-    return merged;
-  }
-
   private get filteredDevices(): SmartDevice[] {
-    const source = this.allDevicesIncludingGenericCameras;
+    const source = this.devices;
     const query = normalizeSearch(this.panelSearch.query);
     if (!query) return filterByListCut(source, this.listCut, this.settings.hideOfflineDevices, { layout: this.layout });
     const candidates = filterByListCut(source, { kind: "all" }, this.settings.hideOfflineDevices, { layout: this.layout });
@@ -2200,9 +2164,6 @@ export class MenuMijiaWindowsApp {
     if (this.activeSheet === "settings") {
       restoreActiveSettingsHighlight(this.root);
     }
-    if (this.cameraLive.isDetachedPipActive) {
-      this.cameraLive.syncCameraPipState();
-    }
     syncTimerLoopSchedule(this);
   }
 
@@ -2489,48 +2450,6 @@ export class MenuMijiaWindowsApp {
     return renderRoomBrowseMenuHtml(gridModel, this.isRoomBrowseMenuOpen, (v) => this.escapeHtml(v));
   }
 
-  public cameraStillWallCameras(limit = 4): SmartDevice[] {
-    return selectStillWallCameras(
-      this.presentationDevices,
-      (id) => this.cameraEventStore.latestEvent(id) !== null,
-      limit,
-    );
-  }
-
-  public cameraStillWallState(): CameraStillWallRenderState | null {
-    const cameras = this.cameraStillWallCameras();
-    if (!cameras.some((camera) => this.cameraEventStore.latestEvent(camera.id) !== null)) {
-      return null;
-    }
-    return {
-      tiles: cameras.map((camera) => {
-        const event = this.cameraEventStore.latestEvent(camera.id);
-        let snapshotDataUrl = event ? this.cameraEventStore.snapshotDataUrl(event) : null;
-        if (event && event.snapshotFile && !snapshotDataUrl) {
-          void this.cameraEventStore.hydrateSnapshot(event).then((loaded) => {
-            if (loaded) this.queueBackgroundRender();
-          });
-        }
-        return {
-          id: camera.id,
-          name: camera.name,
-          isOnline: camera.isOnline,
-          snapshotDataUrl,
-          hasEvent: event !== null,
-        };
-      }),
-    };
-  }
-
-  public onCameraFrameCaptured(cameraId: string | null, jpegBase64: string): void {
-    if (!cameraId || !jpegBase64) return;
-    const latest = this.cameraEventStore.latestEvent(cameraId);
-    if (!latest || latest.snapshotFile !== null) return;
-    if (this.cameraEventStore.attachSnapshot(latest.id, jpegBase64)) {
-      this.queueBackgroundRender();
-    }
-  }
-
   public renderDeviceTile(dev: SmartDevice, span: number, index: number): string {
     if (this.sensorHistoryUi.lastRecordedDevicesRef !== this.devices) {
       syncSensorHistoryHost(this);
@@ -2557,7 +2476,6 @@ export class MenuMijiaWindowsApp {
       speakerDrawerState: getSpeakerDrawerItemState(this, dev.id),
       energyScope: energyScopeForHost(this),
       sensorHistoryUi: this.sensorHistoryUi,
-      cameraStillWall: dev.kind.kind === "camera" ? this.cameraStillWallState() : null,
       panelTheme: this.settings.panelTheme,
       isCompactGridMode: this.settings.isCompactGridMode,
       escapeHtml: (v) => this.escapeHtml(v),
@@ -3030,14 +2948,7 @@ if (typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", () => {
     const root = document.getElementById("app");
     if (root) {
-      const mode = (window as unknown as { __MENUMIJIA_WINDOW_MODE__?: string })
-        .__MENUMIJIA_WINDOW_MODE__;
-      const queryMode = new URLSearchParams(window.location.search).get("window");
-      if (mode === "camera-pip" || queryMode === "camera-pip") {
-        new CameraPipWindowApp(root);
-      } else {
-        new MenuMijiaWindowsApp(root);
-      }
+      new MenuMijiaWindowsApp(root);
     }
   });
 }

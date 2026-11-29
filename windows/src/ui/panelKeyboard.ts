@@ -309,8 +309,7 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
     }
     if (
       host.cameraLive.activeLiveCameraId !== null &&
-      !host.cameraLive.liveCameraHidden &&
-      !host.cameraLive.isDetachedPipActive
+      !host.cameraLive.liveCameraHidden
     ) {
       event.preventDefault();
       host.cameraLive.hideCameraLiveView();

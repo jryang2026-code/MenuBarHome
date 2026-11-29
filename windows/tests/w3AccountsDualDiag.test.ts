@@ -1576,10 +1576,6 @@ describe("B9: Multi-account unsupported device scanner & zero-leak Markdown diag
           availableNightShots: ["auto", "off"],
           isMotionDetectionOn: true,
           motionDetectionEntityId: "miot:did-cam-1:5:1",
-          lenses: [
-            { role: "main", channel: 0, label: "固定镜头" },
-            { role: "secondary", channel: 1, label: "云台镜头" },
-          ],
         },
       },
       {
@@ -1610,14 +1606,12 @@ describe("B9: Multi-account unsupported device scanner & zero-leak Markdown diag
         model: CAMERA_MODEL,
         streamMode: "xiaomi_p2p_mjpeg",
         audioSupport: "none_mjpeg",
-        lensCount: 2,
         isOnline: true,
       },
       {
         model: "aqara.camera.g3",
         streamMode: "ha_hls_bridge_mjpeg",
         audioSupport: "none_mjpeg",
-        lensCount: 1,
         isOnline: true,
       },
     ]);
@@ -1681,7 +1675,7 @@ describe("B9: Multi-account unsupported device scanner & zero-leak Markdown diag
     assert.match(reportZh, /米家地区: cn, sg \(已登录 2 个账号\)/);
     assert.match(reportZh, /米家家庭: 3 \(共享 1\) · 已筛选单个家庭/);
     assert.match(reportZh, /限流退避中（剩余 42 秒）/);
-    assert.match(reportZh, /`isa\.camera\.hlc7`: stream_mode=`xiaomi_p2p_mjpeg`, audio_support=`none_mjpeg`, lenses=2/);
+    assert.match(reportZh, /`isa\.camera\.hlc7`: stream_mode=`xiaomi_p2p_mjpeg`, audio_support=`none_mjpeg`/);
     assert.match(reportZh, /`aqara\.camera\.g3`: stream_mode=`ha_hls_bridge_mjpeg`, audio_support=`none_mjpeg`/);
     assert.match(reportZh, /`aqara\.valve\.v1` — 该设备没有向云端开放可控项 · type=`valve`/);
     assert.match(reportZh, /50 次（最近一次 2026-11-14 08:31 UTC）/);

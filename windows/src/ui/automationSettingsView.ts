@@ -7,7 +7,6 @@ import {
   automationRequiredPermission,
   automationRuleHighRiskConfirmation,
   automationTriggerTitle,
-  clampDoorbellPopupSeconds,
   automationTimeWindowSummary,
   createAutomationConditions,
   createAutomationRule,
@@ -71,16 +70,12 @@ import type { SettingsViewContext } from "./settingsViews.js";
 
 export const SAFETY_GUARD_PREFS_KEY = "menumijia.windows.safetyGuardPrefs.v1";
 
-export const DOORBELL_POPUP_SECOND_OPTIONS = [30, 60, 120, 300] as const;
-
 export interface SafetyGuardPreferences {
   readonly enableSafetyAlerts: boolean;
   readonly longRunningPlug: boolean;
   readonly longRunningClimate: boolean;
   readonly favoriteOffline: boolean;
   readonly lowBattery: boolean;
-  readonly doorbellAutoPopup: boolean;
-  readonly doorbellPopupSeconds: number;
   readonly doorbellChime: boolean;
   readonly enableWeeklyHealthReport: boolean;
 }
@@ -91,8 +86,6 @@ export const DEFAULT_SAFETY_GUARD_PREFS: SafetyGuardPreferences = {
   longRunningClimate: true,
   favoriteOffline: true,
   lowBattery: true,
-  doorbellAutoPopup: true,
-  doorbellPopupSeconds: 60,
   doorbellChime: false,
   enableWeeklyHealthReport: true,
 };
@@ -327,11 +320,6 @@ export function loadSafetyGuardPrefs(
       longRunningClimate: b("longRunningClimate"),
       favoriteOffline: b("favoriteOffline"),
       lowBattery: b("lowBattery"),
-      doorbellAutoPopup: b("doorbellAutoPopup"),
-      doorbellPopupSeconds:
-        typeof parsed.doorbellPopupSeconds === "number" && Number.isFinite(parsed.doorbellPopupSeconds)
-          ? clampDoorbellPopupSeconds(parsed.doorbellPopupSeconds)
-          : DEFAULT_SAFETY_GUARD_PREFS.doorbellPopupSeconds,
       doorbellChime: b("doorbellChime"),
       enableWeeklyHealthReport: b("enableWeeklyHealthReport"),
     };
@@ -348,10 +336,6 @@ export function saveSafetyGuardPrefs(
   const next: SafetyGuardPreferences = {
     ...current,
     ...patch,
-    doorbellPopupSeconds:
-      patch.doorbellPopupSeconds !== undefined
-        ? clampDoorbellPopupSeconds(patch.doorbellPopupSeconds)
-        : current.doorbellPopupSeconds,
   };
   try {
     storage.setItem(SAFETY_GUARD_PREFS_KEY, JSON.stringify(next));
@@ -992,9 +976,6 @@ export function renderAutomationAndSafetySettingsSections(ctx: SettingsViewConte
       : "";
     return `<label class="cc-checkbox"><input type="checkbox" id="settings-sensor-alert-${kind}" data-sensor-alert-kind="${kind}" ${checked ? "checked" : ""} /><span>${esc(sensorAlertSettingsTitle(kind, lang))}${hazardBadge}</span></label>`;
   }).join("");
-  const doorbellSecOptionsHtml = DOORBELL_POPUP_SECOND_OPTIONS.map(
-    (sec) => `<option value="${sec}" ${sec === safetyPrefs.doorbellPopupSeconds ? "selected" : ""}>${esc(uiText(lang, "{sec} 秒", "{sec} 秒", "{sec}s", { sec }))}</option>`,
-  ).join("");
 
   const actionControlsHtml =
     draft.actionKind === "quickAction"
@@ -1170,22 +1151,11 @@ export function renderAutomationAndSafetySettingsSections(ctx: SettingsViewConte
     </div>
 
     <div class="cc-field" data-settings-anchor="doorbellAutoView" id="settings-doorbell-section">
-      <label>${esc(uiText(lang, "Home Assistant 门铃响铃联动", "Home Assistant 門鈴響鈴聯動", "Home Assistant Doorbell Auto-Popup"))}</label>
-      <div class="cc-field-row" style="margin-top: 4px;">
-        <label for="settings-doorbell-auto-popup">${esc(uiText(lang, "门铃响铃时自动弹出门口实时画面", "門鈴響鈴時自動彈出門口即時畫面", "Auto-open live camera view on doorbell ring"))}</label>
-        <input id="settings-doorbell-auto-popup" type="checkbox" ${safetyPrefs.doorbellAutoPopup ? "checked" : ""} />
-      </div>
+      <label>${esc(uiText(lang, "Home Assistant 门铃提醒", "Home Assistant 門鈴提醒", "Home Assistant Doorbell Alerts"))}</label>
       <div class="cc-field-row" style="margin-top: 6px;">
         <label for="settings-doorbell-chime">${esc(uiText(lang, "门铃响时播放提示音", "門鈴響時播放提示音", "Play a chime when the doorbell rings"))}</label>
         <input id="settings-doorbell-chime" type="checkbox" ${safetyPrefs.doorbellChime ? "checked" : ""} />
       </div>
-      <details class="cc-conn-secondary" data-conn-section="doorbellAdvanced">
-        <summary class="cc-conn-secondary-summary">${esc(uiText(lang, "高级", "進階", "Advanced"))}</summary>
-        <div class="cc-field-row" style="margin-top: 6px; gap: 8px;">
-          <label for="settings-doorbell-seconds">${esc(uiText(lang, "门铃画面自动收起", "門鈴畫面自動收起", "Auto-close doorbell view"))}</label>
-          <select id="settings-doorbell-seconds" class="cc-select" style="width: auto;" ${safetyPrefs.doorbellAutoPopup ? "" : "disabled"}>${doorbellSecOptionsHtml}</select>
-        </div>
-      </details>
     </div>
 
     <div class="cc-field" data-settings-anchor="weeklyReport" id="settings-weekly-report-section">
@@ -1736,14 +1706,8 @@ export function bindAutomationSettingsEvents(host: AutoSafetySettingsHost): void
   host.root.querySelector("#settings-doorbell-section")?.addEventListener("change", (event) => {
     const target = event.target as HTMLElement | null;
     if (!target || target.closest("[data-exit-ghost]")) return;
-    if (isInputEl(target) && target.id === "settings-doorbell-auto-popup") {
-      saveSafetyGuardPrefs({ doorbellAutoPopup: target.checked }, storage);
-      host.render();
-    } else if (isInputEl(target) && target.id === "settings-doorbell-chime") {
+    if (isInputEl(target) && target.id === "settings-doorbell-chime") {
       saveSafetyGuardPrefs({ doorbellChime: target.checked }, storage);
-      host.render();
-    } else if (isSelectEl(target) && target.id === "settings-doorbell-seconds") {
-      saveSafetyGuardPrefs({ doorbellPopupSeconds: clampDoorbellPopupSeconds(Number(target.value)) }, storage);
       host.render();
     }
   });

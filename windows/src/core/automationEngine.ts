@@ -2331,47 +2331,19 @@ export interface DoorbellCoordinatorScheduler {
   clearTimeout(handle: ReturnType<typeof setTimeout>): void;
 }
 
-const defaultDoorbellScheduler: DoorbellCoordinatorScheduler = {
-  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
-  clearTimeout: (h) => globalThis.clearTimeout(h),
-};
-
-export function clampDoorbellPopupSeconds(seconds: number): number {
-  if (!Number.isFinite(seconds)) return 60;
-  return Math.min(300, Math.max(15, Math.round(seconds)));
-}
-
 export class DoorbellCameraCoordinator {
   public static readonly maxRecentRings = 20;
 
   private handledRingKeys = new Set<string>();
   private recentRingsList: RecordedDoorbellRing[] = [];
-  private autoCloseTimer: ReturnType<typeof setTimeout> | null = null;
-  private doorbellOwnedCameraId: string | null = null;
-  private doorbellOwnsClose = false;
 
-  constructor(private readonly scheduler: DoorbellCoordinatorScheduler = defaultDoorbellScheduler) {}
+  constructor(_scheduler?: DoorbellCoordinatorScheduler) {}
 
   public get recentRings(): readonly RecordedDoorbellRing[] {
     return this.recentRingsList;
   }
 
-  public get isAutoDismissArmed(): boolean {
-    return this.doorbellOwnsClose && this.autoCloseTimer !== null;
-  }
-
-  public get ownedCameraId(): string | null {
-    return this.doorbellOwnsClose ? this.doorbellOwnedCameraId : null;
-  }
-
-  public claimDoorbellWindowForUser(): void {
-    this.clearAutoCloseTimer();
-    this.doorbellOwnsClose = false;
-    this.doorbellOwnedCameraId = null;
-  }
-
   public clearAll(): void {
-    this.claimDoorbellWindowForUser();
     this.handledRingKeys.clear();
     this.recentRingsList = [];
   }
@@ -2379,9 +2351,6 @@ export class DoorbellCameraCoordinator {
   public pruneMissingDevices(presentDeviceIds: ReadonlySet<string>): boolean {
     const before = this.recentRingsList.length;
     this.recentRingsList = this.recentRingsList.filter((entry) => presentDeviceIds.has(entry.ring.deviceId));
-    if (this.doorbellOwnedCameraId && !presentDeviceIds.has(this.doorbellOwnedCameraId)) {
-      this.claimDoorbellWindowForUser();
-    }
     return this.recentRingsList.length !== before;
   }
 
@@ -2392,18 +2361,14 @@ export class DoorbellCameraCoordinator {
   public handleRings(args: {
     readonly rings: readonly DoorbellRing[];
     readonly devices: readonly SmartDevice[];
-    readonly cameraLive: DoorbellCameraViewLike;
+    readonly cameraLive?: DoorbellCameraViewLike;
     readonly isLocked: boolean;
     readonly scope: string;
     readonly nowMs?: number;
-    readonly autoPopup?: boolean;
     readonly playChime?: boolean;
-    readonly popupSeconds?: number;
   }): DoorbellResponse[] {
     const nowMs = args.nowMs ?? Date.now();
-    const autoPopup = args.autoPopup ?? true;
     const playChime = args.playChime ?? false;
-    const dismissSeconds = clampDoorbellPopupSeconds(args.popupSeconds ?? 60);
     const responses: DoorbellResponse[] = [];
 
     for (const ring of args.rings) {
@@ -2414,59 +2379,12 @@ export class DoorbellCameraCoordinator {
         ...this.recentRingsList.filter((r) => r.ring.key !== ring.key),
       ].slice(0, DoorbellCameraCoordinator.maxRecentRings);
 
-      const camDevice = args.devices.find((d) => d.id === ring.deviceId && d.kind.kind === "camera");
-      const canAutoOpen = Boolean(camDevice) && autoPopup && !args.isLocked;
-      let openedCameraId: string | null = null;
-
-      if (canAutoOpen && camDevice) {
-        const isModalVisible = args.cameraLive.activeLiveCameraId !== null && !args.cameraLive.liveCameraHidden;
-        if (!isModalVisible) {
-          openedCameraId = camDevice.id;
-          args.cameraLive.openCameraLiveView(camDevice.id);
-          this.armAutoClose(args.cameraLive, camDevice.id, dismissSeconds * 1000);
-        } else if (
-          args.cameraLive.activeLiveCameraId === camDevice.id &&
-          this.doorbellOwnsClose &&
-          this.doorbellOwnedCameraId === camDevice.id
-        ) {
-          openedCameraId = camDevice.id;
-          this.armAutoClose(args.cameraLive, camDevice.id, dismissSeconds * 1000);
-        }
-      }
-
       responses.push({
-        cameraDeviceId: openedCameraId,
+        cameraDeviceId: null,
         playsChime: playChime && !args.isLocked,
-        dismissAfterSeconds: dismissSeconds,
+        dismissAfterSeconds: 0,
       });
     }
     return responses;
-  }
-
-  private armAutoClose(cameraLive: DoorbellCameraViewLike, cameraId: string, delayMs: number): void {
-    this.clearAutoCloseTimer();
-    this.doorbellOwnsClose = true;
-    this.doorbellOwnedCameraId = cameraId;
-    this.autoCloseTimer = this.scheduler.setTimeout(() => {
-      this.autoCloseTimer = null;
-      const shouldHide =
-        this.doorbellOwnsClose &&
-        this.doorbellOwnedCameraId === cameraId &&
-        cameraLive.activeLiveCameraId === cameraId &&
-        !cameraLive.liveCameraHidden;
-      this.doorbellOwnsClose = false;
-      this.doorbellOwnedCameraId = null;
-      if (shouldHide) cameraLive.hideCameraLiveView();
-    }, delayMs);
-    if (typeof this.autoCloseTimer === "object" && this.autoCloseTimer !== null && "unref" in this.autoCloseTimer) {
-      (this.autoCloseTimer as { unref(): void }).unref();
-    }
-  }
-
-  private clearAutoCloseTimer(): void {
-    if (this.autoCloseTimer !== null) {
-      this.scheduler.clearTimeout(this.autoCloseTimer);
-      this.autoCloseTimer = null;
-    }
   }
 }

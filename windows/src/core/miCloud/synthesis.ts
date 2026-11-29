@@ -20,7 +20,6 @@ import {
   type MiotPropKey,
 } from "./client.js";
 import { attachCameraGateway } from "./cameraHubs.js";
-import { cameraLensesFor } from "./cameraLens.js";
 import {
   hvacModeFromDescription,
   inferFallbackSpec,
@@ -1808,7 +1807,6 @@ export const MiotSynthesizer = {
       const nightVal = typeof nightShot?.val === "number" ? Math.trunc(nightShot.val) : null;
       const currentNightShot = nightVal !== null ? (nightShot?.prop.valueList?.find((i) => i.value === nightVal)?.description ?? null) : null;
       const onWritable = exposesWrite(on?.prop.access);
-      const lenses = cameraLensesFor(model, name);
       return {
         kind: "camera",
         entityId: makeMiotAddress(did, primaryService.iid),
@@ -1821,7 +1819,6 @@ export const MiotSynthesizer = {
           motion && exposesWrite(motion.prop.access) ? makeMiotAddress(did, motion.service.iid) : null,
         isMotionDetectionOn: miotBool(motion?.val),
         streamEntityId: streamSvc ? makeMiotAddress(did, streamSvc.iid) : null,
-        ...(lenses.length > 0 ? { lenses } : {}),
         ...readOnlyFlags({ powerWritable: onWritable }),
       };
     }

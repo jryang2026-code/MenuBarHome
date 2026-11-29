@@ -115,17 +115,10 @@ export interface CameraSpec {
   /** HA-only still frame URL; always absent on the MIoT backend (model parity with macOS). */
   readonly snapshotPath?: string | null;
   readonly powerWritable?: boolean;
-  readonly lenses?: readonly CameraLens[];
   readonly subdid?: string | null;
   readonly gatewayDid?: string | null;
   readonly gatewayModel?: string | null;
   readonly gatewayLocalIp?: string | null;
-}
-
-export interface CameraLens {
-  readonly role: "main" | "secondary";
-  readonly channel: number;
-  readonly label?: string;
 }
 
 export interface SensorSafetyObservationSpec {

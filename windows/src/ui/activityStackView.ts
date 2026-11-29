@@ -442,8 +442,6 @@ export function syncSingleOwnerLifecycle(
   center.lastSourceRevision = currentRev;
   center.hasObservedNonEmptyDevices = host.devices.length > 0;
   clearCenterActivities(center);
-  host.cameraEventStore?.clear();
-  host.stillWallThrottler?.reset();
   // A source/home switch invalidates the footer dialog's platform list, so it closes with the rest.
   host.connectionDetailsOpen = false;
   resetPanelSplitTransientState(host);
@@ -1530,19 +1528,12 @@ export async function executeAutomationCardUndo(
   return allOk;
 }
 
-export function claimDoorbellWindowForUser(host: MenuMijiaWindowsApp): void {
-  const center = getHostActivityCenter(host);
-  center.doorbellCoordinator.claimDoorbellWindowForUser();
-}
-
 export async function ingestHostHASnapshotForDoorbell(
   host: MenuMijiaWindowsApp,
   snapshot: HASnapshotLike,
   options: {
     readonly nowMs?: number;
     readonly isLocked?: boolean;
-    readonly autoPopup?: boolean;
-    readonly popupSeconds?: number;
     readonly playChime?: boolean;
   } = {},
 ): Promise<DoorbellResponse[]> {
@@ -1567,34 +1558,15 @@ export async function ingestHostHASnapshotForDoorbell(
   const nowMs = options.nowMs ?? Date.now();
   for (const ring of rings) {
     center.dismissedActivityIds.delete(`doorbell:${ring.key}`);
-    const parsedRingMs = ring.firedAt ? Date.parse(ring.firedAt) : NaN;
-    host.cameraEventStore?.record({
-      cameraID: ring.deviceId,
-      kind: "doorbell",
-      timestampMs: Number.isFinite(parsedRingMs) ? parsedRingMs : nowMs,
-    });
   }
 
   const guardPrefs = loadSafetyGuardPrefs(center.storage);
-  const focusActive = Boolean(center.systemSignalBaseline?.focusMode);
-  for (const ring of rings) {
-    host.cameraLive.handleCameraEventForAutoOpen({
-      cameraId: ring.deviceId,
-      kind: "doorbell",
-      isLocked,
-      isFocusActive: focusActive,
-      dismissSeconds: options.popupSeconds ?? guardPrefs.doorbellPopupSeconds,
-    });
-  }
   const responses = center.doorbellCoordinator.handleRings({
     rings,
     devices: aliased,
-    cameraLive: host.cameraLive,
     isLocked,
     scope: center.scopeKey,
     nowMs,
-    autoPopup: options.autoPopup ?? guardPrefs.doorbellAutoPopup,
-    popupSeconds: options.popupSeconds ?? guardPrefs.doorbellPopupSeconds,
     playChime: options.playChime ?? guardPrefs.doorbellChime,
   });
 
@@ -3122,22 +3094,11 @@ export function bindActivityStackAfterRender(host: MenuMijiaWindowsApp): void {
       if (!ringKey) return;
       const matched = center.doorbellCoordinator.recentRings.find((r) => r.ring.key === ringKey);
       if (!matched) return;
-      center.doorbellCoordinator.claimDoorbellWindowForUser();
       host.cameraLive.openCameraLiveView(matched.ring.deviceId);
     });
   }
 
   bindUnifiedUpperStack(host);
-
-  const cameraSheet = host.root.querySelector<HTMLElement>(".cc-camera-live-sheet");
-  if (cameraSheet) {
-    const onUserInteract = (): void => {
-      center.doorbellCoordinator.claimDoorbellWindowForUser();
-    };
-    cameraSheet.addEventListener("pointerdown", onUserInteract);
-    cameraSheet.addEventListener("keydown", onUserInteract);
-    cameraSheet.addEventListener("wheel", onUserInteract, { passive: true });
-  }
 
   const hideBtn = host.root.querySelector<HTMLButtonElement>("#btn-hide-panel");
   if (hideBtn) {

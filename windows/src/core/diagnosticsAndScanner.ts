@@ -931,7 +931,6 @@ type CameraAudioSupport = | "none_mjpeg"
 interface CameraDiagnosticsEntry { readonly model: string;
   readonly streamMode: CameraStreamMode;
   readonly audioSupport: CameraAudioSupport;
-  readonly lensCount?: number;
   readonly isOnline?: boolean;
 }
 
@@ -970,7 +969,6 @@ export function deriveCameraDiagnostics(devices: readonly SmartDevice[],
       model: redactSensitiveText(dev.model || "unknown"),
       streamMode,
       audioSupport,
-      lensCount: dev.kind.lenses?.length ?? 1,
       isOnline: dev.isOnline,
     });
   }
@@ -1222,11 +1220,8 @@ export const DiagnosticsReportBuilder = {
     if (cameras.length === 0) { lines.push(`- ${tr3("无摄像机设备", "無攝影機裝置", "No cameras", undefined, uiLang)}`);
     } else { for (const cam of cameras) { const cleanModel = redactSensitiveText(cam.model.trim(), forbidden) ||
           tr3("未知型号", "未知型號", "Unknown model", undefined, uiLang);
-        const lensPart = typeof cam.lensCount === "number" && cam.lensCount > 1
-            ? `, lenses=${cam.lensCount}`
-            : "";
         lines.push(
-          `- \`${cleanModel}\`: stream_mode=\`${cam.streamMode}\`, audio_support=\`${cam.audioSupport}\`${lensPart}`,
+          `- \`${cleanModel}\`: stream_mode=\`${cam.streamMode}\`, audio_support=\`${cam.audioSupport}\``,
         );
       }
     }

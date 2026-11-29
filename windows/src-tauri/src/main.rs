@@ -3,8 +3,6 @@
 mod home_assistant;
 mod ha_discovery;
 mod camera;
-mod camera_events;
-mod camera_pip;
 mod companion;
 mod canonical_registry;
 mod desktop_shell;
@@ -24,8 +22,6 @@ mod win_theme;
 mod window;
 mod update_manifest;
 use camera::*;
-use camera_events::*;
-use camera_pip::*;
 use companion::*;
 use credentials::*;
 use desktop_shell::*;
@@ -418,9 +414,6 @@ fn main() {
             install_update,
             start_xiaomi_camera_bridge,
             bridge_hls_camera_stream,
-            bridge_generic_camera_stream,
-            stop_generic_camera_bridge,
-            test_generic_camera_connection,
             stop_xiaomi_camera_bridge,
             go2rtc_endpoint,
             cancel_camera_preparation,
@@ -430,18 +423,7 @@ fn main() {
             go2rtc_supervisor_status,
             win_theme::win_theme_state,
             webview_lifecycle::panel_ready,
-            webview_lifecycle::settings_keepalive,
-            camera_events_load,
-            camera_events_record,
-            camera_events_attach_snapshot,
-            camera_events_read_snapshot,
-            camera_events_clear,
-            open_camera_pip_window,
-            close_camera_pip_window,
-            start_camera_pip_drag,
-            sync_camera_pip_state,
-            get_camera_pip_state,
-            camera_pip_action
+            webview_lifecycle::settings_keepalive
         ])
         .setup(move |app| {
             sweep_stale_update_installers();
@@ -457,7 +439,6 @@ fn main() {
             }
             let _ = app.global_shortcut().register(default_shortcut);
             load_panel_placement();
-            load_camera_pip_bounds();
             if let Some(main_win) = app.get_webview_window("main") {
                 apply_tool_window_style(&main_win);
                 sync_main_window_chrome(&main_win, false);
@@ -514,7 +495,6 @@ fn main() {
                         }
                     }
                     "quit" => {
-                        close_camera_pip_on_exit(app);
                         shutdown_system_event_watchers();
                         shutdown_companion_runtime();
                         shutdown_camera_daemons();
@@ -562,7 +542,6 @@ fn main() {
         .expect("error while building MenuBarHome Windows application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                close_camera_pip_on_exit(app);
                 shutdown_system_event_watchers();
                 shutdown_companion_runtime();
                 shutdown_camera_daemons();
