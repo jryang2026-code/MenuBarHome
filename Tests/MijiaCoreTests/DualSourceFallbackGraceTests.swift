@@ -595,7 +595,9 @@ struct DualSourceFallbackGraceTests {
                 let b1 = await collector.backend(forCard: Self.haID)
                 let b2 = await collector.backend(forCard: sharedPlugDID)
                 let b3 = await collector.backend(forCard: exclusiveHAID)
-                return b1 == .xiaomiCloud && b2 == .xiaomiCloud && b3 == .xiaomiCloud
+                let a1 = await collector.accountIsConnected(account1.id)
+                let a2 = await collector.accountIsConnected(account2.id)
+                return b1 == .xiaomiCloud && b2 == .xiaomiCloud && b3 == .xiaomiCloud && a1 && a2
             }
 
             await collector.clearSnapshots()
