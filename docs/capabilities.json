@@ -79,23 +79,9 @@
       "windows": "partial"
     },
     {
-      "id": "app-intents",
-      "en": "Apple Shortcuts (App Intents)",
-      "zh": "系统快捷指令集成",
-      "macos": "supported",
-      "windows": "unsupported"
-    },
-    {
       "id": "url-scheme",
       "en": "URL Scheme Control",
       "zh": "URL Scheme 控制",
-      "macos": "supported",
-      "windows": "supported"
-    },
-    {
-      "id": "raycast-cli",
-      "en": "Raycast Extension, Local CLI & MCP Server",
-      "zh": "Raycast 扩展、本地 CLI 与 MCP 服务",
       "macos": "supported",
       "windows": "supported"
     },

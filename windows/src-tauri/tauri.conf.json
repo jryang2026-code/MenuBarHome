@@ -38,9 +38,7 @@
     "active": true,
     "targets": ["nsis", "msi"],
     "resources": {
-      "camera-bin/*": "camera-bin",
-      "../../scripts/mijia": "cli/mijia",
-      "../../scripts/mijia-mcp": "cli/mijia-mcp"
+      "camera-bin/*": "camera-bin"
     },
     "icon": [
       "icons/32x32.png",

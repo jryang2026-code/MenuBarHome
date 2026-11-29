@@ -244,17 +244,11 @@ extension LayoutUIState {
     func exitRoomOrder(_ exit: RoomOrderExit, defaults: UserDefaults = .standard) {
         guard editMode == .roomOrder else { return }
         if exit == .commit {
-            var didPersist = false
             if let draft = roomOrderDraft, draft.hasChanges {
                 RoomPrefs.persist(order: draft.order, aliases: draft.aliases, to: defaults)
-                didPersist = true
             }
             if let draft = kindOrderDraft, draft.hasChanges {
                 KindOrderPrefs.persist(order: draft.order, to: defaults)
-                didPersist = true
-            }
-            if didPersist, defaults === UserDefaults.standard {
-                HomeStore.shared.scheduleRaycastSnapshotExport()
             }
         }
         roomOrderDraft = nil

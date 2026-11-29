@@ -780,8 +780,8 @@ struct HAConnectionDisableTests {
 
         let haCommandsBefore = await haMock.executedCommands.count
         let miCommandsBefore = await miMock.executedCommands.count
-        let pinnedRaycast = await store.executeRaycastPower(deviceId: haPinnedID, isOn: false)
-        #expect(pinnedRaycast.isError && pinnedRaycast.message == "Home Assistant 已停用")
+        let pinnedURL = await store.executeURLPower(deviceId: haPinnedID, isOn: false)
+        #expect(pinnedURL.isError && pinnedURL.message == "Home Assistant 已停用")
         #expect(await haMock.executedCommands.count == haCommandsBefore)
         #expect(await miMock.executedCommands.count == miCommandsBefore)
 

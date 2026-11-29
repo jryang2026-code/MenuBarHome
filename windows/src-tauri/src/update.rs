@@ -245,7 +245,7 @@ pub(crate) fn verify_ed25519_signature(
 }
 
 fn update_staging_dir() -> std::path::PathBuf {
-    companion_local_dir()
+    app_local_data_dir()
         .map(|dir| dir.join("updates"))
         .unwrap_or_else(std::env::temp_dir)
 }

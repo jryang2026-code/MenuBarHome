@@ -21,7 +21,7 @@
 //!   subclassing is involved: the Tauri window's message loop is never touched.
 //!
 //! The callback forwards each signal into the webview as a `menumijia:` DOM event, matching the
-//! existing `menumijia:open-url` / `menumijia:activate` bridge in `companion.rs`. The front end
+//! existing `menumijia:open-url` / `menumijia:activate` bridge in `single_instance.rs`. The front end
 //! turns them into `systemSleep` / `systemWake` / `displayPowerChanged` engine events.
 
 use serde::Serialize;

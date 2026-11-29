@@ -2373,29 +2373,6 @@ private struct PrivacySettingsTab: View {
                     .foregroundStyle(Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Divider().overlay(Color.primary.opacity(0.06))
-
-                VStack(alignment: .leading, spacing: 6) {
-                    SettingsToggleRow(
-                        title: L10n.tr(
-                            "在系统搜索（Spotlight）里找到设备、房间与场景",
-                            "Show devices, rooms and scenes in Spotlight search"
-                        ),
-                        isOn: Binding(
-                            get: { store.spotlightIndexEnabled },
-                            set: { store.spotlightIndexEnabled = $0 }
-                        )
-                    )
-
-                    Text(L10n.tr(
-                        "仅索引名称，不含账号与密钥",
-                        "Names only; no accounts or keys"
-                    ))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
             }
         }
         .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }

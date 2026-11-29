@@ -355,7 +355,7 @@ struct DeviceTypeSelectionStoreTests {
         #expect(!store.categoryVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(!store.filteredDevices.contains { $0.id == Self.plug.id })
         #expect(!store.visibleDevices.contains { $0.id == Self.plug.id })
-        #expect(!store.raycastVisibleDevices.contains { $0.id == Self.plug.id })
+        #expect(!store.panelVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(store.filteredDevices.map(\.id).sorted() == [Self.leakSensor.id, Self.light.id].sorted())
 
         _ = await store.runAssistantCommand("我要睡觉了")
@@ -367,7 +367,7 @@ struct DeviceTypeSelectionStoreTests {
         #expect(store.applyDeviceCategorySelection(allTypes) == .applied)
         #expect(store.categoryVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(store.filteredDevices.contains { $0.id == Self.plug.id }, "reopening the type brings the card back")
-        #expect(store.raycastVisibleDevices.contains { $0.id == Self.plug.id })
+        #expect(store.panelVisibleDevices.contains { $0.id == Self.plug.id })
 
         _ = await store.runAssistantCommand("我要睡觉了")
         let reopenedCatalog = try #require(capturedBodies.last)

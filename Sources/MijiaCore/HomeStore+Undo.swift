@@ -164,7 +164,6 @@ extension HomeStore {
         recordsHabits: Bool,
         respectScreenLock: Bool,
         automationGeneration: UInt64?,
-        companionGeneration: UInt64? = nil,
         automationCanContinue: (() -> Bool)? = nil,
         onAutomationWrite: ((Bool) -> Void)? = nil
     ) -> Task<BulkWriteOutcome, Never>? {
@@ -308,7 +307,7 @@ extension HomeStore {
             defer { runningBatches[bannerId] = nil }
             guard let outcome = await runBatchCommands(
                 commands, context: context, batchId: bannerId, writes: writes,
-                automationGeneration: automationGeneration, companionGeneration: companionGeneration,
+                automationGeneration: automationGeneration,
                 automationCanContinue: automationCanContinue
             ) else { return .partial }
             onAutomationWrite?(!outcome.acceptedByDevice.isEmpty)
@@ -781,7 +780,6 @@ extension HomeStore {
         batchId: UUID,
         writes: [String: OptimisticWrite],
         automationGeneration: UInt64? = nil,
-        companionGeneration: UInt64? = nil,
         automationCanContinue: (() -> Bool)? = nil,
         coalesceSwitchChannels: Bool = false
     ) async -> BatchCommandOutcome? {
@@ -798,8 +796,7 @@ extension HomeStore {
             guard context == controlContextID,
                   let batch = runningBatches[batchId], !batch.isStopped else { return nil }
             if automationGeneration.map(automationCanWrite(generation:)) == false
-                || automationCanContinue?() == false
-                || companionGeneration.map(companionCanExecute(generation:)) == false {
+                || automationCanContinue?() == false {
                 outcome.generationInvalidated = true
                 break
             }

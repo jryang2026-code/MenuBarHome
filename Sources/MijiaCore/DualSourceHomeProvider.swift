@@ -335,6 +335,8 @@ public actor DualSourceHomeProvider: HomeProvider {
     private let disabledBackendsGate = DisabledBackendsGate()
     private let disabledXiaomiAccountsGate = DisabledXiaomiAccountsGate()
 
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var continuation: AsyncStream<HomeProviderEvent>.Continuation?
     private var haTask: Task<Void, Never>?
     private var miTask: Task<Void, Never>?
@@ -367,8 +369,15 @@ public actor DualSourceHomeProvider: HomeProvider {
     /// Monotonic generation token guarding scheduled fallback recheck wakes (#25).
     private var fallbackRecheckGeneration: UInt64 = 0
     private(set) var discardedFallbackWakeCountForTesting = 0
+    private struct CachedMiTypePruneReport: Sendable {
+        let report: MiotTypePruneReport
+        let generation: UInt64
+    }
+
     private var haSnapshot: SynthesizedHome?
     private var miSnapshot: SynthesizedHome?
+    private var haTypePruneReport: MiotTypePruneReport?
+    private var miTypePruneReports: [String: CachedMiTypePruneReport] = [:]
     private var miHomeGeneration: UInt64
     private var cachedMiHomes: [HomeOption] = []
     private var haLocalNetworkBlocks: Set<LocalNetworkBlockedFeature> = []
@@ -458,18 +467,69 @@ public actor DualSourceHomeProvider: HomeProvider {
     }
 
     public nonisolated func events() -> AsyncStream<HomeProviderEvent> {
-        AsyncStream { continuation in
-            Task { await self.attach(continuation) }
+        let token = eventStreamTokens.next()
+        return AsyncStream { continuation in
+            Task { await self.attach(continuation, token: token) }
         }
     }
 
-    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
-        guard !isShutDown else {
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.attach(continuation, token: token) })
+    }
+
+    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
+        guard !isShutDown, token > activeEventStreamToken else {
             cont.finish()
             return
         }
+        let wasStarted = started
+        activeEventStreamToken = token
+        let previous = continuation
         continuation = cont
-        start()
+        previous?.finish()
+        if wasStarted {
+            emitStatus(force: true)
+            emitSourceStatuses()
+            if !lastEmittedLocalNetworkBlocks.isEmpty {
+                continuation?.yield(.localNetworkPermissionChanged(lastEmittedLocalNetworkBlocks))
+            }
+            replayCachedTypePruneReports()
+            if haSnapshot != nil || miSnapshot != nil {
+                recompute()
+            }
+        } else {
+            start()
+        }
+    }
+
+    /// Replays retained pruning reports before the merged snapshot so `HomeStore` adopts hidden
+    /// safety devices prior to snapshot-triggered safety evaluation and activity pruning.
+    private func replayCachedTypePruneReports() {
+        let disabledBackends = disabledBackendsGate.snapshot()
+        let disabledAccountIDs = pruneRevokedXiaomiAccountGraceState()
+        if homeAssistant != nil,
+           !disabledBackends.contains(.homeAssistant),
+           let haReport = haTypePruneReport,
+           !haReport.isEmpty {
+            continuation?.yield(.haTypePruneChanged(canonicalizedPruneReport(haReport, from: .homeAssistant)))
+        }
+        if xiaomiCloud != nil, !disabledBackends.contains(.xiaomiCloud) {
+            for scope in miTypePruneReports.keys.sorted() {
+                guard let cached = miTypePruneReports[scope],
+                      cached.generation >= miHomeGeneration,
+                      !cached.report.isEmpty,
+                      !disabledAccountIDs.contains(scope),
+                      !miExpiredAccountIDs.contains(scope) else {
+                    continue
+                }
+                continuation?.yield(.miotTypePruneChanged(canonicalizedPruneReport(cached.report, from: .xiaomiCloud)))
+            }
+        }
     }
 
     public func start() {
@@ -523,12 +583,14 @@ public actor DualSourceHomeProvider: HomeProvider {
         guard !isShutDown else { return }
         if backend == .homeAssistant, homeAssistant != nil {
             haSnapshot = nil
+            haTypePruneReport = nil
             haStatus = .connecting
             haOfflineSince = nil
             haGraceActiveInLastRecompute = false
             haLocalNetworkBlocks = []
         } else if backend == .xiaomiCloud, xiaomiCloud != nil {
             miSnapshot = nil
+            miTypePruneReports.removeAll()
             cachedMiHomes = []
             miStatus = .connecting
             miOfflineSince = nil
@@ -621,6 +683,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             miAccountPreDropDevices.removeValue(forKey: accountID)
             miAccountOfflineSince.removeValue(forKey: accountID)
             miAccountStatuses.removeValue(forKey: accountID)
+            miTypePruneReports.removeValue(forKey: accountID)
             miExpiredAccountIDs.remove(accountID)
             miGracedAccountsInLastRecompute.remove(accountID)
         }
@@ -654,6 +717,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             previous = homeAssistant
             homeAssistant = nil
             haSnapshot = nil
+            haTypePruneReport = nil
             haStatus = .connecting
             haOfflineSince = nil
             haGraceActiveInLastRecompute = false
@@ -664,6 +728,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             previous = xiaomiCloud
             xiaomiCloud = nil
             miSnapshot = nil
+            miTypePruneReports.removeAll()
             cachedMiHomes = []
             miStatus = .connecting
             miOfflineSince = nil
@@ -738,6 +803,7 @@ public actor DualSourceHomeProvider: HomeProvider {
                 let expiredStatus = ConnectionStatus.disconnected(MiCloudError.sessionExpired.localizedDescription)
                 let previousMiStatus = miStatus
                 miExpiredAccountIDs.insert(expiredID)
+                miTypePruneReports.removeValue(forKey: expiredID)
                 miAccountOfflineSince.removeValue(forKey: expiredID)
                 miAccountPreDropDevices.removeValue(forKey: expiredID)
                 let knownIDs = knownXiaomiAccountIDs(in: miSnapshot)
@@ -783,11 +849,13 @@ public actor DualSourceHomeProvider: HomeProvider {
                         miOfflineSince = nil
                         miStatus = expiredStatus
                         miLocalNetworkBlocks = []
+                        miTypePruneReports.removeAll()
                     }
                 }
                 if !miAccountStatuses.isEmpty,
                    miAccountStatuses.keys.allSatisfy({ miExpiredAccountIDs.contains($0) }) {
                     miLocalNetworkBlocks = []
+                    miTypePruneReports.removeAll()
                 }
                 emitStatus()
                 if miStatus != previousMiStatus {
@@ -819,9 +887,30 @@ public actor DualSourceHomeProvider: HomeProvider {
             break
 
         case .miotTypePruneChanged(let report):
+            if backend == .xiaomiCloud {
+                if let reportGen = report.miHomeGeneration, reportGen < miHomeGeneration {
+                    return
+                }
+                let disabledAccountIDs = pruneRevokedXiaomiAccountGraceState()
+                if !report.scope.isEmpty, disabledAccountIDs.contains(report.scope) {
+                    miTypePruneReports.removeValue(forKey: report.scope)
+                    return
+                }
+                if report.isEmpty {
+                    miTypePruneReports.removeValue(forKey: report.scope)
+                } else {
+                    miTypePruneReports[report.scope] = CachedMiTypePruneReport(
+                        report: report,
+                        generation: report.miHomeGeneration ?? miHomeGeneration
+                    )
+                }
+            }
             continuation?.yield(.miotTypePruneChanged(canonicalizedPruneReport(report, from: backend)))
 
         case .haTypePruneChanged(let report):
+            if backend == .homeAssistant {
+                haTypePruneReport = report.isEmpty ? nil : report
+            }
             continuation?.yield(.haTypePruneChanged(canonicalizedPruneReport(report, from: backend)))
 
         case .localNetworkPermissionChanged(let blocked):
@@ -909,7 +998,8 @@ public actor DualSourceHomeProvider: HomeProvider {
             scope: report.scope,
             hiddenIndexedDevices: hiddenIndexedDevices,
             hiddenDeviceIds: hiddenDeviceIds,
-            safetyDevices: safetyDevices
+            safetyDevices: safetyDevices,
+            miHomeGeneration: report.miHomeGeneration
         )
     }
 
@@ -1079,6 +1169,7 @@ public actor DualSourceHomeProvider: HomeProvider {
         let snapshotExpiredIDs = Set(home.expiredAccountIDs.filter { !$0.isEmpty && !disabledAccountIDs.contains($0) })
         for expiredID in snapshotExpiredIDs {
             miExpiredAccountIDs.insert(expiredID)
+            miTypePruneReports.removeValue(forKey: expiredID)
             miAccountOfflineSince.removeValue(forKey: expiredID)
             miAccountPreDropDevices.removeValue(forKey: expiredID)
         }
@@ -1124,6 +1215,7 @@ public actor DualSourceHomeProvider: HomeProvider {
                 miAccountStatuses.removeValue(forKey: staleID)
                 miAccountOfflineSince.removeValue(forKey: staleID)
                 miAccountPreDropDevices.removeValue(forKey: staleID)
+                miTypePruneReports.removeValue(forKey: staleID)
                 miExpiredAccountIDs.remove(staleID)
             }
             for (accountID, nextAccStatus) in activeAccountStatuses {
@@ -1915,6 +2007,7 @@ public actor DualSourceHomeProvider: HomeProvider {
         guard !isShutDown else { return }
         if generation < miHomeGeneration { return }
         miHomeGeneration = generation
+        miTypePruneReports = miTypePruneReports.filter { $0.value.generation >= generation }
         let disabled = disabledBackendsGate.snapshot()
         guard !disabled.contains(.xiaomiCloud), let mi = xiaomiCloud else { return }
         if let snap = miSnapshot, (snap.miHomeGeneration ?? 0) < generation {
@@ -2226,6 +2319,8 @@ public actor DualSourceHomeProvider: HomeProvider {
 
     public func shutdown() async {
         isShutDown = true
+        haTypePruneReport = nil
+        miTypePruneReports.removeAll()
         let haForward = haTask
         let miForward = miTask
         haTask?.cancel()

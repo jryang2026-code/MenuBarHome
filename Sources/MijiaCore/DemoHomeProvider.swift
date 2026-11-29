@@ -9,6 +9,8 @@ import Foundation
 /// that same snapshot.
 public actor MockHomeProvider: HomeProvider {
     private var snapshot: SynthesizedHome
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var continuation: AsyncStream<HomeProviderEvent>.Continuation?
     public private(set) var executedCommands: [DeviceCommand] = []
     /// Every polling context the store sent, in order (#26).
@@ -49,15 +51,32 @@ public actor MockHomeProvider: HomeProvider {
     }
 
     public nonisolated func events() -> AsyncStream<HomeProviderEvent> {
-        AsyncStream { cont in
+        let token = eventStreamTokens.next()
+        return AsyncStream { cont in
             Task {
-                await self.register(cont)
+                await self.register(cont, token: token)
             }
         }
     }
 
-    private func register(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.register(continuation, token: token) })
+    }
+
+    private func register(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
+        guard token > activeEventStreamToken else {
+            cont.finish()
+            return
+        }
+        activeEventStreamToken = token
+        let previous = continuation
         self.continuation = cont
+        previous?.finish()
         cont.yield(.statusChanged(.connected))
         publishSnapshot()
     }
@@ -208,6 +227,8 @@ public actor MockHomeProvider: HomeProvider {
 /// Commands are applied to an in-memory snapshot and pushed back; nothing ever leaves the process.
 public actor DemoHomeProvider: HomeProvider {
     private var snapshot: SynthesizedHome
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var continuation: AsyncStream<HomeProviderEvent>.Continuation?
     public private(set) var executedCommands: [DeviceCommand] = []
 
@@ -217,15 +238,32 @@ public actor DemoHomeProvider: HomeProvider {
     }
 
     public nonisolated func events() -> AsyncStream<HomeProviderEvent> {
-        AsyncStream { cont in
+        let token = eventStreamTokens.next()
+        return AsyncStream { cont in
             Task {
-                await self.register(cont)
+                await self.register(cont, token: token)
             }
         }
     }
 
-    private func register(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.register(continuation, token: token) })
+    }
+
+    private func register(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
+        guard token > activeEventStreamToken else {
+            cont.finish()
+            return
+        }
+        activeEventStreamToken = token
+        let previous = continuation
         self.continuation = cont
+        previous?.finish()
         cont.yield(.statusChanged(.connected))
         cont.yield(.snapshotUpdated(snapshot))
     }

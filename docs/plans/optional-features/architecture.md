@@ -58,7 +58,7 @@
   | 伴生集成 `companion-integration` | `raycast_integration_enabled`（关） | 无（开，旧版常开） |
   | 其余功能 | 无（开） | 无（开） |
 
-  依据 `Sources/MijiaCore/HomePreferences.swift:73,76`、`Sources/MijiaCore/RaycastSnapshot.swift:376`、`Sources/MijiaCore/HomeStore+Onboarding.swift:138–143`、`windows/src/core/miAccountControl.ts:249`（Windows 未传 `legacyFeatureFlags`）。
+  依据 `Sources/MijiaCore/HomePreferences.swift:73,76`、`Sources/MijiaCore/HomeStore+Onboarding.swift:138–143`、`windows/src/core/miAccountControl.ts:249`（Windows 未传 `legacyFeatureFlags`；伴生集成已于 1.5.0 P2 移除）。
 
 - 新版记录先完整校验再提交，版本化、幂等，保留未知字段和已明确的选择，凭据槽、来源戳和定时存储沿用现有契约。提交中断可重试。降级兼容须验证旧版本无法执行新版暂停项，未验证前不承诺降级后仍能识别暂停。凭据槽见 `CODING_STANDARDS.md:33–37`，定时见 `CODING_STANDARDS.md:41–46`。
 - macOS 双实例不作为支持场景。迁移和移除按短临界区读取最新记录、按字段及所有者版本合并、写回，后写者重读，记录脱敏的冲突/重试诊断。两个新版实例之间以本机存储写入互斥保护该区间，撤销完成等待放在锁外，返回后核对版本。并发修改同一对象时保留已提交结果并重新预检，禁止用旧缓存覆盖。移除中的实例保留停止标记，旧清理任务遇到所有者版本变化时停止，不能删除重绑的新槽。

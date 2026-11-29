@@ -492,7 +492,6 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
   "已学习 {count} 条习惯": ["已学习 {count} 条习惯", "Learned {count} habits"],
   "不影响定时任务与自动化规则": ["不影响定时任务与自动化规则", "Doesn't affect timers or automation rules"],
   "关闭后暂停执行，过期不补发": ["关闭后暂停执行，过期不补发", "When off, timers pause; expired ones aren't replayed"],
-  "Raycast / CLI / MCP 集成": ["Raycast / CLI / MCP 集成", "Raycast / CLI / MCP Integration"],
   "允许外部链接直控（跳过确认）": ["允许外部链接直控（跳过确认）", "Allow direct control from links (skip confirmation)"],
   "链接直接执行；高风险设备仍会确认，锁屏拦截照常": ["链接直接执行；高风险设备仍会确认，锁屏拦截照常", "Links run directly; high-risk devices still ask and the lock-screen guard still applies"],
   "解锁「更多设置」里默认只读的控件": ["解锁「更多设置」里默认只读的控件", "Unlocks controls in More settings that are read-only by default"],

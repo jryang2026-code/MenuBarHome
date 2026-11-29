@@ -34,14 +34,6 @@ _Avoid_: Plugin manifest（插件清单）、Dynamic registry（动态注册表�
 宿主在停用连接、功能或设备类型前由 `CapabilityReferenceEngine`（Windows：`capabilityReferenceVerdict.ts`）输出的纯函数判决契约（`allowed` / `requiresPauseConfirmation` / `blocked`），汇总受影响定时/自动化/快捷动作、软提示、安全保留集（`hiddenSafetyRetainedDeviceIds`）与宿主写入门（`ControlTargetGateVerdict`），由双端共读 `Tests/Fixtures/capability_selection_golden.json` 校验。
 _Avoid_: Silent drop（静默丢弃）、Filter-only disable（仅过滤隐藏）
 
-**RaycastSnapshot（伴生快照）**：
-写到 `~/Library/Application Support/MenuBarMijia/raycast-snapshot.json`（macOS，`0600`）或 `%LOCALAPPDATA%\MenuBarMijia\raycast-snapshot.json`（Windows）的只读状态、脱敏 `automationStatus`、媒体/开合能力与 `lastCommandFeedback`，供 `raycast/`、随包内置的 `scripts/mijia`（含 `mijia doctor`）与 `scripts/mijia-mcp`（MCP Server 2.0：5 资源 / 17 工具）检索使用，隔离真实凭据，受 `currentSchemaVersion` 契约保护。
-_Avoid_: 缓存文件、数据库
-
-**BridgeToken（伴生令牌）**：
-随伴生快照生成、用于 `menumijia://` 常量时间免二次确认的本机随机令牌；关闭集成即作废，对 MCP 返回结果一律剥离。
-_Avoid_: API Key、密码
-
 **LocalNetworkEndpoint（局域网端点）**：
 不离开本机或家庭网络的地址（回环、私有/Tailscale 网段、`.local`/`.lan`/`.home.arpa`/`.internal`、无点单段主机名，ccTLD/`xn--` 除外）；凭据只发给 HTTPS 或局域网端点，其余 HTTP HA 须逐一经用户明文确认；连接前同时在双端校验 DNS 解析结果（`Sources/MijiaCore/HAPlaintextConsent.swift` / `windows/src-tauri/src/network.rs`）防范 DNS 重绑定。
 _Avoid_: Intranet（内网）、Trusted host（可信主机）

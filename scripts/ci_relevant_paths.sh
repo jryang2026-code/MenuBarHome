@@ -5,11 +5,9 @@ code=false
 macos=false
 windows=false
 core=false
-raycast=false
 scripts=false
 website=false
 macos_build=false
-appintents=false
 windows_native=false
 nas=false
 go2rtc=false
@@ -20,11 +18,9 @@ mark_all() {
     macos=true
     windows=true
     core=true
-    raycast=true
     scripts=true
     website=true
     macos_build=true
-    appintents=true
     windows_native=true
     nas=true
     go2rtc=true
@@ -60,15 +56,6 @@ while IFS= read -r path || [ -n "$path" ]; do
         packaging/homebrew/*|.github/workflows/homebrew-tap.yml|.github/workflows/release.yml|.github/workflows/finalize.yml)
             code=true
             scripts=true
-            ;;
-        raycast/src/snapshot-validation.ts)
-            code=true
-            raycast=true
-            windows=true
-            ;;
-        raycast/*)
-            code=true
-            raycast=true
             ;;
         nas/*)
             code=true
@@ -116,23 +103,11 @@ while IFS= read -r path || [ -n "$path" ]; do
             macos=true
             core=true
             macos_build=true
-            appintents=true
-            ;;
-        Sources/MijiaCore/CommandIntent.swift)
-            code=true
-            macos=true
-            core=true
-            appintents=true
             ;;
         Sources/MijiaCore/*)
             code=true
             macos=true
             core=true
-            ;;
-        Sources/MenuBarMijiaApp/AppIntents*.swift)
-            code=true
-            macos=true
-            appintents=true
             ;;
         Sources/MenuBarMijiaApp/*)
             code=true
@@ -180,7 +155,6 @@ while IFS= read -r path || [ -n "$path" ]; do
             scripts=true
             macos=true
             macos_build=true
-            appintents=true
             ;;
         scripts/*)
             code=true
@@ -196,5 +170,5 @@ if [ "$saw" -eq 0 ]; then
     mark_all
 fi
 
-printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nraycast=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nappintents=%s\nwindows_native=%s\nnas=%s\ngo2rtc=%s\n' \
-    "$code" "$macos" "$windows" "$core" "$raycast" "$scripts" "$website" "$macos_build" "$appintents" "$windows_native" "$nas" "$go2rtc"
+printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nwindows_native=%s\nnas=%s\ngo2rtc=%s\n' \
+    "$code" "$macos" "$windows" "$core" "$scripts" "$website" "$macos_build" "$windows_native" "$nas" "$go2rtc"

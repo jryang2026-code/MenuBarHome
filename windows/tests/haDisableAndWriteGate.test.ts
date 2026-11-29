@@ -36,9 +36,7 @@ import {
 import {
   enqueueIncomingOpenUrl,
   executeBuiltInQuickAction,
-  getActiveRaycastBridgeTokenForHost,
   hasPendingUrlConfirmation,
-  setRaycastIntegrationEnabled,
 } from "../src/ui/speechGuard.js";
 import { DEVICE_CATEGORY_IDS } from "../src/core/capabilityManifest.js";
 import { onOpenURL, type AppURLCommandHost } from "../src/core/appUrlCommand.js";
@@ -971,20 +969,16 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       get sourceRevision() { return app.sourceRevision; },
       get pendingHighRisk() { return app.pendingHighRisk; },
       get replyBanner() { return app.replyBanner; },
-      pendingConsent: null,
       expandedDeviceId: null,
       isControlBlockedByScreenLock: async () => false,
-      getActiveRaycastBridgeToken: () => undefined,
       revealPanelForExternalUrl: async () => {},
       requestExternalUrlConfirmation: () => urlConfirmHandler(),
       setPendingHighRisk: (v) => { app.pendingHighRisk = v; },
       clearPendingHighRisk: () => { app.clearPendingHighRisk(); },
       showExternalToast: (msg: string) => { urlToasts.push(msg); },
-      recordRaycastCommandFeedback: () => {},
       executeSingleCommand: (d, c, s, i, r) => app.executeSingleCommand(d, c, s, i, r),
       applyCommand: (c, r) => app.applyCommand(c, r),
       updateUndoCommandsForDevice: () => {},
-      handleNaturalCommand: (u, f) => app.handleNaturalCommand(u, f),
       executeBuiltInSceneFromUrl: async () => ({ message: "", isError: false }),
       focusDeviceFromUrl: () => "focused" as const,
     });
@@ -995,7 +989,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       "menumijia://power?device=%E7%8E%84%E5%85%B3%E6%B0%9B%E5%9B%B4%E5%B8%A6&state=off",
       "menumijia://scene?name=ha%E5%BD%B1%E9%99%A2%E6%A8%A1%E5%BC%8F",
       "menumijia://scene?name=scene.ha_movie",
-      "menumijia://ask?text=%E6%89%93%E5%BC%80HA%E7%81%AF%E5%B8%A6",
     ]) {
       await onOpenURL(url, makeUrlHost());
       assert.match(urlToasts.at(-1) ?? "", /Home Assistant 已停用/);
@@ -1652,9 +1645,8 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.match(app.replyBanner?.text ?? "", /该设备类型已关闭/);
 
     assert.equal(app.allOffTargets.some((d) => d.id === strip.id), false);
-    setRaycastIntegrationEnabled(app, true);
-    const token = getActiveRaycastBridgeTokenForHost(app)!;
-    await enqueueIncomingOpenUrl(app, `menumijia://scene?name=allOff&token=${token}`);
+    app.settings.allowDirectURLControl = true;
+    await enqueueIncomingOpenUrl(app, "menumijia://scene?name=allOff");
     assert.doesNotMatch(app.replyBanner?.text ?? "", /该设备类型已关闭/);
     assert.equal(h.countCmd("ha_execute"), writesBefore);
 
@@ -1694,11 +1686,10 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       id: `${strip.id}-${index}`,
     }));
     assert.equal(app.setEnabledDeviceCategories(DEVICE_CATEGORY_IDS.filter((c) => c !== "light")), true);
-    await setRaycastIntegrationEnabled(app, true);
-    const token = getActiveRaycastBridgeTokenForHost(app)!;
+    app.settings.allowDirectURLControl = true;
     const readStorage = test.mock.method(localStorage, "getItem");
 
-    await enqueueIncomingOpenUrl(app, `menumijia://scene?name=allOff&token=${token}`);
+    await enqueueIncomingOpenUrl(app, "menumijia://scene?name=allOff");
     const selectionReads = readStorage.mock.calls.filter(({ arguments: [key] }) => key === MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
     assert.ok(selectionReads.length < candidateCount, `loaded capabilities ${selectionReads.length} times for ${candidateCount} candidates`);
     assert.equal(h.countCmd("ha_execute"), 0);
@@ -1723,8 +1714,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     await app.refreshHADevices(false);
     const devices = structuredClone(app.devices);
     assert.equal(app.setEnabledDeviceCategories(DEVICE_CATEGORY_IDS.filter((c) => c !== "light")), true);
-    await setRaycastIntegrationEnabled(app, true);
-    const token = getActiveRaycastBridgeTokenForHost(app)!;
+    app.settings.allowDirectURLControl = true;
 
     for (const [language, expected] of [
       ["zh-Hans", /已关闭 1 台.*另有 1 台已跳过/],
@@ -1738,7 +1728,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
         if (source === "panel") {
           await (app as unknown as { turnAllOff(): Promise<void> }).turnAllOff();
         } else {
-          await enqueueIncomingOpenUrl(app, `menumijia://scene?name=allOff&token=${token}`);
+          await enqueueIncomingOpenUrl(app, "menumijia://scene?name=allOff");
         }
         assert.match(app.replyBanner?.text ?? "", expected, `${language} ${source}`);
         assert.equal(h.countCmd("ha_execute") - before, 1);

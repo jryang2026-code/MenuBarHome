@@ -133,10 +133,13 @@ public actor MiAccountsProvider: HomeProvider {
     /// Every child reads the same host policy; each one fills in its own account scope (P3a-M).
     private let typePrunePolicyLoader: @Sendable () -> MiotTypePrunePolicy
 
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var continuation: AsyncStream<HomeProviderEvent>.Continuation?
     private var children: [(account: MiAccount, provider: MiCloudProvider)] = []
     private var forwardTasks: [String: Task<Void, Never>] = [:]
     private var snapshots: [String: SynthesizedHome] = [:]
+    private var lastMiotTypePruneReports: [String: MiotTypePruneReport] = [:]
     private var cachedHomesByAccount: [String: [HomeOption]] = [:]
     private var statuses: [String: ConnectionStatus] = [:]
     private var disconnectedStatuses: [String: ConnectionStatus] = [:]
@@ -210,18 +213,53 @@ public actor MiAccountsProvider: HomeProvider {
     }
 
     public nonisolated func events() -> AsyncStream<HomeProviderEvent> {
-        AsyncStream { continuation in
-            Task { await self.attach(continuation) }
+        let token = eventStreamTokens.next()
+        return AsyncStream { continuation in
+            Task { await self.attach(continuation, token: token) }
         }
     }
 
-    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation) async {
-        guard !isShutDown else {
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.attach(continuation, token: token) })
+    }
+
+    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) async {
+        guard !isShutDown, token > activeEventStreamToken else {
             cont.finish()
             return
         }
+        let hadStartedChildren = !children.isEmpty
+        activeEventStreamToken = token
+        let previous = continuation
         continuation = cont
+        previous?.finish()
+        if hadStartedChildren {
+            replayStateToCurrentContinuation()
+        }
         await start()
+    }
+
+    private func replayStateToCurrentContinuation() {
+        if !lastLocalNetworkBlocks.isEmpty {
+            continuation?.yield(.localNetworkPermissionChanged(lastLocalNetworkBlocks))
+        }
+        if !statuses.isEmpty || lastStatus != nil {
+            publishStatus(force: true)
+        }
+        for account in accounts {
+            if let report = lastMiotTypePruneReports[account.id],
+               (report.miHomeGeneration ?? 0) >= homeGeneration {
+                continuation?.yield(.miotTypePruneChanged(report))
+            }
+        }
+        if !snapshots.isEmpty {
+            publishSnapshot()
+        }
     }
 
     public func start() async {
@@ -314,6 +352,7 @@ public actor MiAccountsProvider: HomeProvider {
             } else {
                 forwardTasks.removeValue(forKey: entry.account.id)?.cancel()
                 snapshots.removeValue(forKey: entry.account.id)
+                lastMiotTypePruneReports.removeValue(forKey: entry.account.id)
                 cachedHomesByAccount.removeValue(forKey: entry.account.id)
                 statuses.removeValue(forKey: entry.account.id)
                 disconnectedStatuses.removeValue(forKey: entry.account.id)
@@ -335,6 +374,7 @@ public actor MiAccountsProvider: HomeProvider {
         for entry in keptChildren where !expiredAccounts.contains(entry.account.id) {
             if scopeBox.hasSelectionChanged(for: entry.account.id, rawSelection: rawSelection) {
                 snapshots.removeValue(forKey: entry.account.id)
+                lastMiotTypePruneReports.removeValue(forKey: entry.account.id)
                 freshAccounts.remove(entry.account.id)
                 retainedIdsToRefresh.insert(entry.account.id)
             }
@@ -408,6 +448,7 @@ public actor MiAccountsProvider: HomeProvider {
         isShutDown = true
         for task in forwardTasks.values { task.cancel() }
         forwardTasks.removeAll()
+        lastMiotTypePruneReports.removeAll()
         let currentChildren = children
         children = []
         for child in currentChildren { await child.provider.shutdown() }
@@ -422,6 +463,9 @@ public actor MiAccountsProvider: HomeProvider {
         for (accountId, snap) in snapshots where (snap.miHomeGeneration ?? 0) < generation {
             snapshots.removeValue(forKey: accountId)
             freshAccounts.remove(accountId)
+        }
+        for (accountId, report) in lastMiotTypePruneReports where (report.miHomeGeneration ?? 0) < generation {
+            lastMiotTypePruneReports.removeValue(forKey: accountId)
         }
         rebuildDeviceOwners()
         let providers = children.map(\.provider)
@@ -516,6 +560,7 @@ public actor MiAccountsProvider: HomeProvider {
         case .sessionExpired(let session):
             let expiredStatus = ConnectionStatus.disconnected(MiCloudError.sessionExpired.localizedDescription)
             expiredAccounts.insert(accountId)
+            lastMiotTypePruneReports.removeValue(forKey: accountId)
             disconnectedStatuses[accountId] = expiredStatus
             statuses[accountId] = expiredStatus
             publishLocalNetworkPermission()
@@ -538,6 +583,14 @@ public actor MiAccountsProvider: HomeProvider {
         case .doorbellRang(let ring):
             continuation?.yield(.doorbellRang(ring))
         case .miotTypePruneChanged(let report):
+            if let reportGen = report.miHomeGeneration, reportGen < homeGeneration {
+                return
+            }
+            if report.isEmpty {
+                lastMiotTypePruneReports.removeValue(forKey: accountId)
+            } else {
+                lastMiotTypePruneReports[accountId] = report
+            }
             continuation?.yield(.miotTypePruneChanged(report))
         case .haTypePruneChanged:
             break
@@ -576,7 +629,7 @@ public actor MiAccountsProvider: HomeProvider {
     }
 
     /// Connected wins so one expired account cannot hide a working one.
-    private func publishStatus() {
+    private func publishStatus(force: Bool = false) {
         var connected = false
         var seenConnecting = false
         var firstDisconnected: ConnectionStatus?
@@ -591,7 +644,7 @@ public actor MiAccountsProvider: HomeProvider {
         let aggregate: ConnectionStatus = connected
             ? .connected
             : (seenConnecting ? .connecting : (firstDisconnected ?? .connecting))
-        guard aggregate != lastStatus else { return }
+        guard force || aggregate != lastStatus else { return }
         lastStatus = aggregate
         continuation?.yield(.statusChanged(aggregate))
     }

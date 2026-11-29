@@ -155,8 +155,6 @@ export interface PersistedSettings {
    * first: entries that came due in between go to the missed flow instead of firing.
    */
   scheduledCommandsEnabled?: boolean;
-  /** Exports `%LOCALAPPDATA%\MenuBarMijia\raycast-snapshot.json` and issues a local `bridgeToken`. */
-  enableRaycastIntegration: boolean;
   /** Runs `menumijia://` links without the external-link confirmation prompt when on. */
   allowDirectURLControl: boolean;
   /** Per-camera custom stream URLs (e.g. local go2rtc / HLS), persisted across restarts. */

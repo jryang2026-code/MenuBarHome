@@ -76,9 +76,9 @@ struct PreReleaseMacOSUIFixesTests {
             return true
         }
         let cmdsBeforeLink = await mock.executedCommands.count
-        await handler.handle(try #require(URL(string: "menumijia://toggle?device=d1&id=ext-1")), in: store)
+        await handler.handle(try #require(URL(string: "menumijia://toggle?device=d1")), in: store)
         #expect(await mock.executedCommands.count == cmdsBeforeLink)
-        #expect(store.lastRaycastCommandFeedback?.isError == false)
+        #expect(store.toastNotice?.isError == false)
 
         let scanner = UnsupportedDeviceScanner.shared
         defer { scanner.reset() }

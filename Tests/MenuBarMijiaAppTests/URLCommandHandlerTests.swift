@@ -4,8 +4,8 @@ import Testing
 import MijiaCore
 @testable import MenuBarMijiaApp
 
-/// #20: the Raycast/CLI links land on the same handler as hand-written ones, so the bridge token, the
-/// confirmation sheet, the high-risk gate and the command feedback have to hold for them too.
+/// #57: External `menumijia://` / `menubarhome://` links obey confirmation, `allow_url_direct_control`,
+/// high-risk hazard confirmation, and fail-closed rejection for retired companion `token=` links.
 @MainActor
 struct URLCommandHandlerTests {
     private static let lamp = SmartDevice(
@@ -33,25 +33,16 @@ struct URLCommandHandlerTests {
         ))
     )
 
-    private static func makeStore() async throws -> (HomeStore, MockHomeProvider) {
+    private static func makeStore(scenes: [HomeScene] = []) async throws -> (HomeStore, MockHomeProvider) {
         let provider = MockHomeProvider(snapshot: SynthesizedHome(
             rooms: [RoomArea(id: "study", name: "Study", sortOrder: 0)],
-            devices: [lamp, airConditioner]
+            devices: [lamp, airConditioner],
+            scenes: scenes
         ))
         let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
         try await store.waitForTestSnapshot()
         return (store, provider)
     }
-
-    private static let chineseLamp = SmartDevice(
-        id: "dev_lamp",
-        name: "台灯",
-        roomId: "study",
-        roomName: "Study",
-        model: "test.light",
-        isOnline: true,
-        kind: .light(LightSpec(entityId: "light.lamp", isOn: true, brightnessPercent: 80))
-    )
 
     private static func makeBlockedStore(
         devices: [SmartDevice]? = nil
@@ -79,12 +70,11 @@ struct URLCommandHandlerTests {
         try #require(URL(string: raw))
     }
 
-    @Test("A power link carrying the bridge token skips the sheet and reports its result")
-    func trustedPowerLinkSkipsTheSheet() async throws {
+    @Test("A power link skips the sheet when allow_url_direct_control is enabled and reports its result")
+    func directControlPowerLinkSkipsTheSheet() async throws {
         try await L10n.$overrideLanguage.withValue(.en) {
             let (store, provider) = try await Self.makeStore()
-            store.setRaycastIntegration(enabled: true)
-            let token = try #require(store.raycastBridgeToken)
+            store.userDefaults.set(true, forKey: URLDirectControl.allowDirectControlKey)
 
             let handler = URLCommandHandler()
             var asked = false
@@ -92,44 +82,16 @@ struct URLCommandHandlerTests {
                 asked = true
                 return false
             }
+            handler.windowVisibilityHandler = {}
 
-            let link = try Self.url("menumijia://power?device=dev_lamp&on=false&id=cli-1&token=\(token)")
+            let link = try Self.url("menumijia://power?device=dev_lamp&on=false")
             await handler.handle(link, in: store)
 
-            #expect(!asked, "a trusted companion link must not show the confirmation sheet")
+            #expect(!asked, "direct URL control must skip the external-link confirmation sheet")
             #expect(store.devices.first { $0.id == "dev_lamp" }?.isActiveOn == false)
             #expect(await provider.executedCommands.count == 1)
-            #expect(store.lastRaycastCommandFeedback?.requestId == "cli-1")
-            #expect(store.lastRaycastCommandFeedback?.isError == false)
-            #expect(store.lastRaycastCommandFeedback?.message.contains("Turned off") == true)
-        }
-    }
-
-    @Test("An ask link while expired shows its failure, then restores the scan toast")
-    func askLinkRestoresScanToast() async throws {
-        try await L10n.$overrideLanguage.withValue(.zhHans) {
-            let (store, provider) = try await Self.makeBlockedStore(devices: [Self.chineseLamp])
-            store.setRaycastIntegration(enabled: true)
-            let token = try #require(store.raycastBridgeToken)
-            let lamp = try #require(store.devices.first)
-            #expect(store.togglePrimary(lamp) == nil)
-            #expect(store.toastNotice?.persistent == true)
-
-            let handler = URLCommandHandler()
-            let link = try Self.url(
-                "menumijia://ask?text=%E5%85%B3%E7%81%AF&id=cli-ask&token=\(token)"
-            )
-            await handler.handle(link, in: store)
-
-            #expect(store.lastRaycastCommandFeedback?.isError == true)
-            #expect(store.lastRaycastCommandFeedback?.message == "台灯 未响应")
-            // The assistant failure is shown; the scan prompt waits behind it and returns.
-            #expect(store.toastNotice?.message == "台灯 未响应")
-            #expect(store.toastNotice?.persistent == false)
-            store.dismissToast()
-            #expect(store.toastNotice?.message == "米家登录已过期")
-            #expect(store.toastNotice?.persistent == true)
-            #expect(await provider.executedCommands.isEmpty)
+            #expect(store.toastNotice?.isError == false)
+            #expect(store.toastNotice?.message.contains("Turned off") == true)
         }
     }
 
@@ -137,8 +99,7 @@ struct URLCommandHandlerTests {
     func blockedPowerLinkRestoresScanToast() async throws {
         try await L10n.$overrideLanguage.withValue(.en) {
             let (store, provider) = try await Self.makeBlockedStore()
-            store.setRaycastIntegration(enabled: true)
-            let token = try #require(store.raycastBridgeToken)
+            store.userDefaults.set(true, forKey: URLDirectControl.allowDirectControlKey)
             // An earlier Mi tap left the toast on screen before the link arrives, so the refusal
             // does not create a new id for a previous-toast-id check to notice.
             let lamp = try #require(store.devices.first)
@@ -146,13 +107,11 @@ struct URLCommandHandlerTests {
             #expect(store.toastNotice?.persistent == true)
 
             let handler = URLCommandHandler()
-            let link = try Self.url(
-                "menumijia://power?device=dev_lamp&on=false&id=cli-blocked-power&token=\(token)"
-            )
+            handler.windowVisibilityHandler = {}
+            let link = try Self.url("menumijia://power?device=dev_lamp&on=false")
             await handler.handle(link, in: store)
 
-            #expect(store.lastRaycastCommandFeedback?.isError == true)
-            #expect(store.lastRaycastCommandFeedback?.message == "Xiaomi Home session expired")
+            #expect(store.toastNotice?.isError == true)
             #expect(store.toastNotice?.message == "Xiaomi Home session expired")
             #expect(store.toastNotice?.persistent == false)
             store.dismissToast()
@@ -161,12 +120,10 @@ struct URLCommandHandlerTests {
         }
     }
 
-    @Test("An untrusted ordinary link names the device and the value, and a refusal sends nothing")
-    func untrustedLinkAsksWithTheExactValue() async throws {
+    @Test("An unapproved link names the device and the value, and a refusal sends nothing")
+    func unapprovedLinkAsksWithTheExactValue() async throws {
         try await L10n.$overrideLanguage.withValue(.en) {
             let (store, provider) = try await Self.makeStore()
-            // Integration off: ordinary links without a token still ask for confirmation.
-            #expect(store.raycastBridgeToken == nil)
 
             let handler = URLCommandHandler()
             var prompt: String?
@@ -174,16 +131,15 @@ struct URLCommandHandlerTests {
                 prompt = description
                 return false
             }
+            handler.windowVisibilityHandler = {}
 
-            let link = try Self.url("menumijia://brightness?device=dev_lamp&percent=40&id=cli-2")
+            let link = try Self.url("menumijia://brightness?device=dev_lamp&percent=40")
             await handler.handle(link, in: store)
 
             let sheet = try #require(prompt)
             #expect(sheet.contains("Study Lamp"))
             #expect(sheet.contains("40%"))
             #expect(await provider.executedCommands.isEmpty)
-            #expect(store.lastRaycastCommandFeedback?.isError == true)
-            #expect(store.lastRaycastCommandFeedback?.message.contains("Cancelled") == true)
         }
     }
 
@@ -191,18 +147,16 @@ struct URLCommandHandlerTests {
     func consecutiveBlockedTogglesReportSession() async throws {
         try await L10n.$overrideLanguage.withValue(.en) {
             let (store, provider) = try await Self.makeBlockedStore()
-            store.setRaycastIntegration(enabled: true)
-            let token = try #require(store.raycastBridgeToken)
+            store.userDefaults.set(true, forKey: URLDirectControl.allowDirectControlKey)
             let handler = URLCommandHandler()
+            handler.windowVisibilityHandler = {}
 
             for index in 1...2 {
-                let link = try Self.url(
-                    "menumijia://toggle?device=dev_lamp&id=cli-toggle-\(index)&token=\(token)"
-                )
+                let link = try Self.url("menumijia://toggle?device=dev_lamp")
                 await handler.handle(link, in: store)
-                #expect(store.lastRaycastCommandFeedback?.isError == true)
+                #expect(store.toastNotice?.isError == true)
                 #expect(
-                    store.lastRaycastCommandFeedback?.message == "Xiaomi Home session expired",
+                    store.toastNotice?.message == "Xiaomi Home session expired",
                     "toggle \(index) must name the expired session, not a device failure"
                 )
             }
@@ -224,146 +178,79 @@ struct URLCommandHandlerTests {
             var windowShown = 0
             handler.windowVisibilityHandler = { windowShown += 1 }
 
-            let link = try Self.url("menumijia://focus?device=dev_ac&id=cli-3")
+            let link = try Self.url("menumijia://focus?device=dev_ac")
             await handler.handle(link, in: store)
 
             #expect(!asked, "showing a drawer is navigation, not a device control")
             #expect(store.expandedDeviceId == "dev_ac")
             #expect(windowShown == 1)
             #expect(await provider.executedCommands.isEmpty)
-            #expect(store.lastRaycastCommandFeedback?.isError == false)
+            #expect(store.toastNotice?.isError == false)
         }
     }
 
-    // MARK: - P6a-M Companion Integration Toggle & Revocation
-
-    @Test("Disabled companion rejects token-bearing commands without downgrading, while ordinary links keep working")
-    func disabledCompanionRejectsCompanionLinksButKeepsOrdinaryLinks() async throws {
+    @Test("Any link carrying token= fails closed with a retired-token notice, even with allow_url_direct_control")
+    func retiredTokenLinksFailClosed() async throws {
         try await L10n.$overrideLanguage.withValue(.en) {
             let (store, provider) = try await Self.makeStore()
-            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("p6am-dis-\(UUID().uuidString)", isDirectory: true)
-            let snapshotURL = tempDir.appendingPathComponent("raycast-snapshot.json")
-            defer { try? FileManager.default.removeItem(at: tempDir) }
-            store.raycastSnapshotTestURL = snapshotURL
-
-            #expect(!store.companionIntegrationEnabled)
-            // Even with direct URL control enabled, token-bearing companion commands must be rejected.
             store.userDefaults.set(true, forKey: URLDirectControl.allowDirectControlKey)
-            let handler = URLCommandHandler()
-            var prompts = 0, windows = 0
-            handler.confirmationHandler = { _ in prompts += 1; return true }
-            handler.windowVisibilityHandler = { windows += 1 }
-            let staleToken = String(repeating: "a", count: 32)
-            for raw in ["menumijia://toggle?device=dev_lamp&id=d1&token=\(staleToken)",
-                        "menumijia://power?device=dev_lamp&on=false&id=d2&token=\(staleToken)",
-                        "menumijia://focus?device=dev_ac&id=d3&token=\(staleToken)",
-                        "menubarhome://ask?text=turn%20off&id=d4&token=\(staleToken)"] {
-                await handler.handle(try Self.url(raw), in: store)
-            }
-            #expect(prompts == 0 && windows == 0 && store.expandedDeviceId == nil)
-            #expect(await provider.executedCommands.isEmpty); #expect(!FileManager.default.fileExists(atPath: snapshotURL.path))
-            #expect(store.toastNotice?.message == HomeStore.companionDisabledMessage)
 
-            // Ordinary link without `token=` still obeys existing direct-control / confirmation policy.
-            await handler.handle(try Self.url("menumijia://power?device=dev_lamp&on=false&id=ord-off"), in: store)
-            #expect(await provider.executedCommands.count == 1)
-            #expect(!FileManager.default.fileExists(atPath: snapshotURL.path))
-        }
-    }
-
-    @Test("Revoked bridge token is rejected without downgrading to an ordinary link, even with allow_url_direct_control")
-    func revokedBridgeTokenNeverDowngrades() async throws {
-        try await L10n.$overrideLanguage.withValue(.en) {
-            let (store, provider) = try await Self.makeStore()
-            #expect(store.setCompanionIntegrationEnabled(true))
-            let revokedToken = try #require(store.raycastBridgeToken)
-            #expect(store.disconnectCompanionIntegration() && store.setCompanionIntegrationEnabled(true))
-            #expect(try #require(store.raycastBridgeToken) != revokedToken)
-
-            store.userDefaults.set(true, forKey: URLDirectControl.allowDirectControlKey)
             let handler = URLCommandHandler()
             var prompts = 0
+            var windows = 0
             handler.confirmationHandler = { _ in prompts += 1; return true }
-            handler.windowVisibilityHandler = {}
+            handler.windowVisibilityHandler = { windows += 1 }
 
-            await handler.handle(try Self.url("menumijia://power?device=dev_lamp&on=false&id=old-1&token=\(revokedToken)"), in: store)
-            #expect(prompts == 0); #expect(await provider.executedCommands.isEmpty)
-            #expect(store.lastRaycastCommandFeedback?.requestId == "old-1" && store.lastRaycastCommandFeedback?.isError == true)
-            #expect(store.toastNotice?.message == HomeStore.companionInvalidTokenMessage)
+            let staleToken = String(repeating: "a", count: 32)
+            for raw in [
+                "menumijia://toggle?device=dev_lamp&token=\(staleToken)",
+                "menumijia://power?device=dev_lamp&on=false&id=d2&token=\(staleToken)",
+                "menumijia://focus?device=dev_ac&token=\(staleToken)",
+                "menubarhome://power?device=dev_lamp&on=false&TOKEN="
+            ] {
+                await handler.handle(try Self.url(raw), in: store)
+                #expect(store.toastNotice?.isError == true)
+                #expect(store.toastNotice?.message == URLDirectControl.retiredTokenMessage)
+            }
+            #expect(prompts == 0 && windows == 0 && store.expandedDeviceId == nil)
+            #expect(await provider.executedCommands.isEmpty)
 
-            await handler.handle(try Self.url("menumijia://power?device=dev_lamp&on=false&id=ord-1"), in: store)
-            #expect(prompts == 0); #expect(await provider.executedCommands.count == 1)
+            // Ordinary links without `token=` continue working under `allow_url_direct_control`.
+            await handler.handle(try Self.url("menumijia://power?device=dev_lamp&on=false"), in: store)
+            #expect(await provider.executedCommands.count == 1)
         }
     }
 
-    @Test("Queued companion commands invalidated by disable or enqueued while disabled never execute after re-enabling")
-    func queuedCommandsCannotRunAfterDisableAndReenable() async throws {
+    @Test("Removed ask links are rejected as unrecognized without running any commands")
+    func askLinksAreRejected() async throws {
         try await L10n.$overrideLanguage.withValue(.en) {
-            let heater = SmartDevice(
-                id: "dev_heater", name: "Bathroom Heater", roomId: "study", roomName: "Study",
-                model: "chuangmi.plug.212a01", isOnline: true,
-                kind: .plug(PlugSpec(switchEntityId: "switch.heater", isOn: false))
-            )
-            let provider = MockHomeProvider(snapshot: SynthesizedHome(
-                rooms: [RoomArea(id: "study", name: "Study", sortOrder: 0)],
-                devices: [Self.lamp, heater]
-            ))
-            let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
-            try await store.waitForTestSnapshot()
-
+            let (store, provider) = try await Self.makeStore()
+            store.userDefaults.set(true, forKey: URLDirectControl.allowDirectControlKey)
             let handler = URLCommandHandler()
             handler.windowVisibilityHandler = {}
-            store.onCompanionIntegrationChanged = { if !$0 { handler.invalidatePendingCommands() } }
 
-            // Enqueued while disabled -> dropped immediately and never runs after enabling.
-            let dummyToken = String(repeating: "b", count: 32)
-            handler.enqueue([try Self.url("menumijia://power?device=dev_lamp&on=false&id=off-q1&token=\(dummyToken)")], in: store)
-            await handler.waitForDrainForTesting()
-            #expect(store.setCompanionIntegrationEnabled(true)); #expect(await provider.executedCommands.isEmpty)
-
-            // Enqueued while enabled -> disabling + re-enabling mid-confirmation invalidates both commands.
-            let activeToken = try #require(store.raycastBridgeToken)
-            store.manualControlConfirmationHandler = { _ in
-                #expect(store.setCompanionIntegrationEnabled(false) && store.setCompanionIntegrationEnabled(true))
-                return true
-            }
-            handler.enqueue([
-                try Self.url("menumijia://power?device=dev_heater&on=true&id=q-1&token=\(activeToken)"),
-                try Self.url("menumijia://power?device=dev_lamp&on=false&id=q-2&token=\(activeToken)")
-            ], in: store)
-            await handler.waitForDrainForTesting()
+            await handler.handle(try Self.url("menumijia://ask?text=%E5%85%B3%E7%81%AF"), in: store)
+            #expect(store.toastNotice?.isError == true)
+            #expect(store.toastNotice?.message == "Unrecognized control link")
             #expect(await provider.executedCommands.isEmpty)
         }
     }
 
-    @Test("Persistence failure rolls back the switch so UI state and command acceptance never disagree")
-    func persistenceFailureRollsBackSwitchAndKeepsCommandsConsistent() async throws {
-        try await L10n.$overrideLanguage.withValue(.en) {
-            let (store, provider) = try await Self.makeStore()
-            #expect(store.setCompanionIntegrationEnabled(true))
-            let token = try #require(store.raycastBridgeToken)
-            store.userDefaults.set(Data("corrupt".utf8), forKey: CapabilitySelectionStore.storageKey)
-            #expect(store.setCompanionIntegrationEnabled(false) == false)
-            #expect(store.companionIntegrationEnabled && store.raycastBridgeToken == token)
+    @Test("Scene links match whitespace-normalized scene names and retired token copy ships in all three languages")
+    func sceneWhitespaceMatchAndRetiredTokenCopy() async throws {
+        let scene = HomeScene(id: "scene.morning", name: "  早上  好  ", entityId: "scene.morning")
+        let (store, provider) = try await Self.makeStore(scenes: [scene])
+        store.userDefaults.set(true, forKey: URLDirectControl.allowDirectControlKey)
+        let handler = URLCommandHandler()
+        handler.windowVisibilityHandler = {}
 
-            let handler = URLCommandHandler()
-            handler.windowVisibilityHandler = {}
-            await handler.handle(try Self.url("menumijia://power?device=dev_lamp&on=false&id=rb-1&token=\(token)"), in: store)
-            #expect(await provider.executedCommands.count == 1)
-        }
-    }
+        await handler.handle(try Self.url("menumijia://scene?name=%E6%97%A9%E4%B8%8A%20%E5%A5%BD"), in: store)
+        #expect(await provider.executedCommands == [.activateScene(entityId: "scene.morning")])
 
-    @Test("Companion integration UI copy ships in zh-Hans, zh-Hant, and English")
-    func companionCopyShipsInThreeLanguages() {
         for language in [AppLanguage.zhHans, AppLanguage.zhHant, AppLanguage.en] {
             L10n.$overrideLanguage.withValue(language) {
-                #expect(!CompanionSettingsCopy.toggleTitle.isEmpty && !CompanionSettingsCopy.statusEnabled.isEmpty && !CompanionSettingsCopy.copiedToast.isEmpty)
-                if language == .zhHant {
-                    #expect(CompanionSettingsCopy.toggleTitle == "Raycast / CLI / MCP 整合")
-                    #expect(CompanionSettingsCopy.copyConfigButton == "複製設定" && CompanionSettingsCopy.checkButton == "檢查" && CompanionSettingsCopy.disconnectButton == "斷開")
-                } else if language == .en {
-                    #expect(CompanionSettingsCopy.copyConfigButton == "Copy Config" && CompanionSettingsCopy.checkButton == "Check" && CompanionSettingsCopy.disconnectButton == "Disconnect")
-                }
+                #expect(!URLDirectControl.retiredTokenMessage.isEmpty)
+                #expect(URLDirectControl.retiredTokenMessage.contains("token="))
             }
         }
     }

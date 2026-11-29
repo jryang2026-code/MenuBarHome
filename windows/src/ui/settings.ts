@@ -404,8 +404,6 @@ export function loadSettings(): LoadedSettings {
         ...(typeof parsed.scheduledCommandsEnabled === "boolean"
           ? { scheduledCommandsEnabled: parsed.scheduledCommandsEnabled }
           : {}),
-        enableRaycastIntegration:
-          typeof parsed.enableRaycastIntegration === "boolean" ? parsed.enableRaycastIntegration : false,
         allowDirectURLControl:
           typeof parsed.allowDirectURLControl === "boolean" ? parsed.allowDirectURLControl : false,
         cameraStreamURLs:
@@ -504,7 +502,6 @@ function buildDefaultSettings(): PersistedSettings {
     launchAtLogin: false,
     blockControlWhileLocked: true,
     voiceInputEnabled: true,
-    enableRaycastIntegration: false,
     allowDirectURLControl: false,
     cameraStreamURLs: {},
     cameraStreamQualities: {},

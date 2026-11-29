@@ -121,8 +121,6 @@ check_secret_leaks() {
         windows/src
         windows/src-tauri/src
         windows/tests
-        raycast/src
-        raycast/tests
         packaging
         scripts
         .github/workflows
@@ -334,7 +332,6 @@ run_script_self_tests() {
     run_contract_checks
     if [ -n "$PYTHON_BIN" ]; then
         run_clean_env "$PYTHON_BIN" scripts/check_doc_links.py --self-test
-        run_clean_env "$PYTHON_BIN" scripts/test_mijia_cli.py
         run_clean_env "$PYTHON_BIN" scripts/update_manifest.py self-test
         run_clean_env "$PYTHON_BIN" scripts/probe_lan_gateway.py --self-test
         run_clean_env "$PYTHON_BIN" scripts/measure_footprint.py --self-test
@@ -364,7 +361,6 @@ fi
 SCOPE_MACOS=true
 SCOPE_WINDOWS=true
 SCOPE_CORE=true
-SCOPE_RAYCAST=true
 SCOPE_SCRIPTS=false
 SCOPE_WEBSITE=true
 SCOPE_GO2RTC=false
@@ -425,7 +421,6 @@ if [ "$CHANGED_ONLY" = "1" ]; then
     SCOPE_MACOS="$macos"
     SCOPE_WINDOWS="$windows"
     SCOPE_CORE="$core"
-    SCOPE_RAYCAST="$raycast"
     SCOPE_SCRIPTS="$scripts"
     SCOPE_WEBSITE="$website"
     SCOPE_GO2RTC="$go2rtc"
@@ -435,7 +430,7 @@ if [ "$CHANGED_ONLY" = "1" ]; then
         MACOS_APP_CHANGED=1
     fi
 
-    echo "🎯 增量门禁命中范围：macos=${SCOPE_MACOS} core=${SCOPE_CORE} windows=${SCOPE_WINDOWS} raycast=${SCOPE_RAYCAST} website=${SCOPE_WEBSITE} scripts=${SCOPE_SCRIPTS} go2rtc=${SCOPE_GO2RTC}"
+    echo "🎯 增量门禁命中范围：macos=${SCOPE_MACOS} core=${SCOPE_CORE} windows=${SCOPE_WINDOWS} website=${SCOPE_WEBSITE} scripts=${SCOPE_SCRIPTS} go2rtc=${SCOPE_GO2RTC}"
     if [ "$RUN_SCRIPT_TESTS" != "1" ]; then
         if [ "$SCOPE_SCRIPTS" = "true" ] || printf '%s\n' "$changed_list" | grep -q '^nas/'; then
             run_script_self_tests
@@ -508,11 +503,6 @@ run_logged() {
 windows_npm() {
     cd "$ROOT_DIR/windows"
     npm run build && npm test
-}
-
-raycast_npm() {
-    cd "$ROOT_DIR/raycast"
-    npm test && npm run typecheck
 }
 
 website_npm() {
@@ -591,18 +581,6 @@ run_windows_gate() {
     [ "$status" -eq 0 ]
 }
 
-run_raycast_gate() {
-    if [ ! -x "raycast/node_modules/.bin/tsc" ]; then
-        record_gate_result "Raycast=skip"
-        echo "⏭️  跳过 Raycast 门槛：未找到 raycast/node_modules（先 cd raycast && npm ci）"
-        return 0
-    fi
-    local status=0
-    run_logged "Raycast 扩展" raycast_npm || status=$?
-    record_gate_result "Raycast=${status}"
-    [ "$status" -eq 0 ]
-}
-
 run_website_gate() {
     if [ ! -d "website/node_modules" ]; then
         record_gate_result "Website=skip"
@@ -635,9 +613,6 @@ if [ "$SCOPE_MACOS" = "true" ] || [ "$SCOPE_CORE" = "true" ]; then
 fi
 if [ "$SCOPE_WINDOWS" = "true" ]; then
     add_gate_step "Windows 前端" run_windows_gate
-fi
-if [ "$SCOPE_RAYCAST" = "true" ]; then
-    add_gate_step "Raycast 扩展" run_raycast_gate
 fi
 if [ "$SCOPE_WEBSITE" = "true" ]; then
     add_gate_step "Website 类型检查" run_website_gate

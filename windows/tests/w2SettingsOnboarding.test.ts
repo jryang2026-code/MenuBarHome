@@ -288,18 +288,13 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     assert.equal(element("#btn-cancel-advanced-facets").textContent?.trim(), "Cancel");
   });
 
-  it("revokes all credentials, sessions, AI keys, and local bridge tokens after secondary confirmation", async () => {
+  it("revokes all credentials, sessions, and AI keys after secondary confirmation", async () => {
     const deletedCredentials: string[] = [];
-    let removedSnapshot = false;
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           if (cmd === "secure_store_delete" && typeof args?.name === "string") {
             deletedCredentials.push(args.name);
-          }
-          if (cmd === "set_companion_integration") {
-            if (args?.enabled === false) removedSnapshot = true;
-            return 1;
           }
           return undefined;
         },
@@ -311,7 +306,6 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
       connectionMode: "homeAssistant",
       haBaseURL: "https://ha.example.com",
       cloudConsentEndpoints: ["openrouter.ai", "api.deepseek.com"],
-      enableRaycastIntegration: true,
     });
     const session = {
       userId: "88889999",
@@ -379,9 +373,7 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     assert.equal(app.settings.openRouterApiKey, "");
     assert.deepEqual(app.assistantKeysByPreset, {});
     assert.deepEqual(app.settings.cloudConsentEndpoints, []);
-    assert.equal(app.settings.enableRaycastIntegration, false);
     assert.equal(app.settings.connectionMode, "demo");
-    assert.equal(removedSnapshot, true);
     assert.equal(app.replyBanner?.isError ?? false, false);
     for (const preset of ASSISTANT_PROVIDER_PRESETS) {
       assert.ok(

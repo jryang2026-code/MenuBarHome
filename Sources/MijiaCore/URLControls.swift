@@ -1,167 +1,90 @@
 import Foundation
 
-// MARK: - Raycast Companion Command Execution (#20, #176, ADR-0013)
+// MARK: - URL Command Execution (#20, #57, #176)
 
-/// Runs the commands a `menumijia://` link asks for: the natural-language presets `ask` resolves
-/// without the cloud assistant, and the exact-value controls the Raycast extension and
-/// `scripts/mijia` send. Every path shares one lock-screen check, one hazard confirmation, and one
-/// optimistic write, so a companion cannot reach a device by a route the panel would refuse.
+/// Runs the commands a `menumijia://` (or `menubarhome://`) link asks for. Every path shares one
+/// lock-screen check, one hazard confirmation, and one optimistic write, so an external link
+/// cannot reach a device by a route the panel would refuse.
 extension HomeStore {
-    // MARK: - Deterministic Preset & Single-Device Natural Command Execution
+    public typealias URLControlResult = (handled: Bool, message: String, isError: Bool)
 
-    /// Deterministically executes single-device preset and natural commands sent via `menumijia://ask?text=...`
-    /// (including light moonlight, cover position/open/close, fan percentage/mode, and vacuum start/pause/dock)
-    /// without requiring cloud AI. Returns `handled == false` when the text should fall through to `runAssistantCommand`.
-    public func executeRaycastDirectCommand(_ text: String) async -> (handled: Bool, message: String, isError: Bool) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return (false, "", false) }
-
-        // 1. Light Moonlight: "把<light>调到15%亮度2700K" or "把<light>设为柔和月光模式"
-        if let rawTarget = Self.firstCapture(
-            in: trimmed,
-            patterns: [
-                #"^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:调到|设为|调成|变成)\s*15%\s*亮度\s*2700\s*[kK]$"#,
-                #"^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:设为|调到|调成|开启)\s*(?:柔和)?(?:月光|夜灯)(?:模式)?$"#
-            ]
-        ), let idx = findUniqueDeviceIndex(matching: rawTarget, where: {
-            if case .light = $0.kind { return true }
-            return false
-        }) {
-            return await executeDirectLightMoonlight(at: idx)
+    /// All visible devices across all rooms (ignoring the panel's temporary `listCut` filter),
+    /// respecting hidden devices, offline hiding, and light-group folding.
+    public var panelVisibleDevices: [SmartDevice] {
+        let baseVisible = devices.filter { dev in
+            if hiddenDeviceIds.contains(dev.id) { return false }
+            if hideOfflineDevices && !dev.isOnline { return false }
+            return showsDeviceCategory(dev)
         }
-
-        // 2. Cover / Curtain Open / Close / Position
-        if let match = Self.twoCaptures(
-            in: trimmed,
-            pattern: #"^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:开到|调到|设为|拉到)\s*(\d{1,3})\s*%$"#
-        ), let percent = Int(match.second),
-           let idx = findUniqueDeviceIndex(matching: match.first, where: { $0.kind.isCover }) {
-            return await executeDirectCoverPosition(at: idx, percent: percent)
+        guard hideGroupedLights, !lightGroupOwners.isEmpty else { return baseVisible }
+        let listed = Dictionary(baseVisible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var folded: Set<String> = []
+        for device in baseVisible {
+            guard let groupDid = lightGroupOwners[device.id],
+                  let group = listed[groupDid],
+                  group.isOnline else { continue }
+            folded.insert(device.id)
         }
-        if let rawTarget = Self.firstCapture(
-            in: trimmed,
-            patterns: [#"^(?:请|帮我|麻烦)?(?:打开|开启|拉开|全开)\s*(.+)$"#]
-        ), let idx = findUniqueDeviceIndex(matching: rawTarget, where: { $0.kind.isCover }) {
-            return await executeDirectCoverPosition(at: idx, percent: 100)
-        }
-        if let rawTarget = Self.firstCapture(
-            in: trimmed,
-            patterns: [#"^(?:请|帮我|麻烦)?(?:关闭|关上|拉上|合上|全关)\s*(.+)$"#]
-        ), let idx = findUniqueDeviceIndex(matching: rawTarget, where: { $0.kind.isCover }) {
-            return await executeDirectCoverPosition(at: idx, percent: 0)
-        }
-
-        // 3. Fan Speed Percentage & Preset Mode
-        if let match = Self.twoCaptures(
-            in: trimmed,
-            pattern: #"^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:风速|风量|转速)\s*(?:调到|设为|调成)\s*(\d{1,3})\s*%$"#
-        ), let percent = Int(match.second),
-           let idx = findUniqueDeviceIndex(matching: match.first, where: {
-               if case .fan = $0.kind { return true }
-               return false
-           }) {
-            return await executeDirectFanPercentage(at: idx, percent: percent)
-        }
-        if let match = Self.twoCaptures(
-            in: trimmed,
-            pattern: #"^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:设为|调到|调成|切换为)\s*(自动|睡眠|静音|最爱)\s*(?:模式|档)?$"#
-        ), let idx = findUniqueDeviceIndex(matching: match.first, where: {
-            if case .fan = $0.kind { return true }
-            return false
-        }) {
-            return await executeDirectFanPreset(at: idx, modeWord: match.second)
-        }
-
-        // 4. Vacuum Start / Pause / Dock
-        let isVacuum: (SmartDevice) -> Bool = {
-            if case .vacuum = $0.kind { return true }
-            return false
-        }
-        if let rawTarget = Self.firstCapture(
-            in: trimmed,
-            patterns: [
-                #"^(?:请|帮我|麻烦)?(?:暂停|暂停清扫)\s*(.+)$"#,
-                #"^(?:请|帮我|麻烦)?(?:把|将|让)?\s*(.+?)\s*(?:暂停清扫|暂停)$"#
-            ]
-        ), let idx = findUniqueDeviceIndex(matching: rawTarget, where: isVacuum) {
-            return await executeDirectVacuumAction(at: idx, action: .pause)
-        }
-        if let rawTarget = Self.firstCapture(
-            in: trimmed,
-            patterns: [
-                #"^(?:请|帮我|麻烦)?(?:让|把|将)?\s*(.+?)\s*(?:返回基站回充|返回基站|回充|回座|回去充电)$"#,
-                #"^(?:请|帮我|麻烦)?(?:回充|返回基站)\s*(.+)$"#
-            ]
-        ), let idx = findUniqueDeviceIndex(matching: rawTarget, where: isVacuum) {
-            return await executeDirectVacuumAction(at: idx, action: .returnToBase)
-        }
-        if let rawTarget = Self.firstCapture(
-            in: trimmed,
-            patterns: [
-                #"^(?:请|帮我|麻烦)?(?:打开|开启|启动|开始清扫)\s*(.+)$"#,
-                #"^(?:请|帮我|麻烦)?(?:让|把|将)?\s*(.+?)\s*(?:开始清扫|启动清扫)$"#
-            ]
-        ), let idx = findUniqueDeviceIndex(matching: rawTarget, where: isVacuum) {
-            return await executeDirectVacuumAction(at: idx, action: .start)
-        }
-
-        return (false, "", false)
+        return baseVisible.filter { !folded.contains($0.id) }
     }
 
-    private func findUniqueDeviceIndex(
-        matching rawQuery: String,
-        where predicate: (SmartDevice) -> Bool
-    ) -> Int? {
-        var clean = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["把", "将", "让", "给", "的"] where clean.hasPrefix(prefix) {
-            clean = String(clean.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if clean.hasSuffix("的") {
-            clean = String(clean.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !clean.isEmpty else { return nil }
+    /// Executes a built-in quick action or undo scene requested via `menumijia://scene?name=...`.
+    public func executeBuiltInURLScene(_ builtIn: BuiltInURLScene) async -> (message: String, isError: Bool) {
+        switch builtIn {
+        case .lightsOff, .softNightLight, .climateSleepOff:
+            guard let action = builtIn.quickAction else {
+                return (L10n.tr("不支持的快捷动作", "Unsupported quick action"), true)
+            }
+            guard let task = executeQuickAction(
+                action, undoBannerDuration: nil, recordsHabits: true, respectScreenLock: true,
+                automationGeneration: nil
+            ) else {
+                return (
+                    L10n.tr("当前无需执行「\(action.title)」", "No devices need \"\(action.title)\""),
+                    false
+                )
+            }
+            let outcome = await task.value
+            return outcome.externalResult(
+                success: L10n.tr("已执行「\(action.title)」", "Executed \"\(action.title)\""),
+                incomplete: L10n.tr("「\(action.title)」未完成", "\"\(action.title)\" incomplete")
+            )
 
-        let matchingIndices = devices.indices.filter { predicate(devices[$0]) }
-        guard !matchingIndices.isEmpty else { return nil }
+        case .allOff:
+            let targetCount = allOffTargets.count
+            guard let task = turnAllOff() else {
+                return (L10n.tr("当前没有开启的设备", "No active devices are currently on"), false)
+            }
+            let outcome = await task.value
+            return outcome.externalResult(
+                success: L10n.tr("已关闭 \(targetCount) 台设备", "Turned off \(targetCount) device(s)"),
+                incomplete: L10n.tr("全关未完成", "Turn all off incomplete")
+            )
 
-        let exact = matchingIndices.filter { idx in
-            let dev = devices[idx]
-            let combined = "\(dev.roomName)\(dev.name)"
-            let spaced = "\(dev.roomName) \(dev.name)"
-            return dev.name.caseInsensitiveCompare(clean) == .orderedSame
-                || combined.caseInsensitiveCompare(clean) == .orderedSame
-                || spaced.caseInsensitiveCompare(clean) == .orderedSame
+        case .undo:
+            if undoBanner != nil {
+                guard let task = undoTurnAllOff() else {
+                    let msg = toastNotice?.message ?? L10n.tr("设备状态已变化，无法撤销", "Device state changed; cannot undo")
+                    return (msg, true)
+                }
+                await task.value
+                let msg = toastNotice?.message ?? L10n.tr("已恢复关闭前的状态", "Restored previous device states")
+                let isErr = toastNotice?.isError ?? false
+                return (msg, isErr)
+            }
+            _ = await runAssistantCommand("撤销")
+            switch assistantState {
+            case .done(let reply), .awaitingChoice(let reply):
+                return (reply, false)
+            case .failed(let reason):
+                return (reason, true)
+            case .thinking, .idle:
+                return (L10n.tr("没有可以撤销的操作", "Nothing to undo"), true)
+            }
         }
-        if exact.count == 1 { return exact[0] }
-
-        let substring = matchingIndices.filter { idx in
-            let dev = devices[idx]
-            guard !dev.name.isEmpty else { return false }
-            let combined = "\(dev.roomName)\(dev.name)"
-            return dev.name.localizedCaseInsensitiveContains(clean)
-                || combined.localizedCaseInsensitiveContains(clean)
-        }
-        if substring.count == 1 { return substring[0] }
-        return nil
     }
 
-    public typealias RaycastDirectResult = (handled: Bool, message: String, isError: Bool)
-
-    /// The lock-screen and offline checks every direct Raycast command runs first, with the
-    /// message Raycast shows when one refuses. Returns the device when control may proceed.
-    private func raycastControllable(at idx: Int) -> (device: SmartDevice?, refusal: RaycastDirectResult?) {
-        guard devices.indices.contains(idx) else { return (nil, nil) }
-        return raycastControllable(devices[idx])
-    }
-
-    private func companionRevokedRefusal() -> RaycastDirectResult? {
-        guard let generation = activeCompanionCommandGeneration,
-              !companionCanExecute(generation: generation) else { return nil }
-        return (true, Self.companionDisabledMessage, true)
-    }
-
-    private func raycastControllable(_ device: SmartDevice) -> (device: SmartDevice?, refusal: RaycastDirectResult?) {
-        if let refusal = companionRevokedRefusal() { return (nil, refusal) }
+    private func urlControllable(_ device: SmartDevice) -> (device: SmartDevice?, refusal: URLControlResult?) {
         if let reason = capabilityWriteRejection(for: device) {
             let msg = reason.userMessage
             showToast(msg, isError: true)
@@ -179,25 +102,25 @@ extension HomeStore {
         return (device, nil)
     }
 
-    /// Resolves a parameterized companion command's device id, then applies the same lock and
-    /// online checks as a natural-language preset.
-    private func raycastControllable(deviceId: String) -> (device: SmartDevice?, refusal: RaycastDirectResult?) {
+    /// Resolves a parameterized URL command's device id, then applies the same lock and
+    /// online checks as a card control.
+    private func urlControllable(deviceId: String) -> (device: SmartDevice?, refusal: URLControlResult?) {
         guard let device = devices.first(where: { $0.id == deviceId }) else {
             let gate = evaluateDeviceControlGate(deviceId: deviceId)
             let msg = gate.rejectionReason?.userMessage ?? ControlTargetRejectionReason.deviceNotFound.userMessage
             showToast(msg, isError: true)
             return (nil, (true, msg, true))
         }
-        return raycastControllable(device)
+        return urlControllable(device)
     }
 
-    /// The hazard confirmation, reporting a refusal the way Raycast shows it and returning the
-    /// verified post-modal live device so callers never overwrite cloud updates from the modal spin.
-    private func raycastConfirm(
+    /// The hazard confirmation, returning the verified post-modal live device so callers never
+    /// overwrite cloud updates from the modal spin.
+    private func urlConfirm(
         _ operation: IntentOperation,
         for device: SmartDevice,
         forceConfirmation: Bool = false
-    ) -> (device: SmartDevice?, context: ModalDeviceContext?, refusal: RaycastDirectResult?) {
+    ) -> (device: SmartDevice?, context: ModalDeviceContext?, refusal: URLControlResult?) {
         let preConfirmToastId = toastNotice?.id
         guard let resolved = confirmAndResolveManualControl(
             operation,
@@ -213,9 +136,9 @@ extension HomeStore {
         return (resolved.device, resolved.context, nil)
     }
 
-    /// Shows `updated`, sends `commands`, and reports the outcome as a toast and a Raycast reply.
+    /// Shows `updated`, sends `commands`, and reports the outcome as a toast and URL reply.
     /// A failure or mid-flight source change rolls the row back through the control-write module.
-    private func raycastWrite(
+    private func urlWrite(
         from device: SmartDevice,
         to updated: SmartDevice?,
         commands: [DeviceCommand],
@@ -223,10 +146,9 @@ extension HomeStore {
         modalContext: ModalDeviceContext? = nil,
         habitIntents: [DeviceIntent] = [],
         success: String
-    ) async -> RaycastDirectResult {
+    ) async -> URLControlResult {
         let expectedContext = modalContext ?? captureModalDeviceContext(for: device)
         let context = expectedContext.controlContextID
-        if let refusal = companionRevokedRefusal() { return refusal }
         if let reason = rejectDeviceWriteIfCapabilityDisabled(deviceId: device.id) {
             return (true, reason.userMessage, true)
         }
@@ -237,12 +159,6 @@ extension HomeStore {
         let write = beginOptimisticWrite(from: device, to: updated, lock: lock)
         do {
             for command in commands {
-                if let refusal = companionRevokedRefusal() {
-                    if controlContextID == context {
-                        revert(write, restoring: reportedDevice(for: device.id))
-                    }
-                    return refusal
-                }
                 if let reason = rejectDeviceWriteIfCapabilityDisabled(deviceId: device.id) {
                     if controlContextID == context {
                         revert(write, restoring: reportedDevice(for: device.id))
@@ -285,8 +201,6 @@ extension HomeStore {
                     restoring: matchesModalDeviceContext(expectedContext) ? nil : reportedDevice(for: device.id)
                 )
             }
-            // `showToast` keeps the persistent expiry toast while the session is blocked, so this
-            // only decides the message the companion receives.
             let msg = error is MiSessionWriteBlocked
                 ? Self.miSessionBlockedMessage
                 : L10n.format("%@ 响应失败", "%@ failed to respond", device.name)
@@ -297,67 +211,20 @@ extension HomeStore {
         }
     }
 
-    private func executeDirectLightMoonlight(at idx: Int) async -> RaycastDirectResult {
-        let check = raycastControllable(at: idx)
-        guard let device = check.device else { return check.refusal ?? (false, "", false) }
-        guard case .light(var spec) = device.kind else {
-            return (false, "", false)
-        }
-        var commands: [DeviceCommand] = []
-        spec.isOn = true
-        if spec.brightnessWritable {
-            spec.brightnessPercent = 15
-            commands.append(.setLightBrightness(entityId: spec.entityId, percent: 15))
-        }
-        if spec.colorWritable {
-            let kelvin = max(spec.minKelvin, min(spec.maxKelvin, 2700))
-            spec.colorTempKelvin = kelvin
-            spec.currentEffect = nil
-            commands.append(.setLightColorTemp(entityId: spec.entityId, kelvin: kelvin))
-        } else if let nightEffect = spec.availableEffects.first(where: {
-            $0.caseInsensitiveCompare("Night") == .orderedSame
-                || $0.localizedCaseInsensitiveContains("moon")
-                || $0.contains("夜")
-        }) {
-            spec.currentEffect = nightEffect
-            commands.append(.setLightEffect(entityId: spec.entityId, effect: nightEffect))
-        }
-        if commands.isEmpty && spec.powerWritable {
-            commands.append(.setLightPower(entityId: spec.entityId, isOn: true))
-        }
-        guard !commands.isEmpty else {
-            return (true, L10n.format("%@ 不支持柔和月光调节", "%@ does not support Moonlight mode", device.name), true)
-        }
-        var updated = device
-        updated.kind = .light(spec)
-        recordManualLightUse(device.id)
-        return await raycastWrite(
-            from: device, to: updated, commands: commands, lock: .seconds(2.5),
-            habitIntents: [.init(targetId: device.id, operation: .brightness(15))],
-            success: L10n.tr("已将\(device.name)设为柔和月光（15% · 2700K）", "Set \(device.name) to Moonlight (15% · 2700K)")
-        )
-    }
-
-    private func executeDirectCoverPosition(at idx: Int, percent: Int) async -> RaycastDirectResult {
-        let check = raycastControllable(at: idx)
-        guard let device = check.device else { return check.refusal ?? (false, "", false) }
-        return await executeCoverPosition(device, percent: percent)
-    }
-
     /// Drives a cover to `percent` with the command its spec supports: a position write when it has
     /// one, otherwise the open/close action word. An explicit power link therefore reaches the
-    /// motor as open/close even while it is travelling; `raycastConfirm` keeps the hazard gate.
+    /// motor as open/close even while it is travelling; `urlConfirm` keeps the hazard gate.
     private func executeCoverPosition(
         _ device: SmartDevice,
         percent: Int,
         alwaysConfirmWindowOpener: Bool = false
-    ) async -> RaycastDirectResult {
+    ) async -> URLControlResult {
         guard case .cover(let initialSpec) = device.kind else {
             return (false, "", false)
         }
         let clamped = max(0, min(100, percent))
         let forceWindowOpenerConfirmation = alwaysConfirmWindowOpener && initialSpec.subtype == .windowOpener
-        let confirmed = raycastConfirm(
+        let confirmed = urlConfirm(
             .coverPosition(clamped),
             for: device,
             forceConfirmation: forceWindowOpenerConfirmation
@@ -415,112 +282,21 @@ extension HomeStore {
         } else {
             success = L10n.tr("已将\(current.name)开到 \(clamped)%", "Set \(current.name) to \(clamped)%")
         }
-        return await raycastWrite(
+        return await urlWrite(
             from: current, to: updated, commands: [cmd], lock: coverOptimisticLockDuration,
             modalContext: confirmed.context, success: success
         )
     }
 
-    private func executeDirectFanPercentage(at idx: Int, percent: Int) async -> RaycastDirectResult {
-        let check = raycastControllable(at: idx)
-        guard let device = check.device else { return check.refusal ?? (false, "", false) }
-        guard case .fan(let spec) = device.kind, spec.speedWritable,
-              let change = Self.fanPercentageChange(device, percent: percent) else {
-            return (true, L10n.format("%@ 不支持风速百分比调节", "%@ does not support fan speed percentage", device.name), true)
-        }
-        let clamped = max(1, min(100, percent))
-        return await raycastWrite(
-            from: device, to: change.updated, commands: [change.command], lock: .seconds(2.5),
-            success: L10n.tr("已将\(device.name)风速调到 \(clamped)%", "Set \(device.name) fan speed to \(clamped)%")
-        )
-    }
-
-    private func executeDirectFanPreset(at idx: Int, modeWord: String) async -> RaycastDirectResult {
-        let check = raycastControllable(at: idx)
-        guard let device = check.device else { return check.refusal ?? (false, "", false) }
-        guard case .fan(var spec) = device.kind else {
-            return (false, "", false)
-        }
-        let canonical: String
-        switch modeWord {
-        case "自动": canonical = "auto"
-        case "睡眠", "静音": canonical = "sleep"
-        case "最爱": canonical = "favorite"
-        default: canonical = modeWord.lowercased()
-        }
-        let matchedPreset = FanSpeedMatcher.match(canonical, in: spec.availablePresetModes)
-            ?? (canonical == "sleep" ? FanSpeedMatcher.match("silent", in: spec.availablePresetModes) : nil)
-            ?? spec.availablePresetModes.first(where: { $0.localizedCaseInsensitiveContains(canonical) })
-        guard let matchedPreset else {
-            if spec.availablePresetModes.isEmpty {
-                return (
-                    true,
-                    L10n.tr(
-                        "\(device.name) 没有可用的风速档位",
-                        "\(device.name) has no preset modes available"
-                    ),
-                    true
-                )
-            }
-            let options = spec.availablePresetModes.prefix(6).joined(separator: ", ")
-            let message = L10n.tr(
-                "\(device.name) 没有「\(modeWord)」档位，可选：\(options)",
-                "\(device.name) has no \"\(modeWord)\" mode; available: \(options)"
-            )
-            return (true, message, true)
-        }
-        spec.isOn = true
-        spec.presetMode = matchedPreset
-        var updated = device
-        updated.kind = .fan(spec)
-        return await raycastWrite(
-            from: device, to: updated,
-            commands: [.setFanPresetMode(entityId: spec.entityId, presetMode: matchedPreset)],
-            lock: .seconds(2.2),
-            habitIntents: [.init(targetId: device.id, operation: .fanSpeed(matchedPreset))],
-            success: L10n.tr("已将\(device.name)设为\(modeWord)模式", "Set \(device.name) to \(matchedPreset) mode")
-        )
-    }
-
-    private func executeDirectVacuumAction(at idx: Int, action: VacuumAction) async -> RaycastDirectResult {
-        let check = raycastControllable(at: idx)
-        guard let device = check.device else { return check.refusal ?? (false, "", false) }
-        guard case .vacuum(let initialSpec) = device.kind, initialSpec.actionsWritable else {
-            return (true, L10n.format("%@ 不支持该清扫动作", "%@ does not support that vacuum action", device.name), true)
-        }
-        let confirmed = raycastConfirm(action == .start ? .power(true) : .power(false), for: device)
-        if let refusal = confirmed.refusal { return refusal }
-        guard let current = confirmed.device,
-              case .vacuum(let spec) = current.kind,
-              spec.entityId == initialSpec.entityId,
-              spec.actionsWritable,
-              let change = Self.vacuumActionChange(current, action: action) else {
-            return (true, L10n.tr("设备已不在面板中", "The device is no longer available"), true)
-        }
-        let success: String
-        switch action {
-        case .start:
-            success = L10n.tr("已启动\(current.name)清扫", "Started \(current.name)")
-        case .pause:
-            success = L10n.tr("已暂停\(current.name)", "Paused \(current.name)")
-        case .returnToBase:
-            success = L10n.tr("已让\(current.name)返回基站回充", "Sent \(current.name) back to dock")
-        }
-        return await raycastWrite(
-            from: current, to: change.updated, commands: [change.command], lock: .seconds(2.5),
-            modalContext: confirmed.context, success: success
-        )
-    }
-
-    // MARK: - Parameterized Companion Controls
+    // MARK: - Parameterized URL Controls
 
     /// `menumijia://power?device=<id>&on=true|false`. An explicit state never double-flips a device
     /// whose current state the client already read. A cover is driven to the requested end instead
     /// of going through `togglePrimary`'s three-way tap, which pauses a travelling cover: `off` on
     /// an opening curtain must close it, not stop it half-way (#20). Hazard confirmation, valves
     /// and momentary buttons stay in `togglePrimary`, so one policy owns every power path.
-    public func executeRaycastPower(deviceId: String, isOn: Bool) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId)
+    public func executeURLPower(deviceId: String, isOn: Bool) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId)
         guard let device = check.device else { return check.refusal ?? (false, "", false) }
         guard device.isPrimaryToggleable else {
             return (true, L10n.format("%@ 没有可直接开关的功能", "%@ has no direct power switch", device.name), true)
@@ -529,8 +305,6 @@ extension HomeStore {
             return (true, L10n.format("%@ 是按钮类设备，只能触发", "%@ is a button device and can only be triggered", device.name), true)
         }
         if case .cover(let spec) = device.kind {
-            // Already travelling the way the link asks for is satisfied; any other motion is a
-            // direction change the motor has to be told explicitly.
             if (isOn && spec.motion == .opening) || (!isOn && spec.motion == .closing) {
                 let already = isOn
                     ? L10n.format("%@ 正在打开", "%@ is already opening", device.name)
@@ -580,8 +354,8 @@ extension HomeStore {
 
     /// `menumijia://brightness?device=<id>&percent=...`. Zero turns the light off: Home Assistant
     /// clamps `brightness_pct` to 1, so a brightness write of zero would turn the light on instead.
-    public func executeRaycastBrightness(deviceId: String, percent: Int) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId)
+    public func executeURLBrightness(deviceId: String, percent: Int) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId)
         guard let device = check.device else { return check.refusal ?? (false, "", false) }
         guard case .light(let initialSpec) = device.kind else {
             return (true, L10n.format("%@ 不是灯具", "%@ is not a light", device.name), true)
@@ -593,7 +367,7 @@ extension HomeStore {
         if clamped == 0, !initialSpec.powerWritable {
             return (true, L10n.format("%@ 不支持关闭", "%@ cannot be turned off", device.name), true)
         }
-        let confirmed = raycastConfirm(clamped > 0 ? .brightness(clamped) : .power(false), for: device)
+        let confirmed = urlConfirm(clamped > 0 ? .brightness(clamped) : .power(false), for: device)
         if let refusal = confirmed.refusal { return refusal }
         guard let current = confirmed.device,
               case .light(var spec) = current.kind,
@@ -614,15 +388,15 @@ extension HomeStore {
         let success = clamped > 0
             ? L10n.tr("已将\(current.name)亮度调到 \(clamped)%", "Set \(current.name) brightness to \(clamped)%")
             : L10n.tr("已关闭\(current.name)", "Turned off \(current.name)")
-        return await raycastWrite(
+        return await urlWrite(
             from: current, to: updated, commands: commands, lock: .seconds(2.5),
             modalContext: confirmed.context, habitIntents: habitIntents, success: success
         )
     }
 
     /// `menumijia://color-temp?device=<id>&kelvin=...`, clamped to the light's own range.
-    public func executeRaycastColorTemp(deviceId: String, kelvin: Int) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId)
+    public func executeURLColorTemp(deviceId: String, kelvin: Int) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId)
         guard let device = check.device else { return check.refusal ?? (false, "", false) }
         guard case .light(let initialSpec) = device.kind else {
             return (true, L10n.format("%@ 不是灯具", "%@ is not a light", device.name), true)
@@ -631,7 +405,7 @@ extension HomeStore {
             return (true, L10n.format("%@ 不支持调节色温", "%@ does not support colour temperature", device.name), true)
         }
         let clamped = max(initialSpec.minKelvin, min(initialSpec.maxKelvin, kelvin))
-        let confirmed = raycastConfirm(.colorTemperature(clamped), for: device)
+        let confirmed = urlConfirm(.colorTemperature(clamped), for: device)
         if let refusal = confirmed.refusal { return refusal }
         guard let current = confirmed.device,
               case .light(var spec) = current.kind,
@@ -644,7 +418,7 @@ extension HomeStore {
         var updated = current
         updated.kind = .light(spec)
         recordManualLightUse(current.id)
-        return await raycastWrite(
+        return await urlWrite(
             from: current, to: updated,
             commands: [.setLightColorTemp(entityId: spec.entityId, kelvin: clamped)],
             lock: .seconds(2.5),
@@ -656,8 +430,8 @@ extension HomeStore {
 
     /// `menumijia://temperature?device=<id>&celsius=...`, clamped to the spec's range and snapped to
     /// its step, so a 0.5 °C thermostat never receives 25.3 °C.
-    public func executeRaycastTemperature(deviceId: String, celsius: Double) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId)
+    public func executeURLTemperature(deviceId: String, celsius: Double) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId)
         guard let device = check.device else { return check.refusal ?? (false, "", false) }
         guard case .climate(let initialSpec) = device.kind else {
             return (true, L10n.format("%@ 不是温控设备", "%@ is not a climate device", device.name), true)
@@ -670,7 +444,7 @@ extension HomeStore {
         if target == initialSpec.targetTemperature {
             return (true, L10n.tr("\(device.name) 的目标温度已经是 \(targetText)°C", "\(device.name) is already set to \(targetText) °C"), false)
         }
-        let confirmed = raycastConfirm(.targetTemperature(target), for: device)
+        let confirmed = urlConfirm(.targetTemperature(target), for: device)
         if let refusal = confirmed.refusal { return refusal }
         guard let current = confirmed.device,
               case .climate(var spec) = current.kind,
@@ -681,7 +455,7 @@ extension HomeStore {
         spec.targetTemperature = target
         var updated = current
         updated.kind = .climate(spec)
-        return await raycastWrite(
+        return await urlWrite(
             from: current, to: updated,
             commands: [.setClimateTemperature(entityId: spec.entityId, temperature: target)],
             lock: .seconds(2.5),
@@ -693,8 +467,8 @@ extension HomeStore {
 
     /// `menumijia://fan?device=<id>&percent=...` or `&preset=...`. A preset must be one the device
     /// publishes; guessing a mode the firmware lacks would make the fixture and the device disagree.
-    public func executeRaycastFan(deviceId: String, percent: Int?, preset: String?) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId)
+    public func executeURLFan(deviceId: String, percent: Int?, preset: String?) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId)
         guard let device = check.device else { return check.refusal ?? (false, "", false) }
         guard case .fan(var spec) = device.kind else {
             return (true, L10n.format("%@ 不是风扇或空气净化器", "%@ is not a fan or purifier", device.name), true)
@@ -705,7 +479,7 @@ extension HomeStore {
                 return (true, L10n.format("%@ 不支持调节风速", "%@ does not support fan speed", device.name), true)
             }
             let initialEntityId = spec.entityId
-            let confirmed = raycastConfirm(.power(true), for: device)
+            let confirmed = urlConfirm(.power(true), for: device)
             if let refusal = confirmed.refusal { return refusal }
             guard let current = confirmed.device,
                   case .fan(let currentSpec) = current.kind,
@@ -718,7 +492,7 @@ extension HomeStore {
             let habitIntents = change.favoritePreset.map {
                 [DeviceIntent(targetId: current.id, operation: .fanSpeed($0))]
             } ?? []
-            return await raycastWrite(
+            return await urlWrite(
                 from: current, to: change.updated, commands: [change.command], lock: .seconds(2.5),
                 modalContext: confirmed.context, habitIntents: habitIntents,
                 success: L10n.tr("已将\(current.name)风速调到 \(clamped)%", "Set \(current.name) fan speed to \(clamped)%")
@@ -754,7 +528,7 @@ extension HomeStore {
         spec.presetMode = matched
         var updated = device
         updated.kind = .fan(spec)
-        return await raycastWrite(
+        return await urlWrite(
             from: device, to: updated,
             commands: [.setFanPresetMode(entityId: spec.entityId, presetMode: matched)],
             lock: .seconds(2.2),
@@ -764,27 +538,27 @@ extension HomeStore {
     }
 
     /// `menumijia://cover-position?device=<id>&percent=0…100` (garage door / window opener always confirm).
-    public func executeRaycastCoverPosition(deviceId: String, percent: Int) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
+    public func executeURLCoverPosition(deviceId: String, percent: Int) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
         guard case .cover = device.kind else { return (true, L10n.format("%@ 不是窗帘或门窗设备", "%@ is not a cover device", device.name), true) }
         return await executeCoverPosition(device, percent: percent, alwaysConfirmWindowOpener: true)
     }
 
     /// `menumijia://volume?device=<id>&percent=0…100`.
-    public func executeRaycastVolume(deviceId: String, percent: Int) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
+    public func executeURLVolume(deviceId: String, percent: Int) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
         let clamped = max(0, min(100, percent)); var updated = device; let mediaEid: String
         switch device.kind {
         case .speaker(var s): guard s.volumeWritable else { return (true, L10n.format("%@ 不支持调节音量", "%@ does not support volume control", device.name), true) }; s.volumePercent = clamped; s.volumePresent = true; updated.kind = .speaker(s); mediaEid = s.mediaEntityId
         case .tv(var s): guard s.volumeWritable else { return (true, L10n.format("%@ 不支持调节音量", "%@ does not support volume control", device.name), true) }; s.volumePercent = clamped; s.volumePresent = true; updated.kind = .tv(s); mediaEid = s.mediaEntityId
         default: return (true, L10n.format("%@ 不是电视或音箱", "%@ is not a TV or speaker", device.name), true)
         }
-        return await raycastWrite(from: device, to: updated, commands: [.mediaSetVolume(entityId: mediaEid, volumeLevel: Double(clamped) / 100.0)], lock: .seconds(2.5), success: L10n.tr("已将\(device.name)音量调到 \(clamped)%", "Set \(device.name) volume to \(clamped)%"))
+        return await urlWrite(from: device, to: updated, commands: [.mediaSetVolume(entityId: mediaEid, volumeLevel: Double(clamped) / 100.0)], lock: .seconds(2.5), success: L10n.tr("已将\(device.name)音量调到 \(clamped)%", "Set \(device.name) volume to \(clamped)%"))
     }
 
     /// `menumijia://mute?device=<id>&muted=true|false`.
-    public func executeRaycastMute(deviceId: String, isMuted: Bool) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
+    public func executeURLMute(deviceId: String, isMuted: Bool) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
         var updated = device; let entityId: String; let wasMuted: Bool
         switch device.kind {
         case .speaker(var s): guard let eid = s.muteSwitchEntityId else { return (true, L10n.format("%@ 不支持静音控制", "%@ does not support mute", device.name), true) }; wasMuted = s.isMuted; s.isMuted = isMuted; updated.kind = .speaker(s); entityId = eid
@@ -792,22 +566,21 @@ extension HomeStore {
         default: return (true, L10n.format("%@ 不是电视或音箱", "%@ is not a TV or speaker", device.name), true)
         }
         if wasMuted == isMuted { return (true, isMuted ? L10n.format("%@ 已经是静音状态", "%@ is already muted", device.name) : L10n.format("%@ 已经取消静音", "%@ is already unmuted", device.name), false) }
-        return await raycastWrite(from: device, to: updated, commands: [.setSwitch(entityId: entityId, isOn: isMuted)], lock: .seconds(2.0), success: isMuted ? L10n.format("已将 %@ 静音", "Muted %@", device.name) : L10n.format("已取消 %@ 静音", "Unmuted %@", device.name))
+        return await urlWrite(from: device, to: updated, commands: [.setSwitch(entityId: entityId, isOn: isMuted)], lock: .seconds(2.0), success: isMuted ? L10n.format("已将 %@ 静音", "Muted %@", device.name) : L10n.format("已取消 %@ 静音", "Unmuted %@", device.name))
     }
 
     /// `menumijia://media-play-pause?device=<id>`.
-    public func executeRaycastMediaPlayPause(deviceId: String) async -> RaycastDirectResult {
-        let check = raycastControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
+    public func executeURLMediaPlayPause(deviceId: String) async -> URLControlResult {
+        let check = urlControllable(deviceId: deviceId); guard let device = check.device else { return check.refusal ?? (false, "", false) }
         let target: (String, Bool)? = switch device.kind { case .speaker(let s): (s.mediaEntityId, s.playback?.canPlayPause == true); case .tv(let s): (s.mediaEntityId, s.playback?.canPlayPause == true); default: nil }
         guard let (eid, ok) = target else { return (true, L10n.format("%@ 不是电视或音箱", "%@ is not a TV or speaker", device.name), true) }
         guard ok else { return (true, L10n.format("%@ 不支持播放/暂停控制", "%@ does not support play/pause", device.name), true) }
-        return await raycastWrite(from: device, to: nil, commands: [.mediaPlayPause(entityId: eid)], lock: nil, success: L10n.format("已切换 %@ 播放状态", "Toggled playback on %@", device.name))
+        return await urlWrite(from: device, to: nil, commands: [.mediaPlayPause(entityId: eid)], lock: nil, success: L10n.format("已切换 %@ 播放状态", "Toggled playback on %@", device.name))
     }
 
     /// `menumijia://focus?device=<id>`: shows that device's drawer. Navigation only, so it runs
     /// without the confirmation sheet; the list cut is replaced so the card is actually on screen.
-    public func focusRaycastDevice(deviceId: String) -> RaycastDirectResult {
-        if let refusal = companionRevokedRefusal() { return refusal }
+    public func focusURLDevice(deviceId: String) -> URLControlResult {
         guard let device = devices.first(where: { $0.id == deviceId }) else {
             return (true, L10n.tr("设备已不在面板中", "The device is no longer available"), true)
         }
@@ -815,7 +588,7 @@ extension HomeStore {
             let message = toastNotice?.message ?? screenLockBlockedMessage
             return (true, message, true)
         }
-        guard raycastVisibleDevices.contains(where: { $0.id == device.id }) else {
+        guard panelVisibleDevices.contains(where: { $0.id == device.id }) else {
             return (true, L10n.tr("\(device.name) 在面板里被隐藏了", "\(device.name) is hidden in the panel"), true)
         }
         let roomId = device.roomId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -835,30 +608,5 @@ extension HomeStore {
         guard step > 0 else { return clamped }
         let snapped = ((clamped - lowerBound) / step).rounded() * step + lowerBound
         return Swift.min(Swift.max(snapped, lowerBound), upperBound)
-    }
-
-    private static func firstCapture(in text: String, patterns: [String]) -> String? {
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            guard let match = regex.firstMatch(in: text, options: [], range: range),
-                  match.numberOfRanges >= 2,
-                  let captureRange = Range(match.range(at: 1), in: text) else { continue }
-            return String(text[captureRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return nil
-    }
-
-    private static func twoCaptures(in text: String, pattern: String) -> (first: String, second: String)? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, options: [], range: range),
-              match.numberOfRanges >= 3,
-              let r1 = Range(match.range(at: 1), in: text),
-              let r2 = Range(match.range(at: 2), in: text) else { return nil }
-        return (
-            String(text[r1]).trimmingCharacters(in: .whitespacesAndNewlines),
-            String(text[r2]).trimmingCharacters(in: .whitespacesAndNewlines)
-        )
     }
 }

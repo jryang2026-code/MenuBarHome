@@ -12,8 +12,6 @@ import { recordSafetyAlerts } from "../src/ui/activityStackView.js";
 import { onOpenURL, type AppURLCommandHost } from "../src/core/appUrlCommand.js";
 import {
   enqueueIncomingOpenUrl,
-  getActiveRaycastBridgeTokenForHost,
-  getLatestRaycastSnapshotForHost,
 } from "../src/ui/speechGuard.js";
 import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
 
@@ -195,7 +193,7 @@ describe("Windows notification navigation", () => {
         },
       },
     });
-    const app = startDemoApp({ enableRaycastIntegration: false, allowDirectURLControl: false });
+    const app = startDemoApp({ allowDirectURLControl: false });
     const deviceId = "light.living_ceiling";
     const alert = { deviceId, title: "Alarm", body: "Check the device", category: "sensor", priority: "high" } as const;
     recordSafetyAlerts(app, [
@@ -287,14 +285,14 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
       },
     });
 
-    const app = startDemoApp({ enableRaycastIntegration: true });
+    const app = startDemoApp();
     await click("#btn-settings");
     await click('[data-settings-tab="connection"]');
     type("#settings-ha-url", "http://unsaved-ha.local:8123");
 
     await enqueueIncomingOpenUrl(
       app,
-      "menumijia://focus?device=light.living_ceiling&id=req_focus_unsaved",
+      "menumijia://focus?device=light.living_ceiling",
     );
     await flushAsync();
 
@@ -306,16 +304,9 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
     assert.equal(app.replyBanner?.isError, true, "Reply banner must indicate focus did not complete");
     assert.match(app.replyBanner?.text ?? "", /未保存/, "Reply banner must explain unsaved settings");
     assert.doesNotMatch(app.replyBanner?.text ?? "", /已定位/, "Must not falsely claim device was focused");
-
-    const fb = getLatestRaycastSnapshotForHost(app).lastCommandFeedback;
-    assert.equal(fb?.requestId, "req_focus_unsaved");
-    assert.equal(fb?.command, "focus:light.living_ceiling");
-    assert.equal(fb?.isError, true, "Raycast feedback must mark blocked focus as error");
-    assert.match(fb?.message ?? "", /未保存/);
-    assert.doesNotMatch(fb?.message ?? "", /已定位/);
   });
 
-  it("blocks high-risk confirmation paths (both panel arming and modal prompt) when Settings has unsaved edits", async () => {
+  it("blocks high-risk confirmation paths when Settings has unsaved edits or source changes", async () => {
     let revealCalls = 0;
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
@@ -327,7 +318,7 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
       },
     });
 
-    const app = startDemoApp({ enableRaycastIntegration: true, allowDirectURLControl: true });
+    const app = startDemoApp({ allowDirectURLControl: true });
     app.devices.push({
       id: "plug.heater",
       name: "卧室取暖器",
@@ -344,7 +335,6 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
         isChildLocked: false,
       },
     });
-    const token = getActiveRaycastBridgeTokenForHost(app)!;
     let appliedCount = 0;
     app.applyCommand = async () => {
       appliedCount += 1;
@@ -357,7 +347,7 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
 
     await enqueueIncomingOpenUrl(
       app,
-      `menumijia://power?device=plug.heater&on=true&id=req_hr_unsaved&token=${token}`,
+      "menumijia://power?device=plug.heater&on=true",
     );
     await flushAsync();
 
@@ -370,40 +360,25 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
     assert.match(app.replyBanner?.text ?? "", /未保存/);
     assert.doesNotMatch(app.replyBanner?.text ?? "", /请在面板中确认/);
 
-    const fb = getLatestRaycastSnapshotForHost(app).lastCommandFeedback;
-    assert.equal(fb?.requestId, "req_hr_unsaved");
-    assert.equal(fb?.isError, true);
-    assert.match(fb?.message ?? "", /未保存/);
-    assert.doesNotMatch(fb?.message ?? "", /请在面板中确认/);
-
-    // Also verify the openExternalUrlConfirmPrompt high-risk branch stops when focusDeviceFromUrl reports unsaved-settings or source-changed with distinct messages.
-    let modalCalls = 0;
+    // Also verify the high-risk arming branch stops when focusDeviceFromUrl reports unsaved-settings or source-changed with distinct messages.
     let modalRevealCalls = 0;
     let singleExecCalls = 0;
     let focusResult: "focused" | "unsaved-settings" | "source-changed" = "unsaved-settings";
-    const recordedFbs: Array<{ message: string; isError: boolean }> = [];
     const toastResults: Array<{ message: string; isError: boolean }> = [];
     const mockHost: AppURLCommandHost = {
       devices: app.devices,
       scenes: [],
       sourceRevision: 1,
       settings: {
-        enableRaycastIntegration: true,
         allowDirectURLControl: true,
         blockControlWhileLocked: false,
       },
       layout: { aliases: {} },
       pendingHighRisk: null,
       replyBanner: null,
-      pendingConsent: null,
       expandedDeviceId: null,
-      getActiveRaycastBridgeToken: () => token,
       isControlBlockedByScreenLock: async () => false,
       requestExternalUrlConfirmation: async () => true,
-      openExternalUrlConfirmPrompt: async () => {
-        modalCalls += 1;
-        return true;
-      },
       revealPanelForExternalUrl: async () => {
         modalRevealCalls += 1;
       },
@@ -412,9 +387,6 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
       showExternalToast: (message, isError) => {
         toastResults.push({ message, isError });
       },
-      recordRaycastCommandFeedback: (entry) => {
-        recordedFbs.push({ message: entry.message, isError: entry.isError });
-      },
       executeSingleCommand: async () => {
         singleExecCalls += 1;
       },
@@ -422,31 +394,19 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
         singleExecCalls += 1;
         return true;
       },
-      handleNaturalCommand: async () => {},
       executeBuiltInSceneFromUrl: async () => ({ message: "ok", isError: false }),
       focusDeviceFromUrl: () => focusResult,
     };
 
-    await onOpenURL(
-      `menumijia://power?device=plug.heater&on=true&id=req_hr_modal_blocked&token=${token}`,
-      mockHost,
-    );
-    assert.equal(modalCalls, 0, "Must not open high-risk modal prompt when focusDeviceFromUrl is blocked");
+    await onOpenURL("menumijia://power?device=plug.heater&on=true", mockHost);
     assert.equal(singleExecCalls, 0, "Must not execute high-risk command when focusDeviceFromUrl is blocked");
-    assert.equal(modalRevealCalls, 1, "Must still reveal panel when focusDeviceFromUrl is blocked by unsaved settings");
+    assert.equal(modalRevealCalls, 1, "Must reveal panel once when blocked by unsaved settings");
     assert.equal(toastResults.at(-1)?.isError, true);
     assert.match(toastResults.at(-1)?.message ?? "", /未保存/);
-    assert.equal(recordedFbs.at(-1)?.isError, true);
-    assert.match(recordedFbs.at(-1)?.message ?? "", /未保存/);
 
     focusResult = "source-changed";
-    await onOpenURL(
-      `menumijia://power?device=plug.heater&on=true&id=req_hr_source_changed&token=${token}`,
-      mockHost,
-    );
-    assert.equal(modalCalls, 0);
+    await onOpenURL("menumijia://power?device=plug.heater&on=true", mockHost);
     assert.equal(singleExecCalls, 0);
-    assert.equal(modalRevealCalls, 1, "Source-changed failure must not reveal panel for unsaved settings");
     assert.equal(toastResults.at(-1)?.isError, true);
     assert.match(toastResults.at(-1)?.message ?? "", /数据源已切换/);
     assert.doesNotMatch(toastResults.at(-1)?.message ?? "", /未保存/);
@@ -465,7 +425,7 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
       },
     });
 
-    const app = startDemoApp({ enableRaycastIntegration: true });
+    const app = startDemoApp();
     // `onOpenURL` reads `host.devices` twice in `resolveTarget` (before and after lock check)
     // and then once in `isDeviceVisibleInPanel` before calling `host.focusDeviceFromUrl`.
     // Advance `sourceRevision` on that third read so `focusDeviceFromUrl` observes `!revisionStillMatches()`.
@@ -490,10 +450,7 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
       },
     });
 
-    await enqueueIncomingOpenUrl(
-      app,
-      "menumijia://focus?device=light.living_ceiling&id=req_focus_source_changed",
-    );
+    await enqueueIncomingOpenUrl(app, "menumijia://focus?device=light.living_ceiling");
     await flushAsync();
 
     assert.equal(app.expandedDeviceId, null);
@@ -501,23 +458,14 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
     assert.equal(app.replyBanner?.isError, true);
     assert.match(app.replyBanner?.text ?? "", /数据源已切换/);
     assert.doesNotMatch(app.replyBanner?.text ?? "", /未保存/);
-
-    const fb = getLatestRaycastSnapshotForHost(app).lastCommandFeedback;
-    assert.equal(fb?.requestId, "req_focus_source_changed");
-    assert.equal(fb?.isError, true);
-    assert.match(fb?.message ?? "", /数据源已切换/);
-    assert.doesNotMatch(fb?.message ?? "", /未保存/);
   });
 
   it("closes Settings and focuses the device normally when there are no unsaved edits", async () => {
-    const app = startDemoApp({ enableRaycastIntegration: true });
+    const app = startDemoApp();
     await click("#btn-settings");
     assert.equal(app.activeSheet, "settings");
 
-    await enqueueIncomingOpenUrl(
-      app,
-      "menumijia://focus?device=light.living_ceiling&id=req_focus_clean",
-    );
+    await enqueueIncomingOpenUrl(app, "menumijia://focus?device=light.living_ceiling");
     await flushAsync();
 
     assert.equal(app.activeSheet, "none");
@@ -526,10 +474,6 @@ describe("Audit #34: focusDeviceFromUrl respects Settings unsaved changes protec
     assert.equal(app.panelSearch.selectedDeviceId, "light.living_ceiling");
     assert.equal(Boolean(app.replyBanner?.isError), false);
     assert.match(app.replyBanner?.text ?? "", /已定位到/);
-    const fb = getLatestRaycastSnapshotForHost(app).lastCommandFeedback;
-    assert.equal(fb?.requestId, "req_focus_clean");
-    assert.equal(fb?.isError, false);
-    assert.match(fb?.message ?? "", /已定位到/);
   });
 });
 

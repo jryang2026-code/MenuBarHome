@@ -241,7 +241,7 @@ impl EndpointAddressPolicy {
 
     pub(crate) fn check_loopback_port(self) -> io::Result<()> {
         if self.explicit_loopback && (crate::camera::is_camera_helper_port(self.port)
-            || crate::companion::is_companion_ipc_port(self.port))
+            || crate::single_instance::is_single_instance_ipc_port(self.port))
         {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "endpoint targets an internal helper port"));
         }

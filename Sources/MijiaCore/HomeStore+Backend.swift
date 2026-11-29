@@ -301,6 +301,9 @@ extension HomeStore {
             // A provider that is mid-teardown can still deliver a buffered report; a scope the user
             // has since disabled must not resurrect its retained safety set (P3a-M).
             guard report.scope.isEmpty || isMiAccountEnabled(report.scope) else { return }
+            if let reportGen = report.miHomeGeneration, reportGen < miHomeGeneration {
+                return
+            }
             applyMiotTypePruneReport(report)
 
         case .haTypePruneChanged(let report):
@@ -670,7 +673,6 @@ extension HomeStore {
             }
             isApplyingProviderSnapshot = false
             let sampleNow = Date()
-            scheduleRaycastSnapshotExport()
             let shouldRecordHistory = devicesChanged
                 || backendsChanged
                 || lastHistoryRecordAt == nil
@@ -844,7 +846,6 @@ extension HomeStore {
         var ids = SwitchLightMarks.load(defaults: userDefaults)
         guard ids.insert(deviceId).inserted else { return }
         SwitchLightMarks.save(ids, defaults: userDefaults)
-        scheduleRaycastSnapshotExport()
     }
 
     /// Restores the confirmation for a marked wall switch, from the device menu (#104).
@@ -852,7 +853,6 @@ extension HomeStore {
         var ids = SwitchLightMarks.load(defaults: userDefaults)
         guard ids.remove(deviceId) != nil else { return }
         SwitchLightMarks.save(ids, defaults: userDefaults)
-        scheduleRaycastSnapshotExport()
     }
 
     func devicesWithAliases(_ input: [SmartDevice], overrides: [String: String]? = nil) -> [SmartDevice] {
@@ -1422,8 +1422,6 @@ extension HomeStore {
         revokeCloudConsent()
         HAPlaintextConsent.revokeAll(defaults: userDefaults)
         haPlaintextPrompt = nil
-        // The Spotlight index must not outlive the credentials that produced it (#575).
-        clearSpotlightIndex()
         if complete {
             _ = ConnectionRemovalStore.clearAll(defaults: userDefaults)
             syncPendingConnectionRemovals()

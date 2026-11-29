@@ -167,7 +167,6 @@ extension ControlCenterPanel {
         withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
             roomOrderRaw = RoomPrefs.encodeOrder(next)
         }
-        store.scheduleRaycastSnapshotExport()
     }
 
     /// First / last visible slot, for the VoiceOver actions on a row and on a pill.
@@ -187,7 +186,6 @@ extension ControlCenterPanel {
         withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
             roomOrderRaw = RoomPrefs.encodeOrder(next)
         }
-        store.scheduleRaycastSnapshotExport()
     }
 
     /// Writes one room alias: the session draft while reordering, `UserDefaults` otherwise.
@@ -205,7 +203,6 @@ extension ControlCenterPanel {
             roomAliasesRaw = RoomPrefs.encodeAliases(aliases)
             layoutUI.renamingRoomId = nil
         }
-        store.scheduleRaycastSnapshotExport()
     }
 
     // MARK: - Groups (favorites, custom groups)

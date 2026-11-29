@@ -118,16 +118,7 @@ jobs:
         with:
           path: scripts/go2rtc-ptz/out
           key: go2rtc-ptz-v1-${{ runner.os }}-${{ hashFiles('scripts/go2rtc-ptz/patches/0001-xiaomi-ptz.patch', 'scripts/go2rtc-ptz/build.sh') }}
-      - id: appintents-cache
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .derived
-          key: appintents-v4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
-          restore-keys: |
-            appintents-v4-${{ runner.os }}-${{ runner.arch }}-
-            appintents-v3-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore source mtimes for the Swift and Xcode caches
+      - name: Restore source mtimes for the Swift cache
         run: bash scripts/ci_restore_mtimes.sh
 
       - name: Require a pinned macOS signing certificate

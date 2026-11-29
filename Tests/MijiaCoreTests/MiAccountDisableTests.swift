@@ -465,10 +465,10 @@ struct MiAccountDisableTests {
             }
         }
 
-        let raycastDisabled = await store.executeRaycastPower(deviceId: "cn-lock", isOn: false)
-        #expect(raycastDisabled.isError && raycastDisabled.message == "该米家账号已停用")
-        let raycastMissing = await store.executeRaycastPower(deviceId: "never-existed", isOn: false)
-        #expect(raycastMissing.isError && raycastMissing.message == "设备不存在")
+        let urlDisabled = await store.executeURLPower(deviceId: "cn-lock", isOn: false)
+        #expect(urlDisabled.isError && urlDisabled.message == "该米家账号已停用")
+        let urlMissing = await store.executeURLPower(deviceId: "never-existed", isOn: false)
+        #expect(urlMissing.isError && urlMissing.message == "设备不存在")
 
         store.deviceFacets["climate.bedroom"] = [mergedMiFacet, mergedMiActionFacet, haNativeFacet]
         store.dismissToast()

@@ -17,7 +17,6 @@ import {
   quickActionTitle,
   trText,
 } from "./quickActions.js";
-import type { RaycastCommandFeedback } from "./raycastSnapshot.js";
 import { formatTemperature } from "./temperature.js";
 import { evaluateDisabledDeviceUrlGate, evaluateDisabledSceneUrlGate } from "./miAccountControl.js";
 import { tr3 } from "./safetyAndHealth.js";
@@ -25,7 +24,6 @@ import { tr3 } from "./safetyAndHealth.js";
 export type AppURLCommand =
   | { readonly kind: "toggle"; readonly deviceId: string }
   | { readonly kind: "scene"; readonly name: string }
-  | { readonly kind: "ask"; readonly text: string }
   | { readonly kind: "power"; readonly deviceId: string; readonly isOn: boolean }
   | { readonly kind: "brightness"; readonly deviceId: string; readonly percent: number }
   | { readonly kind: "colorTemp"; readonly deviceId: string; readonly kelvin: number }
@@ -41,11 +39,10 @@ export function appURLCommandControlsDevice(command: AppURLCommand): boolean {
   return command.kind !== "focus";
 }
 
-export interface AppURLCommandEnvelope {
-  readonly command: AppURLCommand;
-  readonly token?: string;
-  readonly requestId?: string;
-}
+export type AppURLParseResult =
+  | { readonly kind: "command"; readonly command: AppURLCommand }
+  | { readonly kind: "retiredToken" }
+  | { readonly kind: "invalid" };
 
 export type BuiltInURLSceneId =
   | "lightsOff"
@@ -157,82 +154,80 @@ function parseRawQuery(rawQuery: string | undefined): Record<string, string> | n
   return out;
 }
 
+function rawQueryHasToken(rawQuery: string | undefined): boolean {
+  if (!rawQuery) return false;
+  for (const part of rawQuery.split("&")) {
+    if (!part) continue;
+    const eqIndex = part.indexOf("=");
+    const rawKey = eqIndex >= 0 ? part.slice(0, eqIndex) : part;
+    let decodedKey = rawKey;
+    try {
+      decodedKey = decodeURIComponent(rawKey);
+    } catch {
+      // Keep rawKey so malformed escapes on other params never mask a token key.
+    }
+    if (decodedKey.trim().toLowerCase() === "token") return true;
+  }
+  return false;
+}
+
 export const AppURLParser = {
   scheme: "menumijia",
-  /** Accepted as an exact synonym of `scheme` (#166); companions keep sending `menumijia://`. */
+  /** Accepted as an exact synonym of `scheme` (#166). */
   aliasSchemes: ["menubarhome"] as readonly string[],
-  maximumAskLength: 500,
   maximumNameLength: 200,
-  maximumTokenLength: 200,
-  maximumRequestIdLength: 120,
   maximumURLLength: 4096,
   brightnessRange: [0, 100] as const,
   colorTempRange: [1000, 20000] as const,
   celsiusRange: [-30, 100] as const,
 
   parse(rawUrl: string): AppURLCommand | null {
-    return this.parseEnvelope(rawUrl)?.command ?? null;
+    const result = this.parseResult(rawUrl);
+    return result.kind === "command" ? result.command : null;
   },
 
-  parseEnvelope(rawUrl: string): AppURLCommandEnvelope | null {
-    if (typeof rawUrl !== "string") return null;
+  parseResult(rawUrl: string): AppURLParseResult {
+    if (typeof rawUrl !== "string") return { kind: "invalid" };
     const trimmedUrl = rawUrl.trim();
-    if (!trimmedUrl || trimmedUrl.length > this.maximumURLLength) return null;
-    if (hasControlChars(trimmedUrl)) return null;
+    if (!trimmedUrl || trimmedUrl.length > this.maximumURLLength) return { kind: "invalid" };
+    if (hasControlChars(trimmedUrl)) return { kind: "invalid" };
 
     const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):(?:\/\/|\/)?([^?#]*)(?:\?([^#]*))?(?:#.*)?$/.exec(
       trimmedUrl,
     );
-    if (!match) return null;
+    if (!match) return { kind: "invalid" };
     const [, schemePart, rawRoute = "", rawQuery] = match;
-    if (!schemePart) return null;
+    if (!schemePart) return { kind: "invalid" };
     const lowerScheme = schemePart.toLowerCase();
-    if (lowerScheme !== this.scheme && !this.aliasSchemes.includes(lowerScheme)) return null;
+    if (lowerScheme !== this.scheme && !this.aliasSchemes.includes(lowerScheme)) return { kind: "invalid" };
+
+    if (rawQueryHasToken(rawQuery)) return { kind: "retiredToken" };
 
     const strippedRoute = rawRoute.replace(/^\/+|\/+$/g, "");
-    if (!strippedRoute || strippedRoute.includes("/")) return null;
+    if (!strippedRoute || strippedRoute.includes("/")) return { kind: "invalid" };
     const route = strippedRoute.toLowerCase().replace(/[-_]/g, "");
 
     const query = parseRawQuery(rawQuery);
-    if (!query) return null;
-
-    let token: string | undefined;
-    if (query.token !== undefined) {
-      if (query.token.length > this.maximumTokenLength) return null;
-      token = query.token;
-    }
-
-    let requestId: string | undefined;
-    const rawReqId = query.id ?? query.request_id ?? query.requestid ?? query.req;
-    if (rawReqId !== undefined) {
-      if (rawReqId.length > this.maximumRequestIdLength) return null;
-      requestId = rawReqId;
-    }
+    if (!query) return { kind: "invalid" };
 
     let command: AppURLCommand;
     switch (route) {
       case "toggle": {
         const deviceId = query.device;
-        if (!deviceId || deviceId.length > this.maximumNameLength) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength) return { kind: "invalid" };
         command = { kind: "toggle", deviceId };
         break;
       }
       case "scene": {
         const name = query.name;
-        if (!name || name.length > this.maximumNameLength) return null;
+        if (!name || name.length > this.maximumNameLength) return { kind: "invalid" };
         command = { kind: "scene", name };
-        break;
-      }
-      case "ask": {
-        const text = query.text;
-        if (!text || text.length > this.maximumAskLength) return null;
-        command = { kind: "ask", text };
         break;
       }
       case "power": {
         const deviceId = query.device;
         const isOn = parseBooleanWord(query.on ?? query.state);
-        if (!deviceId || deviceId.length > this.maximumNameLength || isOn === null) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength || isOn === null) return { kind: "invalid" };
         command = { kind: "power", deviceId, isOn };
         break;
       }
@@ -243,7 +238,7 @@ export const AppURLParser = {
           this.brightnessRange[0],
           this.brightnessRange[1],
         );
-        if (!deviceId || deviceId.length > this.maximumNameLength || percent === null) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength || percent === null) return { kind: "invalid" };
         command = { kind: "brightness", deviceId, percent };
         break;
       }
@@ -254,7 +249,7 @@ export const AppURLParser = {
           this.colorTempRange[0],
           this.colorTempRange[1],
         );
-        if (!deviceId || deviceId.length > this.maximumNameLength || kelvin === null) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength || kelvin === null) return { kind: "invalid" };
         command = { kind: "colorTemp", deviceId, kelvin };
         break;
       }
@@ -265,86 +260,67 @@ export const AppURLParser = {
           this.celsiusRange[0],
           this.celsiusRange[1],
         );
-        if (!deviceId || deviceId.length > this.maximumNameLength || celsius === null) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength || celsius === null) return { kind: "invalid" };
         command = { kind: "temperature", deviceId, celsius };
         break;
       }
       case "fan": {
         const deviceId = query.device;
-        if (!deviceId || deviceId.length > this.maximumNameLength) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength) return { kind: "invalid" };
         const rawPercent = query.percent;
         const rawPreset = query.preset;
         const percent = parseStrictInt(rawPercent, 1, 100);
         const preset =
           rawPreset !== undefined && rawPreset.length <= this.maximumNameLength ? rawPreset : null;
-        if (rawPercent !== undefined && percent === null) return null;
-        if (rawPreset !== undefined && preset === null) return null;
-        if ((percent !== null) === (preset !== null)) return null;
+        if (rawPercent !== undefined && percent === null) return { kind: "invalid" };
+        if (rawPreset !== undefined && preset === null) return { kind: "invalid" };
+        if ((percent !== null) === (preset !== null)) return { kind: "invalid" };
         command = { kind: "fan", deviceId, percent, preset };
         break;
       }
       case "coverposition":
       case "volume": {
         const deviceId = query.device; const percent = parseStrictInt(query.percent ?? query.value, 0, 100);
-        if (!deviceId || deviceId.length > this.maximumNameLength || percent === null) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength || percent === null) return { kind: "invalid" };
         command = route === "volume" ? { kind: "volume", deviceId, percent } : { kind: "coverPosition", deviceId, percent }; break;
       }
       case "mute": {
         const deviceId = query.device; const isMuted = parseBooleanWord(query.muted ?? query.on ?? query.state);
-        if (!deviceId || deviceId.length > this.maximumNameLength || isMuted === null) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength || isMuted === null) return { kind: "invalid" };
         command = { kind: "mute", deviceId, isMuted }; break;
       }
       case "mediaplaypause": {
         const deviceId = query.device;
-        if (!deviceId || deviceId.length > this.maximumNameLength) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength) return { kind: "invalid" };
         command = { kind: "mediaPlayPause", deviceId }; break;
       }
       case "focus": {
         const deviceId = query.device;
-        if (!deviceId || deviceId.length > this.maximumNameLength) return null;
+        if (!deviceId || deviceId.length > this.maximumNameLength) return { kind: "invalid" };
         command = { kind: "focus", deviceId };
         break;
       }
       default:
-        return null;
+        return { kind: "invalid" };
     }
 
-    return {
-      command,
-      ...(token !== undefined ? { token } : {}),
-      ...(requestId !== undefined ? { requestId } : {}),
-    };
+    return { kind: "command", command };
   },
 } as const;
 
 export const URLDirectControl = {
-  minimumBridgeTokenLength: 16,
-
-  isValidBridgeToken(providedToken?: string, expectedToken?: string): boolean {
-    const provided = providedToken?.trim() ?? "";
-    const expected = expectedToken?.trim() ?? "";
-    if (provided.length < this.minimumBridgeTokenLength) return false;
-    const encoder = new TextEncoder();
-    const lhs = encoder.encode(provided);
-    const rhs = encoder.encode(expected);
-    if (lhs.length !== rhs.length) return false;
-    let diff = 0;
-    for (let i = 0; i < lhs.length; i += 1) {
-      diff |= (lhs[i] ?? 0) ^ (rhs[i] ?? 0);
-    }
-    return diff === 0;
-  },
-
-  requiresConfirmation(options: {
-    readonly allowDirectControl: boolean;
-    readonly providedToken?: string;
-    readonly expectedToken?: string;
-  }): boolean {
-    if (options.allowDirectControl) return false;
-    if (this.isValidBridgeToken(options.providedToken, options.expectedToken)) return false;
-    return true;
+  requiresConfirmation(options: { readonly allowDirectControl: boolean }): boolean {
+    return !options.allowDirectControl;
   },
 } as const;
+
+export function retiredTokenMessage(): string {
+  return tr3(
+    "伴生令牌（token=）已停用，请移除链接中的 token 参数后重试",
+    "伴生權杖（token=）已停用，請移除連結中的 token 參數後重試",
+    "Companion tokens (token=) are retired; remove the token parameter and try again",
+  );
+}
 
 export function formatAppURLCommandLabel(command: AppURLCommand): string {
   switch (command.kind) {
@@ -352,8 +328,6 @@ export function formatAppURLCommandLabel(command: AppURLCommand): string {
       return `toggle:${command.deviceId}`;
     case "scene":
       return `scene:${command.name}`;
-    case "ask":
-      return `ask:${command.text}`;
     case "power":
       return `power:${command.deviceId}:${command.isOn ? "on" : "off"}`;
     case "brightness":
@@ -379,7 +353,6 @@ type ResolvedURLTarget =
   | { readonly kind: "toggle"; readonly device: SmartDevice }
   | { readonly kind: "scene"; readonly scene: HomeScene }
   | { readonly kind: "builtInScene"; readonly builtIn: BuiltInURLSceneId }
-  | { readonly kind: "ask"; readonly text: string }
   | { readonly kind: "power"; readonly device: SmartDevice; readonly isOn: boolean }
   | { readonly kind: "brightness"; readonly device: SmartDevice; readonly percent: number }
   | { readonly kind: "colorTemp"; readonly device: SmartDevice; readonly kelvin: number }
@@ -404,7 +377,6 @@ export interface AppURLCommandHost {
   /** Identity index of every card the device-type selection withholds, both sources (P3a-W, P3b-W). */
   readonly hiddenDevices?: readonly import("./capabilityReferenceVerdict.js").CapabilityIndexedDevice[];
   readonly settings: {
-    readonly enableRaycastIntegration: boolean;
     readonly allowDirectURLControl: boolean;
     readonly blockControlWhileLocked: boolean;
     readonly connectionMode?: string;
@@ -436,40 +408,19 @@ export interface AppURLCommandHost {
     readonly source: string;
     readonly isError?: boolean;
   } | null;
-  readonly pendingConsent: unknown;
   expandedDeviceId: string | null;
 
   waitForInitialSnapshotIfNeeded?(): Promise<void>;
-  getActiveRaycastBridgeToken(): string | undefined;
   isControlBlockedByScreenLock(): Promise<boolean>;
   requestExternalUrlConfirmation(args: {
     readonly description: string;
     readonly commandLabel: string;
-    readonly requestId?: string;
-    readonly sourceRevision: number;
-  }): Promise<boolean>;
-  /**
-   * Optional modal confirmation prompt for high-risk device actions arriving with a valid
-   * `bridgeToken` (CLI / MCP / Raycast). When provided, `onOpenURL` awaits the user's explicit
-   * Confirm / Cancel click in the panel and executes immediately on Confirm (`isError: false`);
-   * when omitted, `onOpenURL` falls back to arming `pendingHighRisk` and returning a prompt error.
-   */
-  openExternalUrlConfirmPrompt?(args: {
-    readonly device: SmartDevice;
-    readonly description: string;
-    readonly actionLabel: string;
-    readonly summary: string;
-    readonly commandLabel: string;
-    readonly intent: DeviceIntent;
-    readonly command: DeviceCommand;
-    readonly requestId?: string;
     readonly sourceRevision: number;
   }): Promise<boolean>;
   revealPanelForExternalUrl(): Promise<void>;
   setPendingHighRisk(next: NonNullable<AppURLCommandHost["pendingHighRisk"]>): void;
   clearPendingHighRisk(): void;
   showExternalToast(message: string, isError: boolean): void;
-  recordRaycastCommandFeedback(feedback: Omit<RaycastCommandFeedback, "completedAt">): void;
   executeSingleCommand(
     device: SmartDevice,
     command: DeviceCommand,
@@ -483,7 +434,6 @@ export interface AppURLCommandHost {
     commands: readonly DeviceCommand[],
     previousKind: SmartDevice["kind"],
   ): void;
-  handleNaturalCommand(rawInput: string, fromScheduled?: boolean): Promise<void>;
   executeBuiltInSceneFromUrl(
     scene: BuiltInURLSceneId,
   ): Promise<{ readonly message: string; readonly isError: boolean }>;
@@ -495,25 +445,6 @@ export interface AppURLCommandHost {
    * so a type switched off before the refresh lands is refused instead of prompting first (#346).
    */
   evaluateDeviceWriteGate?(deviceId: string): string | null;
-}
-
-/**
- * A link that carries a `bridgeToken` comes from a companion (Raycast, CLI, MCP). Once its token no
- * longer matches — the integration was switched off, or reopened with a new token — it is refused
- * outright, never downgraded to a prompt or to direct control (P6a-W).
- */
-export function companionTokenRejectedMessage(integrationEnabled: boolean): string {
-  return integrationEnabled
-    ? tr3(
-        "外部工具的本机令牌已失效，请让它重新读取快照后再试",
-        "外部工具的本機權杖已失效，請讓它重新讀取快照後再試",
-        "The companion's local token has expired; let it reload the snapshot and try again",
-      )
-    : tr3(
-        "Raycast 与本地 CLI / MCP 集成已关闭，未执行该命令",
-        "Raycast 與本機 CLI / MCP 整合已關閉，未執行該命令",
-        "Raycast & local CLI / MCP integration is off; the command was not run",
-      );
 }
 
 function deviceOfResolvedTarget(resolved: ResolvedURLTarget): SmartDevice | null {
@@ -576,8 +507,6 @@ function resolveTarget(command: AppURLCommand, host: AppURLCommandHost): Resolve
       const builtIn = BuiltInURLScene.resolve(command.name);
       return builtIn ? { kind: "builtInScene", builtIn } : null;
     }
-    case "ask":
-      return { kind: "ask", text: command.text };
     case "power": {
       const dev = host.devices.find((d) => d.id === command.deviceId);
       return dev ? { kind: "power", device: dev, isOn: command.isOn } : null;
@@ -627,8 +556,6 @@ function describeResolvedTarget(resolved: ResolvedURLTarget, host: AppURLCommand
       return trText("执行快捷动作「{name}」", 'Run quick action "{name}"', {
         name: BuiltInURLScene.displayTitle(resolved.builtIn),
       });
-    case "ask":
-      return trText("执行指令：「{text}」", 'Run command: "{text}"', { text: resolved.text });
     case "power": {
       const name = displayNameFor(resolved.device, host);
       const room = displayRoomFor(resolved.device, host);
@@ -699,7 +626,7 @@ function requiresHighRiskArm(
   return ManualControlPolicy.requiresConfirmation(intent, devices);
 }
 
-/** Matches `RaycastControls.swift` fan presets: exact (case-insensitive) first, then substring. */
+/** Matches `URLControls.swift` fan presets: exact (case-insensitive) first, then substring. */
 export function matchFanPreset(presets: readonly string[], wanted: string): string | null {
   const lowered = wanted.trim().toLowerCase();
   if (lowered === "") return null;
@@ -710,24 +637,12 @@ export function matchFanPreset(presets: readonly string[], wanted: string): stri
   );
 }
 
-/** Snaps to the thermostat's step grid inside `[minTemp, maxTemp]` (`RaycastControls.swift`). */
+/** Snaps to the thermostat's step grid inside `[minTemp, maxTemp]` (`URLControls.swift`). */
 export function snapTemperature(celsius: number, min: number, max: number, step: number): number {
   const clamped = Math.max(min, Math.min(max, celsius));
   if (!(step > 0)) return clamped;
   const snapped = min + Math.round((clamped - min) / step) * step;
   return Math.round(Math.max(min, Math.min(max, snapped)) * 100) / 100;
-}
-
-interface URLBridgeContext {
-  readonly isTrustedBridge: boolean;
-  readonly commandLabel: string;
-  readonly requestId?: string;
-}
-
-export interface DirectAskPresetResult {
-  readonly handled: boolean;
-  readonly message: string;
-  readonly isError: boolean;
 }
 
 async function runIntentOnDevice(
@@ -739,82 +654,34 @@ async function runIntentOnDevice(
   options: {
     readonly commands?: readonly DeviceCommand[];
     readonly riskIntent?: DeviceIntent;
-    readonly bridgeContext?: URLBridgeContext;
   } = {},
 ): Promise<{ readonly message: string; readonly isError: boolean }> {
-  let dev = host.devices.find((d) => d.id === deviceId);
+  const dev = host.devices.find((d) => d.id === deviceId);
   if (!dev) { return { message: trText("设备已不在面板中", "The device is no longer available"), isError: true}; }
   if (!dev.isOnline) { return { message: trText("{name} 当前离线", "{name} is offline", { name: displayNameFor(dev, host) }), isError: true}; }
   const commands = options.commands ?? IntentValidator.commandsForIntent(intent, dev);
   const firstCommand = commands[0];
   if (!firstCommand) { return { message: trText("该设备不支持此控制项", "This device does not support that control"), isError: true}; }
 
-  const initialDev = dev;
   const aliasedDevices = host.devices.map((d) => {
     const alias = host.layout.aliases[d.id]?.trim();
     return alias ? { ...d, name: alias } : d;
   });
-  const effectiveDev = aliasedDevices.find((d) => d.id === initialDev.id) ?? initialDev;
+  const effectiveDev = aliasedDevices.find((d) => d.id === dev.id) ?? dev;
 
   if (requiresHighRiskArm(effectiveDev, options.riskIntent ?? intent, firstCommand, aliasedDevices)) {
-    if ( options.bridgeContext?.isTrustedBridge && typeof host.openExternalUrlConfirmPrompt === "function" ) {
-      const revisionBeforePrompt = host.sourceRevision;
-      const focusOutcome = host.focusDeviceFromUrl(dev.id);
-      if (focusOutcome !== "focused") {
-        if (focusOutcome === "unsaved-settings") {
-          await host.revealPanelForExternalUrl();
-          return { message: unsavedSettingsBlockedMessage(), isError: true };
-        }
-        return { message: sourceChangedBlockedMessage(), isError: true };
+    const focusOutcome = host.focusDeviceFromUrl(dev.id);
+    if (focusOutcome !== "focused") {
+      if (focusOutcome === "unsaved-settings") {
+        return { message: unsavedSettingsBlockedMessage(), isError: true };
       }
-      await host.revealPanelForExternalUrl();
-      const confirmed = await host.openExternalUrlConfirmPrompt({ device: effectiveDev, description: labelForHighRisk, actionLabel: labelForHighRisk, summary, commandLabel: options.bridgeContext.commandLabel, intent, command: firstCommand, ...(options.bridgeContext.requestId ? { requestId: options.bridgeContext.requestId } : {}), sourceRevision: revisionBeforePrompt});
-      if (!confirmed || host.sourceRevision !== revisionBeforePrompt) {
-        host.clearPendingHighRisk();
-        if (host.sourceRevision !== revisionBeforePrompt) {
-          const disabledMsg = evaluateDisabledDeviceUrlGate(deviceId, { ...host.settings, deviceAliases: host.layout.aliases, hiddenDevices: host.hiddenDevices });
-          if (disabledMsg !== null) return { message: disabledMsg, isError: true };
-        }
-        return {
-          message: trText("已取消「{name}」的操作", 'Cancelled the action for "{name}"', {
-            name: displayNameFor(dev, host),
-          }),
-          isError: true,
-        };
-      }
-      if (await host.isControlBlockedByScreenLock()) { return { message: screenLockBlockedMessage(), isError: true }; }
-      const latestDev = host.devices.find((d) => d.id === deviceId);
-      if (!latestDev) {
-        const disabledMsg = evaluateDisabledDeviceUrlGate(deviceId, { ...host.settings, deviceAliases: host.layout.aliases, hiddenDevices: host.hiddenDevices });
-        if (disabledMsg !== null) return { message: disabledMsg, isError: true };
-        return { message: trText("设备已不在面板中", "The device is no longer available"), isError: true};
-      }
-      if (!latestDev.isOnline) {
-        return {
-          message: trText("{name} 当前离线", "{name} is offline", {
-            name: displayNameFor(latestDev, host),
-          }),
-          isError: true,
-        };
-      }
-      dev = latestDev;
-      host.clearPendingHighRisk();
-    } else {
-      const focusOutcome = host.focusDeviceFromUrl(dev.id);
-      if (focusOutcome !== "focused") {
-        if (focusOutcome === "unsaved-settings") {
-          await host.revealPanelForExternalUrl();
-          return { message: unsavedSettingsBlockedMessage(), isError: true };
-        }
-        return { message: sourceChangedBlockedMessage(), isError: true };
-      }
-      const actionKey = JSON.stringify(firstCommand);
-      host.setPendingHighRisk({ deviceId: dev.id, actionKey, expiresAtMs: Date.now() + 8000, sourceRevision: host.sourceRevision, origin: "url", confirm: { command: firstCommand, summary, intent, promptLabel: labelForHighRisk }});
-      const promptMsg = trText( "「{action}」属于高风险设备，请在面板中确认", '"{action}" is high-risk; confirm in the panel', { action: labelForHighRisk });
-      host.showExternalToast(promptMsg, false);
-      await host.revealPanelForExternalUrl();
-      return { message: promptMsg, isError: true };
+      return { message: sourceChangedBlockedMessage(), isError: true };
     }
+    const actionKey = JSON.stringify(firstCommand);
+    host.setPendingHighRisk({ deviceId: dev.id, actionKey, expiresAtMs: Date.now() + 8000, sourceRevision: host.sourceRevision, origin: "url", confirm: { command: firstCommand, summary, intent, promptLabel: labelForHighRisk }});
+    const promptMsg = trText( "「{action}」属于高风险设备，请在面板中确认", '"{action}" is high-risk; confirm in the panel', { action: labelForHighRisk });
+    host.showExternalToast(promptMsg, false);
+    return { message: promptMsg, isError: true };
   }
 
   const preSnapshot = structuredClone(dev);
@@ -834,7 +701,7 @@ async function runIntentOnDevice(
 
 async function runCoverPosition(
   host: AppURLCommandHost, dev: SmartDevice, rawPercent: number,
-  options: { readonly bridgeContext?: URLBridgeContext; readonly alwaysConfirmHazardous?: boolean } = {},
+  options: { readonly alwaysConfirmHazardous?: boolean } = {},
 ): Promise<{ readonly message: string; readonly isError: boolean }> {
   const name = displayNameFor(dev, host);
   if (dev.kind.kind !== "cover") return { message: trText("{name} 不是窗帘或门窗设备", "{name} is not a cover device", { name }), isError: true };
@@ -849,349 +716,31 @@ async function runCoverPosition(
   const riskIsOn = (options.alwaysConfirmHazardous && (spec.subtype === "garage-door" || spec.subtype === "window-opener")) ? true : clamped > 0;
   return runIntentOnDevice(host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn: clamped > 0 } }, summary, actionLabel, {
     commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn: riskIsOn } },
-    ...(options.bridgeContext ? { bridgeContext: options.bridgeContext } : {}),
   });
-}
-
-function firstCaptureInText(text: string, patterns: readonly RegExp[]): string | null {
-  for (const pattern of patterns) {
-    const match = pattern.exec(text);
-    const captured = match?.[1]?.trim();
-    if (captured) return captured;
-  }
-  return null;
-}
-
-function twoCapturesInText(
-  text: string,
-  patterns: readonly RegExp[],
-): { readonly first: string; readonly second: string } | null {
-  for (const pattern of patterns) {
-    const match = pattern.exec(text);
-    const first = match?.[1]?.trim();
-    const second = match?.[2]?.trim();
-    if (first && second) return { first, second };
-  }
-  return null;
-}
-
-const GENERIC_ASK_NOUNS_BY_KIND: Readonly<Record<string, readonly string[]>> = {
-  light: ["灯", "灯具", "台灯", "主灯", "吸顶灯", "夜灯", "light", "lamp"],
-  vacuum: ["扫地机", "扫地机器人", "清洁机器人", "洗地机", "机器人", "vacuum", "robot vacuum", "robovac", "vac"],
-  cover: ["窗帘", "纱帘", "卷帘", "百叶窗", "curtain", "blinds", "shade", "cover"],
-  fan: ["风扇", "电风扇", "电扇", "落地扇", "循环扇", "空气循环扇", "fan"],
-  tv: ["电视", "电视机", "tv", "television"],
-  humidifier: ["加湿器", "加湿机", "humidifier"],
-};
-
-function findUniqueAskDevice(
-  host: AppURLCommandHost,
-  rawQuery: string,
-  predicate: (device: SmartDevice) => boolean,
-): SmartDevice | null {
-  let clean = rawQuery.trim();
-  for (const prefix of ["把", "将", "让", "给", "的"]) {
-    if (clean.startsWith(prefix)) {
-      clean = clean.slice(prefix.length).trim();
-    }
-  }
-  clean = clean.replace(/^the\s+/i, "").trim();
-  if (clean.endsWith("的")) {
-    clean = clean.slice(0, -1).trim();
-  }
-  if (!clean) return null;
-
-  const candidates = host.devices.filter(predicate);
-  if (candidates.length === 0) return null;
-
-  const targetLower = clean.toLowerCase();
-  const exact = candidates.filter((dev) => {
-    const aliasName = displayNameFor(dev, host);
-    const aliasRoom = displayRoomFor(dev, host);
-    const keys = [ dev.id, aliasName, dev.name, `${aliasRoom}${aliasName}`, `${aliasRoom} ${aliasName}`, `${dev.roomName}${dev.name}`, `${dev.roomName} ${dev.name}`];
-    return keys.some((k) => k.trim().toLowerCase() === targetLower);
-  });
-  if (exact.length === 1) return exact[0]!;
-
-  const substring = candidates.filter((dev) => {
-    const aliasName = displayNameFor(dev, host);
-    const aliasRoom = displayRoomFor(dev, host);
-    if (!aliasName && !dev.name) return false;
-    const keys = [ aliasName, dev.name, `${aliasRoom}${aliasName}`, `${aliasRoom} ${aliasName}`, `${dev.roomName}${dev.name}`, `${dev.roomName} ${dev.name}`];
-    return keys.some((k) => k.trim().toLowerCase().includes(targetLower));
-  });
-  if (substring.length === 1) return substring[0]!;
-
-  const firstKind = candidates[0]?.kind.kind ?? "";
-  const genericNouns = GENERIC_ASK_NOUNS_BY_KIND[firstKind] ?? [];
-  if (genericNouns.some((n) => n.toLowerCase() === targetLower)) { return candidates.length === 1 ? candidates[0]! : null; }
-  const byRoomAndCategory = candidates.filter((dev) => {
-    const aliasRoom = displayRoomFor(dev, host).trim();
-    const rawRoom = dev.roomName.trim();
-    return genericNouns.some((noun) => {
-      const n = noun.toLowerCase();
-      return (
-        (aliasRoom !== "" && `${aliasRoom}${n}`.toLowerCase() === targetLower) ||
-        (aliasRoom !== "" && `${aliasRoom} ${n}`.toLowerCase() === targetLower) ||
-        (rawRoom !== "" && `${rawRoom}${n}`.toLowerCase() === targetLower) ||
-        (rawRoom !== "" && `${rawRoom} ${n}`.toLowerCase() === targetLower)
-      );
-    });
-  });
-  if (byRoomAndCategory.length === 1) return byRoomAndCategory[0]!;
-
-  return null;
-}
-
-function looksScheduledOrCompoundAsk(trimmed: string): boolean {
-  if (/^(?:\d+|[一二两三四五六七八九十半刻]+)\s*(?:秒|分钟|分|小时|钟头|刻钟|s|sec|min|hr|hour)/i.test(trimmed)) { return true; }
-  if (/后(?:再)?\s*(?:打开|开启|关闭|关上|启动|暂停|回充|把|将|让|设为|调到)/.test(trimmed)) { return true; }
-  if (/\bin\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i.test(trimmed)) { return true; }
-  return false;
 }
 
 /**
- * Deterministically executes single-device companion presets arriving via `menumijia://ask?text=...`
- * without requiring cloud AI (`RaycastControls.executeRaycastDirectCommand` parity on macOS):
- * - Single-light soft night light / moonlight (`15% · 2700K`);
- * - Cover / curtain position %, open, and close;
- * - Fan speed percentage and preset mode (`自动` / `睡眠` / `静音` / `最爱` / English modes);
- * - Vacuum start, pause, and dock (`回充` / `返回基站` / `dock`).
- */
-export async function executeDirectAskPreset(
-  rawText: string,
-  host: AppURLCommandHost,
-  bridgeContext?: URLBridgeContext,
-): Promise<DirectAskPresetResult> {
-  const trimmed = rawText.trim();
-  if (!trimmed || looksScheduledOrCompoundAsk(trimmed)) { return { handled: false, message: "", isError: false }; }
-
-  const isLight = (d: SmartDevice): boolean => d.kind.kind === "light";
-  const bareMoonlight =
-    /^(?:请|帮我|麻烦)?(?:开启|打开|设为|调到|调成|切换为)?\s*(?:柔和)?(?:月光|夜灯)(?:模式)?$/i.test(trimmed) ||
-    /^(?:please\s+)?(?:enable\s+|turn\s+on\s+)?(?:soft\s+night\s*light|moonlight(?:\s+mode)?)$/i.test(trimmed);
-  const moonlightTarget = bareMoonlight
-    ? null
-    : firstCaptureInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:调到|设为|调成|变成)\s*15%\s*(?:亮度)?\s*(?:[·,，/\s]\s*)?2700\s*[kK]$/, /^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:设为|调到|调成|开启|打开|切换为)\s*(?:柔和)?(?:月光|夜灯)(?:模式)?$/, /^(?:柔和)?(?:月光|夜灯)(?:模式)?\s+(.+)$/, /^(?:please\s+)?(?:set|turn|switch|dim)\s+(.+?)\s+to\s+(?:soft\s+)?(?:moonlight|night\s*light)(?:\s+mode)?$/i, /^(?:please\s+)?(?:set|dim)\s+(.+?)\s+to\s+15%\s*(?:brightness)?\s*(?:@\s*|at\s*|and\s*|·\s*)?2700\s*k$/i, /^(?:soft\s+night\s*light|moonlight(?:\s+mode)?)\s+(.+)$/i]);
-  const singleLightCandidates = bareMoonlight ? host.devices.filter(isLight) : [];
-  const dev = bareMoonlight
-    ? singleLightCandidates.length === 1
-      ? singleLightCandidates[0]!
-      : null
-    : moonlightTarget
-      ? findUniqueAskDevice(host, moonlightTarget, isLight)
-      : null;
-  if (dev && dev.kind.kind === "light") {
-    {
-      const name = displayNameFor(dev, host);
-      if (!dev.isOnline) { return { handled: true, message: trText("{name} 当前离线", "{name} is offline", { name }), isError: true}; }
-      const spec = dev.kind;
-      const commands: DeviceCommand[] = [];
-      if (spec.brightnessWritable !== false) {
-        commands.push({ kind: "setLightBrightness", entityId: spec.entityId, percent: 15 });
-      }
-      if (spec.colorWritable !== false) {
-        const kelvin = Math.max(spec.minKelvin, Math.min(spec.maxKelvin, 2700));
-        commands.push({ kind: "setLightColorTemp", entityId: spec.entityId, kelvin });
-      } else {
-        const nightEffect = spec.availableEffects.find(
-          (eff) =>
-            eff.toLowerCase() === "night" ||
-            eff.toLowerCase().includes("moon") ||
-            eff.includes("夜"),
-        );
-        if (nightEffect) {
-          commands.push({ kind: "setLightEffect", entityId: spec.entityId, effect: nightEffect });
-        }
-      }
-      if (commands.length === 0 && spec.powerWritable !== false) {
-        commands.push({ kind: "setLightPower", entityId: spec.entityId, isOn: true });
-      }
-      if (commands.length === 0) {
-        return {
-          handled: true,
-          message: trText( "{name} 不支持柔和月光调节", "{name} does not support Moonlight mode", { name }),
-          isError: true,
-        };
-      }
-      const summary = trText( "已将{name}设为柔和月光（15% · 2700K）", "Set {name} to Moonlight (15% · 2700K)", { name });
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "brightness", percent: 15 } }, summary, summary, { commands, ...(bridgeContext ? { bridgeContext } : {}) });
-      return { handled: true, message: outcome.message, isError: outcome.isError };
-    }
-  }
-
-  const runDirectCover = async (dev: SmartDevice, rawPercent: number): Promise<DirectAskPresetResult> => {
-    if (dev.kind.kind !== "cover") return { handled: false, message: "", isError: false };
-    const outcome = await runCoverPosition(host, dev, rawPercent, { ...(bridgeContext ? { bridgeContext } : {}) });
-    return { handled: true, message: outcome.message, isError: outcome.isError };
-  };
-
-  const coverPercentMatch = twoCapturesInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:开到|调到|设为|拉到)\s*(\d{1,3})\s*%$/, /^(?:please\s+)?set\s+(.+?)\s+(?:position\s+)?to\s+(\d{1,3})\s*%$/i]);
-  if (coverPercentMatch) {
-    const parsedPct = Number.parseInt(coverPercentMatch.second, 10);
-    const dev = findUniqueAskDevice(host, coverPercentMatch.first, (d) => d.kind.kind === "cover");
-    if (dev && Number.isFinite(parsedPct)) { return runDirectCover(dev, parsedPct); }
-  }
-
-  const coverOpenTarget = firstCaptureInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:打开|开启|拉开|全开)\s*(.+)$/, /^(?:please\s+)?open\s+(.+)$/i]);
-  if (coverOpenTarget) {
-    const dev = findUniqueAskDevice(host, coverOpenTarget, (d) => d.kind.kind === "cover");
-    if (dev) { return runDirectCover(dev, 100); }
-  }
-
-  const coverCloseTarget = firstCaptureInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:关闭|关上|拉上|合上|全关)\s*(.+)$/, /^(?:please\s+)?close\s+(.+)$/i]);
-  if (coverCloseTarget) {
-    const dev = findUniqueAskDevice(host, coverCloseTarget, (d) => d.kind.kind === "cover");
-    if (dev) { return runDirectCover(dev, 0); }
-  }
-
-  const fanPercentMatch = twoCapturesInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:风速|风量|转速)\s*(?:调到|设为|调成)\s*(\d{1,3})\s*%$/, /^(?:please\s+)?set\s+(.+?)\s+(?:fan\s+)?speed\s+to\s+(\d{1,3})\s*%$/i]);
-  if (fanPercentMatch) {
-    const parsedPct = Number.parseInt(fanPercentMatch.second, 10);
-    const dev = findUniqueAskDevice(host, fanPercentMatch.first, (d) => d.kind.kind === "fan");
-    if (dev && dev.kind.kind === "fan" && Number.isFinite(parsedPct)) {
-      const name = displayNameFor(dev, host);
-      if (!dev.isOnline) { return { handled: true, message: trText("{name} 当前离线", "{name} is offline", { name }), isError: true}; }
-      if (dev.kind.speedWritable === false) {
-        return {
-          handled: true,
-          message: trText( "{name} 不支持风速百分比调节", "{name} does not support fan speed percentage", { name }),
-          isError: true,
-        };
-      }
-      const clamped = Math.max(1, Math.min(100, parsedPct));
-      const summary = trText( "已将{name}风速调到 {percent}%", "Set {name} fan speed to {percent}%", { name, percent: clamped });
-      const cmd: DeviceCommand = { kind: "setFanPercentage", entityId: dev.kind.entityId, percent: clamped};
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "fanSpeed", speed: String(clamped) } }, summary, summary, { commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn: true } }, ...(bridgeContext ? { bridgeContext } : {})});
-      return { handled: true, message: outcome.message, isError: outcome.isError };
-    }
-  }
-
-  const fanPresetMatch = twoCapturesInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:把|将)?\s*(.+?)\s*(?:设为|调到|调成|切换为)\s*(自动|睡眠|静音|最爱)\s*(?:模式|档)?$/, /^(?:please\s+)?set\s+(.+?)\s+to\s+(auto|sleep|silent|favorite)(?:\s+mode)?$/i]);
-  if (fanPresetMatch) {
-    const dev = findUniqueAskDevice(host, fanPresetMatch.first, (d) => d.kind.kind === "fan");
-    if (dev && dev.kind.kind === "fan") {
-      const name = displayNameFor(dev, host);
-      if (!dev.isOnline) { return { handled: true, message: trText("{name} 当前离线", "{name} is offline", { name }), isError: true}; }
-      const modeWord = fanPresetMatch.second;
-      const canonical =
-        modeWord === "自动"
-          ? "auto"
-          : modeWord === "睡眠" || modeWord === "静音" || modeWord.toLowerCase() === "silent"
-            ? "sleep"
-            : modeWord === "最爱"
-              ? "favorite"
-              : modeWord.toLowerCase();
-      const normalizedOp = IntentValidator.normalize({ kind: "fanSpeed", speed: canonical }, dev);
-      const matchedPreset =
-        (normalizedOp?.kind === "fanSpeed" ? normalizedOp.speed : null) ??
-        matchFanPreset(dev.kind.availablePresetModes, canonical) ??
-        (canonical === "sleep" ? matchFanPreset(dev.kind.availablePresetModes, "silent") : null) ??
-        (canonical === "auto" ? "Auto" : canonical === "sleep" ? "Sleep" : "Favorite");
-      const summary = trText( "已将{name}设为{mode}模式", "Set {name} to {preset} mode", { name, mode: modeWord, preset: matchedPreset });
-      const cmd: DeviceCommand = { kind: "setFanPresetMode", entityId: dev.kind.entityId, presetMode: matchedPreset};
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "fanSpeed", speed: matchedPreset } }, summary, summary, { commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn: true } }, ...(bridgeContext ? { bridgeContext } : {})});
-      return { handled: true, message: outcome.message, isError: outcome.isError };
-    }
-  }
-
-  const isVacuum = (d: SmartDevice): boolean => d.kind.kind === "vacuum";
-  const runDirectVacuum = async (
-    dev: SmartDevice,
-    action: "start" | "pause" | "returnToBase",
-  ): Promise<DirectAskPresetResult> => {
-    if (dev.kind.kind !== "vacuum") return { handled: false, message: "", isError: false };
-    const name = displayNameFor(dev, host);
-    if (!dev.isOnline) { return { handled: true, message: trText("{name} 当前离线", "{name} is offline", { name }), isError: true}; }
-    if (dev.kind.actionsWritable === false) {
-      return {
-        handled: true,
-        message: trText( "{name} 不支持该清扫动作", "{name} does not support that vacuum action", { name }),
-        isError: true,
-      };
-    }
-    const summary =
-      action === "start"
-        ? trText("已启动{name}清扫", "Started {name}", { name })
-        : action === "pause"
-          ? trText("已暂停{name}", "Paused {name}", { name })
-          : trText("已让{name}返回基站回充", "Sent {name} back to dock", { name });
-    const cmd: DeviceCommand = { kind: "vacuumAction", entityId: dev.kind.entityId, action};
-    const isOn = action === "start";
-    const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn } }, summary, summary, { commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn } }, ...(bridgeContext ? { bridgeContext } : {})});
-    return { handled: true, message: outcome.message, isError: outcome.isError };
-  };
-
-  const allVacuums = host.devices.filter(isVacuum);
-  const singleVacuum = allVacuums.length === 1 ? allVacuums[0]! : null;
-
-  if ( singleVacuum && (/^(?:请|帮我|麻烦)?暂停清扫$/.test(trimmed) || /^(?:please\s+)?pause\s+cleaning$/i.test(trimmed)) ) { return runDirectVacuum(singleVacuum, "pause"); }
-
-  const vacuumPauseTarget = firstCaptureInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:暂停清扫|暂停)\s*(.+)$/, /^(?:请|帮我|麻烦)?(?:把|将|让)?\s*(.+?)\s*(?:暂停清扫|暂停)$/, /^(?:please\s+)?pause(?:\s+cleaning(?:\s+on)?)?\s+(.+)$/i]);
-  if (vacuumPauseTarget) {
-    const dev = findUniqueAskDevice(host, vacuumPauseTarget, isVacuum);
-    if (dev) { return runDirectVacuum(dev, "pause"); }
-  }
-
-  if ( singleVacuum && (/^(?:请|帮我|麻烦)?(?:返回基站回充|返回基站|回充|回座|回去充电|回桩)$/.test(trimmed) || /^(?:please\s+)?(?:dock|return\s+to\s+(?:base|dock))$/i.test(trimmed)) ) { return runDirectVacuum(singleVacuum, "returnToBase"); }
-
-  const vacuumDockTarget = firstCaptureInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:让|把|将)?\s*(.+?)\s*(?:返回基站回充|返回基站|回充|回座|回去充电|回桩)$/, /^(?:请|帮我|麻烦)?(?:返回基站回充|返回基站|回充|回座|回桩)\s*(.+)$/, /^(?:please\s+)?(?:dock|return\s+to\s+(?:base|dock))\s+(.+)$/i, /^(?:please\s+)?(?:send|return)\s+(.+?)\s+(?:back\s+)?to\s+(?:base|dock)$/i, /^(.+?)\s+dock$/i]);
-  if (vacuumDockTarget) {
-    const dev = findUniqueAskDevice(host, vacuumDockTarget, isVacuum);
-    if (dev) { return runDirectVacuum(dev, "returnToBase"); }
-  }
-
-  if ( singleVacuum && (/^(?:请|帮我|麻烦)?(?:开始清扫|启动清扫)$/.test(trimmed) || /^(?:please\s+)?start\s+cleaning$/i.test(trimmed)) ) { return runDirectVacuum(singleVacuum, "start"); }
-
-  const vacuumStartTarget = firstCaptureInText(trimmed, [ /^(?:请|帮我|麻烦)?(?:打开|开启|启动|开始清扫|启动清扫)\s*(.+)$/, /^(?:请|帮我|麻烦)?(?:让|把|将)?\s*(.+?)\s*(?:开始清扫|启动清扫)$/, /^(?:please\s+)?start(?:\s+cleaning(?:\s+with)?)?\s+(.+)$/i]);
-  if (vacuumStartTarget) {
-    const dev = findUniqueAskDevice(host, vacuumStartTarget, isVacuum);
-    if (dev) { return runDirectVacuum(dev, "start"); }
-  }
-
-  return { handled: false, message: "", isError: false };
-}
-
-/**
- * Handles an incoming `menumijia://` URL on Windows, enforcing:
- * 1. Strict `AppURLParser` schema/length/range validation;
+ * Handles an incoming `menumijia://` / `menubarhome://` URL on Windows, enforcing:
+ * 1. Strict `AppURLParser` schema/length/range validation and fail-closed rejection of retired `token=`;
  * 2. Workstation lock-screen guard (`blockControlWhileLocked`);
- * 3. Constant-time `bridgeToken` verification or explicit single-run confirmation modal;
- * 4. `ManualControlPolicy` high-risk device confirmation even when `bridgeToken` is valid;
- * 5. Immediate `lastCommandFeedback` write-back to `raycast-snapshot.json`.
+ * 3. Explicit single-run confirmation modal unless `allowDirectURLControl` is opted in;
+ * 4. `ManualControlPolicy` high-risk device confirmation even under `allowDirectURLControl`.
  */
 export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promise<void> {
-  const envelope = AppURLParser.parseEnvelope(rawUrl);
-  if (!envelope) {
-    const msg = trText("无法识别的控制链接", "Unrecognized control link");
-    host.showExternalToast(msg, true);
-    host.recordRaycastCommandFeedback({
-      command: "invalid",
-      message: msg,
-      isError: true,
-    });
+  const parsed = AppURLParser.parseResult(rawUrl);
+  if (parsed.kind === "retiredToken") {
+    host.showExternalToast(retiredTokenMessage(), true);
     return;
   }
-
-  const commandLabel = formatAppURLCommandLabel(envelope.command);
+  if (parsed.kind !== "command") {
+    host.showExternalToast(trText("无法识别的控制链接", "Unrecognized control link"), true);
+    return;
+  }
+  const command = parsed.command;
+  const commandLabel = formatAppURLCommandLabel(command);
   const finish = (message: string, isError: boolean) => {
     host.showExternalToast(message, isError);
-    host.recordRaycastCommandFeedback({
-      ...(envelope.requestId ? { requestId: envelope.requestId } : {}),
-      command: commandLabel,
-      message,
-      isError,
-    });
   };
-
-  const carriesBridgeToken = (envelope.token?.trim() ?? "") !== "";
-  const companionTokenRejected = (): boolean => {
-    if (!carriesBridgeToken) return false;
-    if (URLDirectControl.isValidBridgeToken(envelope.token, host.getActiveRaycastBridgeToken())) return false;
-    finish(companionTokenRejectedMessage(host.settings.enableRaycastIntegration), true);
-    return true;
-  };
-  if (companionTokenRejected()) return;
 
   if (host.waitForInitialSnapshotIfNeeded) {
     await host.waitForInitialSnapshotIfNeeded();
@@ -1203,16 +752,16 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
     hiddenDevices: host.hiddenDevices,
   });
   const checkUrlDisabledGate = (): string | null => {
-    if ("deviceId" in envelope.command) {
-      return evaluateDisabledDeviceUrlGate(envelope.command.deviceId, urlSettingsWithAliases());
+    if ("deviceId" in command) {
+      return evaluateDisabledDeviceUrlGate(command.deviceId, urlSettingsWithAliases());
     }
-    if (envelope.command.kind === "scene") {
-      return evaluateDisabledSceneUrlGate(envelope.command.name, host.settings);
+    if (command.kind === "scene") {
+      return evaluateDisabledSceneUrlGate(command.name, host.settings);
     }
     return null;
   };
 
-  const initialResolved = resolveTarget(envelope.command, host);
+  const initialResolved = resolveTarget(command, host);
   if (!initialResolved) {
     const disabledMsg = checkUrlDisabledGate();
     if (disabledMsg !== null) {
@@ -1226,7 +775,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
     return;
   }
 
-  const controlsDevice = appURLCommandControlsDevice(envelope.command);
+  const controlsDevice = appURLCommandControlsDevice(command);
   const initialDevice = deviceOfResolvedTarget(initialResolved);
   if (controlsDevice && initialDevice && host.evaluateDeviceWriteGate) {
     const gateMsg = host.evaluateDeviceWriteGate(initialDevice.id);
@@ -1235,21 +784,16 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
       return;
     }
   }
-  // `focus` is gated too: a locked workstation must not reveal or scroll to a card (RaycastControls parity).
+  // `focus` is gated too: a locked workstation must not reveal or scroll to a card (`URLControls.swift` parity).
   if (await host.isControlBlockedByScreenLock()) {
     finish(screenLockBlockedMessage(), true);
     return;
   }
-  if (companionTokenRejected()) return;
 
-  const expectedToken = host.getActiveRaycastBridgeToken();
-  const isTrustedBridge = URLDirectControl.isValidBridgeToken(envelope.token, expectedToken);
   const needsConfirmation =
     controlsDevice &&
     URLDirectControl.requiresConfirmation({
       allowDirectControl: host.settings.allowDirectURLControl,
-      providedToken: envelope.token,
-      expectedToken,
     });
 
   const revisionBeforeConfirm = host.sourceRevision;
@@ -1258,7 +802,6 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
     const approved = await host.requestExternalUrlConfirmation({
       description: describeResolvedTarget(initialResolved, host),
       commandLabel,
-      ...(envelope.requestId ? { requestId: envelope.requestId } : {}),
       sourceRevision: revisionBeforeConfirm,
     });
     if (!approved || host.sourceRevision !== revisionBeforeConfirm) {
@@ -1269,23 +812,17 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
           return;
         }
       }
-      host.recordRaycastCommandFeedback({
-        ...(envelope.requestId ? { requestId: envelope.requestId } : {}),
-        command: commandLabel,
-        message: trText("已取消外部链接执行", "Cancelled external link execution"),
-        isError: true,
-      });
       return;
     }
     if (await host.isControlBlockedByScreenLock()) {
       finish(screenLockBlockedMessage(), true);
       return;
     }
-  } else if (!isTrustedBridge && controlsDevice) {
+  } else if (controlsDevice) {
     await host.revealPanelForExternalUrl();
   }
 
-  const resolved = resolveTarget(envelope.command, host);
+  const resolved = resolveTarget(command, host);
   if (!resolved) {
     const disabledMsg = checkUrlDisabledGate();
     if (disabledMsg !== null) {
@@ -1298,12 +835,6 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
     );
     return;
   }
-
-  const bridgeContext: URLBridgeContext = {
-    isTrustedBridge,
-    commandLabel,
-    ...(envelope.requestId ? { requestId: envelope.requestId } : {}),
-  };
 
   switch (resolved.kind) {
     case "focus": {
@@ -1345,7 +876,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
         : nextOn
           ? trText("已打开 {name}", "Turned on {name}", { name })
           : trText("已关闭 {name}", "Turned off {name}", { name });
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn: nextOn } }, summary, actionLabel, { bridgeContext });
+      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn: nextOn } }, summary, actionLabel);
       finish(outcome.message, outcome.isError);
       return;
     }
@@ -1407,7 +938,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
           finish(trText("该设备不支持此控制项", "This device does not support that control"), true);
           return;
         }
-        const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn } }, summary, actionLabel, { commands: [command], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn } }, bridgeContext});
+        const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn } }, summary, actionLabel, { commands: [command], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn } }});
         finish(outcome.message, outcome.isError);
         return;
       }
@@ -1428,7 +959,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
         : resolved.isOn
           ? trText("已打开 {name}", "Turned on {name}", { name })
           : trText("已关闭 {name}", "Turned off {name}", { name });
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn: resolved.isOn } }, summary, actionLabel, { bridgeContext });
+      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "power", isOn: resolved.isOn } }, summary, actionLabel);
       finish(outcome.message, outcome.isError);
       return;
     }
@@ -1436,7 +967,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
       const dev = resolved.device;
       const name = displayNameFor(dev, host);
       // `percent=0` maps to power-off below, so without this a stray slider value would switch
-      // off a plug or heater (`RaycastControls.executeRaycastBrightness` refuses the same way).
+      // off a plug or heater (`URLControls.executeURLBrightness` refuses the same way).
       if (dev.kind.kind !== "light") {
         finish(trText("{name} 不是灯具", "{name} is not a light", { name }), true);
         return;
@@ -1448,7 +979,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
               name,
               percent: resolved.percent,
             });
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: resolved.percent === 0 ? { kind: "power", isOn: false } : { kind: "brightness", percent: resolved.percent }}, summary, summary, { bridgeContext });
+      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: resolved.percent === 0 ? { kind: "power", isOn: false } : { kind: "brightness", percent: resolved.percent }}, summary, summary);
       finish(outcome.message, outcome.isError);
       return;
     }
@@ -1468,7 +999,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
       }
       const clamped = Math.max(dev.kind.minKelvin, Math.min(dev.kind.maxKelvin, Math.round(resolved.kelvin)));
       const summary = trText( "已将{name}色温设为 {kelvin}K", "Set {name} colour temperature to {kelvin}K", { name, kelvin: clamped });
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "colorTemperature", kelvin: clamped } }, summary, summary, { bridgeContext });
+      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "colorTemperature", kelvin: clamped } }, summary, summary);
       finish(outcome.message, outcome.isError);
       return;
     }
@@ -1499,7 +1030,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
         name,
         temp: targetText,
       });
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "targetTemperature", celsius: target } }, summary, summary, { bridgeContext });
+      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "targetTemperature", celsius: target } }, summary, summary);
       finish(outcome.message, outcome.isError);
       return;
     }
@@ -1527,7 +1058,7 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
           percent: clamped,
         });
         const cmd: DeviceCommand = { kind: "setFanPercentage", entityId: dev.kind.entityId, percent: clamped};
-        const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "fanSpeed", speed: String(clamped) } }, summary, summary, { commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn: true } }, bridgeContext});
+        const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "fanSpeed", speed: String(clamped) } }, summary, summary, { commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn: true } }});
         finish(outcome.message, outcome.isError);
         return;
       }
@@ -1556,11 +1087,11 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
         preset: matched,
       });
       const cmd: DeviceCommand = { kind: "setFanPresetMode", entityId: dev.kind.entityId, presetMode: matched};
-      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "fanSpeed", speed: matched } }, summary, summary, { commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn: true } }, bridgeContext});
+      const outcome = await runIntentOnDevice( host, dev.id, { targetId: dev.id, operation: { kind: "fanSpeed", speed: matched } }, summary, summary, { commands: [cmd], riskIntent: { targetId: dev.id, operation: { kind: "power", isOn: true } }});
       finish(outcome.message, outcome.isError);
       return;
     }
-    case "coverPosition": { const o = await runCoverPosition(host, resolved.device, resolved.percent, { bridgeContext, alwaysConfirmHazardous: true }); finish(o.message, o.isError); return; }
+    case "coverPosition": { const o = await runCoverPosition(host, resolved.device, resolved.percent, { alwaysConfirmHazardous: true }); finish(o.message, o.isError); return; }
     case "volume":
     case "mute":
     case "mediaPlayPause": {
@@ -1601,36 +1132,6 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
     case "builtInScene": {
       const outcome = await host.executeBuiltInSceneFromUrl(resolved.builtIn);
       finish(outcome.message, outcome.isError);
-      return;
-    }
-    case "ask": {
-      const directPreset = await executeDirectAskPreset(resolved.text, host, bridgeContext);
-      if (directPreset.handled) {
-        finish(directPreset.message, directPreset.isError);
-        return;
-      }
-      await host.handleNaturalCommand(resolved.text, false);
-      if (host.pendingConsent) {
-        if (isTrustedBridge) await host.revealPanelForExternalUrl();
-        finish(
-          trText( "这条指令需要云端 AI。请在面板里确认后重试。", "This command needs cloud AI. Confirm it in the panel and try again."),
-          true,
-        );
-        return;
-      }
-      const banner = host.replyBanner;
-      if (banner) {
-        const needsTap = banner.source === "需要确认" || banner.source === "Confirmation needed";
-        if (needsTap && isTrustedBridge) {
-          await host.revealPanelForExternalUrl();
-        }
-        finish(banner.text, Boolean(banner.isError || needsTap));
-        return;
-      }
-      finish(
-        trText("没有找到可执行的设备操作", "No matching device actions"),
-        true,
-      );
       return;
     }
   }
