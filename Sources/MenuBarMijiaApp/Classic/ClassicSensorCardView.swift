@@ -23,6 +23,35 @@ struct ClassicSensorCardView: View {
     @State private var hoveredSlotIndex: Int? = nil
     @State private var hoveredReadingMetric: SensorMetricKind? = nil
 
+    static func showsStaleTransportReadout(device: SmartDevice, store: HomeStore?) -> Bool {
+        guard let store, store.deviceValuesAreStale || device.telemetryStale else { return false }
+        return store.deviceTransportDiagnostics[device.id] != nil
+    }
+
+    static func collapsesAccessibilityChildren(isExpanded: Bool, isStale: Bool) -> Bool {
+        !isExpanded && !isStale
+    }
+
+    static func accessibilitySummary(device: SmartDevice, spec: SensorSpec, isStale: Bool) -> String {
+        if isStale {
+            return L10n.tr("\(device.name)，可能过期", "\(device.name), possibly stale")
+        }
+        guard device.isOnline else {
+            return L10n.tr("\(device.name)，离线", "\(device.name), offline")
+        }
+        var parts: [String] = [device.name]
+        if let t = spec.temperature {
+            parts.append(L10n.format("温度 %@", "temperature %@", L10n.temperature(t, fractionDigits: 1)))
+        }
+        if let h = spec.humidity {
+            parts.append(String(format: L10n.tr("湿度 %.0f%%", "humidity %.0f%%"), h))
+        }
+        if let b = spec.battery {
+            parts.append(L10n.tr("电量 \(b)%", "battery \(b)%"))
+        }
+        return parts.joined(separator: L10n.tr("，", ", "))
+    }
+
     private var isStale: Bool {
         store?.deviceValuesAreStale == true || device.telemetryStale
     }
@@ -39,11 +68,10 @@ struct ClassicSensorCardView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text(L10n.tr("\(device.name)，可能过期", "\(device.name), possibly stale")))
-            if let store, SensorCardView.showsStaleTransportReadout(device: device, store: store) {
+            if let store, Self.showsStaleTransportReadout(device: device, store: store) {
                 DeviceTransportReadoutRow(
                     deviceId: device.id,
-                    store: store,
-                    theme: .classic
+                    store: store
                 )
             }
         }
@@ -130,7 +158,7 @@ struct ClassicSensorCardView: View {
     }
 
     private var accessibilitySummary: String {
-        SensorCardView.accessibilitySummary(device: device, spec: spec, isStale: isStale)
+        Self.accessibilitySummary(device: device, spec: spec, isStale: isStale)
     }
 
     // MARK: Layouts
@@ -303,8 +331,7 @@ struct ClassicSensorCardView: View {
             if let store, store.deviceTransportDiagnostics[device.id] != nil {
                 DeviceTransportReadoutRow(
                     deviceId: device.id,
-                    store: store,
-                    theme: .classic
+                    store: store
                 )
             }
         }
@@ -844,6 +871,21 @@ struct ClassicSensorCardView: View {
         case ..<65: return "battery.50percent"
         case ..<90: return "battery.75percent"
         default: return "battery.100percent"
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func sensorCardAccessibility(isExpanded: Bool, isStale: Bool, summary: @autoclosure () -> String) -> some View {
+        if ClassicSensorCardView.collapsesAccessibilityChildren(isExpanded: isExpanded, isStale: isStale) {
+            self
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(summary()))
+                .accessibilityAddTraits(.isButton)
+        } else {
+            self
+                .accessibilityElement(children: .contain)
         }
     }
 }

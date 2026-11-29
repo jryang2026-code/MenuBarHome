@@ -1,11 +1,10 @@
 import MijiaCore
 
 /// The number keys' order for the panel that is on screen: the cards that carry a 1…9 badge, in
-/// the order the column draws them.
+/// the order the panel draws them.
 ///
 /// The card badges and the digit dispatch both read this one list, so a digit can only control the
-/// device under its badge. `cardOrder(in:)` supplies each stack's cards in their drawn order, and
-/// folded stacks contribute no cards at all.
+/// device under its badge.
 struct PanelQuickIndexOrder: Equatable {
     /// Every card that may show a badge, in draw order.
     static let limit = 9
@@ -23,25 +22,7 @@ struct PanelQuickIndexOrder: Equatable {
         self.deviceIds = Array(deduped.prefix(Self.limit))
     }
 
-    /// Walks the column's stacks in draw order, skipping folded stacks. `cards` must report a
-    /// stack's devices the way `deviceCollectionView` draws them.
-    init<Stacks: Sequence>(
-        stacks: Stacks,
-        isOpen: (DeviceStack) -> Bool,
-        cards: (DeviceStack) -> [SmartDevice]
-    ) where Stacks.Element == DeviceStack {
-        var allIds: [String] = []
-        var seen = Set<String>()
-        for stack in stacks where isOpen(stack) {
-            for device in cards(stack) where seen.insert(device.id).inserted {
-                allIds.append(device.id)
-            }
-        }
-        navigableIds = allIds
-        deviceIds = Array(allIds.prefix(Self.limit))
-    }
-
-    /// Badge numbers keyed by device id, for `DeviceCardView.quickIndex`.
+    /// Badge numbers keyed by device id, for `ClassicDeviceCardView.quickIndex`.
     var badges: [String: Int] {
         Dictionary(uniqueKeysWithValues: deviceIds.enumerated().map { ($1, $0 + 1) })
     }
@@ -49,15 +30,13 @@ struct PanelQuickIndexOrder: Equatable {
 
 /// Where the panel's digit and focus shortcuts find their device.
 ///
-/// Both themes reorder cards via `DeviceLayoutPrefs` and hide cards inside folded stacks (Liquid
-/// Glass) or collapsed sections (Classic), so the visible order on screen is not
-/// `HomeStore.orderedVisibleDevices`. Each mounted panel publishes the order it actually draws —
-/// the same `PanelQuickIndexOrder` its badges read — and the key monitor dispatches digits, ↑/↓,
-/// Space and Return through it.
+/// The panel reorders cards via `DeviceLayoutPrefs` and hides cards inside collapsed sections, so
+/// the visible order on screen is not `HomeStore.orderedVisibleDevices`. The mounted panel
+/// publishes the order it actually draws — the same `PanelQuickIndexOrder` its badges read — and
+/// the key monitor dispatches digits, ↑/↓, Space and Return through it.
 ///
 /// Lifecycle: the active panel registers on appear and whenever its drawn order changes, and clears
-/// its own registration when it leaves the hierarchy. Without a registration for the requested
-/// theme, `HomeStore`'s default order runs so unmounted themes never leak into one another.
+/// its registration when it leaves the hierarchy.
 @MainActor
 final class PanelQuickIndexState {
     static let shared = PanelQuickIndexState()
@@ -66,7 +45,7 @@ final class PanelQuickIndexState {
     private(set) var order: PanelQuickIndexOrder?
     private(set) var registeredTheme: PanelTheme?
 
-    func register(_ next: PanelQuickIndexOrder, theme: PanelTheme = .liquidGlass) {
+    func register(_ next: PanelQuickIndexOrder, theme: PanelTheme = .classic) {
         guard order != next || registeredTheme != theme else { return }
         order = next
         registeredTheme = theme

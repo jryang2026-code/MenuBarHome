@@ -34,119 +34,6 @@ public extension EnvironmentValues {
     var effectiveReduceTransparency: Bool {
         reduceTransparencyOverride ?? accessibilityReduceTransparency
     }
-
-    var panelAdaptiveHeightProbe: PanelAdaptiveHeightProbe? {
-        get { self[PanelAdaptiveHeightProbeKey.self] }
-        set { self[PanelAdaptiveHeightProbeKey.self] = newValue }
-    }
-}
-
-private struct PanelAdaptiveHeightProbeKey: EnvironmentKey {
-    static let defaultValue: PanelAdaptiveHeightProbe? = nil
-}
-
-/// Non-observable probe collecting the Liquid Glass pilot panel's vertical slices (`topChrome`,
-/// `scrollContent`, `bottomChrome`) at 380 pt width without invalidating SwiftUI `ViewGraph` state.
-///
-/// Measuring the inner stack of `ScrollView` keeps `scrollContentHeight` independent of `panel.frame`,
-/// preventing resize feedback loops while keeping hidden-panel layout passes at zero.
-@MainActor
-public final class PanelAdaptiveHeightProbe: @unchecked Sendable {
-    public enum Slice {
-        case topChrome
-        case scrollContent
-        case bottomChrome
-    }
-
-    public private(set) var topChromeHeight: CGFloat = 0
-    public private(set) var scrollContentHeight: CGFloat = 0
-    public private(set) var bottomChromeHeight: CGFloat = 0
-    public private(set) var usesMaximumHeight = false
-    private var lastNotifiedHeight: CGFloat = 0
-    public var onHeightChange: (@MainActor (CGFloat) -> Void)?
-
-    public init(onHeightChange: (@MainActor (CGFloat) -> Void)? = nil) {
-        self.onHeightChange = onHeightChange
-    }
-
-    public var resolvedContentHeight: CGFloat {
-        if usesMaximumHeight {
-            return MenuBarPanelController.pilotMaxHeight
-        }
-        return topChromeHeight + scrollContentHeight + bottomChromeHeight
-    }
-
-    public func recordDuringLayout(slice: Slice, height: CGFloat) {
-        guard height.isFinite, height >= 0 else { return }
-        switch slice {
-        case .topChrome: topChromeHeight = height
-        case .scrollContent: scrollContentHeight = height
-        case .bottomChrome: bottomChromeHeight = height
-        }
-    }
-
-    public func updateAndNotify(slice: Slice, height: CGFloat) {
-        recordDuringLayout(slice: slice, height: height)
-        notifyIfNeeded()
-    }
-
-    public func setUsesMaximumHeight(_ flag: Bool, notify: Bool) {
-        guard usesMaximumHeight != flag else { return }
-        usesMaximumHeight = flag
-        if notify {
-            notifyIfNeeded()
-        }
-    }
-
-    public func resetNotificationBaseline() {
-        lastNotifiedHeight = 0
-    }
-
-    public func notifyIfNeeded() {
-        let next = resolvedContentHeight
-        guard next > 0, abs(next - lastNotifiedHeight) >= 0.5 else { return }
-        lastNotifiedHeight = next
-        onHeightChange?(next)
-    }
-}
-
-private struct AdaptiveSliceWriter: View {
-    @Environment(\.panelAdaptiveHeightProbe) private var probe
-    let slice: PanelAdaptiveHeightProbe.Slice
-    let clearOnDisappear: Bool
-
-    var body: some View {
-        if let probe {
-            GeometryReader { geo in
-                let height = geo.size.height
-                let _ = probe.recordDuringLayout(slice: slice, height: height)
-                Color.clear
-                    .allowsHitTesting(false)
-                    .onAppear {
-                        probe.updateAndNotify(slice: slice, height: height)
-                    }
-                    .onChange(of: height) { _, newHeight in
-                        probe.updateAndNotify(slice: slice, height: newHeight)
-                    }
-                    .onDisappear {
-                        if clearOnDisappear {
-                            probe.updateAndNotify(slice: slice, height: 0)
-                        }
-                    }
-            }
-        }
-    }
-}
-
-extension View {
-    func adaptiveHeightSlice(
-        _ slice: PanelAdaptiveHeightProbe.Slice,
-        clearOnDisappear: Bool = false
-    ) -> some View {
-        background {
-            AdaptiveSliceWriter(slice: slice, clearOnDisappear: clearOnDisappear)
-        }
-    }
 }
 
 // MARK: - Apple Design Motion Curves & Springs
@@ -345,7 +232,7 @@ public struct PressableCardButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - Native Liquid Glass Pill Button Style
+// MARK: - Pill Action Button Style
 
 public struct PillActionButtonStyle: ButtonStyle {
     @Environment(\.effectiveReduceMotion) private var reduceMotion
@@ -502,113 +389,10 @@ struct SpecularRim<S: InsettableShape>: ViewModifier {
 }
 
 extension View {
-    /// The shared edge for every glass surface. Pass `strength` to lift a control that floats above
+    /// The shared edge for material surfaces. Pass `strength` to lift a control that floats above
     /// its own track.
     func specularRim<S: InsettableShape>(_ shape: S, strength: Double = 1) -> some View {
         modifier(SpecularRim(shape: shape, strength: strength))
-    }
-}
-
-// MARK: - Glass Hover Highlight
-
-/// The subtle additive lift a native macOS Control Center Liquid Glass module shows under the
-/// pointer: +7/255 (~0.03 white `.plusLighter`) across the body and a faint top/bottom 2 pt rim
-/// boost (+4/255 at the outer edge, fading to 0 across the middle third of the side arcs).
-/// Strictly an overlay on top of the `.glassEffect` surface so the system glass slab is never
-/// occluded; never changes size or shadow. Disabled while editing the layout, under Reduce
-/// Transparency, or on full-row cards that host an inline slider.
-struct GlassHoverHighlight<S: InsettableShape>: ViewModifier {
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
-    @Environment(\.effectiveReduceMotion) private var reduceMotion
-    @Environment(\.isEditingLayout) private var isEditingLayout
-
-    let shape: S
-    var isEnabled: Bool = true
-    @State private var isHovering = false
-
-    private var isLit: Bool { isEnabled && isHovering && !isEditingLayout && !reduceTransparency }
-
-    /// Symmetric top/bottom edge boost measured from ControlCenter.app; middle third is clear.
-    private var rimGradient: LinearGradient {
-        LinearGradient(
-            stops: [
-                .init(color: .white.opacity(0.05), location: 0.00),
-                .init(color: .white.opacity(0.02), location: 0.12),
-                .init(color: .clear, location: 0.33),
-                .init(color: .clear, location: 0.67),
-                .init(color: .white.opacity(0.02), location: 0.88),
-                .init(color: .white.opacity(0.05), location: 1.00)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .onHover { isHovering = $0 }
-            .overlay {
-                highlight
-                    .opacity(isLit ? 1 : 0)
-                    .animation(
-                        AppleMotion.resolve(.hoverFade, reduceMotion: reduceMotion),
-                        value: isLit
-                    )
-                    .allowsHitTesting(false)
-            }
-    }
-
-    private var highlight: some View {
-        ZStack {
-            fill
-            rim
-        }
-    }
-
-    @ViewBuilder
-    private var fill: some View {
-        if shape is Capsule {
-            GeometryReader { geo in
-                RoundedRectangle(cornerRadius: min(geo.size.width, geo.size.height) / 2, style: .circular)
-                    .fill(Color.white.opacity(0.03))
-            }
-            .blendMode(.plusLighter)
-        } else {
-            shape.fill(Color.white.opacity(0.03))
-                .blendMode(.plusLighter)
-        }
-    }
-
-    /// `Capsule`'s 1x stroke leaves a tangent artifact; an exact half-height circular rounded
-    /// rectangle draws the same outline cleanly (same workaround as `SpecularRim`).
-    @ViewBuilder
-    private var rim: some View {
-        if shape is Capsule {
-            GeometryReader { geo in
-                RoundedRectangle(cornerRadius: min(geo.size.width, geo.size.height) / 2, style: .circular)
-                    .strokeBorder(rimGradient, lineWidth: 1.5)
-            }
-            .blendMode(.plusLighter)
-        } else {
-            shape.strokeBorder(rimGradient, lineWidth: 1.5)
-                .blendMode(.plusLighter)
-        }
-    }
-}
-
-extension View {
-    func glassHoverHighlight<S: InsettableShape>(in shape: S, isEnabled: Bool = true) -> some View {
-        modifier(GlassHoverHighlight(shape: shape, isEnabled: isEnabled))
-    }
-
-    /// Same shape choice as `glassTile`, so the highlight always matches the card's own glass.
-    @ViewBuilder
-    func glassHoverHighlight(cornerRadius: CGFloat, isCapsule: Bool = false, isEnabled: Bool = true) -> some View {
-        if isCapsule {
-            glassHoverHighlight(in: Capsule(style: .circular), isEnabled: isEnabled)
-        } else {
-            glassHoverHighlight(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), isEnabled: isEnabled)
-        }
     }
 
     /// macOS 26 Tahoe drops `.onHover` tracking on views backed only by fully transparent pixels.
@@ -618,9 +402,9 @@ extension View {
     }
 }
 
-// MARK: - Panel Tile Surface
+// MARK: - Material Surface Helpers
 
-/// Independent refractive module, including an opaque accessibility fallback.
+/// Native SwiftUI `Material` card surface (used by onboarding cards), with an opaque Reduce Transparency fallback.
 public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.effectiveReduceTransparency) private var reduceTransparency
@@ -634,6 +418,13 @@ public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
             .animation(AppleMotion.resolve(.control, reduceMotion: reduceMotion), value: isActive)
     }
 
+    private var surfaceFill: Color {
+        if colorScheme == .dark {
+            return Color.white.opacity(isActive ? 0.14 : 0.08)
+        }
+        return Color.white.opacity(isActive ? 0.56 : 0.42)
+    }
+
     @ViewBuilder
     private func fillShape<Style: ShapeStyle>(_ style: Style) -> some View {
         if shape is Capsule {
@@ -645,30 +436,23 @@ public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
             shape.fill(style)
         }
     }
+
     @ViewBuilder
     private func surfaceBody(_ content: Content) -> some View {
-        let surface = TileSurface(isActive: isActive, tint: tint, scheme: colorScheme)
         if reduceTransparency {
             content
                 .background {
                     fillShape(Color(nsColor: .controlBackgroundColor))
-                    fillShape(surface.fill)
+                    fillShape(surfaceFill)
                 }
                 .specularRim(shape)
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.24 : 0.10), radius: 7, y: 2)
-        } else if #available(macOS 26.0, *) {
-            // Pure native Liquid Glass: never paint a `.background` fill before `.glassEffect`, or
-            // the view's own fill sits in front of the system glass slab and blocks both desktop
-            // refraction and System Settings (Tinted / Clear) adaptation. Keep a single branch so
-            // toggling `tint` never resets SwiftUI view identity on Tahoe.
-            let style: Glass = tint.map { Glass.regular.tint($0) } ?? .regular
-            content.glassEffect(style, in: shape)
         } else {
             content
                 .background {
                     ZStack {
                         fillShape(.ultraThinMaterial)
-                        fillShape(surface.fill)
+                        fillShape(surfaceFill)
                         if let tint {
                             fillShape(tint.opacity(0.16))
                         }
@@ -680,33 +464,6 @@ public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// The panel's one small glass chip: macOS 26 glass, or the material stack on 14 and 15.
-struct ChipSurface<S: InsettableShape>: ViewModifier {
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
-    let shape: S
-    let tint: Color?
-    let interactive: Bool
-    let clear: Bool
-    var isHidden = false
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isHidden {
-            content
-        } else if #available(macOS 26.0, *), !reduceTransparency {
-            let style: Glass = tint.map { glassStyle.tint($0) } ?? glassStyle
-            content.glassEffect(style, in: shape)
-        } else {
-            content.modifier(ClassicGlass(shape: shape, tint: tint, interactive: interactive, clear: clear))
-        }
-    }
-
-    @available(macOS 26.0, *)
-    private var glassStyle: Glass {
-        let base: Glass = clear ? .clear : .regular
-        return interactive ? base.interactive() : base
-    }
-}
 struct ClassicGlass<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.effectiveReduceTransparency) private var reduceTransparency
@@ -760,53 +517,14 @@ extension View {
     @ViewBuilder
     public func glassTile(isActive: Bool, cornerRadius: CGFloat, isCapsule: Bool = false, tint: Color? = nil) -> some View {
         if isCapsule {
-            glassShape(Capsule(style: .circular), isActive: isActive, tint: tint)
+            modifier(GlassShapeBackground(shape: Capsule(style: .circular), isActive: isActive, tint: tint))
         } else {
-            glassShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), isActive: isActive, tint: tint)
-        }
-    }
-
-    public func glassShape<S: InsettableShape>(_ shape: S, isActive: Bool, tint: Color? = nil) -> some View {
-        modifier(GlassShapeBackground(shape: shape, isActive: isActive, tint: tint))
-    }
-
-    /// The panel's one glass chip (glass on macOS 26, thin material before it).
-    public func adaptiveGlass<S: InsettableShape>(
-        in shape: S,
-        tint: Color? = nil,
-        interactive: Bool = false,
-        clear: Bool = false
-    ) -> some View {
-        modifier(ChipSurface(shape: shape, tint: tint, interactive: interactive, clear: clear))
-    }
-}
-
-public struct AdaptiveGlassContainer<Content: View>: View {
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
-    /// Edit badges are drawn over the cards; a container composites its merged glass above every
-    /// overlay, so while the layout is being edited the cards stand alone.
-    @Environment(\.isEditingLayout) private var isEditingLayout
-    public var spacing: CGFloat
-    @ViewBuilder public var content: () -> Content
-
-    public init(spacing: CGFloat = 6, @ViewBuilder content: @escaping () -> Content) {
-        self.spacing = spacing
-        self.content = content
-    }
-
-    @ViewBuilder
-    public var body: some View {
-        if #available(macOS 26.0, *), !reduceTransparency, !isEditingLayout {
-            // Adjacent glass shapes merge their edges only inside a container; without it every chip
-            // draws its own rim and a row of buttons reads as a pile of separate panes.
-            GlassEffectContainer(spacing: spacing) { content() }
-        } else {
-            content()
+            modifier(GlassShapeBackground(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), isActive: isActive, tint: tint))
         }
     }
 }
 
-// MARK: - Apple Control Center Liquid Glass Slider
+// MARK: - Slider Step Snapping
 
 enum SliderStepSnap {
     /// Snaps `raw` onto `range.lowerBound + k * step` while keeping `range.upperBound` reachable
@@ -843,219 +561,6 @@ enum SliderStepSnap {
             }
         }
         return snap(clampedValue + delta, in: range, step: step)
-    }
-}
-
-public struct LiquidGlassSlider: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
-    @Environment(\.effectiveReduceMotion) private var reduceMotion
-
-    @Binding public var value: Double
-    public let range: ClosedRange<Double>
-    public let step: Double?
-    public let iconName: String
-    public let iconColor: Color
-    public let trackFill: AnyShapeStyle
-    public let isSpectrumTrack: Bool
-    public let formattedValue: String
-
-    @State private var isDragging: Bool = false
-    @State private var isPointerTracking: Bool = false
-    @FocusState private var isFocused: Bool
-
-    public init<S: ShapeStyle>(
-        value: Binding<Double>,
-        in range: ClosedRange<Double>,
-        step: Double? = nil,
-        iconName: String,
-        iconColor: Color = .secondary,
-        trackFill: S,
-        isSpectrumTrack: Bool = false,
-        formattedValue: String
-    ) {
-        self._value = value
-        self.range = range
-        self.step = step
-        self.iconName = iconName
-        self.iconColor = iconColor
-        self.trackFill = AnyShapeStyle(trackFill)
-        self.isSpectrumTrack = isSpectrumTrack
-        self.formattedValue = formattedValue
-    }
-
-    private var normalizedProgress: CGFloat {
-        let span = range.upperBound - range.lowerBound
-        guard span > 0, span.isFinite else { return 0 }
-        let clamped = min(max(value, range.lowerBound), range.upperBound)
-        return CGFloat((clamped - range.lowerBound) / span)
-    }
-
-    public var body: some View {
-        bodyWithChrome
-    }
-
-    private var bodyWithChrome: some View {
-        classicBody
-        // #41: VoiceOver can read and adjust the custom drag slider; keyboard users can too.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(L10n.tr("调节滑块", "Adjustment slider")))
-        .accessibilityValue(Text(formattedValue))
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: adjust(by: unitStep)
-            case .decrement: adjust(by: -unitStep)
-            @unknown default: break
-            }
-        }
-        .focusable()
-        .focused($isFocused)
-        // The capsule draws its own visible keyboard focus ring.
-        .focusEffectDisabled()
-        .onKeyPress(.upArrow) { adjust(by: unitStep); return .handled }
-        .onKeyPress(.rightArrow) { adjust(by: unitStep); return .handled }
-        .onKeyPress(.downArrow) { adjust(by: -unitStep); return .handled }
-        .onKeyPress(.leftArrow) { adjust(by: -unitStep); return .handled }
-    }
-
-    /// Ten percent of the range, snapped to the declared step when there is one.
-    private var unitStep: Double {
-        if let step, step > 0, step.isFinite { return step }
-        let span = range.upperBound - range.lowerBound
-        guard span > 0, span.isFinite else { return 0 }
-        return max(span * 0.1, 0.1)
-    }
-
-    private func adjust(by delta: Double) {
-        let span = range.upperBound - range.lowerBound
-        guard isEnabled, span > 0, span.isFinite, delta != 0 else { return }
-        let clamped = SliderStepSnap.step(from: value, by: delta, in: range, step: step)
-        guard clamped != value else { return }
-        value = clamped
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-    }
-
-    /// One `.alignment` tick every 10 % of the track (0 %, 50 % and 100 % included), not per pixel.
-    private func hapticTick(from old: Double, to new: Double) {
-        let span = range.upperBound - range.lowerBound
-        guard span > 0, span.isFinite else { return }
-        let oldScaled = ((old - range.lowerBound) / span) * 10
-        let newScaled = ((new - range.lowerBound) / span) * 10
-        guard oldScaled.isFinite, newScaled.isFinite else { return }
-        let oldBucket = Int(oldScaled.rounded(.down))
-        let newBucket = Int(newScaled.rounded(.down))
-        guard oldBucket != newBucket else { return }
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-    }
-
-    private var classicBody: some View {
-        GeometryReader { geo in
-            let width = max(geo.size.width, 1)
-            let thumbWidth: CGFloat = isDragging ? 28 : 22
-            let thumbHeight: CGFloat = 22
-            let trackHeight: CGFloat = 28
-            let usableTravel = max(width - thumbWidth - 4, 1)
-            let thumbCenterX = 2 + thumbWidth / 2 + normalizedProgress * usableTravel
-            let fillWidth = isSpectrumTrack ? width : max(thumbCenterX + thumbWidth / 2 - 1, trackHeight)
-
-            let progressAnimation = AppleMotion.sliderProgressAnimation(
-                isPointerTracking: isPointerTracking,
-                reduceMotion: reduceMotion
-            )
-
-            ZStack(alignment: .leading) {
-                Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08))
-                    .overlay(alignment: .leading) {
-                        Capsule(style: .continuous)
-                            .fill(trackFill)
-                            .frame(width: min(fillWidth, width))
-                            .animation(progressAnimation, value: normalizedProgress)
-                    }
-                    .clipShape(Capsule(style: .continuous))
-
-                RoundedRectangle(cornerRadius: thumbHeight / 2, style: .circular)
-                    .fill(
-                        reduceTransparency
-                            ? AnyShapeStyle(Color.white.opacity(colorScheme == .dark ? 0.90 : 0.96))
-                            : AnyShapeStyle(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(isDragging ? 0.36 : (colorScheme == .dark ? 0.88 : 0.92)),
-                                        Color.white.opacity(isDragging ? 0.16 : (colorScheme == .dark ? 0.58 : 0.68))
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                    )
-                    .frame(width: thumbWidth, height: thumbHeight)
-                    .specularRim(Capsule(style: .circular), strength: 1.4)
-                    .shadow(color: .black.opacity(isDragging ? 0.26 : 0.18), radius: isDragging ? 5 : 2.5, y: isDragging ? 2 : 1)
-                    .position(x: thumbCenterX, y: geo.size.height / 2)
-                    .animation(progressAnimation, value: normalizedProgress)
-
-                HStack {
-                    Image(systemName: iconName)
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                        .foregroundStyle(Color.primary.opacity(0.85))
-                        .padding(.leading, 9)
-                    Spacer(minLength: 4)
-                    Text(formattedValue)
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary.opacity(0.78))
-                        .padding(.trailing, 10)
-                }
-                .allowsHitTesting(false)
-            }
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(isFocused ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 1.5)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(Capsule(style: .continuous))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        guard isEnabled else { return }
-                        let tracking = AppleMotion.sliderIsPointerTracking(
-                            wasTracking: isPointerTracking,
-                            translation: drag.translation,
-                            touchDistanceFromThumb: abs(drag.location.x - thumbCenterX),
-                            thumbHalfWidth: thumbWidth / 2
-                        )
-                        isPointerTracking = tracking
-                        if !isDragging {
-                            withAnimation(AppleMotion.resolve(.glassLens, reduceMotion: reduceMotion)) { isDragging = true }
-                        }
-                        updateValue(at: drag.location.x, in: width, thumbWidth: thumbWidth)
-                    }
-                    .onEnded { _ in
-                        isPointerTracking = false
-                        withAnimation(AppleMotion.resolve(.glassLens, reduceMotion: reduceMotion)) { isDragging = false }
-                    }
-            )
-        }
-        .frame(height: 28)
-        .opacity(isEnabled ? 1.0 : 0.5)
-    }
-
-    private func updateValue(at x: CGFloat, in totalWidth: CGFloat, thumbWidth: CGFloat) {
-        let span = range.upperBound - range.lowerBound
-        guard span > 0, span.isFinite else { return }
-        let minX = 2 + thumbWidth / 2
-        let maxX = max(totalWidth - 2 - thumbWidth / 2, minX + 1)
-        let clampedX = min(max(x, minX), maxX)
-        let ratio = Double((clampedX - minX) / (maxX - minX))
-        let raw = range.lowerBound + ratio * span
-        let finalValue = SliderStepSnap.snap(raw, in: range, step: step)
-        if finalValue != value {
-            let previous = value
-            value = finalValue
-            hapticTick(from: previous, to: finalValue)
-        }
     }
 }
 
@@ -1251,13 +756,10 @@ extension View {
 
 // MARK: - Glass Controls (settings)
 
-/// A glass switch: translucent track (tinted while on) with a white knob. Built on the system
-/// `glassEffect` material so it matches Liquid Glass in both schemes and when Reduce Transparency
-/// is on it falls back to a flat tinted capsule.
+/// A translucent capsule switch: tinted track when on with a white knob.
 struct GlassSwitch: View {
     @Binding var isOn: Bool
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
@@ -1267,7 +769,7 @@ struct GlassSwitch: View {
     }
 
     var body: some View {
-        let track = Capsule(style: .continuous)
+        Capsule(style: .continuous)
             .fill(trackFill)
             .frame(width: 40, height: 23)
             .overlay(alignment: isOn ? .trailing : .leading) {
@@ -1277,24 +779,17 @@ struct GlassSwitch: View {
                     .padding(2.5)
                     .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
             }
-
-        Group {
-            if #available(macOS 26.0, *), !reduceTransparency {
-                track.glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
-            } else {
-                track.overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: DesignTokens.hairline)
-                }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: DesignTokens.hairline)
             }
-        }
-        .animation(AppleMotion.resolve(.control, reduceMotion: reduceMotion), value: isOn)
-        .contentShape(Capsule(style: .continuous))
-        .onTapGesture {
-            guard isEnabled else { return }
-            isOn.toggle()
-        }
-        .opacity(isEnabled ? 1 : 0.45)
+            .animation(AppleMotion.resolve(.control, reduceMotion: reduceMotion), value: isOn)
+            .contentShape(Capsule(style: .continuous))
+            .onTapGesture {
+                guard isEnabled else { return }
+                isOn.toggle()
+            }
+            .opacity(isEnabled ? 1 : 0.45)
     }
 }
 
@@ -1419,34 +914,18 @@ struct GlassSegmentedControl<Value: Hashable>: View {
     @Binding var selection: Value
     let segments: [GlassSegment<Value>]
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @Namespace private var lens
 
     var body: some View {
-        Group {
-            if #available(macOS 26.0, *), !reduceTransparency {
-                row
-                    .padding(3)
-                    // Glass over a white card stays white; the tint under it keeps the track
-                    // distinguishable from the selected lens in light mode.
-                    .background {
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.065))
-                    }
-                    .glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
-            } else {
-                row
-                    .padding(3)
-                    .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(DesignTokens.separator.opacity(0.5), lineWidth: DesignTokens.hairline)
-                    }
+        row
+            .padding(3)
+            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(DesignTokens.separator.opacity(0.5), lineWidth: DesignTokens.hairline)
             }
-        }
-        .accessibilityElement(children: .contain)
+            .accessibilityElement(children: .contain)
     }
 
     private var row: some View {

@@ -1045,7 +1045,6 @@ extension ClassicControlCenterPanel {
             store: store,
             toast: visibleToast,
             initialExpanded: initialTransientExpanded,
-            theme: .classic,
             onHeightChange: { transientStackHeight = $0 }
         )
     }
@@ -1055,7 +1054,6 @@ extension ClassicControlCenterPanel {
     var footerBar: some View {
         PanelConnectionFooterBar(
             store: store,
-            theme: .classic,
             updateBadgeTitle: updateBadgeTitle,
             presentSettingsWindow: presentSettingsWindow
         )
@@ -1088,7 +1086,7 @@ extension ClassicControlCenterPanel {
 
     @ViewBuilder
     var statusFooterControl: some View {
-        PanelConnectionStatusControl(store: store, theme: .classic)
+        PanelConnectionStatusControl(store: store)
     }
 
     func performPanelHealthAction(_ action: PanelHealthAction) {

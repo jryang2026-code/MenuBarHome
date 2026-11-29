@@ -195,14 +195,14 @@ extension SettingsTab {
     var paneSubtitle: String? {
         switch self {
         case .general:
-            return L10n.tr("菜单栏外观、设备卡片、面板主题与快捷键。",
-                           "Menu bar readout, device cards, panel theme and shortcuts.")
+            return L10n.tr("菜单栏外观、设备卡片与快捷键。",
+                           "Menu bar readout, device cards and shortcuts.")
         case .connection:
             return L10n.tr("连接 Home Assistant、米家云端与局域网电视。",
                            "Connect Home Assistant, Xiaomi Cloud and LAN TVs.")
         case .appearance:
-            return L10n.tr("面板的明暗、主题与布局。",
-                           "The panel's light or dark look, theme and layout.")
+            return L10n.tr("面板的明暗与布局。",
+                           "The panel's light or dark look and layout.")
         case .privacy:
             return L10n.tr("锁屏保护、安全提醒与全关范围",
                            "Lock-screen protection, safety alerts and All Off scope")

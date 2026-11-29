@@ -17,10 +17,8 @@ import MijiaCore
 /// - the panel closes on an outside click or when the app deactivates;
 /// - it becomes key, so arrow keys, Esc, ⌘, and its text fields behave as they did before;
 /// - it is anchored under the item's own screen and stays on screen across display changes;
-/// - its geometry follows `PanelTheme`: the classic card is 376 pt wide and `PanelHeight` tall,
-///   hung centred under the item; the Liquid Glass column is 376 pt wide, inset 16 pt from the
-///   visible right edge, full height, sliding horizontally like Notification Center (a cross-fade
-///   when Reduce Motion is enabled).
+/// - it is a 376 pt wide classic card whose height follows `PanelHeight`, hung centred under
+///   the status item.
 ///
 /// To watch click, long-press, and context-menu routing decisions live without rebuilding (#330)
 /// (call `/usr/bin/log` by full path because in zsh `log` can be shadowed by a shell function):
@@ -38,17 +36,13 @@ final class MenuBarPanelController: NSObject {
         category: statusItemLogCategory
     )
 
-    /// Classic card width (376 pt); preserved until WP2e theme retirement decision.
+    /// Classic card width (376 pt).
     static let panelWidth: CGFloat = 376
-    /// Adaptive pilot width (380 pt) and content height bounds (280–560 pt) from `ui.md` §4 `macOS`.
-    static let pilotPanelWidth: CGFloat = 380
-    static let pilotMinHeight: CGFloat = 280
-    static let pilotMaxHeight: CGFloat = 560
     /// The panel draws its own material; AppKit only clips it to the extra's rounded corners.
     static let panelCornerRadius: CGFloat = DesignTokens.Radius.panel
 
     static func panelWidth(for theme: PanelTheme) -> CGFloat {
-        theme == .liquidGlass ? pilotPanelWidth : panelWidth
+        panelWidth
     }
 
     /// Posted after the panel becomes visible, and after it is ordered out.
@@ -71,26 +65,13 @@ final class MenuBarPanelController: NSObject {
     private(set) var panelWindow: MenuBarPanel?
     /// Theme of the root view currently installed in `panelWindow`; nil until the first open.
     private(set) var hostedPanelTheme: PanelTheme?
-    /// Owned by the readability-shadow code; the presentation extension reads it while animating.
-    private(set) var backdropWindow: NSPanel?
 
     /// Tests switch this off so `swift test` shows the window without stealing key status or focus
     /// from the terminal; the app keeps it on, which is what makes the panel key like the extra was.
     var presentsActively = true
     var shouldReduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    /// A close transition is running: toggles reopen the logically hidden panel from its current
-    /// position. Read and written by `MenuBarPanelController+Presentation.swift`.
-    var isClosing = false
     /// Bumped on every show, so stale presentation completions cannot hide a reopened panel.
     var presentationGeneration = 0
-    /// Collects slice heights inside `ControlCenterPanel` so adaptive resizing stays loop-free.
-    let panelAdaptiveHeightProbe = PanelAdaptiveHeightProbe()
-    var isApplyingPanelGeometry = false
-    var isEntranceAnimating = false
-    var hasPendingGeometryPass = false
-    /// One coalesced geometry pass per runloop turn; `scheduleAdaptiveGeometryPass()` owns the hop.
-    var isGeometryPassScheduled = false
-    var serialGeometryApplyCount = 0
 
     /// Page-routing boundary used by the status menu; the app delegates to the existing Settings owner.
     var showSettings: (SettingsTab?) -> Void = { SettingsWindowOpener.shared.show(tab: $0) }
@@ -171,13 +152,11 @@ final class MenuBarPanelController: NSObject {
 
     struct WatchedPreferences: Equatable {
         var appearance: String?
-        var panelTheme: String?
         var panelHeight: String?
         var temperatureUnit: String?
 
         init(from defaults: UserDefaults) {
             appearance = defaults.string(forKey: AppAppearance.storageKey)
-            panelTheme = defaults.string(forKey: PanelTheme.storageKey)
             panelHeight = defaults.string(forKey: PanelHeight.storageKey)
             temperatureUnit = defaults.string(forKey: TemperatureUnitPreference.storageKey)
         }
@@ -228,9 +207,6 @@ final class MenuBarPanelController: NSObject {
         self.statusItem = statusItem
         self.userDefaults = userDefaults
         super.init()
-        panelAdaptiveHeightProbe.onHeightChange = { [weak self] _ in
-            self?.scheduleAdaptiveGeometryPass()
-        }
     }
 
     // MARK: - Installation
@@ -281,12 +257,6 @@ final class MenuBarPanelController: NSObject {
     func uninstall() {
         presentationGeneration &+= 1
         observationGeneration &+= 1
-        isClosing = false
-        isApplyingPanelGeometry = false
-        isEntranceAnimating = false
-        hasPendingGeometryPass = false
-        isGeometryPassScheduled = false
-        panelAdaptiveHeightProbe.resetNotificationBaseline()
         PanelTransientUIState.shared.resetOnPanelHide(store: store)
         removeMouseMonitors()
         labelTimer?.invalidate()
@@ -307,9 +277,6 @@ final class MenuBarPanelController: NSObject {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
-        backdropWindow?.orderOut(nil)
-        backdropWindow?.contentView = nil
-        backdropWindow = nil
         panelWindow?.orderOut(nil)
         panelWindow?.contentView = nil
         panelWindow = nil
@@ -878,14 +845,13 @@ final class MenuBarPanelController: NSObject {
     // MARK: - Showing & Hiding
 
     var isPanelVisible: Bool {
-        panelWindow?.isVisible == true && !isClosing
+        panelWindow?.isVisible == true
     }
 
     /// True for the control center panel or a window it owns (sheet, context menu, child), so both
     /// keyboard handling and the outside-click rule can tell it apart from Settings.
     func isPanelWindow(_ window: NSWindow?) -> Bool {
         guard let window, let panelWindow else { return false }
-        if window === backdropWindow { return false }
         if window === panelWindow { return true }
         if window.parent === panelWindow { return true }
         if panelWindow.attachedSheet === window { return true }
@@ -936,7 +902,7 @@ final class MenuBarPanelController: NSObject {
         }
     }
 
-    func refreshPanelContent(theme: PanelTheme) {
+    func refreshPanelContent(theme: PanelTheme = .classic) {
         guard let panel = panelWindow, let store else { return }
         if let hosting = panel.contentView, hostedPanelTheme == theme {
             // Warm reuse within the 45 s grace window: restore first responder so keyboard and
@@ -947,32 +913,19 @@ final class MenuBarPanelController: NSObject {
             }
             return
         }
-        if hostedPanelTheme == .liquidGlass {
-            hideBackdropShadow()
-        }
         panel.contentView = nil
         panel.contentMinSize = .zero
         panel.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         let hosting = PanelHostingView(
-            rootView: Self.panelRoot(
-                store: store,
-                theme: theme,
-                adaptiveProbe: theme == .liquidGlass ? panelAdaptiveHeightProbe : nil
-            )
-            .environment(\.panelInput, panel.input)
+            rootView: Self.panelRoot(store: store)
+                .environment(\.panelInput, panel.input)
         )
         hosting.sizingOptions = []
         hosting.frame = NSRect(origin: .zero, size: panel.frame.size)
         hosting.autoresizingMask = [.width, .height]
         hosting.wantsLayer = true
-        switch theme {
-        case .classic:
-            hosting.layer?.cornerRadius = Self.panelCornerRadius
-            hosting.layer?.masksToBounds = true
-        case .liquidGlass:
-            hosting.layer?.cornerRadius = 0
-            hosting.layer?.masksToBounds = false
-        }
+        hosting.layer?.cornerRadius = Self.panelCornerRadius
+        hosting.layer?.masksToBounds = true
         hostedPanelTheme = theme
         panel.contentView = hosting
         panel.initialFirstResponder = hosting
@@ -981,12 +934,6 @@ final class MenuBarPanelController: NSObject {
 
     func dropPanelContent() {
         cancelWarmUnload()
-        hideBackdropShadow()
-        isApplyingPanelGeometry = false
-        isEntranceAnimating = false
-        hasPendingGeometryPass = false
-        isGeometryPassScheduled = false
-        panelAdaptiveHeightProbe.resetNotificationBaseline()
         panelWindow?.contentView = nil
         panelWindow?.contentMinSize = .zero
         panelWindow?.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -1005,7 +952,7 @@ final class MenuBarPanelController: NSObject {
                 guard let self, weakWork?.isCancelled == false else { return }
                 self.pendingWarmUnloadWork = nil
                 self.warmUnloadScheduledAt = nil
-                guard !self.isPanelVisible, !self.isClosing else { return }
+                guard !self.isPanelVisible else { return }
                 self.dropPanelContent()
             }
         }
@@ -1024,7 +971,7 @@ final class MenuBarPanelController: NSObject {
     /// memory pressure while the panel is hidden. Never tears down a visible panel.
     func handleMemoryPressure(eventMask: DispatchSource.MemoryPressureEvent) {
         guard eventMask.contains(.warning) || eventMask.contains(.critical) else { return }
-        guard !isPanelVisible, !isClosing else { return }
+        guard !isPanelVisible else { return }
         dropPanelContent()
     }
 
@@ -1049,21 +996,8 @@ final class MenuBarPanelController: NSObject {
         memoryPressureSource = nil
     }
 
-    private static func panelRoot(
-        store: HomeStore,
-        theme: PanelTheme,
-        adaptiveProbe: PanelAdaptiveHeightProbe? = nil
-    ) -> AnyView {
-        switch theme {
-        case .classic:
-            return AnyView(ClassicControlCenterPanel(store: store))
-        case .liquidGlass:
-            return AnyView(
-                ControlCenterPanel(store: store)
-                    .environment(\.panelAdaptiveHeightProbe, adaptiveProbe)
-                    .environment(\.appearsActive, true)
-            )
-        }
+    private static func panelRoot(store: HomeStore) -> AnyView {
+        AnyView(ClassicControlCenterPanel(store: store))
     }
 
     // MARK: - Status Item Gesture
@@ -1387,7 +1321,6 @@ final class MenuBarPanelController: NSObject {
     /// context menu) are exempt.
     func handleOtherWindowBecameKey(_ window: NSWindow?) {
         guard isPanelVisible, let window else { return }
-        guard window !== backdropWindow else { return }
         guard !isPanelWindow(window) else { return }
         guard window !== statusItem?.button?.window else { return }
         guard window !== CameraLivePanelController.shared.panelWindow else { return }
@@ -1559,7 +1492,7 @@ final class MenuBarPanelController: NSObject {
     private func hasVisiblePanelOwnedTransientWindow() -> Bool {
         guard let panel = panelWindow else { return false }
         if panel.attachedSheet?.isVisible == true { return true }
-        if panel.childWindows?.contains(where: { $0 !== backdropWindow && $0.isVisible }) == true {
+        if panel.childWindows?.contains(where: { $0.isVisible }) == true {
             return true
         }
         return NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu }
@@ -1648,30 +1581,6 @@ final class MenuBarPanelController: NSObject {
             point: NSEvent.mouseLocation,
             eventType: .leftMouseDown
         )
-    }
-
-    // MARK: - Control Center Readability Shadow
-
-    /// Keep the full blur footprint while the column travels across the screen edge.
-    static let backdropBleed: CGFloat = 72
-
-    /// Keep the shadow's column geometry intact; the display clips the off-screen portion.
-    func presentBackdropShadow(around panelFrame: NSRect, under panel: NSPanel) {
-        let frame = panelFrame.insetBy(dx: -Self.backdropBleed, dy: -Self.backdropBleed)
-        let backdrop = backdropWindow ?? Self.makeBackdropWindow(frame: frame)
-        backdropWindow = backdrop
-        backdrop.appearance = panel.appearance
-        if backdrop.frame != frame {
-            backdrop.setFrame(frame, display: true)
-        }
-        backdrop.alphaValue = panel.alphaValue
-        backdrop.order(.below, relativeTo: panel.windowNumber)
-    }
-
-    func hideBackdropShadow() {
-        guard let backdrop = backdropWindow, backdrop.isVisible else { return }
-        backdrop.orderOut(nil)
-        backdrop.alphaValue = 0
     }
 }
 

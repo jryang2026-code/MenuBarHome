@@ -73,7 +73,6 @@ struct ActivityStackView<Content: View>: View {
     let store: HomeStore
     @Binding var isExpanded: Bool
     var expandedViewportHeight: CGFloat? = nil
-    var theme: PanelTheme = .liquidGlass
     let dismiss: (PanelActivity) -> Void
     let clear: () -> Void
     let label: (PanelActivity) -> String
@@ -88,7 +87,7 @@ struct ActivityStackView<Content: View>: View {
         let tiered = ActivityStackPolicy.partition(activities: activities, store: store)
         if !tiered.pinned.isEmpty || !tiered.ordinary.isEmpty {
             let stack = stackContent(tiered: tiered)
-            if theme == .classic, let maxHeight = expandedViewportHeight {
+            if let maxHeight = expandedViewportHeight {
                 BoundedActivityStackLayout(maxHeight: maxHeight) {
                     ViewThatFits(in: .vertical) {
                         stack
@@ -132,7 +131,7 @@ struct ActivityStackView<Content: View>: View {
                 .panelHelp(L10n.tr("清除", "Dismiss"))
             }
         }
-        .themedAdaptiveGlass(theme, in: shape)
+        .classicAdaptiveGlass(in: shape)
         .clipShape(shape)
         .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
         .accessibilityElement(children: .contain)
@@ -190,7 +189,7 @@ struct ActivityStackView<Content: View>: View {
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 32)
-            .themedAdaptiveGlass(theme, in: capsuleShape)
+            .classicAdaptiveGlass(in: capsuleShape)
             .clipShape(capsuleShape)
             .accessibilityElement(children: .contain)
 

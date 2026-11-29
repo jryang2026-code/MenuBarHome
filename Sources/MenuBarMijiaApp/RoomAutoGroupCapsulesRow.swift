@@ -4,13 +4,12 @@ import SwiftUI
 struct RoomAutoGroupCapsulesRow: View {
     let groups: [RoomAutoGroup]
     let store: HomeStore
-    let theme: PanelTheme
 
     var body: some View {
         if !groups.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(groups) { RoomAutoGroupCapsuleView(group: $0, store: store, theme: theme) }
+                    ForEach(groups) { RoomAutoGroupCapsuleView(group: $0, store: store) }
                 }
                 .padding(.vertical, 1)
             }
@@ -21,7 +20,6 @@ struct RoomAutoGroupCapsulesRow: View {
 private struct RoomAutoGroupCapsuleView: View {
     let group: RoomAutoGroup
     let store: HomeStore
-    let theme: PanelTheme
 
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @State private var isShowingBrightness = false
@@ -106,11 +104,7 @@ private struct RoomAutoGroupCapsuleView: View {
             }
         }
         .background {
-            if theme == .liquidGlass {
-                Color.clear.adaptiveGlass(in: shape, interactive: true)
-            } else {
-                shape.fill(group.isAnyOn ? accentColor.opacity(0.12) : Color.primary.opacity(0.05))
-            }
+            shape.fill(group.isAnyOn ? accentColor.opacity(0.12) : Color.primary.opacity(0.05))
         }
         .overlay(shape.strokeBorder(group.isAnyOn ? accentColor.opacity(0.42) : Color.primary.opacity(0.10), lineWidth: DesignTokens.hairline))
         // On ↔ off eases the tint in and out, like a device tile's toggle.

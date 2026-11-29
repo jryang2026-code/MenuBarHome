@@ -2,7 +2,7 @@
 
 审阅与编码规范总纲。引用证据时以 `path:symbol` 标注决定性符号并摘出关键行（如 `HomeStore+ControlWrite.swift:lockOptimistic`）。
 
-> **机械检查已由 `scripts/check.sh` 自动拦截（不在此赘述）**：密钥与私网扫描、Git 提交账号与镜像远端推送、`UNUserNotificationCenter` `.app` 守卫、`.glassEffect` 隔离、`L10n.currentLanguage =`、`#require` 嵌套、元组内联 `await`、双端 Ed25519 公钥一致性，以及按需/全量的工作流 `actionlint`、Windows 面板几何与能力矩阵同步。
+> **机械检查已由 `scripts/check.sh` 自动拦截（不在此赘述）**：密钥与私网扫描、Git 提交账号与镜像远端推送、`UNUserNotificationCenter` `.app` 守卫、`L10n.currentLanguage =`、`#require` 嵌套、元组内联 `await`、双端 Ed25519 公钥一致性，以及按需/全量的工作流 `actionlint`、Windows 面板几何与能力矩阵同步。
 
 ---
 
@@ -18,9 +18,9 @@ When restoring `previousDevices` (`UndoBanner` / `undoTurnAllOff`), call `lockOp
 
 Bind system-wide registrations (`HotkeyAndNotificationManager` Carbon `RegisterEventHotKey`) strictly to their toggle: call `UnregisterEventHotKey` immediately when `enableGlobalHotkey` becomes `false`, and re-register when `true`.
 
-## §4. Control Center 12-Column Flow Layout
+## §4. Classic Control Center Grid Layout
 
-In `ControlCenterPanelLayout.swift:spans(for:)` and `DeviceLayout.swift:TileFlowLayout`, `3` = 1×1, `6` = 2×1/2×2, `12` = 4×1/full-row. Expanded drawer (`expandedDeviceId == dev.id`) transiently takes `12` (`isCompactTile: false`). Without custom order, pack sub-row tiles (`span < 12`) before full-row modules (`span == 12`).
+In `Classic/ClassicControlCenterPanelLayout.swift`, compact tiles follow the 2-column classic grid while expanded drawers (`expandedDeviceId == dev.id`) and full-width climate modules span the full row (`DESIGN.md`).
 
 ## §5. Domain Vocabulary, Core Boundary & Decision Inputs
 
@@ -32,7 +32,7 @@ In `ControlCenterPanelLayout.swift:spans(for:)` and `DeviceLayout.swift:TileFlow
 
 ## §6. Cross-Platform Golden Corpora & Credential Slot Parity
 
-- `PanelTheme` (`.classic` default, `.liquidGlass` macOS 26+) is macOS-only; share control/search/keyboard/layout prefs while keeping presentation separate.
+- `PanelTheme` keeps only `.classic` on macOS (legacy stored values such as `"liquidGlass"` decode cleanly to `.classic`).
 - Any change to intent parsing, delay (`<= 86400s`), unknown fallback (`nil`/`null`), MIoT `0`/`1` coercion, confirmation rules, habit memory, proactive top-4, AI provider presets/Jev skeleton, region order, or air quality grade must update the shared golden fixtures (`Tests/Fixtures/*_golden.json`, `miot_facets.json`, `docs/capabilities.json`) and keep `GoldenCorpusTests.swift` + `windows/tests/core.test.ts` / `miotCoverage.test.ts` / `miotFacets.test.ts` in lockstep.
 - Keep `AssistantProviderPreset.allCases` and `ASSISTANT_PROVIDER_PRESETS` identical in order and membership. Migrate credential slots two-phase per owner (pin legacy owner -> `await` replacement write -> only then delete legacy entry; isolate migration errors; store `custom` host binding separately in `assistantCustomKeyEndpoint`).
 - One device type per card: `deviceCategoryForDevice` (Windows) and `DeviceKind.capabilityCategoryID` (macOS) must answer the same `DeviceCategoryID` for the same input (MIoT service or HA entity domain — never a name or a live value; each end keeps its own card shape), and `DEVICE_CATEGORY_PRESETS` / the Swift twin must return the same lists — a wall switch that drives a lamp stays a `plug` card in both. Change them together with `capability_selection_golden.json` `deviceTypeMapping`; Windows asserts it in `windows/tests/deviceTypeMapping.test.ts`, macOS reads the same cases from `GoldenCorpusTests.swift`. The leak and zero-write cases there are fixed assertions: closing the sensor type keeps the flood read and the alert, and a hidden target is rejected with zero writes.
@@ -46,9 +46,9 @@ In `ControlCenterPanelLayout.swift:spans(for:)` and `DeviceLayout.swift:TileFlow
 - `sourceScopes` (`ADR-0019`): `schedule(_:after:)` stamps active scopes after `snapshotGeneration` advances past `startListening()` (all-LG LAN plans exempt). `HomeStore.sourceScopesMatch` requires non-empty intersection AND every active `ha:` scope present in the stamp. Preserve `foreignScheduledCommands` across saves; re-partition only at `startListening()`.
 - Firing/manual paths also check `missingPlanTargets(_:)` is empty; on `runMissedScheduledCommand`, run the screen-lock guard **before** removing the entry so refusals remain retryable. Completion clears `scheduledTasks[id]` only if `scheduledTaskTokens[id]` still matches.
 
-## §8. macOS 14+ Adaptive Glass Boundary
+## §8. macOS 14+ Material & Control Labels
 
-Isolate `.glassEffect(` and `GlassEffectContainer` inside `Sources/MenuBarMijiaApp/ThemeAndMotion.swift` (`#available(macOS 26.0, *)` with Material fallback for 14/15). Hide the glass toggle's own label (`glassLabelHidden`) when the row already has a title (`GlassSwitchToggleStyle.showsLabel`).
+Use native SwiftUI `Material` and classic flat fills (`DESIGN.md` / `ClassicThemeAndMotion.swift`) so macOS 14+ renders consistently without macOS 26-only glass APIs. Hide the toggle's own label (`glassLabelHidden`) when the row already has a title (`GlassSwitchToggleStyle.showsLabel`).
 
 ## §9. Tight Non-Racing Swift Tests & Snapshots
 

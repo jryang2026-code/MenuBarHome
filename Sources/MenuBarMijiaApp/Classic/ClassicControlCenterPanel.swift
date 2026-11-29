@@ -388,7 +388,6 @@ public struct ClassicControlCenterPanel: View {
                     if hasQuickDrawerContent, !search.isSearching, !isEditing {
                         PanelQuickDrawerToggleButton(
                             isExpanded: quickDrawerState.isExpanded,
-                            theme: .classic,
                             action: toggleQuickDrawer
                         )
                     }
@@ -436,7 +435,7 @@ public struct ClassicControlCenterPanel: View {
                 .overlay(Color.primary.opacity(0.07))
 
             if isRoomOrdering {
-                RoomOrderEditor(store: store, theme: .classic)
+                RoomOrderEditor(store: store)
                     .frame(maxHeight: .infinity)
             } else {
                 deviceGrid
@@ -523,13 +522,12 @@ public struct ClassicControlCenterPanel: View {
     private var scrollPreface: some View {
         VStack(alignment: .leading, spacing: ClassicDesign.Space.s) {
             if showsLessonRow {
-                OnboardingChecklistCard(store: store, onBeginSearch: { search.focus() }, theme: .classic)
+                OnboardingChecklistCard(store: store, onBeginSearch: { search.focus() })
             }
             if showsHomeSummaryRow {
                 HomeSummaryRowView(
                     summary: store.homeSummary,
-                    activeListCut: store.listCut,
-                    theme: .classic
+                    activeListCut: store.listCut
                 ) { capsule in
                     HomeSummaryCapsuleRouter.handleTap(
                         capsule,
@@ -567,7 +565,7 @@ public struct ClassicControlCenterPanel: View {
                                 if let roomId = store.selectedRoomId, !isEditingLayout {
                                     let autoGroups = store.roomAutoGroups(for: roomId)
                                     if !autoGroups.isEmpty {
-                                        RoomAutoGroupCapsulesRow(groups: autoGroups, store: store, theme: .classic)
+                                        RoomAutoGroupCapsulesRow(groups: autoGroups, store: store)
                                     }
                                 }
                                 ForEach(layoutState.sections) { section in
@@ -592,7 +590,6 @@ public struct ClassicControlCenterPanel: View {
                                         hiddenCount: layoutState.hiddenOnlineCount,
                                         isExpanded: isLongTailExpanded,
                                         rooms: classicRoomBrowseOptions,
-                                        theme: .classic,
                                         onToggleExpand: {
                                             withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                                                 isLongTailExpanded.toggle()

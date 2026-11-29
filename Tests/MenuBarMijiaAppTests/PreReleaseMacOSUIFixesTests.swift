@@ -47,7 +47,6 @@ struct PreReleaseMacOSUIFixesTests {
         let drawnOrder = PanelQuickIndexOrder(deviceIds: devices.map(\.id).reversed())
         #expect(drawnOrder.deviceIds.count == 9 && drawnOrder.navigableIds.count == 11)
         PanelQuickIndexState.shared.register(drawnOrder, theme: .classic)
-        PanelQuickIndexState.shared.clear(theme: .liquidGlass)
         #expect(PanelQuickIndexState.shared.registeredTheme == .classic)
         PanelQuickIndexState.shared.moveFocus(delta: 1, store: store, theme: .classic)
         #expect(store.focusedDeviceId == "d11")
@@ -158,7 +157,7 @@ struct PreReleaseMacOSUIFixesTests {
         genState.expandIfNeeded(forRequestedTab: .appearance)
         #expect(genState.isExpanded)
         genState.isExpanded = false
-        genState.applyInitialNonDefaultIfNeeded(panelTheme: .classic, panelHeight: .standard, isCompactGridMode: true, climatePanelModule: true, hideGroupedLights: true)
+        genState.applyInitialNonDefaultIfNeeded(panelHeight: .standard, isCompactGridMode: true, climatePanelModule: true, hideGroupedLights: true)
         #expect(!genState.isExpanded)
 
         var connState = ConnectionSettingsDisclosure.State()
@@ -200,13 +199,11 @@ struct PreReleaseMacOSUIFixesTests {
             let a2 = RecordedSafetyAlert(alert: SafetyAlert(id: "battery:d2", deviceId: "d2", title: "Low Battery", body: "9%.", turnOffCommand: nil), scope: "demo", date: t0)
             let items = PanelActivityFeed.items(notices: [], safety: [a1, a2], doorbells: [], dismissedIds: [])
             #expect(ActivityStackPolicy.ordinaryCapsuleSummary(labels: ["Kettle Offline", "Low Battery"]) == "Kettle Offline and 1 more")
-            for theme in PanelTheme.allCases {
-                let collapsed = NSHostingView(rootView: ActivityStackView(activities: items, store: store, isExpanded: .constant(false), expandedViewportHeight: 220, theme: theme, dismiss: { _ in }, clear: {}, label: { _ in "Kettle" }, content: { _ in Text("Card").padding(12) }).frame(width: 340))
-                let expanded = NSHostingView(rootView: ActivityStackView(activities: items, store: store, isExpanded: .constant(true), expandedViewportHeight: 220, theme: theme, dismiss: { _ in }, clear: {}, label: { _ in "Kettle" }, content: { _ in Text("Card").padding(12) }).frame(width: 340))
-                collapsed.layoutSubtreeIfNeeded()
-                expanded.layoutSubtreeIfNeeded()
-                #expect(expanded.fittingSize.height > collapsed.fittingSize.height)
-            }
+            let collapsed = NSHostingView(rootView: ActivityStackView(activities: items, store: store, isExpanded: .constant(false), expandedViewportHeight: 220, dismiss: { _ in }, clear: {}, label: { _ in "Kettle" }, content: { _ in Text("Card").padding(12) }).frame(width: 340))
+            let expanded = NSHostingView(rootView: ActivityStackView(activities: items, store: store, isExpanded: .constant(true), expandedViewportHeight: 220, dismiss: { _ in }, clear: {}, label: { _ in "Kettle" }, content: { _ in Text("Card").padding(12) }).frame(width: 340))
+            collapsed.layoutSubtreeIfNeeded()
+            expanded.layoutSubtreeIfNeeded()
+            #expect(expanded.fittingSize.height > collapsed.fittingSize.height)
         }
 
         let options = [MiotFacetOption(value: 1, label: "Silent"), MiotFacetOption(value: 2, label: "Turbo")]
@@ -236,20 +233,19 @@ struct PreReleaseMacOSUIFixesTests {
         let curtain = SmartDevice(id: "c1", name: "客厅窗帘", roomId: "r1", roomName: "客厅", model: "fixture.curtain", isOnline: true, kind: .cover(CoverSpec(entityId: "cover.curtain", subtype: .curtain, positionPercent: 50, positionWritable: true)))
         let camera = SmartDevice(id: "cam1", name: "客厅摄像头", roomId: "r1", roomName: "客厅", model: "chuangmi.camera.81ac1", isOnline: true, kind: .camera(CameraSpec(entityId: "miot:cam1:2", isOn: true, powerWritable: true)))
         let generic = SmartDevice(id: "gen1", name: "未知设备", roomId: "r1", roomName: "客厅", model: "fixture.generic", isOnline: true, kind: .generic(GenericSpec(deviceType: "switch", typeTitle: "开关", isOn: true, isReadOnly: false)))
-        #expect(DeviceCardView.showsAllOffMenuOption(for: light) && !DeviceCardView.showsAllOffMenuOption(for: curtain) && !DeviceCardView.showsAllOffMenuOption(for: camera) && !DeviceCardView.showsAllOffMenuOption(for: generic))
         #expect(ClassicDeviceCardView.showsAllOffMenuOption(for: light) && !ClassicDeviceCardView.showsAllOffMenuOption(for: curtain) && !ClassicDeviceCardView.showsAllOffMenuOption(for: camera) && !ClassicDeviceCardView.showsAllOffMenuOption(for: generic))
 
         let sSpec = SensorSpec(temperature: 26.4, humidity: 58, battery: 87)
         let staleSensor = SmartDevice(id: "sensor-1", name: "书房温湿度计", roomId: "r1", roomName: "书房", model: "miaomiaoce.sensor_ht.t2", isOnline: true, kind: .sensor(sSpec), telemetryStale: true)
-        #expect(SensorCardView.collapsesAccessibilityChildren(isExpanded: false, isStale: false))
-        #expect(!SensorCardView.collapsesAccessibilityChildren(isExpanded: false, isStale: true))
+        #expect(ClassicSensorCardView.collapsesAccessibilityChildren(isExpanded: false, isStale: false))
+        #expect(!ClassicSensorCardView.collapsesAccessibilityChildren(isExpanded: false, isStale: true))
         L10n.$overrideLanguage.withValue(.zhHans) {
-            #expect(!SensorCardView.accessibilitySummary(device: staleSensor, spec: sSpec, isStale: true).contains("26.4"))
+            #expect(!ClassicSensorCardView.accessibilitySummary(device: staleSensor, spec: sSpec, isStale: true).contains("26.4"))
         }
 
         let onClimateSpec = ClimateSpec(entityId: "climate.living_ac", isOn: true, hvacMode: "cool", availableModes: ["off", "cool", "heat"], targetTemperature: 24, currentTemperature: 27, minTemp: 16, maxTemp: 30, step: 1)
         let offClimateSpec = ClimateSpec(entityId: "climate.living_ac", isOn: false, hvacMode: "off", availableModes: ["off", "cool", "heat"], targetTemperature: 24, currentTemperature: 27, minTemp: 16, maxTemp: 30, step: 1)
-        #expect(ClimatePanelModule.powerToggleTurnsOff(onClimateSpec) && !ClimatePanelModule.powerToggleTurnsOff(offClimateSpec))
+        #expect(ClassicClimatePanelModule.powerToggleTurnsOff(onClimateSpec) && !ClassicClimatePanelModule.powerToggleTurnsOff(offClimateSpec))
 
         let plainSwitch = SmartDevice(id: "switch-plain", name: "走廊墙壁开关", roomId: "r1", roomName: "走廊", model: "lumi.switch.b1lacn02", isOnline: true, kind: .plug(PlugSpec(switchEntityId: "miot:switch-plain:2", isOn: true)))
         let spy = LANRetrySpyProvider(snapshot: SynthesizedHome(devices: [plainSwitch, staleSensor, light], scenes: []))

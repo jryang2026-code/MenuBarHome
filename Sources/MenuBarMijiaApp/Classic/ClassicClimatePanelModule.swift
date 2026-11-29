@@ -17,6 +17,22 @@ struct ClassicClimatePanelModule: View {
     let showRoomBadge: Bool
     var forceExpanded = false
 
+    static func powerToggleTurnsOff(_ spec: ClimateSpec) -> Bool {
+        spec.isOn
+    }
+
+    static func powerAccessibilityLabel(deviceName: String, spec: ClimateSpec) -> String {
+        powerToggleTurnsOff(spec)
+            ? L10n.tr("关闭 \(deviceName)", "Turn off \(deviceName)")
+            : L10n.tr("打开 \(deviceName)", "Turn on \(deviceName)")
+    }
+
+    static func powerHelpText(_ spec: ClimateSpec) -> String {
+        powerToggleTurnsOff(spec)
+            ? L10n.tr("关闭空调", "Turn off")
+            : L10n.tr("打开空调", "Turn on")
+    }
+
     private var isWaiting: Bool { store.waitingDeviceIds.contains(device.id) }
     private var valuesAreStale: Bool { store.deviceValuesAreStale || device.telemetryStale }
     private var isRunning: Bool {
@@ -75,8 +91,7 @@ struct ClassicClimatePanelModule: View {
                             device: device,
                             store: store,
                             accent: accent,
-                            statusColor: muted,
-                            theme: .classic
+                            statusColor: muted
                         )
                     }
                 }
@@ -107,8 +122,8 @@ struct ClassicClimatePanelModule: View {
                 }
             }
             .buttonStyle(PressableCardButtonStyle())
-            .accessibilityLabel(Text(ClimatePanelModule.powerAccessibilityLabel(deviceName: device.name, spec: spec)))
-            .panelHelp(ClimatePanelModule.powerHelpText(spec))
+            .accessibilityLabel(Text(Self.powerAccessibilityLabel(deviceName: device.name, spec: spec)))
+            .panelHelp(Self.powerHelpText(spec))
             .panelControlGesture(for: device, store: store, label: device.name)
             } else {
                 iconBadge

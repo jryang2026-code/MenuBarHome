@@ -846,64 +846,9 @@ struct MenuBarPanelControllerTests {
         #expect(controller.shouldRunLabelTimer())
     }
 
-    @Test("Reopening during dismissal preserves the panel and emits each visibility change once", arguments: [false, true])
-    func reopenDuringDismissal(reduced: Bool) async throws {
-        // The slide-in dismissal this test drives belongs to the liquid-glass window.
-        let themeScope = PanelPreferenceScope(theme: .liquidGlass)
-        defer { themeScope.restore() }
-        let (store, _) = try await makeStore()
-        let controller = makeController(store: store)
-        defer { controller.uninstall() }
-        controller.presentsActively = true
-        controller.shouldReduceMotion = { reduced }
-        var shows = 0
-        var hides = 0
-        let shown = NotificationCenter.default.addObserver(forName: MenuBarPanelController.didShowNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { shows += 1 }
-        }
-        let hidden = NotificationCenter.default.addObserver(forName: MenuBarPanelController.didHideNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { hides += 1 }
-        }
-        defer {
-            NotificationCenter.default.removeObserver(shown)
-            NotificationCenter.default.removeObserver(hidden)
-        }
-        func waitUntil(_ predicate: () -> Bool) async -> Bool {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-            while !predicate() {
-                guard ContinuousClock.now < deadline else { return false }
-                Self.pumpMainRunLoop(0.005)
-                await Task.yield()
-            }
-            return true
-        }
-        controller.showPanel()
-        let panel = try #require(controller.panelWindow)
-        #expect(await waitUntil { !controller.isEntranceAnimating })
-        let settled = panel.frame
-        controller.hidePanel()
-        controller.hidePanel()
-        #expect(await waitUntil { reduced ? panel.alphaValue < 0.95 : panel.frame.minX > settled.minX + 2 })
-        let interrupted = panel.frame
-        controller.handlePreferencesChanged()
-        #expect(panel.frame == interrupted, "a preferences notification cannot snap a closing window back")
-        controller.showPanel()
-        controller.showPanel()
-        #expect(abs(panel.frame.minX - interrupted.minX) <= 1, "reopening starts at the current position")
-        #expect(await waitUntil { !controller.isEntranceAnimating })
-        #expect(panel.isVisible)
-        #expect(controller.isPanelVisible)
-        #expect(panel.frame == settled)
-        #expect(shows == 2)
-        #expect(hides == 1)
-        controller.hidePanel()
-        #expect(await waitUntil { !panel.isVisible })
-        #expect(hides == 2)
-    }
-
-    @Test("Out-of-process status-item click while open slides the liquid-glass panel closed instead of reopening mid-close")
-    func outOfProcessSecondClickSlidesLiquidGlassPanelClosed() async throws {
-        let themeScope = PanelPreferenceScope(theme: .liquidGlass)
+    @Test("Out-of-process status-item click while open closes the panel instead of reopening")
+    func outOfProcessSecondClickClosesPanel() async throws {
+        let themeScope = PanelPreferenceScope(theme: .classic)
         defer { themeScope.restore() }
         let (store, _) = try await makeStore()
         let statusItem = TestStatusItem()
@@ -978,7 +923,6 @@ struct MenuBarPanelControllerTests {
         // the synthesized primary click pair upon release.
         now += 0.5
         controller.handleApplicationResignActive()
-        #expect(controller.isClosing, "deactivation starts the slide-out transition")
         #expect(controller.isPanelVisible == false)
         #expect(hides == 1)
 
@@ -989,7 +933,6 @@ struct MenuBarPanelControllerTests {
         #expect(shows == 1, "must not emit a second show notification mid-close")
         #expect(statusItem.testButton.cell?.isHighlighted == false)
         #expect(await waitUntil { !panel.isVisible })
-        #expect(controller.isClosing == false)
 
         // 2b. Consuming the suppression lets the very next click reopen immediately.
         now += 0.2
@@ -998,14 +941,12 @@ struct MenuBarPanelControllerTests {
         #expect(controller.isPanelVisible)
         #expect(shows == 2)
 
-        // 2c. A slower short click whose trailing synthesized action arrives after the 200 ms
-        // close animation completed (at +250 ms < 350 ms suppression window, frozen on `now` so
-        // `waitUntil` wall-clock time on a loaded runner cannot expire the deadline) is still
-        // suppressed rather than reopening the ordered-out panel.
+        // 2c. A slower short click whose trailing synthesized action arrives at +250 ms (< 350 ms
+        // suppression window, frozen on `now` so `waitUntil` wall-clock time on a loaded runner
+        // cannot expire the deadline) is still suppressed rather than reopening the panel.
         now += 0.5
         controller.handleApplicationResignActive()
         #expect(await waitUntil { !panel.isVisible })
-        #expect(controller.isClosing == false)
         #expect(hides == 2)
         now += 0.25
         controller.handleStatusItemEvent(eventType: .leftMouseDown, pressedMouseButtons: 0)
@@ -1145,15 +1086,8 @@ struct MenuBarPanelControllerTests {
 
         let screen = try #require(panel.screen ?? NSScreen.main)
         let visible = screen.visibleFrame
-        switch theme {
-        case .classic:
-            let expectedHeight = min(PanelHeight.standard.points, visible.height - 24)
-            #expect(abs(panel.frame.height - expectedHeight) <= 1, "the classic panel follows PanelHeight")
-        case .liquidGlass:
-            let maxAllowed = min(MenuBarPanelController.pilotMaxHeight, visible.height - 14)
-            let minAllowed = min(MenuBarPanelController.pilotMinHeight, maxAllowed)
-            #expect(panel.frame.height >= minAllowed - 1 && panel.frame.height <= maxAllowed + 1, "adaptive pilot clamps within 280...560 and visibleFrame")
-        }
+        let expectedHeight = min(PanelHeight.standard.points, visible.height - 24)
+        #expect(abs(panel.frame.height - expectedHeight) <= 1, "the classic panel follows PanelHeight")
     }
 
     @Test("Hiding orders the window out, removes mouse monitors, posts hide, and unmounts after the 45 s warm-unload grace")
@@ -1288,53 +1222,26 @@ struct MenuBarPanelControllerTests {
         #expect(panel.frame.minY >= visible.minY)
     }
 
-    @Test("Switching the panel theme closes the panel; the next show rebuilds that theme's root and frame")
-    func switchingPanelThemeClosesAndRebuilds() async throws {
-        let themeScope = PanelPreferenceScope(theme: .classic, height: .standard)
+    @Test("Legacy stored panel_theme values (such as liquidGlass) decode cleanly to classic")
+    func legacyStoredThemeDecodesToClassic() async throws {
+        #expect(PanelTheme.resolved(from: "liquidGlass") == .classic)
+        #expect(PanelTheme.resolved(from: "unknown") == .classic)
+        #expect(PanelTheme.resolved(from: nil) == .classic)
+
+        let themeScope = PanelPreferenceScope(theme: nil, height: .standard)
         defer { themeScope.restore() }
+        UserDefaults.standard.set("liquidGlass", forKey: PanelTheme.storageKey)
+        #expect(PanelTheme.current == .classic)
+
         let (store, _) = try await makeStore()
         let controller = makeController(store: store)
         defer { controller.uninstall() }
 
         controller.showPanel()
         let panel = try #require(controller.panelWindow)
-        let classicContent = try #require(panel.contentView)
         let visible = try #require(panel.screen ?? NSScreen.main).visibleFrame
         #expect(controller.hostedPanelTheme == .classic)
-        #expect(abs(panel.frame.height - min(PanelHeight.standard.points, visible.height - 24)) <= 1)
-
-        // The user picks liquid glass while the panel is open: it closes first.
-        UserDefaults.standard.set(PanelTheme.liquidGlass.rawValue, forKey: PanelTheme.storageKey)
-        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
-        Self.pumpMainRunLoop()
-
-        #expect(controller.isPanelVisible == false, "a theme change closes the open panel")
-        #expect(panel.contentView == nil, "the next show builds the other root instead of reusing the tree")
-
-        controller.showPanel()
-        #expect(controller.isPanelVisible)
-        #expect(controller.hostedPanelTheme == .liquidGlass)
-        let liquidContent = try #require(panel.contentView)
-        let liquidScreen = try #require(panel.screen ?? NSScreen.main)
-        let liquidVisible = liquidScreen.visibleFrame
-        #expect(liquidContent !== classicContent)
-        #expect(abs(panel.frame.width - MenuBarPanelController.pilotPanelWidth) < 1)
-        let maxLiquidHeight = min(MenuBarPanelController.pilotMaxHeight, liquidVisible.height - 14)
-        let minLiquidHeight = min(MenuBarPanelController.pilotMinHeight, maxLiquidHeight)
-        #expect(panel.frame.height >= minLiquidHeight - 1 && panel.frame.height <= maxLiquidHeight + 1)
-        #expect(panel.frame.minY >= liquidVisible.minY + 8 - 1)
-        #expect(abs(panel.frame.maxX - (liquidVisible.maxX - 16)) <= 0.5)
-
-        // Switching back while open closes it again and the next show restores the classic frame.
-        UserDefaults.standard.set(PanelTheme.classic.rawValue, forKey: PanelTheme.storageKey)
-        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
-        Self.pumpMainRunLoop()
-
-        #expect(controller.isPanelVisible == false)
-        #expect(panel.contentView == nil)
-
-        controller.showPanel()
-        #expect(controller.hostedPanelTheme == .classic)
+        #expect(abs(panel.frame.width - MenuBarPanelController.panelWidth) < 1)
         #expect(abs(panel.frame.height - min(PanelHeight.standard.points, visible.height - 24)) <= 1)
     }
 
@@ -1887,100 +1794,6 @@ struct MenuBarPanelControllerTests {
         #expect(typedCommandSucceeded == true)
     }
 
-    @Test("WP2d: Liquid Glass pilot measures 380 pt width, clamps 280-560 pt or tight visibleFrame, and serializes open/close/room/drawer passes")
-    func adaptivePilotHeightAndSerialGeometry() async throws {
-        #expect(MenuBarPanelController.clampAdaptiveHeight(160, availableHeight: 800) == 280)
-        #expect(MenuBarPanelController.clampAdaptiveHeight(412.2, availableHeight: 800) == 413)
-        #expect(MenuBarPanelController.clampAdaptiveHeight(720, availableHeight: 800) == 560)
-        #expect(MenuBarPanelController.clampAdaptiveHeight(520, availableHeight: 340) == 340)
-        #expect(MenuBarPanelController.preferredContentSize(screen: nil, theme: .liquidGlass, adaptiveContentHeight: nil).width == 380)
-
-        let tightScreen = NSRect(x: 1_440, y: 0, width: 1_280, height: 360)
-        let tightAnchor = NSRect(x: 2_660, y: 360, width: 24, height: 24)
-        let tightFrame = MenuBarPanelController.liquidFrame(
-            for: NSSize(width: 380, height: 560), within: tightScreen, anchor: tightAnchor
-        )
-        #expect(tightFrame.width == 380)
-        #expect(tightFrame.minY >= tightScreen.minY + 8)
-        #expect(tightFrame.maxY <= tightAnchor.minY - 6)
-        #expect(tightFrame.maxX == tightScreen.maxX - 16)
-
-        let themeScope = PanelPreferenceScope(theme: .liquidGlass, height: .compact)
-        defer { themeScope.restore() }
-        let (store, _) = try await makeStore()
-        store.hasCompletedOnboarding = true
-        store.dismissLaunchAtLoginSuggestion()
-
-        let controller = makeController(store: store)
-        defer { controller.uninstall() }
-
-        // Multi-room demo content overflows 560 pt -> caps at 560 pt (or screen available height) and scrolls inside.
-        controller.showPanel()
-        Self.pumpMainRunLoop()
-        let panel = try #require(controller.panelWindow)
-        let screen = try #require(panel.screen ?? NSScreen.main)
-        let maxCap = min(MenuBarPanelController.pilotMaxHeight, screen.visibleFrame.height - 14)
-        #expect(abs(panel.frame.width - 380) < 1)
-        #expect(abs(panel.frame.height - maxCap) <= 2)
-
-        // Switching to a sparse room shrinks the panel toward the 280 pt pilot floor without closing.
-        let demoDevices = store.devices
-        let singleLight = try #require(store.devices.first {
-            if case .light = $0.kind { return true }
-            return false
-        })
-        store.devices = [singleLight]
-        store.favoriteDeviceIds = []
-        store.favoriteOrder = []
-        _ = store.selectRoom(singleLight.roomId)
-        Self.pumpMainRunLoop(0.08)
-        let compactHeight = panel.frame.height
-        #expect(compactHeight >= MenuBarPanelController.pilotMinHeight - 1)
-        #expect(compactHeight < maxCap - 40, "sparse room shrinks well below the 560 pt cap")
-
-        // Expanding a drawer grows serially, and collapsing it returns to the exact pre-expansion height.
-        store.expandedDeviceId = singleLight.id
-        Self.pumpMainRunLoop(0.08)
-        #expect(panel.frame.height >= compactHeight)
-        let passesBeforeHide = controller.serialGeometryApplyCount
-        #expect(passesBeforeHide <= 3, "one coalesced pass per state change, not a layout feedback loop")
-
-        store.expandedDeviceId = nil
-        Self.pumpMainRunLoop(0.08)
-        #expect(abs(panel.frame.height - compactHeight) <= 1, "collapsing the drawer restores the pre-expansion height")
-
-        // Edit mode unmounts the footer slice (`clearOnDisappear: true`), so its 0 height must reach the
-        // window instead of leaving the panel holding the space the footer used to take.
-        // A four-tile room keeps the column above the 280 pt floor, where the footer's slice is visible
-        // in the height instead of being absorbed by the minimum.
-        store.devices = demoDevices.filter { $0.roomId == singleLight.roomId }
-        Self.pumpMainRunLoop(0.08)
-        let tallRoomHeight = panel.frame.height
-        let probe = controller.panelAdaptiveHeightProbe
-        let browsingNeed = probe.resolvedContentHeight
-        let footerHeight = probe.bottomChromeHeight
-        #expect(tallRoomHeight > MenuBarPanelController.pilotMinHeight + 4, "four tiles must clear the pilot floor")
-        #expect(footerHeight > 0)
-        #expect(abs(probe.topChromeHeight + probe.scrollContentHeight + footerHeight - browsingNeed) <= 0.5)
-
-        LayoutUIState.shared.beginDeviceLayoutEditing()
-        #expect(Self.pumpMainRunLoop(until: {
-            probe.bottomChromeHeight == 0
-                && abs(panel.frame.height - MenuBarPanelController.clampAdaptiveHeight(probe.resolvedContentHeight, availableHeight: maxCap)) <= 1
-        }), "edit mode unmounts the footer slice, clears its measured height, and the window follows")
-
-        LayoutUIState.shared.endDeviceLayoutEditing()
-        #expect(Self.pumpMainRunLoop(until: { probe.bottomChromeHeight == footerHeight }))
-        #expect(abs(panel.frame.height - tallRoomHeight) <= 1, "leaving edit mode restores the footer's height")
-
-        controller.hidePanel()
-        Self.pumpMainRunLoop(0.05)
-        let passesWhileHidden = controller.serialGeometryApplyCount
-        controller.panelAdaptiveHeightProbe.recordDuringLayout(slice: .scrollContent, height: 500)
-        Self.pumpMainRunLoop(0.05)
-        #expect(controller.serialGeometryApplyCount == passesWhileHidden, "hidden panel ignores layout slice churn")
-    }
-
     @Test("WP2d: Hiding or losing key focus cancels an active 0.6s All-Off hold, declines pending confirmation, and collapses transient surfaces")
     func panelHideAndFocusLossCleanup() async throws {
         let transient = PanelTransientUIState.shared
@@ -2072,7 +1885,7 @@ struct MenuBarPanelControllerTests {
         let controller = makeController(store: store)
         defer { controller.uninstall() }
 
-        for theme in [PanelTheme.classic, PanelTheme.liquidGlass] {
+        for theme in PanelTheme.allCases {
             let panel = MenuBarPanelController.makePanel(theme: theme)
             #expect(panel.styleMask.contains(.borderless))
             #expect(panel.styleMask.contains(.nonactivatingPanel))
