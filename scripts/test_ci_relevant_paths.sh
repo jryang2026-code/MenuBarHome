@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ALL_KEYS=(code macos windows core scripts website macos_build windows_native nas go2rtc)
+ALL_KEYS=(code macos windows core scripts website macos_build windows_native nas)
 failures=0
 
 expect_true_keys() {
@@ -35,10 +35,6 @@ expect_true_keys "generic root Markdown sets code=true only so doc-link lint run
 expect_true_keys "docs/* Markdown and asset paths set code=true only" \
     "docs/agents/issue-tracker.md\ndocs/assets/readme-v3/windows-fluent.png\n" \
     code
-
-expect_true_keys "scripts/go2rtc-ptz/README.md preserves scripts and go2rtc flags" \
-    "scripts/go2rtc-ptz/README.md\n" \
-    code scripts go2rtc
 
 expect_true_keys "non-Markdown repo metadata skips CI jobs" \
     "LICENSE\n.cursor/rules/local.mdc\n"

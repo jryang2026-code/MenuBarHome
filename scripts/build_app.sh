@@ -102,73 +102,6 @@ if [ ! -d "$RESOURCE_BUNDLE" ]; then
 fi
 cp -R "$RESOURCE_BUNDLE" "$APP_DIR/Contents/Resources/MenuBarMijia_MijiaCore.bundle"
 
-if [ "${PTZ_BRIDGE:-1}" = "1" ]; then
-    PATCHED_GO2RTC="$ROOT/scripts/go2rtc-ptz/out/go2rtc-universal"
-    PATCH_SHA="$(shasum -a 256 "$ROOT/scripts/go2rtc-ptz/patches/0001-xiaomi-ptz.patch" | awk '{print $1}')"
-    MANIFEST="$ROOT/scripts/go2rtc-ptz/out/go2rtc-ptz.manifest"
-    MANIFEST_SHA="$(sed -n 's/^patch_sha256=//p' "$MANIFEST" 2>/dev/null || true)"
-    if [ ! -x "$PATCHED_GO2RTC" ] || [ "$MANIFEST_SHA" != "$PATCH_SHA" ]; then
-        echo "▶ PTZ_BRIDGE=1：构建或更新带云台补丁的 go2rtc（patch ${PATCH_SHA}）"
-        rm -f "$PATCHED_GO2RTC"
-        bash "$ROOT/scripts/go2rtc-ptz/build.sh" --macos-only || {
-            echo "❌ PTZ_BRIDGE=1 但补丁桥构建失败，拒绝打出没有云台能力的包" >&2
-            exit 1
-        }
-        MANIFEST_SHA="$(sed -n 's/^patch_sha256=//p' "$MANIFEST" 2>/dev/null || true)"
-        if [ "$MANIFEST_SHA" != "$PATCH_SHA" ]; then
-            echo "❌ 补丁桥 manifest 与当前 patch 不一致" >&2
-            exit 1
-        fi
-    fi
-    PATCHED_ARCHS="$(lipo -archs "$PATCHED_GO2RTC" 2>/dev/null || true)"
-    if ! printf '%s' "$PATCHED_ARCHS" | grep -qw "arm64" || ! printf '%s' "$PATCHED_ARCHS" | grep -qw "x86_64"; then
-        echo "❌ PTZ_BRIDGE=1 但产物不是 arm64+x86_64 通用二进制：$PATCHED_ARCHS" >&2
-        exit 1
-    fi
-    if ! strings "$PATCHED_GO2RTC" | grep -F "api/xiaomi/ptz" >/dev/null 2>&1 \
-        || ! strings "$PATCHED_GO2RTC" | grep -F "X-MenuBarMijia-PTZ" >/dev/null 2>&1; then
-        echo "❌ PTZ_BRIDGE=1 但产物缺少 /api/xiaomi/ptz 路由或版本头" >&2
-        exit 1
-    fi
-    echo "▶ 使用带云台补丁的 go2rtc ($PATCHED_ARCHS)"
-    GO2RTC_CACHED="$PATCHED_GO2RTC"
-else
-    echo "ℹ️ PTZ_BRIDGE=0：打进官方 go2rtc，不包含云台补丁"
-    GO2RTC_CACHED="$HOME/Library/Application Support/MenuBarMijia/bin/go2rtc"
-fi
-GO2RTC_ARCHS="$(lipo -archs "$GO2RTC_CACHED" 2>/dev/null || true)"
-if ! (printf '%s' "$GO2RTC_ARCHS" | grep -qw "arm64" && printf '%s' "$GO2RTC_ARCHS" | grep -qw "x86_64"); then
-    echo "▶ 正在准备通用架构 go2rtc (arm64 + x86_64, v1.9.15)..."
-    GO2RTC_TMP="$(mktemp -d)"
-    GO2RTC_ARM64_SHA256="d0cf858a71803dce2377423bc830639137ee96c335f88e9912e7f7898374266d"
-    GO2RTC_AMD64_SHA256="7ca6075421b824eebe0383d20bd42a6f6a7ec7591a60931d42290f1d375169b9"
-    if curl -fsSL --retry 2 --max-time 45 "https://github.com/AlexxIT/go2rtc/releases/download/v1.9.15/go2rtc_mac_arm64.zip" -o "$GO2RTC_TMP/arm64.zip" \
-        && curl -fsSL --retry 2 --max-time 45 "https://github.com/AlexxIT/go2rtc/releases/download/v1.9.15/go2rtc_mac_amd64.zip" -o "$GO2RTC_TMP/amd64.zip" \
-        && [ "$(shasum -a 256 "$GO2RTC_TMP/arm64.zip" | awk '{print $1}')" = "$GO2RTC_ARM64_SHA256" ] \
-        && [ "$(shasum -a 256 "$GO2RTC_TMP/amd64.zip" | awk '{print $1}')" = "$GO2RTC_AMD64_SHA256" ]; then
-        mkdir -p "$GO2RTC_TMP/arm64" "$GO2RTC_TMP/amd64" "$(dirname "$GO2RTC_CACHED")"
-        ditto -x -k "$GO2RTC_TMP/arm64.zip" "$GO2RTC_TMP/arm64"
-        ditto -x -k "$GO2RTC_TMP/amd64.zip" "$GO2RTC_TMP/amd64"
-        lipo -create "$GO2RTC_TMP/arm64/go2rtc" "$GO2RTC_TMP/amd64/go2rtc" -output "$GO2RTC_CACHED"
-        chmod 755 "$GO2RTC_CACHED"
-        GO2RTC_ARCHS="$(lipo -archs "$GO2RTC_CACHED" 2>/dev/null || true)"
-        echo "✅ 已合成为通用架构 go2rtc ($GO2RTC_ARCHS)"
-    else
-        echo "⚠️ 未能下载通用架构 go2rtc（运行时首次打开摄像机将按需自动补齐）"
-    fi
-    rm -rf "$GO2RTC_TMP"
-fi
-if [ -x "$GO2RTC_CACHED" ]; then
-    GO2RTC_ARCHS="$(lipo -archs "$GO2RTC_CACHED" 2>/dev/null || true)"
-    if printf '%s' "$GO2RTC_ARCHS" | grep -qw "arm64" && printf '%s' "$GO2RTC_ARCHS" | grep -qw "x86_64"; then
-        mkdir -p "$APP_DIR/Contents/Resources/bin"
-        cp "$GO2RTC_CACHED" "$APP_DIR/Contents/Resources/bin/go2rtc"
-        chmod +x "$APP_DIR/Contents/Resources/bin/go2rtc"
-    else
-        echo "ℹ️ 本机缓存的 go2rtc 仅含单架构（${GO2RTC_ARCHS:-未知}），跳过打入通用安装包（本机运行仍可直接使用缓存或 Homebrew 路径）"
-    fi
-fi
-
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/MenuBarMijiaApp"
 chmod +x "$APP_DIR/Contents/MacOS/MenuBarMijiaApp"
 strip -S -x "$APP_DIR/Contents/MacOS/MenuBarMijiaApp"
@@ -306,9 +239,6 @@ fi
 
 if [ "$SIGN_IDENTITY" = "-" ]; then
     echo "⚠️ 未设置 MACOS_SIGNING_IDENTITY：使用 ad-hoc 签名，仅适合本机运行，应用内更新已禁用；发布包必须用固定证书签名。"
-    if [ -f "$APP_DIR/Contents/Resources/bin/go2rtc" ]; then
-        codesign --force --sign - "$APP_DIR/Contents/Resources/bin/go2rtc"
-    fi
     codesign --force --sign - "$APP_DIR"
 else
     # 正式签名：开启 Hardened Runtime（苹果公证的前提），并声明日历与定位权限。
@@ -318,9 +248,6 @@ else
         | openssl x509 -noout -issuer 2>/dev/null \
         | grep -q "Apple"; then
         CODESIGN_ARGS+=(--timestamp)
-    fi
-    if [ -f "$APP_DIR/Contents/Resources/bin/go2rtc" ]; then
-        codesign "${CODESIGN_ARGS[@]}" --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/go2rtc"
     fi
     codesign "${CODESIGN_ARGS[@]}" \
         --entitlements "$ROOT/scripts/MenuBarMijia.entitlements" \

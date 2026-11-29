@@ -2,7 +2,7 @@
 
 审阅与编码规范总纲。引用证据时以 `path:symbol` 标注决定性符号并摘出关键行（如 `HomeStore+ControlWrite.swift:lockOptimistic`）。
 
-> **机械检查已由 `scripts/check.sh` 自动拦截（不在此赘述）**：密钥与私网扫描、Git 提交账号与镜像远端推送、`UNUserNotificationCenter` `.app` 守卫、`.glassEffect` 隔离、`L10n.currentLanguage =`、`#require` 嵌套、元组内联 `await`、双端 Ed25519 公钥一致性，以及按需/全量的工作流 `actionlint`、Windows 面板几何、PTZ 型号表与能力矩阵同步。
+> **机械检查已由 `scripts/check.sh` 自动拦截（不在此赘述）**：密钥与私网扫描、Git 提交账号与镜像远端推送、`UNUserNotificationCenter` `.app` 守卫、`.glassEffect` 隔离、`L10n.currentLanguage =`、`#require` 嵌套、元组内联 `await`、双端 Ed25519 公钥一致性，以及按需/全量的工作流 `actionlint`、Windows 面板几何与能力矩阵同步。
 
 ---
 
@@ -91,7 +91,7 @@ Pair every pending UI field, toast, consent banner, activity row, hover/expansio
 - Destructive holds (`bindAllOffControl`) must abort if unfocused; restoring unsaved Settings drafts reconciles `#settings-api-key` via `syncKeyFieldWithEndpoint`; `mountTestWindow()` fails unstubbed `fetch` in 1 ms.
 - **Subpage & Keyboard Routing (`deviceViews.ts`, `panelKeyboard.ts`, `app.ts`)**: split-pill left half (`[data-toggle-device]`) toggles power directly while the right chevron (`[data-expand-device]`) opens the in-place subpage. Keyboard shortcuts (`Escape` stack pop before search clear, `1`–`9` room jumps, arrow navigation, `Ctrl+F`/`/` search focus) must check `expandedDeviceId` / subpage state and active room/kind/search filters. `PANEL_HEIGHTS` (`580`, `680`, `780`) defines outer Tauri HWND logical heights including `2 * PANEL_PADDING` (`16px` `#app` shadow inset).
 - **Keyed DOM Reconciler (`reconciler.ts`, `bindEvents.ts`)**: `PanelRenderPipeline.commitRender` reconciles keyed controls in place; bind panel events once on the root via delegation or `RenderEventScope` (`scope.on`), never raw `addEventListener` on reconciled child nodes.
-- **Windows Camera (`docs/agents/windows-camera.md`)**: enforce 1-minute P2P cooldown (`cameraKeepAliveMs` 120s — hide modal/`<img>` rather than tearing down bridge immediately), serialize `start/stop_xiaomi_camera_bridge` via `CAMERA_BRIDGE_LOCK` + `liveCameraToken`, keep `.255:32108` UDP relay, MJPEG `<img>` without `#width=` (`error` log level), bundled `camera-bin/README.md`, and MSVC `windows/build-win.bat` (GNU `tar` on MSYS2 uses `cygpath -u` + `--force-local`).
+- **Windows Camera (`docs/agents/windows-camera.md`)**: route HA live views through the pure-Rust loopback proxy (`ha_camera_proxy.rs`, `127.0.0.1:0`, 128-bit path token, `EndpointAddressPolicy` DNS pinning, `Policy::none()` redirect rejection, server-side Bearer injection) with host-owned monotonic `generation` scoping across `start_ha_camera_proxy` / `stop_ha_camera_proxy`, and build Windows installers via MSVC `windows/build-win.bat`.
 
 ---
 

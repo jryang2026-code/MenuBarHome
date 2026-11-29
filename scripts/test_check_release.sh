@@ -28,7 +28,7 @@ write_checksum() {
 
 spdx_document() {
     # 最小但合法的 SPDX 2.3 JSON：check_release.sh 只要求格式与至少一个组件。
-    printf '{"spdxVersion":"SPDX-2.3","dataLicense":"CC0-1.0","SPDXID":"SPDXRef-DOCUMENT","name":"%s","documentNamespace":"https://example.invalid/%s","packages":[{"SPDXID":"SPDXRef-Package","name":"go2rtc","versionInfo":"1.9.9"}]}\n' "$1" "$1"
+    printf '{"spdxVersion":"SPDX-2.3","dataLicense":"CC0-1.0","SPDXID":"SPDXRef-DOCUMENT","name":"%s","documentNamespace":"https://example.invalid/%s","packages":[{"SPDXID":"SPDXRef-Package","name":"MenuBarHome","versionInfo":"1.5.0"}]}\n' "$1" "$1"
 }
 
 new_assets() {

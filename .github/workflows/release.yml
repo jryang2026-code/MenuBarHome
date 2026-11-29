@@ -17,10 +17,9 @@ on:
         required: true
         type: string
 
-# 只有写草稿的 stage-draft 需要写仓库权限；actions: write 仅用于上传 camera-bin 构建产物。
+# 只有写草稿的 stage-draft 需要写权限，构建 job 一律只读。
 permissions:
   contents: read
-  actions: write
 
 concurrency:
   # One group per tag for both triggers: github.ref is refs/tags/<tag>, inputs.tag is the bare tag.
@@ -78,10 +77,6 @@ jobs:
           echo "❌ ${tag} 已存在已发布的 release；拒绝覆盖。" >&2
           exit 1
 
-  camera-bin:
-    # 与 CI 共用同一份 go2rtc / 最小 ffmpeg 构建，安装包内置 (#200)。
-    uses: ./.github/workflows/camera-bin.yml
-
   macos-release:
     # 签名依赖 macOS 工具链。本工作流只做固定证书代码签名（并写入证书 SHA-1 pin）；
     # Apple 公证需要额外凭据，未包含在此流程中（需要公证时在本地按 scripts/release.sh 的说明执行）。
@@ -112,12 +107,6 @@ jobs:
       - name: Toolchain info
         run: xcodebuild -version && swift --version
 
-      - id: go2rtc-ptz-cache
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: scripts/go2rtc-ptz/out
-          key: go2rtc-ptz-v1-${{ runner.os }}-${{ hashFiles('scripts/go2rtc-ptz/patches/0001-xiaomi-ptz.patch', 'scripts/go2rtc-ptz/build.sh') }}
       - name: Restore source mtimes for the Swift cache
         run: bash scripts/ci_restore_mtimes.sh
 
@@ -241,16 +230,6 @@ jobs:
               exit 1
             fi
           done
-          go2rtc_archs="$(lipo -archs "MenuBarHome.app/Contents/Resources/bin/go2rtc" 2>/dev/null || true)"
-          if ! printf '%s' "$go2rtc_archs" | grep -qw "arm64" || ! printf '%s' "$go2rtc_archs" | grep -qw "x86_64"; then
-            echo "❌ MenuBarHome.app 缺少通用架构 go2rtc 组件（当前：${go2rtc_archs:-<缺失>}，期望：arm64 + x86_64）" >&2
-            exit 1
-          fi
-          if ! strings "MenuBarHome.app/Contents/Resources/bin/go2rtc" | grep -F "api/xiaomi/ptz" >/dev/null 2>&1 \
-            || ! strings "MenuBarHome.app/Contents/Resources/bin/go2rtc" | grep -F "X-MenuBarMijia-PTZ" >/dev/null 2>&1; then
-            echo "❌ MenuBarHome.app 内置 go2rtc 缺少 /api/xiaomi/ptz 云台补丁路由或版本头" >&2
-            exit 1
-          fi
           if [ -e "dist/MenuBarHome-${version}.dmg.ed25519.sig" ]; then
             echo "❌ CI 不应产出 Ed25519 签名：私钥必须留在可信机器上（issue #17）。" >&2
             exit 1
@@ -258,7 +237,7 @@ jobs:
           echo "ℹ️ 本次构建未签名更新清单；发布前需在可信机器上执行 scripts/sign_update.swift --min-from <x.y.z>。"
 
       - name: Generate macOS SBOM (SPDX 2.3)
-        # 扫描 DMG 里实际安装的 .app（含内置 go2rtc），产出随 release 一起附带的 SBOM（#170）。
+        # 扫描 DMG 里实际安装的 .app，产出随 release 一起附带的 SBOM（#170）。
         # 附件统一由 stage-draft 挂到草稿：这里关掉 action 自己的 artifact/release 上传，
         # 避免草稿还没创建时它去找 release（或额外多出一份 workflow artifact）。
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
@@ -295,7 +274,7 @@ jobs:
     # 中明确标注“未签名”，并保留 #32 的 SmartScreen 验收项为未完成。
     # 校验要求 Get-AuthenticodeSignature = Valid，因此证书必须由公开信任的 CA 签发（OV/EV 或
     # SignPath/Azure Trusted Signing）；自签名/内部 CA 会被判为 UnknownError，必须换正式证书。
-    needs: [verify-tag, camera-bin]
+    needs: verify-tag
     runs-on: windows-latest
     timeout-minutes: 60
     # 只给 Windows 构建 job 加来源证明所需权限（#170）。
@@ -351,11 +330,6 @@ jobs:
 
       - name: Install frontend & Tauri CLI dependencies
         run: npm ci
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: camera-bin
-          path: windows/src-tauri/camera-bin
 
       - name: Import Authenticode certificate
         id: authenticode

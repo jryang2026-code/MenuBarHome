@@ -10,7 +10,6 @@ website=false
 macos_build=false
 windows_native=false
 nas=false
-go2rtc=false
 saw=0
 
 mark_all() {
@@ -23,7 +22,6 @@ mark_all() {
     macos_build=true
     windows_native=true
     nas=true
-    go2rtc=true
 }
 
 while IFS= read -r path || [ -n "$path" ]; do
@@ -35,11 +33,6 @@ while IFS= read -r path || [ -n "$path" ]; do
             ;;
         README.md|README.zh-CN.md|docs/platform-matrix.md|docs/platform-matrix.zh-CN.md|docs/supported-devices.md|docs/supported-devices.zh-CN.md|docs/capabilities.json)
             code=true
-            ;;
-        scripts/go2rtc-ptz/README.md)
-            code=true
-            scripts=true
-            go2rtc=true
             ;;
         website/*)
             code=true
@@ -67,18 +60,12 @@ while IFS= read -r path || [ -n "$path" ]; do
             macos=true
             core=true
             ;;
-        windows/src-tauri/*|.github/workflows/camera-bin.yml)
+        windows/src-tauri/*)
             code=true
             windows=true
             windows_native=true
             ;;
         windows/scripts/build-installer.ps1|windows/build-win.bat)
-            code=true
-            windows=true
-            windows_native=true
-            scripts=true
-            ;;
-        windows/scripts/build-ffmpeg-min.sh|windows/scripts/prepare-camera-bin.sh|windows/scripts/patch_pe_subsystem.py)
             code=true
             windows=true
             windows_native=true
@@ -143,13 +130,6 @@ while IFS= read -r path || [ -n "$path" ]; do
             macos=true
             scripts=true
             ;;
-        scripts/go2rtc-ptz/*)
-            code=true
-            scripts=true
-            go2rtc=true
-            macos=true
-            macos_build=true
-            ;;
         scripts/build_app.sh|scripts/generate_app_icon.swift|scripts/release.sh|scripts/sign_update.swift|scripts/update_manifest.py)
             code=true
             scripts=true
@@ -170,5 +150,5 @@ if [ "$saw" -eq 0 ]; then
     mark_all
 fi
 
-printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nwindows_native=%s\nnas=%s\ngo2rtc=%s\n' \
-    "$code" "$macos" "$windows" "$core" "$scripts" "$website" "$macos_build" "$windows_native" "$nas" "$go2rtc"
+printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nwindows_native=%s\nnas=%s\n' \
+    "$code" "$macos" "$windows" "$core" "$scripts" "$website" "$macos_build" "$windows_native" "$nas"

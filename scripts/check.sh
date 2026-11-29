@@ -362,7 +362,6 @@ SCOPE_WINDOWS=true
 SCOPE_CORE=true
 SCOPE_SCRIPTS=false
 SCOPE_WEBSITE=true
-SCOPE_GO2RTC=false
 MACOS_APP_CHANGED=1
 
 resolve_base_ref() {
@@ -422,14 +421,13 @@ if [ "$CHANGED_ONLY" = "1" ]; then
     SCOPE_CORE="$core"
     SCOPE_SCRIPTS="$scripts"
     SCOPE_WEBSITE="$website"
-    SCOPE_GO2RTC="$go2rtc"
 
     MACOS_APP_CHANGED=0
     if printf '%s\n' "$changed_list" | grep -Eq '^(Sources/MenuBarMijiaApp/|Resources/|Tests/MenuBarMijiaAppTests/|Package\.(swift|resolved)$)'; then
         MACOS_APP_CHANGED=1
     fi
 
-    echo "🎯 增量门禁命中范围：macos=${SCOPE_MACOS} core=${SCOPE_CORE} windows=${SCOPE_WINDOWS} website=${SCOPE_WEBSITE} scripts=${SCOPE_SCRIPTS} go2rtc=${SCOPE_GO2RTC}"
+    echo "🎯 增量门禁命中范围：macos=${SCOPE_MACOS} core=${SCOPE_CORE} windows=${SCOPE_WINDOWS} website=${SCOPE_WEBSITE} scripts=${SCOPE_SCRIPTS}"
     if [ "$RUN_SCRIPT_TESTS" != "1" ]; then
         if [ "$SCOPE_SCRIPTS" = "true" ] || printf '%s\n' "$changed_list" | grep -q '^nas/'; then
             run_script_self_tests
@@ -452,15 +450,6 @@ if [ "$CHANGED_ONLY" = "1" ]; then
 else
     if [ "$RUN_SCRIPT_TESTS" != "1" ]; then
         run_script_self_tests
-    fi
-    if [ "${MMB_FORCE_GO2RTC:-0}" = "1" ]; then
-        SCOPE_GO2RTC=true
-    else
-        resolved_base="$(resolve_base_ref || true)"
-        changed_list="$(collect_changed_files "$resolved_base")"
-        if printf '%s\n' "$changed_list" | grep -q '^scripts/go2rtc-ptz/'; then
-            SCOPE_GO2RTC=true
-        fi
     fi
 fi
 
@@ -589,21 +578,6 @@ run_website_gate() {
     [ "$status" -eq 0 ]
 }
 
-run_go2rtc_gate() {
-    local go err status=0
-    err="$(mktemp)"
-    if ! go="$(bash "$ROOT_DIR/scripts/go2rtc-ptz/go_ready.sh" 2>"$err")"; then
-        record_gate_result "go2rtc=skip"
-        echo "⏭️  跳过 go2rtc 云台补丁验证：$(cat "$err")"
-        rm -f "$err"
-        return 0
-    fi
-    rm -f "$err"
-    run_logged "go2rtc 云台补丁" bash "$ROOT_DIR/scripts/go2rtc-ptz/verify.sh" || status=$?
-    record_gate_result "go2rtc=${status}"
-    [ "$status" -eq 0 ]
-}
-
 if [ "$SCOPE_MACOS" = "true" ] || [ "$SCOPE_CORE" = "true" ]; then
     add_gate_step "Swift 测试" run_swift_gate
 fi
@@ -612,9 +586,6 @@ if [ "$SCOPE_WINDOWS" = "true" ]; then
 fi
 if [ "$SCOPE_WEBSITE" = "true" ]; then
     add_gate_step "Website 类型检查" run_website_gate
-fi
-if [ "$SCOPE_GO2RTC" = "true" ] || [ "${MMB_FORCE_GO2RTC:-0}" = "1" ]; then
-    add_gate_step "go2rtc 云台补丁" run_go2rtc_gate
 fi
 
 step_total=${#gate_step_fns[@]}

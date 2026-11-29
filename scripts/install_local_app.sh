@@ -79,14 +79,6 @@ ACTUAL_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$BUNDLE/Con
     fail "包内版本 $ACTUAL_BUILD 与 HEAD 的 $EXPECTED_BUILD 不一致，请先重新打包或改用正确的 --bundle"
 
 codesign --verify --deep --strict "$BUNDLE" || fail "打包产物签名校验失败"
-if [ "${PTZ_BRIDGE:-1}" = "1" ]; then
-    GO2RTC_BIN="$BUNDLE/Contents/Resources/bin/go2rtc"
-    [ -x "$GO2RTC_BIN" ] || fail "$BUNDLE 缺少内置 go2rtc 组件"
-    if ! strings "$GO2RTC_BIN" | grep -F "api/xiaomi/ptz" >/dev/null 2>&1 \
-        || ! strings "$GO2RTC_BIN" | grep -F "X-MenuBarMijia-PTZ" >/dev/null 2>&1; then
-        fail "$BUNDLE 内置 go2rtc 缺少 /api/xiaomi/ptz 云台路由或版本头，请重新打包"
-    fi
-fi
 BUNDLE_SHA="$(shasum -a 256 "$BUNDLE/Contents/MacOS/MenuBarMijiaApp" | awk '{print $1}')"
 
 echo "▶ 计划安装：$BUNDLE"
