@@ -218,9 +218,6 @@ struct MiAccountDisableTests {
             rooms: [MiRoom(id: "r-de", name: "书房", dids: ["de-plug"], homeId: "home-de", homeName: "海外家")],
             values: [MiotFixtures.key("de-plug", 2, 1): .bool(false)]
         )
-        let cnBridge = StubXiaomiCameraBridge()
-        let deBridge = StubXiaomiCameraBridge()
-
         let store = HomeStore(
             provider: nil,
             credentialVault: vault,
@@ -229,7 +226,6 @@ struct MiAccountDisableTests {
                     accounts: accounts,
                     apiFactory: { session in session.region == "de" ? deApi : cnApi },
                     specSource: StubSpecSource(),
-                    cameraBridgeFactory: { session in session.region == "de" ? deBridge : cnBridge },
                     pollInterval: .seconds(60),
                     followUpDelay: .seconds(30)
                 )
@@ -243,8 +239,7 @@ struct MiAccountDisableTests {
         try await awaitState { store.hasReceivedInitialSnapshot }
         try #require(Set(store.devices.map(\.id)) == ["cn-light", "cn-cam", "de-plug"])
 
-        _ = try await store.resolveCameraStream(for: "cn-cam")
-        #expect(await cnBridge.startCalls.count == 1)
+        await #expect(throws: HomeProviderError.self) { _ = try await store.resolveCameraStream(for: "cn-cam") }
 
         let inFlightGate = AsyncGate()
         await cnApi.setGetPropsHook { await inFlightGate.enterAndWait() }
@@ -266,7 +261,6 @@ struct MiAccountDisableTests {
         let postDisableDeviceListCalls = await cnApi.deviceListCalls
         let postDisableGetPropsCalls = await cnApi.getPropsCalls.count
         let postDisableSetPropsCalls = await cnApi.setPropsCalls.count
-        let postDisableCameraStarts = await cnBridge.startCalls.count
 
         #expect(store.devices.map(\.id) == ["de-plug"] && store.miAccountStatuses[Self.cn.id] == nil)
         store.manualControlConfirmationHandler = { _ in true }
@@ -280,7 +274,6 @@ struct MiAccountDisableTests {
         #expect(await cnApi.deviceListCalls == postDisableDeviceListCalls)
         #expect(await cnApi.getPropsCalls.count == postDisableGetPropsCalls)
         #expect(await cnApi.setPropsCalls.count == postDisableSetPropsCalls)
-        #expect(await cnBridge.startCalls.count == postDisableCameraStarts)
 
         let dePlugDevice = try #require(store.devices.first { $0.id == "de-plug" })
         let write = try #require(store.togglePrimary(dePlugDevice))

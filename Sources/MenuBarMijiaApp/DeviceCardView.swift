@@ -35,7 +35,7 @@ public struct DeviceCardView: View {
     private var layoutScope: String { store.selectedRoomId ?? "all" }
 
     private var isCameraDevice: Bool {
-        if case .camera = device.kind { return true }
+        if case .camera(let spec) = device.kind { return spec.supportsLiveView }
         return false
     }
 
@@ -318,7 +318,7 @@ public struct DeviceCardView: View {
                     : canAdjust
                         ? L10n.tr("展开调节", "Adjust controls")
                         : L10n.tr("只读状态", "Read only"))
-            .panelControlGesture(for: device, store: store, opensCameraLive: true, label: device.name)
+            .panelControlGesture(for: device, store: store, opensCameraLive: isCameraDevice, label: device.name)
 
             // The text block opens the drawer; only a card without one falls back to the switch.
             Button {
@@ -378,14 +378,14 @@ public struct DeviceCardView: View {
                     ? L10n.tr("点击直接切换开关", "Click to toggle power")
                     : device.name)
             .panelControlGesture(for: device, store: store, when: !canAdjust && !requiresSlide,
-                                 ringDiameter: 28, opensCameraLive: true, label: device.name)
+                                 ringDiameter: 28, opensCameraLive: isCameraDevice, label: device.name)
             .allowsHitTesting(canAdjust || !requiresSlide)
 
             if let quickIndex, shouldShowQuickBadge {
                 QuickIndexPill(index: quickIndex, tint: statusColor)
             }
 
-            if case .camera = device.kind, device.isOnline {
+            if isCameraDevice, device.isOnline {
                 Button {
                     guard !isEditingLayout else { return }
                     store.openCameraLiveView(device.id)
@@ -1188,17 +1188,19 @@ public struct DeviceCardView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 AdaptiveGlassContainer(spacing: 6) {
                     HStack(spacing: 6) {
-                        Button {
-                            if spec.powerWritable, !spec.isOn {
-                                _ = store.togglePrimary(device)
+                        if spec.supportsLiveView {
+                            Button {
+                                if spec.powerWritable, !spec.isOn {
+                                    _ = store.togglePrimary(device)
+                                }
+                                store.openCameraLiveView(device.id)
+                            } label: {
+                                Label(L10n.tr("放大实时画面", "Open Live View"), systemImage: "pip.enter")
                             }
-                            store.openCameraLiveView(device.id)
-                        } label: {
-                            Label(L10n.tr("放大实时画面", "Open Live View"), systemImage: "pip.enter")
+                            .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: accent))
+                            .panelControlGesture(for: device, store: store, opensCameraLive: true)
+                            .disabled(!device.isOnline)
                         }
-                        .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: accent))
-                        .panelControlGesture(for: device, store: store, opensCameraLive: true)
-                        .disabled(!device.isOnline)
 
                         if spec.powerWritable {
                         Button {

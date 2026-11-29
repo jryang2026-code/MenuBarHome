@@ -3912,7 +3912,7 @@
       "availableNightShots": ["Off", "On", "Auto"],
       "motionDetectionEntityId": "miot:did_camera:5",
       "isMotionDetectionOn": true,
-      "streamEntityId": "miot:did_camera:20"
+      "streamEntityId": null
     },
     "did_dual_camera": {
       "kind": "camera",

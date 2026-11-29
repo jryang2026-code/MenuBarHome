@@ -39,16 +39,13 @@ struct HACameraStreamTests {
         }
     }
 
-    @Test("Mi sign-in is offered only for an HA camera with no video and no Mi account")
-    func miSignInOffer() {
-        let bare = CameraSpec(entityId: "switch.cam", isOn: true)
-        #expect(bare.offersMiSignInForVideo(backend: .homeAssistant, hasMiSource: false))
-        #expect(!bare.offersMiSignInForVideo(backend: .homeAssistant, hasMiSource: true))
-        #expect(!bare.offersMiSignInForVideo(backend: .xiaomiCloud, hasMiSource: false))
-        let streaming = CameraSpec(entityId: "switch.cam", isOn: true, streamEntityId: "camera.cam")
-        #expect(!streaming.offersMiSignInForVideo(backend: .homeAssistant, hasMiSource: false))
-        let snapshot = CameraSpec(entityId: "switch.cam", isOn: true, snapshotPath: "/api/camera_proxy/camera.cam?token=t")
-        #expect(!snapshot.offersMiSignInForVideo(backend: .homeAssistant, hasMiSource: false))
+    @Test("CameraSpec.supportsLiveView is true only for HA sources with streamEntityId or snapshotPath; miot is always false")
+    func cameraSupportsLiveViewRules() {
+        #expect(!CameraSpec(entityId: "switch.cam", isOn: true).supportsLiveView)
+        #expect(CameraSpec(entityId: "switch.cam", isOn: true, streamEntityId: "camera.cam").supportsLiveView)
+        #expect(CameraSpec(entityId: "switch.cam", isOn: true, snapshotPath: "/api/camera_proxy/camera.cam?token=t").supportsLiveView)
+        #expect(!CameraSpec(entityId: "miot:123:2", isOn: true).supportsLiveView)
+        #expect(!CameraSpec(entityId: "miot:123:2", isOn: true, streamEntityId: "miot:123:5", snapshotPath: "/api/camera_proxy/camera.cam").supportsLiveView)
     }
 
     @Test("resolveStreamURL allows same-origin relative and absolute HA URLs and blocks cross-origin or malformed targets")
@@ -110,7 +107,7 @@ struct HACameraStreamTests {
         #expect(HAPlaintextConsent.allowsImmediatePlaybackURL(url, allowsLoopback: true))
         #expect(!HAPlaintextConsent.allowsImmediatePlaybackURL(url, allowsLoopback: false))
 
-        let request = XiaomiCameraBridge.authorizedURLRequest(for: url)
+        let request = HAPlaintextConsent.authorizedURLRequest(for: url)
         #expect(request.url?.absoluteString == "http://127.0.0.1:8080/mjpeg")
         let expectedToken = Data("user:pass".utf8).base64EncodedString()
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Basic \(expectedToken)")

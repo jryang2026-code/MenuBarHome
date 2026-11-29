@@ -298,25 +298,8 @@ struct CoreReleaseAuditTests {
         #expect(afterRemove.devices.map(\.id) == ["light.keep"])
     }
 
-    @Test("XiaomiCameraBridge startup coalescing, MiotSpecStore corrupt index protection, MiAccountLogin keepalive, MiCloudProvider readBack/shutdown, and DualSource shutdown")
-    func cameraBridgeSpecStoreLoginAndMiCloudShutdown() async throws {
-        let bridge = XiaomiCameraBridge()
-        let gate = AsyncGate()
-        let joined = AsyncSignal()
-        await bridge.setEnsureRunningOverride({ await gate.enterAndWait() }, onJoinedStartup: { await joined.signal() })
-        async let first: Void = {
-            _ = try? await bridge.startBridge(did: "10001", model: "chuangmi.camera.061a01", localIP: "127.0.0.1", clientPublic: "aa", clientPrivate: "bb", devicePublic: "cc", sign: "dd", vendor: "cs2", uid: "T1", quality: .sd, channel: 0, subdid: nil)
-        }()
-        await gate.waitUntilEntered()
-        async let second: Void = {
-            _ = try? await bridge.startBridge(did: "10002", model: "chuangmi.camera.061a01", localIP: "127.0.0.1", clientPublic: "aa", clientPrivate: "bb", devicePublic: "cc", sign: "dd", vendor: "cs2", uid: "T2", quality: .sd, channel: 0, subdid: nil)
-        }()
-        await joined.wait()
-        await gate.release()
-        _ = await (first, second)
-        #expect(await gate.enteredCount == 1)
-        #expect(await bridge.activeRelayCount == 0)
-
+    @Test("MiotSpecStore corrupt index protection, MiAccountLogin keepalive, MiCloudProvider readBack/shutdown, and DualSource shutdown")
+    func specStoreLoginAndMiCloudShutdown() async throws {
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("MiotSpecAudit-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: cacheDir) }
@@ -358,12 +341,10 @@ struct CoreReleaseAuditTests {
             let map: [String: MiotDeviceSpec]
             func spec(model: String, specType: String?) async throws -> MiotDeviceSpec? { map[model] }
         }
-        let stubBridge = StubXiaomiCameraBridge()
         let miProvider = MiCloudProvider(
             sessionLoader: { session },
             apiFactory: { _ in api },
             specSource: CombinedSpecs(map: MiotFixtures.specs.merging(["chuangmi.camera.061a01": camSpec]) { a, _ in a }),
-            cameraBridge: stubBridge,
             pollInterval: .seconds(60),
             followUpDelay: .seconds(60)
         )
@@ -379,10 +360,9 @@ struct CoreReleaseAuditTests {
         #expect(await log.snapshots.last?.closesAwayGap == false)
 
         let camDevice = try #require(initial.devices.first { $0.id == "9901" })
-        _ = try await miProvider.resolveCameraStream(for: camDevice)
+        await #expect(throws: HomeProviderError.self) { _ = try await miProvider.resolveCameraStream(for: camDevice) }
         let dualProvider = DualSourceHomeProvider(homeAssistant: nil, xiaomiCloud: miProvider)
         await dualProvider.shutdown()
-        #expect(await stubBridge.stopCalls == ["9901"])
     }
 
     @Test("HAFacets unknown select, SafetyMonitor removed-device pruning, MiotCommandMapper step/non-finite clamp, MiCloudClient history cache, EnergyHistory, LG client demo exit, and proactive context guard")

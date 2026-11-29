@@ -1075,7 +1075,8 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         ensureMenuBarExtraWindowVisible()
         guard let device = store.devices.first(where: { $0.id == deviceId }),
               device.isOnline,
-              case .camera = device.kind else { return }
+              case .camera(let spec) = device.kind,
+              spec.supportsLiveView else { return }
         store.openCameraLiveView(device.id)
     }
 

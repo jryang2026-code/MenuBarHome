@@ -31,20 +31,6 @@ final class CameraFloatingPanel: NSPanel {
     }
 }
 
-@MainActor
-private final class WarmCameraPlayback {
-    let playback: CameraLivePlayback
-    let deviceID: String
-    let identity: CameraWarmIdentity
-    var expiryTask: Task<Void, Never>?
-
-    init(playback: CameraLivePlayback, deviceID: String, identity: CameraWarmIdentity) {
-        self.playback = playback
-        self.deviceID = deviceID
-        self.identity = identity
-    }
-}
-
 extension CameraWindowFrame {
     init(_ rect: NSRect) {
         self.init(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
@@ -66,27 +52,19 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     )
     public static let expandedSize = NSSize(width: 640, height: 420)
     private static let frameStorageKey = "camera_live_panel_frame_v1"
-    private static let maxWarmPlaybacks = 2
-    private static let warmPlaybackLifetime: Duration = .seconds(15)
 
     public internal(set) var activeDeviceId: String?
     public internal(set) var streamSource: CameraStreamSource?
     public private(set) var isLoadingStream = false
     public private(set) var errorMessage: String?
     public private(set) var snapshotImage: NSImage?
-    /// Native H.264/H.265 player for `.liveMP4` streams; nil for every other source.
-    private(set) var videoPlayer: CameraLiveVideoPlayer?
-    public internal(set) var hasLiveVideoFrame = false
-    /// Native Picture-in-Picture for the live video layer.
-    @ObservationIgnored private var pictureInPicture: CameraPictureInPicture?
-    public private(set) var isPictureInPictureActive = false
     public var isPinnedOnTop = true {
         didSet { syncWindowLevel() }
     }
     /// Rotation is a mounting preference per camera, so switching cameras keeps each one upright.
     public private(set) var videoRotations: [String: Int] = [:]
-    /// Audio-capable streams (HLS or go2rtc fMP4) always start muted; sound is an explicit
-    /// listen-only opt-in with microphone capture disabled (#445).
+    /// Audio-capable streams (HLS) always start muted; sound is an explicit listen-only opt-in
+    /// with microphone capture disabled (#445).
     public var isMuted = true
     /// Detected from the active stream without an extra network call (`nil` while probing).
     public private(set) var detectedAudioTrack: Bool?
@@ -97,34 +75,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     public var isShowingURLConfig = false
     public var customURLInput = ""
 
-    /// Set only when a camera has an evidence-backed motor and the running bridge exposes the
-    /// motor endpoint. Nil keeps the plain viewer and the window-drag gesture.
-    public internal(set) var ptzBinding: CameraPTZBinding?
-    public internal(set) var ptzClientReady = false
-    /// Transient failure text; nil when the local bridge accepted every command.
-    public internal(set) var ptzNotice: String?
     /// Shown inside the picture when the user asks why the video-only stream has no mute control.
     public internal(set) var videoOnlyNotice: String?
     var videoOnlyNoticeTask: Task<Void, Never>?
 
-    var ptzClient: (any CameraPTZControlling)?
-    var ptzPlanner = CameraPTZDragPlanner()
-    var ptzDragID: UUID?
-    var ptzToken: CameraPTZSessionToken?
-    var ptzDeviceId: String?
-    var ptzSeq: UInt64 = 0
-    var ptzBeginAttemptID: UUID?
-    var ptzBeginTask: Task<Void, Never>?
-    var ptzHeartbeatTask: Task<Void, Never>?
-    var ptzQueue = CameraPTZCommandQueue()
-    var ptzPendingDirection: CameraPTZDirection?
-    var ptzNoticeTask: Task<Void, Never>?
-    var ptzStopTask: Task<Void, Never>?
-    var ptzLifecycleID = UUID()
-    var ptzUnresolvedStops: [CameraPTZStopAttempt] = []
-    var ptzStopRetryHold: (@MainActor () async -> Void)?
-    var ptzManualStopBatchDidFinish: (@MainActor () -> Void)?
-    var ptzManualStopInFlight = false
     /// Fixed clock for deterministic previews; nil in production.
     var demoTimestampOverride: Date?
 
@@ -137,15 +91,11 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     private var cancelledResolveTask: Task<Void, Never>?
     private var snapshotLoopTask: Task<Void, Never>?
     private var mjpegSession: URLSession?
-    private var activePlayback: CameraLivePlayback?
-    private var warmPlaybacks: [WarmCameraPlayback] = []
     private var closeReleaseTask: Task<Void, Never>?
     private var closeReleaseGeneration = 0
     private var pendingStopTasks: [String: Task<Void, Never>] = [:]
     private var pendingStopGenerations: [String: Int] = [:]
     private var activeCameraEntityID: String?
-    private var pendingAudioOptInFallbackDeviceID: String?
-    private var listenOnlyOptInFailed = false
     var mjpegStableWindow: Duration = .seconds(10)
     var mjpegStallTimeout: Duration = .seconds(15)
     var mjpegWatchdogInterval: Duration = .seconds(1)
@@ -158,16 +108,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     /// Remembered window frame. Tests pass a private suite so parallel runs do not share one key.
     var frameDefaults: UserDefaults = .standard
     var consumeMJPEGOverride: (@MainActor (URL, @escaping @MainActor (NSImage) -> Void) async -> Void)?
-    var bridgeShutdownOverride: (@Sendable () async -> Void)?
-    /// Test seam for the warm-stream lifetime. Production sleeps for `warmPlaybackLifetime`.
-    var warmExpirySleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
-    /// Releases the original sessions and then the helper after the camera type closed. A reopen
-    /// waits for it, so the new stream never meets the helper being stopped.
+    /// Releases active stream sessions after the camera type closed. A reopen waits for it.
     private(set) var cameraTypeShutdownTask: Task<Void, Never>?
     private var cameraTypeShutdownGeneration = 0
-    var warmPlaybackCount: Int { warmPlaybacks.count }
     var pendingStopCount: Int { pendingStopTasks.count }
-    var hasLiveOwnedProcessOverride: (() -> Bool)?
     private(set) var terminationTask: Task<Void, Never>?
     private var isClosing = false
     private(set) var streamAllowsLoopback = false
@@ -210,18 +154,14 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// The camera type closed (P3c-CM): cancel preparation and retries, drop frames and warm streams,
-    /// let each original session send its stop request, then stop every relay and the helper. Hiding
-    /// the panel normally keeps the helper running; this does not. A camera opened after the type
-    /// returns starts everything again on demand.
+    /// The camera type closed (P3c-CM): cancel preparation and retries, drop frames,
+    /// and let the active session send its stop request. A camera opened after the type
+    /// returns starts again on demand.
     func stopForClosedCameraType(_ cameras: [SmartDevice]) {
-        finishPTZMove(notify: false)
-        retryFailedPTZStop()
-        let ptzStop = ptzStopTask
         let previousShutdown = cameraTypeShutdownTask
         let previousClose = closeReleaseTask
         let pendingStops = Array(pendingStopTasks.values)
-        var streamingIDs = Set(warmPlaybacks.map(\.deviceID))
+        var streamingIDs: Set<String> = []
         if let activeDeviceId { streamingIDs.insert(activeDeviceId) }
         // A per-id release would find no card once the type is pruned; the task below sends the same
         // stops with the cards captured now.
@@ -234,12 +174,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
         let devicesByID = Dictionary(cameras.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let store = self.store
-        let bridgeShutdown = bridgeShutdownOverride
         cameraTypeShutdownGeneration &+= 1
         let generation = cameraTypeShutdownGeneration
         cameraTypeShutdownTask = Task { @MainActor [weak self] in
             await previousShutdown?.value
-            await ptzStop?.value
             await previousClose?.value
             for task in pendingStops { await task.value }
             if let store {
@@ -250,11 +188,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                         await store.stopCameraStream(for: id)
                     }
                 }
-            }
-            if let bridgeShutdown {
-                await bridgeShutdown()
-            } else {
-                await XiaomiCameraBridge.shared.shutdown()
             }
             if self?.cameraTypeShutdownGeneration == generation {
                 self?.cameraTypeShutdownTask = nil
@@ -268,38 +201,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             pendingStopTasks.removeValue(forKey: id)?.cancel()
             pendingStopGenerations.removeValue(forKey: id)
         }
-        var keptWarm: [WarmCameraPlayback] = []
-        for warm in warmPlaybacks {
-            if deviceIds.contains(warm.deviceID) {
-                warm.expiryTask?.cancel()
-                warm.playback.stop()
-            } else {
-                keptWarm.append(warm)
-            }
-        }
-        warmPlaybacks = keptWarm
         if let active = activeDeviceId, deviceIds.contains(active) {
             closePanel()
             activeDeviceId = nil
             activeCameraEntityID = nil
-        }
-    }
-
-    /// The still frame a doorbell notification may attach (#10).
-    ///
-    /// Only the camera this window is already pulling qualifies: `frame.jpeg` then takes the next
-    /// frame from go2rtc's live producer. Asking for a stream by name would make the bridge open a
-    /// new P2P session, which a notification must never do. Home Assistant cards are served by
-    /// their own snapshot proxy instead, handled by the notification's thumbnail fetcher.
-    func runningFrameJPEGURL(forDeviceId deviceId: String) -> URL? {
-        guard activeDeviceId == deviceId, let streamSource else { return nil }
-        switch streamSource {
-        case .liveMP4(let url, _, _), .mjpeg(let url), .hls(let url):
-            return Go2RTCFrameEndpoint.frameJPEGURL(fromPlaybackURL: url)
-        case .snapshot(let url):
-            return url
-        case .demo:
-            return nil
         }
     }
 
@@ -325,7 +230,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
     public func present(device: SmartDevice) {
         guard let store else { return }
-        guard case .camera = device.kind else { return }
+        guard case .camera(let spec) = device.kind, spec.supportsLiveView else { return }
         guard device.isOnline else {
             store.showToast(
                 L10n.tr("\(device.name) 当前离线", "\(device.name) is offline"),
@@ -333,41 +238,20 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             )
             return
         }
-        finishPTZMove()
         closeReleaseGeneration &+= 1
         closeReleaseTask?.cancel()
         closeReleaseTask = nil
-        if isPictureInPictureActive {
-            pictureInPicture?.stop()
-        }
 
         let previousDeviceId = activeDeviceId
         let canReuseHotStream = (
             previousDeviceId == device.id
             && errorMessage == nil
-            && (activePlayback != nil || streamSource != nil || isLoadingStream)
+            && (streamSource != nil || isLoadingStream)
         )
-        let reservedWarm = canReuseHotStream
-            ? nil
-            : takeWarmPlayback(deviceID: device.id)
         if let previousDeviceId, !canReuseHotStream {
-            let oldId = previousDeviceId
-            if previousDeviceId != device.id,
-               let playback = activePlayback,
-               playback.failure == nil,
-               case .liveMP4 = playback.source {
-                playback.player.setMuted(true)
-                tearDownPictureInPicture()
-                warmActivePlayback(
-                    playback,
-                    deviceID: previousDeviceId,
-                    identity: warmIdentity(for: previousDeviceId, entityID: activeCameraEntityID)
-                )
-            } else {
-                stopStreamTasks()
-                if oldId != device.id {
-                    scheduleStopCameraStream(for: oldId)
-                }
+            stopStreamTasks()
+            if previousDeviceId != device.id {
+                scheduleStopCameraStream(for: previousDeviceId)
             }
             isMuted = true
             detectedAudioTrack = nil
@@ -409,29 +293,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             panel.orderFront(nil)
         }
         if !canReuseHotStream {
-            if let warm = reservedWarm {
-                let currentIdentity = warmIdentity(for: device.id, entityID: Self.cameraEntityID(for: device))
-                if CameraWarmReuse.accepts(
-                    failure: warm.playback.failure,
-                    identityMatches: warm.identity.matches(currentIdentity)
-                ) {
-                    tearDownPictureInPicture()
-                    warm.playback.player.setMuted(isMuted)
-                    activePlayback = warm.playback
-                    streamSource = warm.playback.source
-                    videoPlayer = warm.playback.player
-                    detectedAudioTrack = warm.playback.player.detectedAudioTrack
-                    hasLiveVideoFrame = warm.playback.hasFrame
-                    isLoadingStream = false
-                    errorMessage = nil
-                    configurePTZ(for: warm.playback.source)
-                } else {
-                    releaseWarmPlayback(warm)
-                    reloadStream()
-                }
-            } else {
-                reloadStream()
-            }
+            reloadStream()
         }
     }
 
@@ -452,14 +314,8 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         closeReleaseGeneration &+= 1
         let releaseGeneration = closeReleaseGeneration
         let closingDeviceId = activeDeviceId
-        let activePlaybackIDs = warmPlaybacks.map(\.deviceID)
         let store = self.store
         stopStreamTasks()
-        for warm in warmPlaybacks {
-            warm.expiryTask?.cancel()
-            warm.playback.stop()
-        }
-        warmPlaybacks.removeAll()
         isMuted = true
         panelWindow?.orderOut(nil)
         panelWindow?.contentView = nil
@@ -469,43 +325,34 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             return
         }
         closeReleaseTask = Task { @MainActor [weak self] in
-            guard let store else { return }
-            var deviceIDs = Set(activePlaybackIDs)
-            if let closingDeviceId { deviceIDs.insert(closingDeviceId) }
-            for deviceID in deviceIDs {
-                guard let self else { return }
-                let generationMatches = self.closeReleaseGeneration == releaseGeneration
-                guard CameraCloseRelease.shouldStop(
-                    deviceID: deviceID,
-                    activeDeviceID: self.activeDeviceId,
-                    generationMatches: generationMatches
-                ) else { continue }
-                await store.stopCameraStream(for: deviceID)
+            guard let store, let closingDeviceId else {
+                self?.closeReleaseTask = nil
+                return
             }
-            self?.closeReleaseTask = nil
+            guard let self else { return }
+            let generationMatches = self.closeReleaseGeneration == releaseGeneration
+            if CameraCloseRelease.shouldStop(
+                deviceID: closingDeviceId,
+                activeDeviceID: self.activeDeviceId,
+                generationMatches: generationMatches
+            ) {
+                await store.stopCameraStream(for: closingDeviceId)
+            }
+            self.closeReleaseTask = nil
         }
     }
 
     public var needsAsyncTerminationCleanup: Bool {
-        let hasOwnedBridge = hasLiveOwnedProcessOverride?() ?? XiaomiCameraBridge.hasLiveOwnedProcess()
-        return activeDeviceId != nil
-            || !warmPlaybacks.isEmpty
-            || ptzDragID != nil
-            || ptzToken != nil
-            || !ptzUnresolvedStops.isEmpty
-            || ptzStopTask != nil
+        activeDeviceId != nil
             || closeReleaseTask != nil
             || cameraTypeShutdownTask != nil
             || !pendingStopTasks.isEmpty
-            || bridgeShutdownOverride != nil
-            || hasOwnedBridge
     }
 
     public func prepareForTermination(
         onComplete: (@MainActor () -> Void)? = nil
     ) -> NSApplication.TerminateReply {
         guard needsAsyncTerminationCleanup else {
-            XiaomiCameraBridge.scrubStaleConfigOnLaunch()
             return .terminateNow
         }
         var didComplete = false
@@ -531,19 +378,14 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     }
 
     public func shutdownForTermination() async {
-        finishPTZMove(notify: false)
-        retryFailedPTZStop()
-        let ptzStopToAwait = ptzStopTask
         let previousCloseTask = closeReleaseTask
         let typeShutdownTask = cameraTypeShutdownTask
         let pendingTasks = Array(pendingStopTasks.values)
         let closingDeviceId = activeDeviceId
-        let activePlaybackIDs = warmPlaybacks.map(\.deviceID)
         let store = self.store
         closePanel()
         activeDeviceId = nil
         let currentCloseTask = closeReleaseTask
-        ptzStopTask = nil
         closeReleaseTask = nil
         pendingStopTasks.removeAll()
 
@@ -551,19 +393,14 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         let sleep = terminationSleep
         let (raceStream, raceContinuation) = AsyncStream<Void>.makeStream()
         let drainTask = Task<Void, Never> { @MainActor in
-            await ptzStopToAwait?.value
             await typeShutdownTask?.value
             await previousCloseTask?.value
             await currentCloseTask?.value
             for pendingTask in pendingTasks {
                 await pendingTask.value
             }
-            if let store {
-                var deviceIDs = Set(activePlaybackIDs)
-                if let closingDeviceId { deviceIDs.insert(closingDeviceId) }
-                for deviceID in deviceIDs {
-                    await store.stopCameraStream(for: deviceID)
-                }
+            if let store, let closingDeviceId {
+                await store.stopCameraStream(for: closingDeviceId)
             }
             raceContinuation.yield()
             raceContinuation.finish()
@@ -578,20 +415,12 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
         timeoutTask.cancel()
         drainTask.cancel()
-        ptzStopToAwait?.cancel()
         previousCloseTask?.cancel()
         currentCloseTask?.cancel()
         for pendingTask in pendingTasks {
             pendingTask.cancel()
         }
         closeReleaseTask = nil
-
-        if let bridgeShutdownOverride {
-            await bridgeShutdownOverride()
-        } else {
-            await XiaomiCameraBridge.shared.shutdown()
-        }
-        XiaomiCameraBridge.scrubStaleConfigOnLaunch()
     }
 
     /// `snapshotImage`, `isLoadingStream`, and `errorMessage` are `private(set)`, so the
@@ -602,14 +431,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         errorMessage = errorText
     }
 
-    private func stopStreamTasks(keepingAudioOptInFallback: Bool = false, keepingListenOnlyFailed: Bool = false) {
-        if !keepingAudioOptInFallback {
-            pendingAudioOptInFallbackDeviceID = nil
-        }
-        if !keepingListenOnlyFailed {
-            listenOnlyOptInFailed = false
-        }
-        clearPTZ()
+    private func stopStreamTasks() {
         videoOnlyNoticeTask?.cancel()
         videoOnlyNoticeTask = nil
         videoOnlyNotice = nil
@@ -621,32 +443,11 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         snapshotLoopTask?.cancel()
         snapshotLoopTask = nil
         setMJPEGSession(nil)
-        activePlayback?.stop()
-        activePlayback = nil
-        videoPlayer = nil
-        tearDownPictureInPicture()
-        hasLiveVideoFrame = false
         detectedAudioTrack = nil
         snapshotImage = nil
         streamSource = nil
         streamAllowsLoopback = false
         isLoadingStream = false
-    }
-
-    private func warmIdentity(for deviceID: String, entityID: String?) -> CameraWarmIdentity {
-        CameraWarmIdentity(
-            entityID: entityID,
-            backend: store?.deviceBackend(for: deviceID) ?? .demo,
-            pinnedBackend: store?.pinnedSource(for: deviceID)
-        )
-    }
-
-    /// The system PiP window is showing the same frame. Ordering the panel out
-    /// does not change that rect, so the maximize flag and the saved small frame stay.
-    func suspendPanelForPictureInPicture() {
-        setURLFieldActive(false)
-        storePanelFrame()
-        panelWindow?.orderOut(nil)
     }
 
     func storePanelFrame() {
@@ -658,52 +459,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         )
         guard let frame else { return }
         frameDefaults.set(NSStringFromRect(frame.nsRect), forKey: Self.frameStorageKey)
-    }
-
-    private func warmActivePlayback(
-        _ playback: CameraLivePlayback,
-        deviceID: String,
-        identity: CameraWarmIdentity
-    ) {
-        tearDownPictureInPicture()
-        activePlayback = nil
-        videoPlayer = nil
-        hasLiveVideoFrame = false
-        streamSource = nil
-        isLoadingStream = false
-        errorMessage = nil
-        clearPTZ()
-
-        let warm = WarmCameraPlayback(playback: playback, deviceID: deviceID, identity: identity)
-        warmPlaybacks.append(warm)
-        while warmPlaybacks.count > Self.maxWarmPlaybacks {
-            releaseWarmPlayback(warmPlaybacks.removeFirst())
-        }
-        let sleep = warmExpirySleep
-        warm.expiryTask = Task { @MainActor [weak self, weak warm] in
-            try? await sleep(Self.warmPlaybackLifetime)
-            guard !Task.isCancelled, let self, let warm else { return }
-            self.releaseWarmPlayback(warm)
-        }
-    }
-
-    private func takeWarmPlayback(deviceID: String) -> WarmCameraPlayback? {
-        guard let index = warmPlaybacks.firstIndex(where: { $0.deviceID == deviceID }) else {
-            return nil
-        }
-        let warm = warmPlaybacks.remove(at: index)
-        warm.expiryTask?.cancel()
-        warm.expiryTask = nil
-        return warm
-    }
-
-    private func releaseWarmPlayback(_ warm: WarmCameraPlayback) {
-        warm.expiryTask?.cancel()
-        warm.expiryTask = nil
-        warmPlaybacks.removeAll { $0 === warm }
-        warm.playback.stop()
-        guard activeDeviceId != warm.deviceID else { return }
-        scheduleStopCameraStream(for: warm.deviceID)
     }
 
     private func scheduleStopCameraStream(for deviceID: String) {
@@ -720,59 +475,11 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    // MARK: - Picture in Picture
-
-    public func togglePictureInPicture() {
-        if pictureInPicture == nil, let player = videoPlayer {
-            setUpPictureInPicture(for: player)
-        }
-        guard let pictureInPicture else { return }
-        if isPictureInPictureActive {
-            pictureInPicture.stop()
-        } else {
-            finishPTZMove()
-            pictureInPicture.start()
-        }
-    }
-
-    private func setUpPictureInPicture(for player: CameraLiveVideoPlayer) {
-        tearDownPictureInPicture()
-        let pip = CameraPictureInPicture(displayLayer: player.displayLayer)
-        pip.onStateChange = { [weak self, weak pip] in
-            guard let self, let pip, self.pictureInPicture === pip else { return }
-            let wasActive = self.isPictureInPictureActive
-            self.isPictureInPictureActive = pip.isActive
-            if pip.isActive, !wasActive {
-                // The system PiP window replaces the floating panel; the stream stays live.
-                self.suspendPanelForPictureInPicture()
-            }
-        }
-        pip.onPlaybackPaused = { [weak player] paused in
-            player?.setPlaybackPaused(paused)
-        }
-        pip.onRestore = { [weak self] in
-            self?.panelWindow?.orderFrontRegardless()
-        }
-        pip.onClosed = { [weak self] in
-            self?.closePanel()
-        }
-        pictureInPicture = pip
-    }
-
-    private func tearDownPictureInPicture() {
-        pictureInPicture?.invalidate()
-        pictureInPicture = nil
-        isPictureInPictureActive = false
-    }
-
     var currentAudioStatus: CameraLiveAudioStatus {
-        let hasCustomURL = activeDeviceId.flatMap { store?.cameraCustomStreamURL(for: $0) }?.isEmpty == false
-        return CameraLiveAudioStatus(
+        CameraLiveAudioStatus(
             streamSource: streamSource,
             detectedAudioTrack: detectedAudioTrack,
-            isMuted: isMuted,
-            allowsMutedPreviewOptIn: !hasCustomURL && !listenOnlyOptInFailed,
-            listenOnlyFailed: listenOnlyOptInFailed
+            isMuted: isMuted
         )
     }
 
@@ -781,41 +488,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     }
 
     public func toggleMute() {
-        let nextMuted = !isMuted
-        isMuted = nextMuted
-        videoPlayer?.setMuted(nextMuted)
-        if !nextMuted, let source = streamSource, isAppMutedPreviewSource(source) {
-            pendingAudioOptInFallbackDeviceID = activeDeviceId
-            reloadStream(preservingMute: true, keepingAudioOptInFallback: true)
-        } else {
-            pendingAudioOptInFallbackDeviceID = nil
-        }
-    }
-
-    @discardableResult
-    private func recoverMutedVideoOnlyPreview(for deviceID: String) -> Bool {
-        guard pendingAudioOptInFallbackDeviceID == deviceID, activeDeviceId == deviceID else {
-            return false
-        }
-        pendingAudioOptInFallbackDeviceID = nil
-        listenOnlyOptInFailed = true
-        isMuted = true
-        videoPlayer?.setMuted(true)
-        showVideoOnlyNotice()
-        reloadStream(preservingMute: false, keepingListenOnlyFailed: true)
-        return true
-    }
-
-    private func isAppMutedPreviewSource(_ source: CameraStreamSource) -> Bool {
-        if let activeDeviceId, let custom = store?.cameraCustomStreamURL(for: activeDeviceId), !custom.isEmpty {
-            return false
-        }
-        switch source {
-        case .liveMP4(let url, _, _), .hls(let url):
-            return XiaomiCameraBridge.isMutedPreviewURL(url)
-        default:
-            return false
-        }
+        isMuted.toggle()
     }
 
     public func togglePinnedOnTop() {
@@ -917,21 +590,14 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         reloadStream()
     }
 
-    public func reloadStream(
-        preservingMute: Bool = false,
-        keepingAudioOptInFallback: Bool = false,
-        keepingListenOnlyFailed: Bool = false
-    ) {
+    public func reloadStream(preservingMute: Bool = false) {
         if !preservingMute {
             isMuted = true
         }
-        stopStreamTasks(
-            keepingAudioOptInFallback: keepingAudioOptInFallback,
-            keepingListenOnlyFailed: keepingListenOnlyFailed
-        )
+        stopStreamTasks()
         errorMessage = nil
 
-        guard let store, let device = currentDevice, case .camera(let spec) = device.kind else {
+        guard let store, let device = currentDevice, case .camera(let spec) = device.kind, spec.supportsLiveView else {
             return
         }
         activeCameraEntityID = spec.entityId
@@ -942,7 +608,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
         isLoadingStream = true
         let deviceId = device.id
-        let audioEnabled = !isMuted
         let priorResolveTask = cancelledResolveTask
         cancelledResolveTask = nil
         resolveTask = Task { @MainActor [weak self] in
@@ -953,15 +618,13 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             await self.pendingStopTasks[deviceId]?.value
             guard !Task.isCancelled else { return }
             do {
-                let resolved = try await store.resolveCameraStream(
-                    for: deviceId, channel: 0, audioEnabled: audioEnabled
-                )
+                let resolved = try await store.resolveCameraStream(for: deviceId)
                 guard !Task.isCancelled else { return }
                 let allowsLoopback: Bool
                 switch resolved {
                 case .hls(let url), .mjpeg(let url), .snapshot(let url):
                     allowsLoopback = try await self.validatePlaybackURL(url, for: deviceId)
-                case .liveMP4, .demo:
+                case .demo:
                     allowsLoopback = false
                 }
                 guard !Task.isCancelled else { return }
@@ -971,11 +634,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 switch resolved {
                 case .snapshot(let url):
                     self.startSnapshotLoop(url: url)
-                case .liveMP4:
-                    self.startLiveVideo(
-                        source: resolved,
-                        deviceID: deviceId
-                    )
                 case .mjpeg(let url):
                     self.startMJPEGStream(url: url)
                 case .hls, .demo:
@@ -983,9 +641,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                if self.recoverMutedVideoOnlyPreview(for: deviceId) {
-                    return
-                }
                 self.isLoadingStream = false
                 self.errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
@@ -1003,87 +658,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 try? await Task.sleep(for: .milliseconds(900))
             }
         }
-    }
-
-    private func configurePTZ(for source: CameraStreamSource) {
-        clearPTZ()
-        guard case .liveMP4(_, _, let ptz) = source, let ptz else { return }
-        ptzBinding = ptz
-        let lifecycle = ptzLifecycleID
-        Task { @MainActor [weak self] in
-            guard let client = await XiaomiCameraBridge.shared.makePTZClient(streamName: ptz.streamName) else {
-                return
-            }
-            guard let self,
-                  self.ptzLifecycleID == lifecycle,
-                  self.ptzBinding == ptz,
-                  self.streamSource != nil else { return }
-            self.ptzClient = client
-            self.ptzClientReady = true
-        }
-    }
-
-    /// Plays the camera's own bitstream through VideoToolbox. The playback object owns the
-    /// reconnect loop so it can stay warm while another camera is on screen.
-    private func startLiveVideo(source: CameraStreamSource, deviceID: String) {
-        guard let playback = CameraLivePlayback(deviceID: deviceID, lensID: "main", source: source, isMuted: isMuted) else {
-            return
-        }
-        snapshotLoopTask?.cancel()
-        snapshotLoopTask = nil
-        videoPlayer?.stop()
-        videoPlayer = nil
-        tearDownPictureInPicture()
-        hasLiveVideoFrame = false
-        detectedAudioTrack = nil
-        snapshotImage = nil
-        activePlayback = playback
-        videoPlayer = playback.player
-        configurePTZ(for: source)
-
-        playback.onFirstFrame = { [weak self, weak playback] in
-            guard let self, let playback, self.activePlayback === playback else { return }
-            self.pendingAudioOptInFallbackDeviceID = nil
-            self.hasLiveVideoFrame = true
-        }
-
-        playback.onAudioAvailabilityChanged = { [weak self, weak playback] available in
-            guard let self, let playback, self.activePlayback === playback else { return }
-            self.detectedAudioTrack = available
-        }
-
-        playback.onFallback = { [weak self, weak playback] url in
-            guard let self, let playback, self.activePlayback === playback else { return }
-            if self.recoverMutedVideoOnlyPreview(for: deviceID) {
-                return
-            }
-            self.clearPTZ()
-            self.activePlayback = nil
-            self.videoPlayer = nil
-            self.hasLiveVideoFrame = false
-            self.tearDownPictureInPicture()
-            self.streamSource = .mjpeg(url)
-            self.startMJPEGStream(url: url)
-        }
-
-        playback.onFailure = { [weak self, weak playback] detail in
-            guard let self, let playback, self.activePlayback === playback else { return }
-            if self.recoverMutedVideoOnlyPreview(for: deviceID) {
-                return
-            }
-            self.clearPTZ()
-            self.activePlayback = nil
-            self.videoPlayer = nil
-            self.hasLiveVideoFrame = false
-            self.streamSource = nil
-            self.errorMessage = L10n.tr(
-                "实时画面中断：\(detail ?? L10n.tr("无数据", "no data"))",
-                "Live video stopped: \(detail ?? "no data")"
-            )
-            self.tearDownPictureInPicture()
-            self.scheduleStopCameraStream(for: deviceID)
-        }
-        playback.start()
     }
 
     private func startMJPEGStream(url: URL) {
@@ -1198,7 +772,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         let streamMode: String
         switch streamSource {
         case .hls?: streamMode = "hls"
-        case .liveMP4?: streamMode = "live-mp4"
         case .mjpeg?: streamMode = "mjpeg"
         case .snapshot?: streamMode = "snapshot"
         case .demo?: streamMode = "demo"
@@ -1207,11 +780,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         let audioSupport: String
         switch currentAudioStatus {
         case .audio(let muted):
-            if case .liveMP4 = streamSource {
-                audioSupport = muted ? "live-mp4-muted" : "live-mp4-unmuted"
-            } else {
-                audioSupport = muted ? "hls-muted" : "hls-unmuted"
-            }
+            audioSupport = muted ? "hls-muted" : "hls-unmuted"
         case .hidden:
             audioSupport = streamSource == nil ? "none" : "probing"
         case .videoOnly:
@@ -1305,7 +874,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         )
         let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         setMJPEGSession(session)
-        var req = XiaomiCameraBridge.authorizedURLRequest(for: url)
+        var req = HAPlaintextConsent.authorizedURLRequest(for: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let task = session.dataTask(with: req)
 
@@ -1332,7 +901,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         comps?.queryItems = items
         let targetURL = comps?.url ?? url
 
-        var req = XiaomiCameraBridge.authorizedURLRequest(for: targetURL)
+        var req = HAPlaintextConsent.authorizedURLRequest(for: targetURL)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let deviceId = currentDevice?.id ?? ""
         let isHADevice = store?.deviceBackend(for: deviceId) == .homeAssistant
@@ -1661,8 +1230,7 @@ enum CameraVideoRotation {
 }
 
 /// What the live HUD can say about sound for the stream on screen (#445).
-/// HLS and go2rtc/fMP4 streams expose audio only when an audio track is detected (or when
-/// a muted preview explicitly suppressed audio via `audio=0` pending user opt-in).
+/// HLS streams expose audio only when an audio track is detected.
 /// MJPEG, snapshot, demo, and video-only streams stay `.videoOnly`.
 enum CameraLiveAudioStatus: Equatable {
     case hidden
@@ -1672,17 +1240,15 @@ enum CameraLiveAudioStatus: Equatable {
     init(
         streamSource: CameraStreamSource?,
         detectedAudioTrack: Bool? = nil,
-        isMuted: Bool,
-        allowsMutedPreviewOptIn: Bool = true,
-        listenOnlyFailed: Bool = false
+        isMuted: Bool
     ) {
         switch streamSource {
         case nil:
             self = .hidden
-        case .hls(let url)?, .liveMP4(let url, _, _)?:
-            if (allowsMutedPreviewOptIn && XiaomiCameraBridge.isMutedPreviewURL(url)) || detectedAudioTrack == true {
+        case .hls?:
+            if detectedAudioTrack == true {
                 self = .audio(isMuted: isMuted)
-            } else if detectedAudioTrack == false || listenOnlyFailed {
+            } else if detectedAudioTrack == false {
                 self = .videoOnly
             } else {
                 self = .hidden
@@ -1799,13 +1365,6 @@ private struct CameraHUDIconButton: View {
 }
 
 enum CameraStreamWaitCopy {
-    static var encryptedP2P: String {
-        L10n.tr(
-            "正在建立 P2P 加密通道并解码实时画面…",
-            "Establishing P2P encrypted channel & decoding live video…"
-        )
-    }
-
     static var mjpeg: String {
         L10n.tr(
             "正在接收 MJPEG 画面流…",
@@ -1861,15 +1420,6 @@ struct CameraLivePanelView: View {
         return spec
     }
 
-    /// HA has no video for this camera and no Mi account is signed in (#97).
-    private var offersMiSignIn: Bool {
-        guard let device, let cameraSpec else { return false }
-        return cameraSpec.offersMiSignInForVideo(
-            backend: store.deviceBackend(for: device.id),
-            hasMiSource: store.hasMiSource
-        )
-    }
-
     var body: some View {
         let _ = store.effectiveLanguage
         VStack(spacing: 0) {
@@ -1885,33 +1435,13 @@ struct CameraLivePanelView: View {
                 // still frames ignore hits and let drags fall through to it.
                 WindowDragArea(onDoubleClick: { controller.toggleExpandedSize() })
                 viewportContent
-                if controller.isPTZEnabled {
-                    CameraPTZDragSurface(
-                        rotationDegrees: videoRotationDegrees,
-                        onBegan: { controller.ptzDragBegan(at: $0) },
-                        onMoved: { controller.ptzDragMoved(to: $0) },
-                        onEnded: { controller.ptzDragEnded() },
-                        onDoubleClick: { controller.toggleExpandedSize() }
-                    )
+                if let notice = controller.videoOnlyNotice {
+                    videoOnlyNoticeBanner(notice)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .animation(AppleMotion.resolve(.valueChange, reduceMotion: reduceMotion), value: controller.videoOnlyNotice)
                 }
-                VStack(spacing: 6) {
-                    if let notice = controller.ptzVisibleNotice {
-                        CameraPTZFailureNotice(
-                            text: notice,
-                            retryTitle: controller.offersPTZStopRetry
-                                ? L10n.tr("再次停止", "Stop again")
-                                : nil,
-                            onRetry: { controller.retryFailedPTZStop() }
-                        )
-                    }
-                    if let notice = controller.videoOnlyNotice {
-                        videoOnlyNoticeBanner(notice)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .animation(AppleMotion.resolve(.valueChange, reduceMotion: reduceMotion), value: controller.videoOnlyNotice)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
@@ -2066,17 +1596,6 @@ struct CameraLivePanelView: View {
                         : "arrow.up.left.and.arrow.down.right"
                 )
             }
-            if case .liveMP4 = controller.streamSource {
-                Button {
-                    controller.togglePictureInPicture()
-                } label: {
-                    Label(
-                        L10n.tr("画中画", "Picture in Picture"),
-                        systemImage: controller.isPictureInPictureActive ? "pip.exit" : "pip.enter"
-                    )
-                }
-                .disabled(!controller.hasLiveVideoFrame && !controller.isPictureInPictureActive)
-            }
             if store.supportsCustomCameraStreams {
                 Button {
                     controller.isShowingURLConfig.toggle()
@@ -2117,7 +1636,7 @@ struct CameraLivePanelView: View {
                 .foregroundStyle(.secondary)
 
             TextField(
-                L10n.tr("输入 HLS (.m3u8) / go2rtc / 抓拍 URL，例如 http://127.0.0.1:<port>/api/stream.m3u8?src=cam", "Enter HLS (.m3u8) / go2rtc / snapshot URL"),
+                L10n.tr("输入 HLS (.m3u8) / MJPEG / 抓拍 URL", "Enter HLS (.m3u8) / MJPEG / snapshot URL"),
                 text: $controller.customURLInput
             )
             .textFieldStyle(.plain)
@@ -2186,22 +1705,6 @@ struct CameraLivePanelView: View {
                         controller.updateActiveStreamAudioAvailable(available)
                     }
                 }
-            case .liveMP4:
-                ZStack {
-                    if let player = controller.videoPlayer {
-                        rotatedMedia {
-                            CameraLiveVideoSurface(player: player)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    if !controller.hasLiveVideoFrame {
-                        CameraStreamWait(
-                            text: CameraStreamWaitCopy.encryptedP2P,
-                            reduceMotion: reduceMotion
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .mjpeg:
                 if let img = controller.snapshotImage {
                     rotatedMedia {
@@ -2247,23 +1750,14 @@ struct CameraLivePanelView: View {
                     .padding(.horizontal, 18)
 
                 HStack(spacing: 8) {
-                    if offersMiSignIn {
-                        Button {
-                            SettingsWindowOpener.shared.show(tab: .connection)
-                        } label: {
-                            Label(L10n.tr("登录米家观看", "Sign in to Mi Home to Watch"), systemImage: "qrcode.viewfinder")
-                        }
-                        .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .orange))
-                    }
-
                     if store.supportsCustomCameraStreams {
                         Button {
                             controller.isShowingURLConfig = true
                             controller.setURLFieldActive(true)
                         } label: {
-                            Label(L10n.tr("填写 go2rtc / HLS 流地址", "Set go2rtc / HLS Stream URL"), systemImage: "link.badge.plus")
+                            Label(L10n.tr("填写 HLS / MJPEG 流地址", "Set HLS / MJPEG Stream URL"), systemImage: "link.badge.plus")
                         }
-                        .buttonStyle(PillActionButtonStyle(isSelected: !offersMiSignIn, tintColor: .cyan))
+                        .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .cyan))
                     }
 
                     Button {
@@ -2395,5 +1889,232 @@ struct CameraLivePanelView: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter.string(from: controller.demoTimestampOverride ?? Date())
+    }
+}
+
+// MARK: - Window Dragging & Live Chrome Layout
+
+/// Lets a borderless panel be dragged from SwiftUI regions. `NSHostingView` swallows mouse-down,
+/// so `isMovableByWindowBackground` alone never moves the camera window.
+struct WindowDragArea: NSViewRepresentable {
+    var onDoubleClick: (() -> Void)?
+
+    func makeNSView(context: Context) -> WindowDragView {
+        let view = WindowDragView()
+        view.onDoubleClick = onDoubleClick
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowDragView, context: Context) {
+        nsView.onDoubleClick = onDoubleClick
+    }
+}
+
+final class WindowDragView: NSView {
+    var onDoubleClick: (() -> Void)?
+
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2, let onDoubleClick {
+            onDoubleClick()
+            return
+        }
+        window?.performDrag(with: event)
+    }
+}
+
+struct CameraTitleBarSplit: Equatable {
+    var leadingWidth: CGFloat
+    var trailingWidth: CGFloat
+
+    static func split(barWidth: CGFloat, trailingIdeal: CGFloat, spacing: CGFloat) -> CameraTitleBarSplit {
+        let gap = min(max(0, spacing), max(0, barWidth))
+        let available = max(0, barWidth - gap)
+        let half = available / 2
+        let trailing = min(max(0, trailingIdeal), half)
+        let leading = available - trailing
+        return CameraTitleBarSplit(leadingWidth: leading, trailingWidth: trailing)
+    }
+}
+
+enum CameraLivePanelMetrics {
+    static let compactWidth: CGFloat = 360
+    static let compactHeight: CGFloat = 244
+}
+
+struct CameraTitleBarLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? CameraLivePanelMetrics.compactWidth
+        let split = split(for: width, subviews: subviews)
+        let leadingHeight = subviews.first.map {
+            $0.sizeThatFits(ProposedViewSize(width: split.leadingWidth, height: proposal.height)).height
+        } ?? 0
+        let trailingHeight = subviews.count > 1
+            ? subviews[1].sizeThatFits(ProposedViewSize(width: split.trailingWidth, height: proposal.height)).height
+            : 0
+        return CGSize(width: width, height: max(leadingHeight, trailingHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let split = split(for: bounds.width, subviews: subviews)
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(width: split.leadingWidth, height: bounds.height)
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.maxX, y: bounds.midY),
+            anchor: .trailing,
+            proposal: ProposedViewSize(width: split.trailingWidth, height: bounds.height)
+        )
+    }
+
+    private func split(for width: CGFloat, subviews: Subviews) -> CameraTitleBarSplit {
+        let trailingIdeal = subviews.count > 1 ? subviews[1].sizeThatFits(.unspecified).width : 0
+        return CameraTitleBarSplit.split(barWidth: width, trailingIdeal: trailingIdeal, spacing: spacing)
+    }
+}
+
+struct CameraControlBar: Equatable {
+    struct Power: Equatable {
+        var title: String
+        var isSelected: Bool
+        var symbol: String
+    }
+
+    struct Item: Equatable, Identifiable {
+        var id: String
+        var title: String
+        var isSelected: Bool
+        var action: Action
+    }
+
+    enum Action: Equatable {
+        case toggleMotion
+        case setNightShot(String)
+    }
+
+    var power: Power?
+    var moreItems: [Item]
+
+    init(spec: CameraSpec) {
+        if spec.powerWritable {
+            power = Power(
+                title: spec.isOn ? L10n.tr("镜头 开", "Lens on") : L10n.tr("镜头 关", "Lens off"),
+                isSelected: spec.isOn,
+                symbol: spec.isOn ? "video.fill" : "video.slash"
+            )
+        } else {
+            power = nil
+        }
+        var more: [Item] = []
+        if spec.motionDetectionEntityId != nil {
+            more.append(Item(
+                id: "motion",
+                title: L10n.tr("移动侦测", "Motion detection"),
+                isSelected: spec.isMotionDetectionOn == true,
+                action: .toggleMotion
+            ))
+        }
+        for mode in spec.availableNightShots {
+            more.append(Item(
+                id: "night.\(mode)",
+                title: SmartDevice.localizeNightShot(mode),
+                isSelected: spec.nightShot == mode,
+                action: .setNightShot(mode)
+            ))
+        }
+        moreItems = more
+    }
+}
+
+struct CameraControlBarView: View {
+    let spec: CameraSpec
+    let device: SmartDevice?
+    let store: HomeStore
+    let controller: CameraLivePanelController
+
+    var body: some View {
+        let bar = CameraControlBar(spec: spec)
+        let motion = bar.moreItems.filter { if case .toggleMotion = $0.action { return true }; return false }
+        let night = bar.moreItems.filter { if case .setNightShot = $0.action { return true }; return false }
+        AdaptiveGlassContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                if let power = bar.power {
+                    Button {
+                        guard let device else { return }
+                        _ = store.togglePrimary(device)
+                    } label: {
+                        Label(power.title, systemImage: power.symbol)
+                    }
+                    .buttonStyle(PillActionButtonStyle(isSelected: power.isSelected, tintColor: .cyan))
+                    .accessibilityAddTraits(power.isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
+                    .accessibilityRemoveTraits(power.isSelected ? AccessibilityTraits() : AccessibilityTraits.isSelected)
+                }
+
+                if !bar.moreItems.isEmpty {
+                    Menu {
+                        ForEach(motion) { item in menuButton(item) }
+                        if !motion.isEmpty, !night.isEmpty { Divider() }
+                        ForEach(night) { item in menuButton(item) }
+                    } label: {
+                        CameraMenuPillLabel(title: L10n.tr("更多 ▾", "More ▾"))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.black.opacity(0.45))
+    }
+
+    private func menuButton(_ item: CameraControlBar.Item) -> some View {
+        Button {
+            guard let device else { return }
+            switch item.action {
+            case .toggleMotion:
+                store.setCameraMotionDetection(device.id, enabled: !item.isSelected)
+            case .setNightShot(let mode):
+                store.setCameraNightShot(device.id, mode: mode)
+            }
+        } label: {
+            if item.isSelected {
+                Label(item.title, systemImage: "checkmark")
+            } else {
+                Text(item.title)
+            }
+        }
+    }
+}
+
+struct CameraMenuPillLabel: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+            .foregroundStyle(Color.primary.opacity(0.88))
+            .lineLimit(1)
+            .padding(.horizontal, 10.5)
+            .padding(.vertical, 5)
+            .background {
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.14))
+            }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.28), lineWidth: DesignTokens.hairline)
+            }
     }
 }

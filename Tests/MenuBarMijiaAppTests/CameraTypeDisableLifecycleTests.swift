@@ -13,9 +13,11 @@ private actor CameraTypeRecorder {
 
 private actor CameraTypeProvider: HomeProvider {
     let recorder: CameraTypeRecorder
+    var stopGate: ShutdownGate?
 
-    init(recorder: CameraTypeRecorder) {
+    init(recorder: CameraTypeRecorder, stopGate: ShutdownGate? = nil) {
         self.recorder = recorder
+        self.stopGate = stopGate
     }
 
     nonisolated func events() -> AsyncStream<HomeProviderEvent> {
@@ -28,63 +30,20 @@ private actor CameraTypeProvider: HomeProvider {
 
     func refreshNow() async {}
 
-    func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int
-    ) async throws -> CameraStreamSource {
+    func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
         await recorder.record("resolve:\(device.id)")
-        let url = URL(string: "http://127.0.0.1:9/api/stream.mp4?src=cam_raw_\(device.id)&mp4")!
-        return .liveMP4(url, mjpegFallback: nil, ptz: nil)
+        return .demo(deviceId: device.id)
     }
 
     func stopCameraStream(for device: SmartDevice) async {
         await recorder.record("stop:\(device.id)")
+        if let stopGate {
+            await stopGate.park()
+        }
     }
 }
 
-/// Frozen clock for the warm-stream lifetime: sleepers wake only on `advance`, and a cancelled
-/// sleeper leaves at once.
-private final class FrozenClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var now: Duration = .zero
-    private var nextID = 0
-    private var sleepers: [Int: (deadline: Duration, continuation: CheckedContinuation<Void, any Error>)] = [:]
-
-    var sleeperCount: Int { lock.withLock { sleepers.count } }
-
-    func sleep(for duration: Duration) async throws {
-        let id = lock.withLock {
-            nextID += 1
-            return nextID
-        }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let cancelled = lock.withLock {
-                    guard !Task.isCancelled else { return true }
-                    sleepers[id] = (now + duration, continuation)
-                    return false
-                }
-                if cancelled { continuation.resume(throwing: CancellationError()) }
-            }
-        } onCancel: {
-            let entry = lock.withLock { sleepers.removeValue(forKey: id) }
-            entry?.continuation.resume(throwing: CancellationError())
-        }
-    }
-
-    func advance(by duration: Duration) {
-        let due = lock.withLock {
-            now += duration
-            let ready = sleepers.filter { $0.value.deadline <= now }
-            for id in ready.keys { sleepers.removeValue(forKey: id) }
-            return ready.values.map(\.continuation)
-        }
-        for continuation in due { continuation.resume() }
-    }
-}
-
-/// Parks the bridge shutdown until the test opens it.
+/// Parks stream stop until the test opens it.
 private final class ShutdownGate: Sendable {
     private let entered: AsyncStream<Void>
     private let enteredContinuation: AsyncStream<Void>.Continuation
@@ -112,8 +71,8 @@ private final class ShutdownGate: Sendable {
     }
 }
 
-/// P3c-CM in the panel: closing the camera type clears frames and warm streams, lets each original
-/// session stop, then stops the helper; a reopen waits for that and starts one stream on demand.
+/// P3c-CM in the panel: closing the camera type clears frames and lets the active session stop;
+/// a reopen waits for that and starts one stream on demand.
 @Suite("Camera type disable lifecycle", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct CameraTypeDisableLifecycleTests {
@@ -121,7 +80,7 @@ struct CameraTypeDisableLifecycleTests {
         SmartDevice(
             id: id, name: "摄像机 \(id)", roomId: "living", roomName: "客厅",
             model: "chuangmi.camera.061a01", isOnline: true,
-            kind: .camera(CameraSpec(entityId: "camera.\(id)", isOn: true))
+            kind: .camera(CameraSpec(entityId: "camera.\(id)", isOn: true, streamEntityId: "camera.\(id)"))
         )
     }
 
@@ -131,12 +90,12 @@ struct CameraTypeDisableLifecycleTests {
         store.capabilitySelection = selection
     }
 
-    private static func makeRig() -> (CameraLivePanelController, HomeStore, CameraTypeRecorder, InMemoryUserDefaults) {
+    private static func makeRig(stopGate: ShutdownGate? = nil) -> (CameraLivePanelController, HomeStore, CameraTypeRecorder, InMemoryUserDefaults) {
         // One instance for the controller's frames and for the store: a second
         // `UserDefaults(suiteName:)` reads through cfprefsd and can serve a stale cache (#309).
         let defaults = InMemoryUserDefaults()
         let recorder = CameraTypeRecorder()
-        let store = HomeStore(provider: CameraTypeProvider(recorder: recorder), defaults: defaults)
+        let store = HomeStore(provider: CameraTypeProvider(recorder: recorder, stopGate: stopGate), defaults: defaults)
         store.devices = [camera("cam-a"), camera("cam-b")]
         let controller = CameraLivePanelController()
         controller.presentsActively = false
@@ -145,58 +104,36 @@ struct CameraTypeDisableLifecycleTests {
         return (controller, store, recorder, defaults)
     }
 
-    @Test("Closing the camera type clears frames and warm streams, stops each session, then the helper; nothing returns after the warm window")
+    @Test("Closing the camera type clears frames and stops active sessions in order")
     func closingReleasesEverythingInOrder() async throws {
         let (controller, store, recorder, _) = Self.makeRig()
-        let clock = FrozenClock()
-        controller.warmExpirySleep = { try await clock.sleep(for: $0) }
-        controller.bridgeShutdownOverride = { await recorder.record("shutdown") }
-        defer {
-            controller.closePanel()
-            controller.bridgeShutdownOverride = nil
-        }
+        defer { controller.closePanel() }
 
         controller.present(device: Self.camera("cam-a"))
         try await awaitState { controller.streamSource != nil }
         controller.present(device: Self.camera("cam-b"))
-        #expect(controller.warmPlaybackCount == 1)
         #expect(controller.activeDeviceId == "cam-b")
 
         Self.setCamera(false, in: store)
-        #expect(controller.warmPlaybackCount == 0)
         #expect(controller.activeDeviceId == nil)
         #expect(controller.streamSource == nil)
         #expect(controller.snapshotImage == nil)
-        #expect(!controller.hasLiveVideoFrame)
         #expect(!controller.isLoadingStream)
         #expect(controller.errorMessage == nil)
         #expect(controller.panelWindow?.isVisible != true)
-        #expect(clock.sleeperCount == 0)
 
         try await #require(controller.cameraTypeShutdownTask).value
         let released = await recorder.events
-        #expect(released == ["resolve:cam-a", "stop:cam-a", "stop:cam-b", "shutdown"])
+        #expect(released == ["resolve:cam-a", "stop:cam-a", "stop:cam-b"])
         #expect(controller.cameraTypeShutdownTask == nil)
-
-        clock.advance(by: .seconds(120))
         #expect(controller.pendingStopCount == 0)
-        #expect(controller.warmPlaybackCount == 0)
-        #expect(await recorder.events.count == 4)
     }
 
-    @Test("A quick close and reopen waits for the helper to stop and starts one stream")
+    @Test("A quick close and reopen waits for the stream stop and starts one stream")
     func reopenWaitsForTheRelease() async throws {
-        let (controller, store, recorder, _) = Self.makeRig()
         let gate = ShutdownGate()
-        controller.bridgeShutdownOverride = {
-            await recorder.record("shutdown-begin")
-            await gate.park()
-            await recorder.record("shutdown-end")
-        }
-        defer {
-            controller.closePanel()
-            controller.bridgeShutdownOverride = nil
-        }
+        let (controller, store, recorder, _) = Self.makeRig(stopGate: gate)
+        defer { controller.closePanel() }
 
         controller.present(device: Self.camera("cam-a"))
         try await awaitState { controller.streamSource != nil }
@@ -211,10 +148,9 @@ struct CameraTypeDisableLifecycleTests {
         try await awaitState { controller.streamSource != nil }
 
         #expect(await recorder.events == [
-            "resolve:cam-a", "stop:cam-a", "shutdown-begin", "shutdown-end", "resolve:cam-a"
+            "resolve:cam-a", "stop:cam-a", "resolve:cam-a"
         ])
         #expect(controller.activeDeviceId == "cam-a")
-        #expect(controller.warmPlaybackCount == 0)
         #expect(!(await recorder.events.contains("execute")))
     }
 }

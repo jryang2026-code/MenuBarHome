@@ -90,30 +90,28 @@ private func makeSpeaker(
 }
 
 struct DualSourceMergeTests {
-    @Test("A Mi cloud camera without an HLS service still wins over a Home Assistant copy with no stream")
-    func miCameraWithoutHLSServiceBeatsHomeAssistantWithoutStream() throws {
-        // Real chuangmi.camera.061a01 shape: both sources report power, night vision and motion,
-        // neither has a stream entity, and only the Mi copy can play (go2rtc Xiaomi bridge).
-        func camera(id: String, entity: String) -> SmartDevice {
+    @Test("Home Assistant live camera beats Mi cloud camera, and Mi cloud camera never claims live view on dedupe (B3)")
+    func haCameraBeatsMiCameraWithoutLiveView() throws {
+        func camera(id: String, entity: String, stream: String? = nil) -> SmartDevice {
             SmartDevice(
                 id: id, name: "客厅", roomId: "living_room", roomName: "客厅",
                 model: "chuangmi.camera.061a01", isOnline: true,
                 kind: .camera(CameraSpec(
                     entityId: entity, isOn: true,
                     nightShot: "auto", availableNightShots: ["auto", "on", "off"],
-                    motionDetectionEntityId: entity + ".motion", isMotionDetectionOn: false
+                    motionDetectionEntityId: entity + ".motion", isMotionDetectionOn: false,
+                    streamEntityId: stream
                 ))
             )
         }
-        let haCamera = camera(id: "e3a04e355433dbc67a27c82ea6c04d17", entity: "switch.chuangmi_cn_1105610385_061a01_on")
+        let haLive = camera(id: "e3a04e355433dbc67a27c82ea6c04d17", entity: "switch.chuangmi_cn_1105610385_061a01_on", stream: "camera.living")
         let miCamera = camera(id: "1105610385", entity: "miot:1105610385:2")
-        #expect(DeviceDeduplicator.capabilityScore(haCamera) == DeviceDeduplicator.capabilityScore(miCamera))
 
         let result = DeviceDeduplicator.merge(
-            homeAssistant: makeHome(devices: [haCamera], identities: [haCamera.id: makeIdentity(
+            homeAssistant: makeHome(devices: [haLive], identities: [haLive.id: makeIdentity(
                 dids: DeviceIdentityNormalizer.didCandidates(from: ["xiaomi_home.chuangmi_cn_1105610385_061a01_on_p_2_1"]),
                 uniqueIds: ["xiaomi_home.chuangmi_cn_1105610385_061a01_on_p_2_1"],
-                model: haCamera.model, name: haCamera.name, roomName: haCamera.roomName, kind: .camera
+                model: haLive.model, name: haLive.name, roomName: haLive.roomName, kind: .camera
             )]),
             xiaomiCloud: makeHome(devices: [miCamera], identities: [miCamera.id: makeIdentity(
                 dids: ["1105610385"], model: miCamera.model, name: miCamera.name, roomName: miCamera.roomName, kind: .camera
@@ -122,10 +120,9 @@ struct DualSourceMergeTests {
 
         #expect(result.home.devices.count == 1)
         let device = try #require(result.home.devices.first)
-        #expect(result.routes[device.id]?.backend == .xiaomiCloud)
-        #expect(result.routes[device.id]?.sourceDeviceID == "1105610385")
-        // A doorbell ring from the HA side must still find this card when Mi wins it (#308).
-        #expect(result.haCanonicalIDs[haCamera.id] == device.id)
+        #expect(result.routes[device.id]?.backend == .homeAssistant)
+        #expect(result.routes[device.id]?.sourceDeviceID == haLive.id)
+        #expect(result.haCanonicalIDs[haLive.id] == device.id)
     }
 
     @Test("Home Assistant deviceFacets survive a dual-source merge and follow the winning route")
@@ -190,9 +187,9 @@ struct DualSourceMergeTests {
         #expect(result.routes[device.id]?.backend == .homeAssistant)
     }
 
-    @Test("A camera that can stream wins over a richer Home Assistant copy without a stream")
-    func cameraWithStreamBeatsHomeAssistantSwitchesOnly() throws {
-        // HA's Xiaomi integration: power, night vision and motion, but no camera.* entity.
+    @Test("A Mi cloud camera never claims live view to displace a richer Home Assistant copy (B3)")
+    func miCameraNeverDisplacesRicherHomeAssistantCopy() throws {
+        // HA's Xiaomi integration: power, night vision and motion, no camera.* entity.
         let haCamera = SmartDevice(
             id: "ha-living-camera", name: "客厅", roomId: "living_room", roomName: "客厅",
             model: "chuangmi.camera.061a01", isOnline: true,
@@ -205,7 +202,7 @@ struct DualSourceMergeTests {
         let miCamera = SmartDevice(
             id: "987654321", name: "客厅", roomId: "mi_living", roomName: "客厅",
             model: "chuangmi.camera.061a01", isOnline: true,
-            kind: .camera(CameraSpec(entityId: "987654321.2.1", isOn: true, streamEntityId: "987654321.5"))
+            kind: .camera(CameraSpec(entityId: "miot:987654321:2", isOn: true))
         )
         let haIdentity = makeIdentity(
             dids: DeviceIdentityNormalizer.didCandidates(from: ["xiaomi_home_987654321"]),
@@ -224,13 +221,13 @@ struct DualSourceMergeTests {
 
         #expect(result.home.devices.count == 1)
         let device = try #require(result.home.devices.first)
-        #expect(result.routes[device.id]?.backend == .xiaomiCloud)
-        #expect(result.routes[device.id]?.sourceDeviceID == "987654321")
+        #expect(result.routes[device.id]?.backend == .homeAssistant)
+        #expect(result.routes[device.id]?.sourceDeviceID == "ha-living-camera")
         guard case .camera(let spec) = device.kind else {
             Issue.record("merged card is not a camera")
             return
         }
-        #expect(spec.streamEntityId == "987654321.5")
+        #expect(!spec.supportsLiveView)
     }
 
     @Test("A shared did pairs two sources into one card and routes to Home Assistant on a tie")

@@ -1913,41 +1913,6 @@ struct MenuBarPanelControllerTests {
         #expect(panel.frame.size != screen.visibleFrame.size)
     }
 
-    @Test("Picture in Picture keeps the maximized frame, so one click restores the small window")
-    func pictureInPictureRestoreThenMaximizeReturnsTheSmallFrame() async throws {
-        _ = NSApplication.shared
-        let (store, defaults) = try await makeStore()
-        let camera = try #require(store.devices.first(where: {
-            if case .camera = $0.kind { return true }
-            return false
-        }))
-        let cameraController = makeCameraController(defaults: defaults)
-        cameraController.presentsActively = false
-        cameraController.install(with: store)
-        defer {
-            cameraController.closePanel()
-            cameraController.presentsActively = true
-        }
-
-        store.openCameraLiveView(camera.id)
-        let panel = try #require(cameraController.panelWindow)
-        let screen = try #require(panel.screen ?? NSScreen.main)
-        let small = panel.frame
-
-        cameraController.toggleMaximized()
-        #expect(cameraController.isMaximized)
-        #expect(panel.frame == screen.visibleFrame)
-
-        cameraController.suspendPanelForPictureInPicture()
-        #expect(cameraController.isMaximized)
-        #expect(panel.frame == screen.visibleFrame)
-        panel.orderFrontRegardless()
-
-        cameraController.toggleMaximized()
-        #expect(!cameraController.isMaximized)
-        #expect(panel.frame == small)
-    }
-
     @Test("Reopening a hidden maximized window replaces the frame, so the next maximize fills the screen")
     func hiddenMaximizedWindowPresentsThenMaximizeFillsTheScreen() async throws {
         _ = NSApplication.shared
@@ -2008,7 +1973,7 @@ struct MenuBarPanelControllerTests {
 
         panel.cancelOperation(nil)
         #expect(cameraController.isVisible == false)
-        #expect(cameraController.videoPlayer == nil)
+        #expect(cameraController.streamSource == nil)
 
         var stopped = false
         for _ in 0..<40 {
@@ -2019,13 +1984,6 @@ struct MenuBarPanelControllerTests {
             try await Task.sleep(for: .milliseconds(25))
         }
         #expect(stopped)
-    }
-
-    @Test("Picture in Picture reports a valid endless live time range")
-    func cameraPictureInPictureLiveRangeIsValid() {
-        let range = CameraPictureInPicture.livePlaybackTimeRange()
-        #expect(range.isValid)
-        #expect(range.duration.isPositiveInfinity)
     }
 
     @Test("TileResizeGestureMath maps 30pt horizontal and vertical translations across half, full, and panel (#115)")

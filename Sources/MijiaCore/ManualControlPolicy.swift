@@ -101,9 +101,10 @@ public enum ManualControlPolicy {
         for device: SmartDevice,
         markedLightIds: Set<String>? = nil
     ) -> Bool {
-        // Closing a cover is not automatically de-escalating: a garage door closing is itself
-        // hazardous, so every cover operation goes through the subtype hazard table.
-        if operation.deescalatesHazard, !device.kind.isCover { return false }
+        // Closing a cover or turning a security camera off is not automatically de-escalating:
+        // a garage door closing is hazardous and a camera turning off disables monitoring, so
+        // both go through the hazard table on power on AND off.
+        if operation.deescalatesHazard, !device.kind.isCover, !device.kind.isCamera { return false }
         if case .power = operation,
            isMarkedSwitchLight(device, markedLightIds: markedLightIds ?? SwitchLightMarks.load()) {
             return false

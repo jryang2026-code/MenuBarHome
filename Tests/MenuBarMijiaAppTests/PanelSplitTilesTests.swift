@@ -98,12 +98,25 @@ struct PanelSplitTilesTests {
             ))
         )
 
+        let miCameraNoLive = SmartDevice(
+            id: "mi_cam_1", name: "米家摄像机", roomId: "living", roomName: "客厅",
+            model: "chuangmi.camera.061a01", isOnline: true,
+            kind: .camera(CameraSpec(
+                entityId: "miot:123456:2",
+                isOn: true,
+                nightShot: "Auto",
+                availableNightShots: ["Off", "On", "Auto"],
+                streamEntityId: nil
+            ))
+        )
+
         let (store, provider, _) = try await makeIsolatedStore(
-            devices: [dimmableLight, plainPlug, speaker, readOnlyGeneric, readOnlyValve, cameraWithDrawer]
+            devices: [dimmableLight, plainPlug, speaker, readOnlyGeneric, readOnlyValve, cameraWithDrawer, miCameraNoLive]
         )
 
         #expect(DeviceTileActionLayout.resolve(for: dimmableLight, store: store) == .split(primary: .togglePower))
         #expect(DeviceTileActionLayout.resolve(for: cameraWithDrawer, store: store) == .split(primary: .cameraLive))
+        #expect(DeviceTileActionLayout.resolve(for: miCameraNoLive, store: store) == .split(primary: .togglePower))
         #expect(DeviceTileActionLayout.resolve(for: plainPlug, store: store) == .primaryOnly(.togglePower))
         #expect(DeviceTileActionLayout.resolve(for: speaker, store: store) == .adjustOnly)
         // Read-only generic cards retain their explanation drawer (.adjustOnly), while non-writable

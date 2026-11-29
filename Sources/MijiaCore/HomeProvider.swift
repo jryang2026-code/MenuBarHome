@@ -172,21 +172,7 @@ public protocol HomeProvider: Sendable {
     func fetchSensorHistory(deviceId: String, window: SensorHistoryWindow, now: Date) async -> [SensorHistorySample]
     /// Resolves a playable live video or snapshot stream for a camera device.
     func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource
-    func resolveCameraStream(for device: SmartDevice, quality: XiaomiCameraStreamQuality) async throws -> CameraStreamSource
-    /// `channel` selects a second lens on cameras whose bridge supports it. Zero is the main lens.
-    func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int
-    ) async throws -> CameraStreamSource
-    /// `audioEnabled` requests listen-only camera audio; muted previews keep it false (`&audio=0`).
-    func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int,
-        audioEnabled: Bool
-    ) async throws -> CameraStreamSource
-    /// Releases any active live stream session (such as a single-session P2P bridge) for a camera device.
+    /// Releases any active live stream session for a camera device.
     func stopCameraStream(for device: SmartDevice) async
     func readBack(deviceId: String) async -> ControlReadBack
     /// Stops sockets and polling and finishes the event stream. The store calls it on the provider
@@ -210,24 +196,6 @@ extension HomeProvider {
     public func fetchSensorHistory(deviceId: String, window: SensorHistoryWindow, now: Date) async -> [SensorHistorySample] { [] }
     public func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
         throw HomeProviderError.serviceCallFailed(501, L10n.tr("当前数据源暂未返回该摄像头的实时画面流", "Current backend did not return a live stream for this camera"))
-    }
-    public func resolveCameraStream(for device: SmartDevice, quality: XiaomiCameraStreamQuality) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device)
-    }
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int
-    ) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality)
-    }
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int,
-        audioEnabled: Bool
-    ) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: channel)
     }
     public func stopCameraStream(for device: SmartDevice) async {}
     /// Providers with nothing running in the background have nothing to stop.
@@ -1232,8 +1200,8 @@ public actor HAWebSocketProvider: HomeProvider {
         throw HomeProviderError.serviceCallFailed(
             404,
             L10n.tr(
-                "Home Assistant 没有为这台摄像头提供画面（米家集成只提供开关，没有摄像头实体）。登录米家账号即可在本应用直接观看，或在下方填写 go2rtc / HLS 流地址",
-                "Home Assistant has no video for this camera (the Xiaomi Home integration only adds switches, no camera entity). Sign in to Mi Home to watch it here, or enter a go2rtc / HLS stream URL below"
+                "Home Assistant 没有为这台摄像头提供画面流，可在下方填写 HLS / MJPEG / 抓拍地址",
+                "Home Assistant has no video stream for this camera. Enter an HLS / MJPEG / snapshot URL below"
             )
         )
     }

@@ -2364,7 +2364,8 @@ extension HomeStore {
     public func openCameraLiveView(_ deviceId: String) {
         if rejectDeviceWriteIfCapabilityDisabled(deviceId: deviceId) != nil { return }
         guard let device = devices.first(where: { $0.id == deviceId }),
-              case .camera = device.kind else { return }
+              case .camera(let spec) = device.kind,
+              spec.supportsLiveView else { return }
         guard device.isOnline else {
             showToast(L10n.tr("\(device.name) 当前离线", "\(device.name) is offline"), isError: true)
             return
@@ -2394,26 +2395,9 @@ extension HomeStore {
         userDefaults.set(map, forKey: Self.cameraStreamURLsKey)
     }
 
-    public func cameraStreamQuality(for deviceId: String) -> XiaomiCameraStreamQuality {
-        guard let map = userDefaults.dictionary(forKey: Self.cameraStreamQualityKey) as? [String: String],
-              let raw = map[deviceId],
-              let quality = XiaomiCameraStreamQuality(rawValue: raw) else {
-            return .storageDefault
-        }
-        return quality
-    }
-
-    public func setCameraStreamQuality(_ quality: XiaomiCameraStreamQuality, for deviceId: String) {
-        var map = (userDefaults.dictionary(forKey: Self.cameraStreamQualityKey) as? [String: String]) ?? [:]
-        map[deviceId] = quality.rawValue
-        userDefaults.set(map, forKey: Self.cameraStreamQualityKey)
-    }
-
     public var supportsCustomCameraStreams: Bool { !(provider is DemoHomeProvider) }
 
-    public func resolveCameraStream(
-        for deviceId: String, channel: Int = 0, audioEnabled: Bool = false
-    ) async throws -> CameraStreamSource {
+    public func resolveCameraStream(for deviceId: String) async throws -> CameraStreamSource {
         if let reason = capabilityWriteRejection(forDeviceId: deviceId) {
             throw CapabilityControlBlockedError(reason: reason)
         }
@@ -2427,9 +2411,6 @@ extension HomeStore {
            let scheme = url.scheme?.lowercased(),
            (scheme == "http" || scheme == "https") {
             let lower = custom.lowercased()
-            if lower.contains("stream.mp4") {
-                return .liveMP4(url, mjpegFallback: nil, ptz: nil)
-            }
             if lower.contains("mjpeg") || lower.contains("mpjpeg") {
                 return .mjpeg(url)
             }
@@ -2438,7 +2419,6 @@ extension HomeStore {
             }
             return .hls(url)
         }
-        let quality = cameraStreamQuality(for: deviceId)
         if let dual = provider as? DualSourceHomeProvider {
             var explicitlyDisabledBackends: Set<HomeBackend> = []
             if explicitlyDisabledConnections.contains(.homeAssistant)
@@ -2450,10 +2430,10 @@ extension HomeStore {
                 explicitlyDisabledBackends.insert(.xiaomiCloud)
             }
             return try await dual.resolveCameraStream(
-                for: device, quality: quality, channel: channel, audioEnabled: audioEnabled, explicitlyDisabledBackends: explicitlyDisabledBackends
+                for: device, explicitlyDisabledBackends: explicitlyDisabledBackends
             )
         }
-        return try await provider.resolveCameraStream(for: device, quality: quality, channel: channel, audioEnabled: audioEnabled)
+        return try await provider.resolveCameraStream(for: device)
     }
 
     public func stopCameraStream(for deviceId: String) async {

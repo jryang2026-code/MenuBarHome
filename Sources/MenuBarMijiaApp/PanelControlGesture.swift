@@ -250,7 +250,7 @@ private struct PanelControlPointerSurface: View {
         cancel()
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         let task = store.performPanelConfirmation(confirmation)
-        if opensCameraLive, task != nil, case .camera = device.kind {
+        if opensCameraLive, task != nil, case .camera(let spec) = device.kind, spec.supportsLiveView {
             store.openCameraLiveView(device.id)
         }
         onSubmitted?()

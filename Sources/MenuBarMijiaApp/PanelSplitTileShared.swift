@@ -19,8 +19,8 @@ public enum DeviceTileActionLayout: Equatable, Sendable {
     @MainActor
     public static func resolve(for device: SmartDevice, store: HomeStore) -> DeviceTileActionLayout {
         let primary: DeviceTilePrimaryKind? = {
-            if case .camera = device.kind {
-                if device.isOnline { return .cameraLive }
+            if case .camera(let spec) = device.kind {
+                if device.isOnline, spec.supportsLiveView { return .cameraLive }
                 return device.isPrimaryToggleable ? .togglePower : nil
             }
             return device.isPrimaryToggleable ? .togglePower : nil
@@ -43,7 +43,7 @@ public enum DeviceTileActionLayout: Equatable, Sendable {
     @MainActor
     @discardableResult
     public static func performPrimary(for device: SmartDevice, store: HomeStore) -> Task<Bool, Never>? {
-        if case .camera(let cam) = device.kind, device.isOnline {
+        if case .camera(let cam) = device.kind, device.isOnline, cam.supportsLiveView {
             if store.isControlBlockedByScreenLock {
                 store.openCameraLiveView(device.id)
                 return nil
@@ -157,7 +157,7 @@ struct SplitDeviceTileHeader<Orb: View, Badge: View, QuickBadge: View>: View {
             }
             .panelControlGesture(for: device, store: store, ringAlignment: .leading, ringDiameter: 54,
                                  slideAlignment: .trailing, slideWidth: 64, reserveSlideSpace: true,
-                                 opensCameraLive: true, label: device.name)
+                                 opensCameraLive: primary == .cameraLive, label: device.name)
         case .adjustOnly:
             singleActionButton(
                 hint: L10n.tr("展开详细控制", "Expand controls"),
@@ -195,7 +195,7 @@ struct SplitDeviceTileHeader<Orb: View, Badge: View, QuickBadge: View>: View {
             .accessibilityLabel(Text(accessibilitySummary))
             .accessibilityHint(Text(DeviceTileActionLayout.primaryHint(for: device, kind: primary)))
             .panelHelp(DeviceTileActionLayout.primaryTooltip(for: device, kind: primary))
-            .panelControlGesture(for: device, store: store, opensCameraLive: true, label: device.name)
+            .panelControlGesture(for: device, store: store, opensCameraLive: primary == .cameraLive, label: device.name)
 
             Button {
                 guard !isEditingLayout else { return }

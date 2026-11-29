@@ -355,14 +355,13 @@ struct DualSourceIntegrationTests {
         defaults.set(#"["order-b"]"#, forKey: ViewPreferenceKeys.customOrder)
         defaults.set(#"{"group-a":"g1"}"#, forKey: ViewPreferenceKeys.groupMap)
         defaults.set(["camera-a": "http://example.test/stream"], forKey: ViewPreferenceKeys.cameraStreamURLs)
-        defaults.set(["camera-b": "hd"], forKey: ViewPreferenceKeys.cameraStreamQuality)
         defaults.set("light-a", forKey: ViewPreferenceKeys.lastManualLightId)
         defaults.set("temp:sensor-a", forKey: ViewPreferenceKeys.menuBarTargetId)
 
         let ids = DevicePreferenceIndex.referencedIDs(defaults: defaults)
         for id in [
             "favorite-a", "order-a", "hidden-a", "alloff-a", "alias-a", "tile-a",
-            "tile-b", "order-b", "group-a", "camera-a", "camera-b", "light-a", "sensor-a",
+            "tile-b", "order-b", "group-a", "camera-a", "light-a", "sensor-a",
         ] {
             #expect(ids.contains(id), "missing \(id)")
         }
@@ -868,7 +867,7 @@ struct DualSourceIntegrationTests {
             roomName: "玄关",
             model: "chuangmi.camera.061a01",
             isOnline: true,
-            kind: .camera(CameraSpec(entityId: "miot:\(sharedDid):2", isOn: true)),
+            kind: .camera(CameraSpec(entityId: "miot:\(sharedDid):2", isOn: true, availableNightShots: ["Off", "On", "Auto"])),
             accountId: acc1Id,
             accountLabel: "10****01"
         )

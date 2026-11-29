@@ -751,10 +751,8 @@ public enum DeviceDeduplicator {
         // other source only knows it as a generic climate card, keep the appliance card.
         if case .appliance = mi.kind, case .climate = ha.kind { return xiaomiCloud }
         if case .appliance = ha.kind, case .climate = mi.kind { return homeAssistant }
-        // A camera card exists to show video. Home Assistant's Xiaomi integration exposes the
-        // power, night-vision and motion switches but no stream, so it can out-score the Mi copy
-        // and leave the window stuck on "no live stream". Every Mi cloud camera can play live
-        // through the local go2rtc Xiaomi bridge, even without a google-home HLS service.
+        // A camera card with live view (Home Assistant stream/snapshot) wins over a power-only
+        // Mi cloud copy so the Mi source never displaces the HA live card.
         let haLive = hasLiveView(ha, backend: .homeAssistant)
         let miLive = hasLiveView(mi, backend: .xiaomiCloud)
         if haLive != miLive { return haLive ? homeAssistant : xiaomiCloud }
@@ -765,11 +763,10 @@ public enum DeviceDeduplicator {
     }
 
     /// True for a camera this source can open a live view for; false for anything else.
-    /// Mi cloud cameras always can (go2rtc Xiaomi bridge); Home Assistant needs a stream or snapshot.
+    /// Mi cloud cameras never provide live video; Home Assistant requires a stream or snapshot.
     static func hasLiveView(_ device: SmartDevice, backend: HomeBackend) -> Bool {
-        guard case .camera(let spec) = device.kind else { return false }
-        if backend == .xiaomiCloud { return true }
-        return !(spec.streamEntityId ?? "").isEmpty || !(spec.snapshotPath ?? "").isEmpty
+        guard backend != .xiaomiCloud, case .camera(let spec) = device.kind else { return false }
+        return spec.supportsLiveView
     }
 
     private static func mergedDevice(for card: Card) -> SmartDevice {

@@ -328,7 +328,7 @@ struct DeviceCardContextMenuItems: View {
             }
         }
 
-        if case .camera = device.kind {
+        if case .camera(let spec) = device.kind, spec.supportsLiveView {
             Button {
                 store.openCameraLiveView(device.id)
             } label: {

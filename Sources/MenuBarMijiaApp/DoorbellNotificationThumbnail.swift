@@ -36,45 +36,17 @@ enum DoorbellNotificationThumbnail {
     }()
 
     static func picture(for device: SmartDevice, store: HomeStore) async -> Picture? {
-        guard case .camera = device.kind else { return nil }
+        guard case .camera = device.kind,
+              let url = snapshotProxyURL(for: device, store: store) else { return nil }
         let deadline = ContinuousClock.now + budget
-        var triedSnapshotProxy = false
-        while ContinuousClock.now < deadline, !Task.isCancelled {
-            if !triedSnapshotProxy, let url = snapshotProxyURL(for: device, store: store) {
-                // One attempt on the card's own snapshot path; retrying a dead HA proxy inside the
-                // budget would only double the wait.
-                triedSnapshotProxy = true
-                if let data = await fetchJPEGData(
-                    with: snapshotProxyRequest(for: url, store: store),
-                    validateEndpoint: true,
-                    until: deadline
-                ) {
-                    return writePicture(from: data)
-                }
-            }
-            if let url = CameraLivePanelController.shared.runningFrameJPEGURL(forDeviceId: device.id) {
-                let isAllowedLoopback = await HAPlaintextConsent.isAllowedLoopbackStreamURL(
-                    url, customStreamURL: store.cameraCustomStreamURL(for: device.id)
-                )
-                if let data = await fetchJPEGData(
-                    with: XiaomiCameraBridge.authorizedURLRequest(for: url),
-                    validateEndpoint: !isAllowedLoopback,
-                    until: deadline
-                ) {
-                    return writePicture(from: data)
-                }
-            }
-            guard awaitsPopupStream(device: device) else { return nil }
-            let remaining = ContinuousClock.now.duration(to: deadline)
-            guard remaining > .milliseconds(50) else { break }
-            try? await Task.sleep(for: min(retryInterval, remaining))
+        guard let data = await fetchJPEGData(
+            with: snapshotProxyRequest(for: url, store: store),
+            validateEndpoint: true,
+            until: deadline
+        ) else {
+            return nil
         }
-        return nil
-    }
-
-    /// True while the ring's own popup may still start the stream this fetch is waiting for.
-    private static func awaitsPopupStream(device: SmartDevice) -> Bool {
-        CameraLivePanelController.shared.activeDeviceId == device.id
+        return writePicture(from: data)
     }
 
     private static func snapshotProxyURL(for device: SmartDevice, store: HomeStore) -> URL? {

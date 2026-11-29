@@ -439,23 +439,18 @@ public struct CameraSpec: Equatable, Sendable {
 }
 
 extension CameraSpec {
-    /// True when Home Assistant has no video for this camera (no camera entity and no snapshot)
-    /// and the user has no Mi account yet, so signing in to Mi Home is the way to watch it: a
-    /// paired Mi copy then drives the card and plays through the local go2rtc Xiaomi bridge.
-    public func offersMiSignInForVideo(backend: HomeBackend, hasMiSource: Bool) -> Bool {
-        backend == .homeAssistant
-            && !hasMiSource
-            && (streamEntityId ?? "").isEmpty
-            && (snapshotPath ?? "").isEmpty
+    /// True only for a non-MIoT (Home Assistant / demo) camera with a stream entity or snapshot path.
+    public var supportsLiveView: Bool {
+        guard !entityId.hasPrefix("miot:") else { return false }
+        let stream = streamEntityId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !stream.isEmpty, !stream.hasPrefix("miot:") { return true }
+        let snapshot = snapshotPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !snapshot.isEmpty
     }
 }
 
 public enum CameraStreamSource: Equatable, Sendable {
     case hls(URL)
-    /// Progressive fragmented MP4 (H.264/H.265) decoded natively; `mjpegFallback` is played
-    /// if native decoding cannot start (#97). `ptz` is set only for a camera whose model and
-    /// transport are known PTZ-capable and whose bridge is the pinned build.
-    case liveMP4(URL, mjpegFallback: URL?, ptz: CameraPTZBinding?)
     case mjpeg(URL)
     case snapshot(URL)
     case demo(deviceId: String)
@@ -1235,6 +1230,11 @@ public enum DeviceKind: Equatable, Sendable {
 
     public var isCover: Bool {
         if case .cover = self { return true }
+        return false
+    }
+
+    public var isCamera: Bool {
+        if case .camera = self { return true }
         return false
     }
 

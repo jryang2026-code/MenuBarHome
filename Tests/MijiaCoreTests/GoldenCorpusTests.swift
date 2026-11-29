@@ -1754,9 +1754,10 @@ struct GoldenCorpusTests {
         let rows: [ConfirmationRow]
         let decisionRows: [ConfirmationDecisionRow]
         let facetRows: [ConfirmationFacetRow]
+        let manualRows: [ConfirmationRow]
 
         private enum CodingKeys: String, CodingKey {
-            case rows, decisionRows, facetRows
+            case rows, decisionRows, facetRows, manualRows
         }
 
         init(from decoder: Decoder) throws {
@@ -1764,6 +1765,7 @@ struct GoldenCorpusTests {
             rows = try container.decode([ConfirmationRow].self, forKey: .rows)
             decisionRows = try container.decodeIfPresent([ConfirmationDecisionRow].self, forKey: .decisionRows) ?? []
             facetRows = try container.decodeIfPresent([ConfirmationFacetRow].self, forKey: .facetRows) ?? []
+            manualRows = try container.decodeIfPresent([ConfirmationRow].self, forKey: .manualRows) ?? []
         }
     }
 
@@ -2114,9 +2116,11 @@ struct GoldenCorpusTests {
         #expect(corpus.rows.count == 103)
         #expect(corpus.decisionRows.count == 4)
         #expect(corpus.facetRows.count == 12)
+        #expect(corpus.manualRows.count == 4)
         #expect(Set(corpus.decisionRows.map(\.id)).count == corpus.decisionRows.count)
         #expect(Set(corpus.rows.map(\.id)).count == corpus.rows.count)
         #expect(Set(corpus.facetRows.map(\.id)).count == corpus.facetRows.count)
+        #expect(Set(corpus.manualRows.map(\.id)).count == corpus.manualRows.count)
         for row in corpus.rows {
             if let device = row.device {
                 #expect(device.id == row.id, "\(row.id)")
@@ -2165,6 +2169,18 @@ struct GoldenCorpusTests {
             let facet = row.facet.toFacetControl(deviceId: device.id)
             #expect(
                 ManualControlPolicy.facetRequiresConfirmation(facet, value: row.value, for: device) == row.confirm,
+                "\(row.id)"
+            )
+        }
+
+        for row in corpus.manualRows {
+            if let device = row.device {
+                #expect(device.id == row.id, "\(row.id)")
+            }
+            let devices = row.device.map { [$0.toSmartDevice()] } ?? []
+            let intent = DeviceIntent(targetId: row.device?.id ?? "missing", operation: row.operation.intentOperation)
+            #expect(
+                ManualControlPolicy.requiresConfirmation(intent, devices: devices, markedLightIds: []) == row.confirm,
                 "\(row.id)"
             )
         }

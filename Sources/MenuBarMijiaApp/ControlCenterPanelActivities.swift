@@ -39,6 +39,11 @@ enum PanelActivityCard {
             }
             .padding(10)
         case .doorbell(let ring):
+            let ringDevice = store.devices.first(where: { $0.id == ring.deviceId })
+            let canOpenLive: Bool = {
+                if case .camera(let spec) = ringDevice?.kind { return spec.supportsLiveView }
+                return false
+            }()
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
                     Label(label(activity, devices: store.devices), systemImage: "video.doorbell.fill")
@@ -46,8 +51,10 @@ enum PanelActivityCard {
                     Spacer(minLength: 4)
                     if let date = activity.date { timeView(date) }
                 }
-                Button(L10n.tr("查看画面", "View Camera")) { store.openCameraLiveView(ring.deviceId) }
-                    .themedPillButtonStyle(theme, isSelected: true, tintColor: .accentColor)
+                if canOpenLive {
+                    Button(L10n.tr("查看画面", "View Camera")) { store.openCameraLiveView(ring.deviceId) }
+                        .themedPillButtonStyle(theme, isSelected: true, tintColor: .accentColor)
+                }
             }
             .padding(10)
         }

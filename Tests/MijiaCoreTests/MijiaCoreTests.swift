@@ -485,13 +485,6 @@ struct MijiaCoreTests {
         #expect(motionCall.service == "enable_motion_detection")
         #expect(motionCall.payload["entity_id"] as? String == "camera.living_cam")
 
-        // Verify MiCloudProvider stream URL extraction from MIoT start-hls-stream action response
-        let actionResult: JSONValue = .object([
-            "code": .number(0),
-            "out": .array([.string("https://stream.api.io.mi.com/live/cam1/index.m3u8")])
-        ])
-        #expect(MiCloudProvider.extractStreamURL(from: actionResult)?.absoluteString == "https://stream.api.io.mi.com/live/cam1/index.m3u8")
-
         // Verify HomeStore controls, live view callback, and custom stream URL resolution
         let mock = MockHomeProvider(snapshot: home)
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.camera.\(UUID().uuidString)")

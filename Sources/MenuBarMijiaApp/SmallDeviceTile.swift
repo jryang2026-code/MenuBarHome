@@ -145,7 +145,7 @@ struct SmallDeviceTile<MenuContent: View>: View {
     /// and a card whose only control is a drawer opens that drawer.
     private func performAction() {
         guard !isEditingLayout else { return }
-        if case .camera(let cam) = device.kind {
+        if case .camera(let cam) = device.kind, cam.supportsLiveView {
             withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                 if device.kind.canTogglePower, !cam.isOn {
                     _ = store.togglePrimary(device)
@@ -168,7 +168,7 @@ struct SmallDeviceTile<MenuContent: View>: View {
     }
 
     private var helpText: String {
-        if case .camera = device.kind {
+        if case .camera(let spec) = device.kind, spec.supportsLiveView {
             return L10n.tr("点击打开摄像头实时小窗", "Click to open live camera window")
         }
         if case .sensor(let spec) = device.kind, spec.temperature != nil || spec.humidity != nil {
