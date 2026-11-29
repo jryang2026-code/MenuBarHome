@@ -390,11 +390,6 @@ public final class HomeStore {
         }
     }
 
-    /// Weekly home health report notification (#182). Off by default: a new recurring notification.
-    public var enableWeeklyHealthReport: Bool {
-        didSet { HomePreferences.enableWeeklyHealthReport.save(enableWeeklyHealthReport, to: userDefaults) }
-    }
-
     /// Play a chime and post doorbell notifications when a doorbell rings (#10, #308). Off by default.
     public var doorbellChime: Bool {
         didSet {
@@ -725,7 +720,20 @@ public final class HomeStore {
         }
     }
     /// Per-source state from the latest merged snapshot; drives the dual-source footer summary (#111).
-    public internal(set) var sourceStatuses: [HomeBackend: ConnectionStatus] = [:]
+    public internal(set) var sourceStatuses: [HomeBackend: ConnectionStatus] = [:] {
+        didSet {
+            for backend in lastSyncErrorsBySource.keys where sourceStatuses[backend] == nil {
+                lastSyncErrorsBySource.removeValue(forKey: backend)
+            }
+            for (backend, status) in sourceStatuses {
+                switch status {
+                case .connected: lastSyncErrorsBySource.removeValue(forKey: backend)
+                case .disconnected(let reason) where !reason.isEmpty: lastSyncErrorsBySource[backend] = reason
+                default: break
+                }
+            }
+        }
+    }
     /// Explicit per-card source choices, keyed by canonical card id (#111).
     public internal(set) var pinnedDeviceSources: [String: HomeBackend] = [:] {
         didSet {
@@ -926,12 +934,10 @@ public final class HomeStore {
     }
     public var onTerminateForUpdate: (() -> Void)?
     public var updater: AppUpdater
-    /// Local energy history fed by provider snapshots (#62).
-    public let energyHistory: EnergyHistory
-    /// Days each device was seen offline, for the weekly report (#182).
-    public let offlineHistory: OfflineHistory
     /// Local + cloud merged history for temperature and humidity sensors.
     public let sensorHistory: SensorHistory
+    /// Most recent in-memory sync error per backend for locally-redacted diagnostics; never persisted.
+    @ObservationIgnored var lastSyncErrorsBySource: [HomeBackend: String] = [:]
     var updateTask: Task<Void, Never>?
     var activeUpdateAttemptID: UUID?
     /// Set while the detached swap script owns the staged bundle; a cancel is refused in this window.
@@ -1194,8 +1200,6 @@ public final class HomeStore {
         let isTestEnvironment = testEnvironment
         self.isTestEnvironment = isTestEnvironment
         self.updater = updater ?? AppUpdater()
-        self.energyHistory = EnergyHistory(defaults: ud)
-        self.offlineHistory = OfflineHistory(defaults: ud)
         self.sensorHistory = SensorHistory(defaults: ud)
         // ≤1.0.6 mirrored credentials into plain `UserDefaults`; move them into the Keychain before any read (#16).
         if !isTestEnvironment && ud === UserDefaults.standard {
@@ -1269,7 +1273,6 @@ public final class HomeStore {
         self.allowAdvancedFacetWrites = HomePreferences.allowAdvancedFacetWrites.load(from: ud)
         self.enableGlobalHotkey = HomePreferences.enableGlobalHotkey.load(from: ud)
         self.enableSafetyAlerts = HomePreferences.enableSafetyAlerts.load(from: ud)
-        self.enableWeeklyHealthReport = HomePreferences.enableWeeklyHealthReport.load(from: ud)
         self.doorbellChime = HomePreferences.doorbellChime.load(from: ud)
         self.blockControlWhileLocked = HomePreferences.blockControlWhileLocked.load(from: ud)
         self.sensorAlertsOnlyWhenAway = HomePreferences.sensorAlertsOnlyWhenAway.load(from: ud)

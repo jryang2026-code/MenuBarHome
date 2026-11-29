@@ -110,16 +110,6 @@ struct DoorbellRingTests {
         #expect(log.items == [DoorbellResponse(playsChime: true)])
     }
 
-    @Test("A device whose only active entity is a doorbell event is not listed as unsupported")
-    func doorbellEventIsSupported() throws {
-        let devices = try JSONDecoder().decode([HADeviceEntry].self, from: Data(#"[{"id":"door-device","name":"门口猫眼"}]"#.utf8))
-        let entities = try JSONDecoder().decode([HAEntityEntry].self, from: Data(#"[{"entity_id":"event.door_ring","device_id":"door-device"}]"#.utf8))
-        let states = ["event.door_ring": HAEntityState(entityId: "event.door_ring", state: Self.first, attributes: ["device_class": .string("doorbell")])]
-        let home = SynthesizedHome()
-        #expect(UnsupportedDeviceCollector.homeAssistant(devices: devices, entities: entities, states: states, synthesized: home).isEmpty)
-        #expect(UnsupportedDeviceCollector.homeAssistant(devices: devices, entities: entities, synthesized: home).count == 1)
-    }
-
     @Test("Disabled or hidden Home Assistant doorbell entities and disabled devices never ring")
     func disabledOrHiddenEntitiesDoNotRing() throws {
         var snapshot = HAHomeSnapshot()

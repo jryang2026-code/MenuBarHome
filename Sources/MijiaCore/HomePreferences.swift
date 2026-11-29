@@ -74,8 +74,6 @@ public enum HomePreferences {
     public static let showQuickActionsBar = HomePreference.flag("show_quick_actions_bar", default: true)
     public static let showHomeSummaryRow = HomePreference.flag("show_home_summary_row", default: true)
     public static let enableSafetyAlerts = HomePreference.flag("enable_safety_alerts", default: true)
-    /// Off by default: a new recurring notification (#182).
-    public static let enableWeeklyHealthReport = HomePreference.flag("weekly_health_report_enabled_v1", default: false)
     public static let doorbellChime = HomePreference.flag("doorbell_chime", default: false)
     /// On by default (#143): only external paths can still fire while the screen is locked.
     public static let blockControlWhileLocked = HomePreference.flag("block_control_while_locked", default: true)

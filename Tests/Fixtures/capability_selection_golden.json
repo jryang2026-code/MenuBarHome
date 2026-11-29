@@ -6,7 +6,7 @@
   ],
   "allFeatures": [
     "camera-live",
-    "plug-energy", "proactive-suggestions", "sensor-history"
+    "proactive-suggestions", "sensor-history"
   ],
   "catalog": {
     "devices": [
@@ -136,7 +136,7 @@
       "expectedSelection": {
         "enabledConnections": [],
         "enabledConnectionScopes": [],
-        "enabledFeatures": ["camera-live", "plug-energy", "proactive-suggestions", "sensor-history"],
+        "enabledFeatures": ["camera-live", "proactive-suggestions", "sensor-history"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -159,7 +159,7 @@
         "enabledConnectionScopes": ["ha:http://home.local:8123", "mi:acctA"],
         "enabledFeatures": [
           "camera-live",
-          "plug-energy", "proactive-suggestions", "sensor-history"
+          "proactive-suggestions", "sensor-history"
         ],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
@@ -184,7 +184,7 @@
         "enabledConnectionScopes": ["mi:acctA"],
         "enabledFeatures": [
           "camera-live",
-          "plug-energy", "proactive-suggestions", "sensor-history"
+          "proactive-suggestions", "sensor-history"
         ],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
@@ -223,7 +223,7 @@
       "current": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["camera-live", "sensor-history", "plug-energy"],
+        "enabledFeatures": ["camera-live", "sensor-history"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -232,7 +232,7 @@
       "proposed": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["camera-live", "sensor-history", "plug-energy"],
+        "enabledFeatures": ["camera-live", "sensor-history"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -287,7 +287,7 @@
       "current": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["camera-live", "sensor-history", "plug-energy"],
+        "enabledFeatures": ["camera-live", "sensor-history"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -296,7 +296,7 @@
       "proposed": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["camera-live", "sensor-history", "plug-energy"],
+        "enabledFeatures": ["camera-live", "sensor-history"],
         "enabledCategories": ["light", "plug"]
       },
       "safetyPolicy": { "enabledSignals": ["leak"], "starredDeviceIds": [] },
@@ -339,13 +339,13 @@
       "current": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["sensor-history", "plug-energy"],
+        "enabledFeatures": ["sensor-history"],
         "enabledCategories": ["light", "plug", "sensor"]
       },
       "proposed": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["sensor-history", "plug-energy"],
+        "enabledFeatures": ["sensor-history"],
         "enabledCategories": ["light", "plug"]
       },
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },

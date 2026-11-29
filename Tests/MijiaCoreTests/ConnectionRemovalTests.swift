@@ -130,14 +130,9 @@ struct ConnectionRemovalTests {
         let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: { _, _ in gated }, defaults: defaults)
         store.toastAutoDismissInterval = nil
 
-        // Seed energy/sensor/offline history and user preference.
-        let plug1 = SmartDevice(id: "plug.1", name: "插座", roomId: "r1", roomName: "客厅", model: "cuco.plug", isOnline: true, kind: .plug(PlugSpec(switchEntityId: "switch.p1", isOn: true, powerWatts: 42, energyKwh: 1.0)))
-        let plug2 = SmartDevice(id: "plug.1", name: "插座", roomId: "r1", roomName: "客厅", model: "cuco.plug", isOnline: true, kind: .plug(PlugSpec(switchEntityId: "switch.p1", isOn: true, powerWatts: 42, energyKwh: 2.5)))
+        // Seed sensor history and user preference.
         let sensor = SmartDevice(id: "sensor.1", name: "温湿度", roomId: "r1", roomName: "客厅", model: "miaomiaoce.sensor", isOnline: true, kind: .sensor(SensorSpec(temperature: 23.5, humidity: 50)))
-        store.energyHistory.record(devices: [plug1], deviceBackends: ["plug.1": .homeAssistant], now: Self.fixedNow)
-        store.energyHistory.record(devices: [plug2], deviceBackends: ["plug.1": .homeAssistant], now: Self.fixedNow.addingTimeInterval(600))
         store.sensorHistory.record(devices: [sensor], now: Self.fixedNow)
-        store.offlineHistory.record(devices: [plug2], now: Self.fixedNow)
         store.favoriteDeviceIds.insert("plug.1")
 
         let preview = store.previewHomeAssistantRemoval()
@@ -173,11 +168,8 @@ struct ConnectionRemovalTests {
         // HA-scoped bindings cleared; HA history preserved under its original scope ("历史按原归属保留").
         #expect(!HAPlaintextConsent.isApproved(Self.haURL, defaults: defaults))
         #expect(defaults.string(forKey: HAAddressPolicy.rememberedUUIDKey) == nil)
-        let persistedEnergy = EnergyHistory(defaults: defaults)
-        persistedEnergy.setConnectionScope(ConnectionRemovalStore.haScope(serverURL: Self.haURL))
         let persistedSensor = SensorHistory(defaults: defaults)
         persistedSensor.setConnectionScope(ConnectionRemovalStore.haScope(serverURL: Self.haURL))
-        #expect(persistedEnergy.hasMeasuredConsumption)
         #expect(persistedSensor.points(forDevice: "sensor.1", window: .last24Hours, now: Self.fixedNow).contains { $0.isObserved })
         #expect(store.favoriteDeviceIds.contains("plug.1"))
     }

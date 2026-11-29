@@ -1,7 +1,6 @@
 public enum NotificationCategory: Sendable {
     case safetyAlert(SafetyAlert)
     case externalAction
-    case weeklyHealthReport
     /// A doorbell press (#10): somebody is at the door right now.
     case doorbell
 }
@@ -37,8 +36,6 @@ public struct NotificationDeliveryPolicy: Equatable, Sendable {
             return Self(interruptionLevel: .timeSensitive, relevanceScore: 1)
         case .externalAction:
             return Self(interruptionLevel: ordinaryLevel, relevanceScore: 0.3)
-        case .weeklyHealthReport:
-            return Self(interruptionLevel: .passive, relevanceScore: 0)
         case .doorbell:
             // The press lasts a second and the visitor is still there, so it keeps its priority in
             // Focus like the hazard alerts; it still ranks below an alarm.

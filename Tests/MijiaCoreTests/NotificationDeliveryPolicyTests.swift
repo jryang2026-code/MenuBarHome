@@ -27,7 +27,6 @@ struct NotificationDeliveryPolicyTests {
     @Test("Routine notifications stay in the list during Focus")
     func routineNotificationsBecomePassive() {
         expectPolicy(for: .externalAction, ordinary: .active, focused: .passive, score: 0.3)
-        expectPolicy(for: .weeklyHealthReport, ordinary: .passive, focused: .passive, score: 0)
     }
 
     @Test("A doorbell press keeps its priority in Focus, below an alarm")
