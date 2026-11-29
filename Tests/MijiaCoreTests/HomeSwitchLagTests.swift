@@ -135,7 +135,8 @@ private actor ControlledHomeSwitchProvider: HomeProvider {
 @MainActor
 private func waitForMainActor(
     _ label: String,
-    timeout: Duration = .seconds(25),
+    // Under the full parallel CI run a 0.05s test here has taken 28s; the suite's 2-minute limit still bounds a real hang.
+    timeout: Duration = .seconds(90),
     condition: @MainActor () -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock.now.advanced(by: timeout)

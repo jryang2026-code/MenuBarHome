@@ -2207,19 +2207,19 @@ private struct ConnectionSettingsTab: View {
         case .blocked:
             return L10n.tr("● 未连接", "● Disconnected")
         case .notConfigured:
-            return L10n.tr("未配置数据源", "No data source configured")
+            return L10n.tr("○ 待连接", "○ Not connected")
         }
     }
 
     private var connectionBadgeColor: Color {
         switch store.panelHealth {
-        case .ok where store.homeBackend == .demo:
+        case .ok where store.homeBackend == .demo, .notConfigured:
             return .secondary
         case .ok:
             return .green
         case .connecting, .degraded:
             return .orange
-        case .blocked, .notConfigured:
+        case .blocked:
             return .red
         }
     }
@@ -2889,7 +2889,9 @@ private struct AboutSettingsTab: View {
         VStack(alignment: .leading, spacing: 16) {
             aboutHeader
 
-            UpdateSection(store: store)
+            SettingsSection(title: L10n.tr("软件更新", "Software Update")) {
+                UpdateSection(store: store)
+            }
 
             if store.hasCompletedOnboarding {
                 aboutSetupGuide
@@ -2954,6 +2956,9 @@ private struct AboutSettingsTab: View {
     private var aboutSetupGuide: some View {
         SettingsSection(title: L10n.tr("初始设置引导", "Setup Guide"), anchor: .setupGuide) {
             HStack(spacing: 12) {
+                Text(L10n.tr("再走一遍连接平台和挑选设备", "Walk through connecting and picking devices again"))
+                    .font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(DesignTokens.secondaryText)
 
                 Spacer(minLength: 8)
 
@@ -2989,55 +2994,16 @@ private struct AboutSettingsTab: View {
         let errorTimestamps = errorLog.errorTimestamps
 
         SettingsSection(title: L10n.tr("诊断与排障工具", "Diagnostics & Troubleshooting"), anchor: .copyDiagnostics) {
-            Text(L10n.tr(
-                "不含账号、密钥与设备 ID",
-                "No accounts, keys or device IDs"
-            ))
-            .font(.system(size: DesignTokens.TypeSize.caption))
-            .foregroundStyle(DesignTokens.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
-
-            if let lastErrorAt = errorTimestamps.last {
-                Text(L10n.tr(
-                    "近期错误：\(errorTimestamps.count) 次（最近一次 \(lastErrorAt.formatted(date: .abbreviated, time: .shortened))）",
-                    "Recent errors: \(errorTimestamps.count), latest \(lastErrorAt.formatted(date: .abbreviated, time: .shortened))"
-                ))
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .monospacedDigit()
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    copyDiagnostics()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.on.doc")
-                        Text(L10n.tr(
-                            "复制脱敏诊断报告",
-                            "Copy Diagnostics Report"
-                        ))
-                    }
+            // One action per row, explanation on the left, like every other settings row.
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.tr("反馈问题", "Report a Problem"))
+                    Text(L10n.tr("打开 GitHub 新建问题，并复制脱敏诊断", "Opens GitHub and copies redacted diagnostics"))
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-
-                if didCopy {
-                    Label(L10n.tr("已复制", "Copied"), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                        .foregroundStyle(.green)
-                }
-
-                Spacer()
-
-                Button(L10n.tr("打开 GitHub Issues", "Open GitHub Issues")) {
-                    if let url = URL(string: "https://github.com/jryang2026-code/MenuBarHome/issues") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                .buttonStyle(PillActionButtonStyle())
-            }
-
-            HStack(alignment: .top, spacing: 8) {
+                Spacer(minLength: 8)
                 Button {
                     openFeedbackIssue()
                 } label: {
@@ -3047,11 +3013,43 @@ private struct AboutSettingsTab: View {
                     }
                 }
                 .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+            }
 
-                Text(L10n.tr("打开 GitHub 并复制脱敏诊断", "Opens GitHub and copies redacted diagnostics"))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+            Divider().overlay(Color.primary.opacity(0.06))
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.tr("复制脱敏诊断报告", "Copy Diagnostics Report"))
+                    Text(L10n.tr("不含账号、密钥与设备 ID", "No accounts, keys or device IDs"))
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let lastErrorAt = errorTimestamps.last {
+                        Text(L10n.tr(
+                            "近期错误：\(errorTimestamps.count) 次（最近一次 \(lastErrorAt.formatted(date: .abbreviated, time: .shortened))）",
+                            "Recent errors: \(errorTimestamps.count), latest \(lastErrorAt.formatted(date: .abbreviated, time: .shortened))"
+                        ))
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 8)
+                if didCopy {
+                    Label(L10n.tr("已复制", "Copied"), systemImage: "checkmark.circle.fill")
+                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                        .foregroundStyle(.green)
+                        .transition(.opacity)
+                }
+                Button {
+                    copyDiagnostics()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.on.doc")
+                        Text(L10n.tr("复制", "Copy"))
+                    }
+                }
+                .buttonStyle(PillActionButtonStyle())
             }
 
             DisclosureGroup(isExpanded: $showsDiagnosticsPreview) {
@@ -3435,7 +3433,9 @@ struct LGWebOSSettingsSection: View {
         let isPaired = !store.lgConfig.clientKey.isEmpty
         let hasHost = !hostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         SettingsSection(title: L10n.tr("LG 电视", "LG TV"), anchor: .lgTV) {
-            HStack {
+            HStack(spacing: 10) {
+                Text(L10n.tr("启用 LG 电视局域网控制", "Enable LG TV LAN Control"))
+                    .font(.system(size: DesignTokens.TypeSize.body))
                 Spacer()
                 Text(isPaired
                      ? L10n.tr("● 已配对密钥", "● Paired")
@@ -3444,12 +3444,6 @@ struct LGWebOSSettingsSection: View {
                         : L10n.tr("● 已停用", "● Disabled")))
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                     .foregroundStyle(isPaired ? .green : (isEnabled ? .orange : .secondary))
-            }
-
-            HStack {
-                Text(L10n.tr("启用 LG 电视局域网控制", "Enable LG TV LAN Control"))
-                    .font(.system(size: DesignTokens.TypeSize.body))
-                Spacer()
                 Toggle(L10n.tr("启用 LG 电视局域网控制", "Enable LG TV LAN Control"), isOn: $isEnabled)
                     .labelsHidden()
                     .glassLabelHidden()
