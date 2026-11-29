@@ -295,4 +295,54 @@ struct UpgradeCleanup150Tests {
         #expect(checkedLegacy.remaining.isEmpty && storage.writes == 1)
         #expect(FileManager.default.fileExists(atPath: outsideVictim.path))
     }
+
+    @Test("Cleanup preserves protected credentials added after cache build and leaves done flag unset on undecodable fresh read")
+    func cachedVaultReReadsFreshBeforeCleanupAndFailsClosedOnCorruptFreshRead() async throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("old-ha".utf8),
+            "assistant_api_key": Data("retired".utf8),
+        ]))
+        let storage = MemoryVaultStorage(blob: seeded)
+        let vault = CredentialVault(storage: storage.storage)
+        #expect(vault.lookup("ha_access_token") == .value(Data("old-ha".utf8)))
+
+        let otherProcess = CredentialVault(storage: storage.storage)
+        try #require(otherProcess.setAll([
+            "mi_session_x": Data("fresh-mi".utf8),
+            "ha_access_token": Data("fresh-ha".utf8),
+        ]))
+        let writesBeforeCleanup = storage.writes
+        let defaults = InMemoryUserDefaults()
+        let proc = FakeProcessControl()
+
+        let ok = await UpgradeCleanup150.run(environment: .init(
+            vault: vault, defaults: defaults, defaultsKeys: defaultsKeysProvider(defaults),
+            appSupportDirectory: root, processControl: proc.control
+        ))
+        #expect(ok.completed && defaults.bool(forKey: UpgradeCleanup150.doneKey))
+        #expect(storage.writes == writesBeforeCleanup + 1)
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("fresh-ha".utf8),
+            "mi_session_x": Data("fresh-mi".utf8),
+        ])
+        #expect(vault.lookup("mi_session_x") == .value(Data("fresh-mi".utf8)))
+
+        // Undecodable fresh read after cache was built aborts write and keeps doneKey unset.
+        let corruptStorage = MemoryVaultStorage(blob: seeded)
+        let cachedVault = CredentialVault(storage: corruptStorage.storage)
+        #expect(cachedVault.lookup("ha_access_token") == .value(Data("old-ha".utf8)))
+        corruptStorage.readResult = .found(Data("corrupt-blob".utf8))
+        let retryDefaults = InMemoryUserDefaults()
+
+        let failed = await UpgradeCleanup150.run(environment: .init(
+            vault: cachedVault, defaults: retryDefaults, defaultsKeys: defaultsKeysProvider(retryDefaults),
+            appSupportDirectory: root, processControl: proc.control
+        ))
+        #expect(!failed.completed && failed.failures.contains("vault_unavailable"))
+        #expect(!retryDefaults.bool(forKey: UpgradeCleanup150.doneKey))
+        #expect(corruptStorage.writes == 0 && corruptStorage.rawBlob == seeded)
+    }
 }

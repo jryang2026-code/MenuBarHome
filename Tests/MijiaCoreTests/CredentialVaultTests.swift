@@ -206,4 +206,96 @@ struct CredentialVaultTests {
         #expect(storage.storedItems == [:] && legacy.remaining.isEmpty)
         #expect(vault.lookup(KeychainHelper.tokenAccount) == .missing)
     }
+
+    @Test("Bulk removal re-reads storage fresh so entries added after cache build survive and cache refreshes")
+    func removeAccountsPreservesConcurrentBackingStoreWrites() throws {
+        let seeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("old-ha".utf8),
+            "assistant_api_key": Data("retired".utf8),
+        ]))
+        let storage = MemoryVaultStorage(blob: seeded)
+        let vault = CredentialVault(storage: storage.storage)
+        #expect(vault.lookup("ha_access_token") == .value(Data("old-ha".utf8)))
+        #expect(storage.reads == 1)
+
+        // Simulate another app process writing new credentials after this process built its cache.
+        let otherProcess = CredentialVault(storage: storage.storage)
+        try #require(otherProcess.setAll([
+            "ha_access_token": Data("new-ha".utf8),
+            "mi_session_x": Data("new-mi".utf8),
+        ]))
+        let readsBeforeCleanup = storage.reads
+        let writesBeforeCleanup = storage.writes
+
+        let outcome = vault.removeAccounts(matching: UpgradeCleanup150.isRetiredVaultAccount)
+        #expect(outcome == .updated(1))
+        #expect(storage.reads == readsBeforeCleanup + 1)
+        #expect(storage.writes == writesBeforeCleanup + 1)
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("new-ha".utf8),
+            "mi_session_x": Data("new-mi".utf8),
+        ])
+        // In-process cache reflects the written fresh dictionary without another Keychain read.
+        #expect(vault.lookup("ha_access_token") == .value(Data("new-ha".utf8)))
+        #expect(vault.lookup("mi_session_x") == .value(Data("new-mi".utf8)))
+        #expect(vault.lookup("assistant_api_key") == .missing)
+        #expect(storage.reads == readsBeforeCleanup + 1)
+    }
+
+    @Test("Bulk removal aborts without writing when fresh read is unavailable or undecodable")
+    func removeAccountsAbortsOnUnreadableOrUndecodableFreshRead() throws {
+        let seeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("ha".utf8),
+            "assistant_api_key": Data("retired".utf8),
+        ]))
+        let cases: [CredentialVault.Storage.ReadResult] = [
+            .unavailable,
+            .found(Data("not-a-vault".utf8)),
+            .found(Data(#"{"version":2,"items":{}}"#.utf8)),
+        ]
+        for freshFailure in cases {
+            let storage = MemoryVaultStorage(blob: seeded)
+            let vault = CredentialVault(storage: storage.storage)
+            #expect(vault.lookup("ha_access_token") == .value(Data("ha".utf8)))
+
+            storage.readResult = freshFailure
+            #expect(vault.removeAccounts(matching: UpgradeCleanup150.isRetiredVaultAccount) == .unavailable)
+            #expect(storage.writes == 0)
+            #expect(storage.rawBlob == seeded)
+        }
+    }
+
+    @Test("Bulk removal skips writing when no accounts match in fresh storage")
+    func removeAccountsSkipsWriteWhenNothingMatches() throws {
+        let protected = [
+            "ha_access_token": Data("ha".utf8),
+            "mi_session_x": Data("mi".utf8),
+        ]
+        let protectedBlob = try #require(CredentialVault.encode(protected))
+        let storage = MemoryVaultStorage(blob: protectedBlob)
+        let vault = CredentialVault(storage: storage.storage)
+        #expect(vault.lookup("ha_access_token") == .value(Data("ha".utf8)))
+
+        #expect(vault.removeAccounts(matching: UpgradeCleanup150.isRetiredVaultAccount) == .unchanged)
+        #expect(storage.writes == 0)
+        #expect(storage.storedItems == protected)
+
+        // Even if the stale cache still had a retired key, skip writing when fresh storage already dropped it.
+        let staleSeeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("ha".utf8),
+            "assistant_api_key": Data("retired".utf8),
+        ]))
+        let staleStorage = MemoryVaultStorage(blob: staleSeeded)
+        let staleVault = CredentialVault(storage: staleStorage.storage)
+        #expect(staleVault.lookup("assistant_api_key") == .value(Data("retired".utf8)))
+
+        let otherProcess = CredentialVault(storage: staleStorage.storage)
+        try #require(otherProcess.setAll(["assistant_api_key": nil, "mi_session_x": Data("mi".utf8)]))
+        let writesBeforeCleanup = staleStorage.writes
+
+        #expect(staleVault.removeAccounts(matching: UpgradeCleanup150.isRetiredVaultAccount) == .unchanged)
+        #expect(staleStorage.writes == writesBeforeCleanup)
+        #expect(staleVault.lookup("mi_session_x") == .value(Data("mi".utf8)))
+        #expect(staleVault.lookup("assistant_api_key") == .missing)
+    }
 }
