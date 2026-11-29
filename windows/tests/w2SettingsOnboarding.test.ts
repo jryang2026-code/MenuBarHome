@@ -34,13 +34,6 @@ import {
 } from "../src/ui/onboardingGuide.js";
 import { loadSettings, readAskWhenUnsure } from "../src/ui/settings.js";
 import { probeAssistantConnection } from "../src/ui/settingsEvents.js";
-import {
-  SettingsSearchSelection,
-  UNRESTRICTED_SETTINGS_AVAILABILITY,
-  clearSettingsHighlight,
-  searchSettings,
-  settingsSearchEntries,
-} from "../src/ui/settingsSearch.js";
 
 let dom: Window;
 
@@ -105,112 +98,6 @@ beforeEach(() => {
 afterEach(async () => {
   setLanguage("zh-Hans");
   await closeTestWindow(dom);
-});
-
-describe("Wave 2 · A16 Settings Full-Text Anchor Search", () => {
-  it("indexes 35+ anchors and attaches every reachable anchor in the rendered Settings DOM", async () => {
-    startDemoApp({ cloudConsentEndpoints: ["openrouter.ai"] });
-    await click("#btn-settings");
-
-    const entries = settingsSearchEntries({
-      hasCloudConsentEndpoints: true,
-      hasAvailableUpdate: false,
-    });
-    assert.ok(entries.length >= 35, `expected >= 35 anchors, got ${entries.length}`);
-
-    for (const entry of entries) {
-      const target = document.querySelector(`[data-settings-anchor="${entry.anchor}"]`);
-      assert.ok(target, `Anchor "${entry.anchor}" is missing [data-settings-anchor] in Settings DOM`);
-    }
-  });
-
-  it("matches Chinese, Traditional Chinese, English, pinyin, and colloquial synonyms", () => {
-    const cases: ReadonlyArray<readonly [string, string]> = [
-      ["开机", "launchAtLogin"],
-      ["自启", "launchAtLogin"],
-      ["startup", "launchAtLogin"],
-      ["kaiji", "launchAtLogin"],
-      ["密钥", "assistantAPIKey"],
-      ["token", "haToken"],
-      ["key", "assistantAPIKey"],
-      ["全关", "allOffDevices"],
-      ["all off", "allOffDevices"],
-      ["语音", "voiceControl"],
-      ["mic", "voiceControl"],
-      ["锁屏", "blockControlWhileLocked"],
-      ["lock", "blockControlWhileLocked"],
-      ["代理", "assistantBaseURL"],
-      ["url", "haServerAddress"],
-      ["习惯", "habitMemory"],
-      ["habit", "habitMemory"],
-      ["更新", "softwareUpdate"],
-      ["update", "softwareUpdate"],
-      ["新手引导", "setupGuide"],
-      ["吊销", "signOut"],
-    ];
-
-    for (const [query, expectedAnchor] of cases) {
-      const outcome = searchSettings(query, UNRESTRICTED_SETTINGS_AVAILABILITY);
-      assert.ok(
-        outcome.hits.some((hit) => hit.anchor === expectedAnchor),
-        `Query "${query}" did not match expected anchor "${expectedAnchor}"; got [${outcome.hits.map((h) => h.anchor).join(", ")}]`,
-      );
-    }
-
-    const updateWaiting = searchSettings("更新", {
-      hasCloudConsentEndpoints: false,
-      hasAvailableUpdate: true,
-    });
-    assert.equal(
-      updateWaiting.hits.find((h) => h.anchor === "softwareUpdate")?.tab,
-      "general",
-    );
-
-    const blockedConsent = searchSettings("撤销授权", {
-      hasCloudConsentEndpoints: false,
-      hasAvailableUpdate: false,
-    });
-    assert.equal(blockedConsent.hits.length, 0);
-    assert.equal(blockedConsent.blocked?.anchor, "cloudConsent");
-    assert.equal(blockedConsent.blocked?.reason, "noCloudConsent");
-  });
-
-  it("switches category tab, clears search occlusion, and highlights target row on click or Enter", async () => {
-    const app = startDemoApp();
-    await click("#btn-settings");
-    assert.equal(app.settingsTab, "general");
-
-    type("#settings-search-input", "锁屏");
-    const resultsEl = element("#settings-search-results");
-    assert.equal(resultsEl.hidden, false);
-    assert.ok(resultsEl.querySelector('[data-settings-search-hit="blockControlWhileLocked"]'));
-
-    await click('[data-settings-search-hit="blockControlWhileLocked"]');
-    assert.equal(app.settingsTab, "safety");
-    assert.equal(element('[data-settings-panel="safety"]').hidden, false);
-    assert.equal(field("#settings-search-input").value, "");
-    assert.equal(element("#settings-search-results").hidden, true);
-
-    const highlighted = element('[data-settings-anchor="blockControlWhileLocked"]');
-    assert.equal(highlighted.getAttribute("data-settings-highlighted"), "blockControlWhileLocked");
-    assert.ok(highlighted.classList.contains("is-search-highlighted"));
-
-    type("#settings-search-input", "habit");
-    const input = field("#settings-search-input");
-    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await setImmediate();
-
-    assert.equal(app.settingsTab, "assistant");
-    assert.equal(element("#settings-search-results").hidden, true);
-    clearSettingsHighlight(app.root);
-
-    assert.equal(SettingsSearchSelection.moved(null, 1, 3), 0);
-    assert.equal(SettingsSearchSelection.moved(0, 1, 3), 1);
-    assert.equal(SettingsSearchSelection.moved(2, 1, 3), 2);
-    assert.equal(SettingsSearchSelection.commitIndex(null, 3), 0);
-    assert.equal(SettingsSearchSelection.clamped(5, 2), 1);
-  });
 });
 
 describe("Wave 2 · A16 Multi-Step Onboarding Guide & Custom Preset Latch", () => {

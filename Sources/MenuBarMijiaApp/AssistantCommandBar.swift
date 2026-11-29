@@ -1219,11 +1219,6 @@ struct AssistantSettingsSection: View {
     /// Two-click confirm for 移除此服务商 (P5a-M): the first click only arms the button.
     @State private var isArmedForRemoval = false
     @Environment(\.settingsUnsavedChanges) private var unsaved
-    @Environment(\.settingsSearchFocus) private var searchFocus
-    /// Rows that live inside 高级; a search hit on one opens the disclosure.
-    static let advancedAnchors: Set<SettingsAnchor?> = [
-        .assistantServiceAddress, .assistantModel, .assistantKeyImport, .assistantRemoveProvider, .habitMemory, .onDeviceSpeech
-    ]
     /// The fields as last loaded or saved; edits that differ from them are unsaved (#148).
     @State private var savedFields: AssistantSettingsDraft.Fields?
 
@@ -1275,7 +1270,6 @@ struct AssistantSettingsSection: View {
             }
             .toggleStyle(.glass)
             .controlSize(.regular)
-            .settingsRow(anchor: .assistantEnable)
 
             if !store.aiAssistantEnabled {
                 Text(AssistantSettingsCopy.disabledHint)
@@ -1284,7 +1278,6 @@ struct AssistantSettingsSection: View {
             }
 
             localFoundationModelCard(localCard)
-                .settingsRow(anchor: .assistantLocalModel)
 
             HStack {
                 Text(AssistantSettingsCopy.providerLabel)
@@ -1317,13 +1310,11 @@ struct AssistantSettingsSection: View {
                 .frame(width: DesignTokens.Settings.fieldWidth)
                 .controlSize(.regular)
             }
-            .settingsRow(anchor: .assistantProvider)
 
             labeledField(AssistantSettingsCopy.apiKeyLabel) {
                 SecureField(AssistantSettingsCopy.apiKeyPlaceholder, text: $apiKeyDraft)
                     .textFieldStyle(.roundedBorder)
             }
-            .settingsRow(anchor: .assistantAPIKey)
 
             HStack(spacing: 6) {
                 Button(isTestingConnection ? AssistantSettingsCopy.testingConnection : AssistantSettingsCopy.testConnection) {
@@ -1341,7 +1332,6 @@ struct AssistantSettingsSection: View {
                 .help(store.aiAssistantEnabled
                     ? ""
                     : L10n.tr("AI 助手已关闭，测试连接不可用", "The AI assistant is off; the connection check is unavailable"))
-                .settingsRow(anchor: .assistantTest)
 
                 Spacer()
 
@@ -1365,7 +1355,6 @@ struct AssistantSettingsSection: View {
             .toggleStyle(.glass)
             .controlSize(.regular)
             .padding(.top, 4)
-            .settingsRow(anchor: .proactiveSuggestions)
 
             VStack(alignment: .leading, spacing: 3) {
                 Toggle(isOn: Binding(
@@ -1382,7 +1371,6 @@ struct AssistantSettingsSection: View {
                     .font(.system(size: DesignTokens.TypeSize.caption))
                     .foregroundStyle(DesignTokens.secondaryText)
             }
-            .settingsRow(anchor: .askWhenUnsure)
 
             consentedEndpointsRow
 
@@ -1410,7 +1398,6 @@ struct AssistantSettingsSection: View {
                     VStack(alignment: .leading, spacing: 9) {
                         advancedFields(importedSource: importedSource)
                         habitSection(habitItems: habitItems, habitCount: habitCount)
-                            .settingsRow(anchor: .habitMemory)
                     }
                     .padding(.top, 6)
                 }
@@ -1433,13 +1420,10 @@ struct AssistantSettingsSection: View {
             selectedPreset = AssistantProviderPreset.infer(baseURL: config.baseURL)
             apiKeyDraft = store.storedAssistantAPIKey(forBaseURL: config.baseURL)
             savedFields = draftFields
-            if selectedPreset == .custom || Self.advancedAnchors.contains(searchFocus?.highlight) {
+            if selectedPreset == .custom {
                 showsAdvanced = true
             }
             registerUnsavedForm()
-        }
-        .onChange(of: searchFocus?.highlight) { _, highlight in
-            if Self.advancedAnchors.contains(highlight) { showsAdvanced = true }
         }
         .onChange(of: hasUnsavedEdits) { _, _ in registerUnsavedForm() }
         .onDisappear { unsaved?.unregister("assistant") }
@@ -1561,7 +1545,6 @@ struct AssistantSettingsSection: View {
             )
             .textFieldStyle(.roundedBorder)
         }
-        .settingsRow(anchor: .assistantServiceAddress)
 
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
@@ -1592,11 +1575,9 @@ struct AssistantSettingsSection: View {
             .controlSize(.regular)
             .font(.system(size: DesignTokens.TypeSize.body, design: .monospaced))
         }
-        .settingsRow(anchor: .assistantModel)
 
         if selectedPreset.supportsKeyImport {
             keyImportRow(importedSource: importedSource)
-                .settingsRow(anchor: .assistantKeyImport)
         }
 
         HStack(spacing: 6) {
@@ -1624,7 +1605,6 @@ struct AssistantSettingsSection: View {
             .buttonStyle(PillActionButtonStyle())
             Spacer()
         }
-        .settingsRow(anchor: .assistantRemoveProvider)
     }
 
     /// Whether the current UI language ships an on-device recognizer on this Mac (#50).
@@ -1731,7 +1711,6 @@ struct AssistantSettingsSection: View {
             }
             .toggleStyle(.glass)
             .controlSize(.regular)
-            .settingsRow(anchor: .onDeviceSpeech)
             .help(L10n.tr("不把声音发给苹果，系统支持时生效", "Keeps audio off Apple's servers when macOS supports it"))
 
         }

@@ -81,6 +81,133 @@ export function normalizeSettingsTab(raw: unknown): SettingsTab {
   }
 }
 
+/** Addressable Settings destinations jumped to from panel notices or cross-tab links. */
+export type SettingsAnchor =
+  | "miAccount"
+  | "miCloudRegion"
+  | "scanUnsupportedDevices"
+  | "copyDiagnostics"
+  | "softwareUpdate";
+
+const VALID_SETTINGS_ANCHORS = new Set<SettingsAnchor>([
+  "miAccount",
+  "miCloudRegion",
+  "scanUnsupportedDevices",
+  "copyDiagnostics",
+  "softwareUpdate",
+]);
+
+export function normalizeSettingsAnchor(raw: unknown): SettingsAnchor | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return VALID_SETTINGS_ANCHORS.has(trimmed as SettingsAnchor)
+    ? (trimmed as SettingsAnchor)
+    : null;
+}
+
+export function resolveSettingsAnchorTab(anchor: SettingsAnchor, hasAvailableUpdate: boolean): SettingsTab {
+  if (anchor === "softwareUpdate") {
+    return hasAvailableUpdate ? "general" : "about";
+  }
+  return "connection";
+}
+
+interface HighlightTimerState {
+  timerId: number | null;
+  anchor: SettingsAnchor | null;
+}
+
+const highlightStateByRoot = new WeakMap<HTMLElement, HighlightTimerState>();
+
+export const SETTINGS_HIGHLIGHT_DURATION_MS = 1600;
+
+export function clearSettingsHighlight(root: HTMLElement): void {
+  const ownerWin = root.ownerDocument?.defaultView ?? window;
+  const existing = highlightStateByRoot.get(root);
+  if (existing && existing.timerId !== null) {
+    ownerWin.clearTimeout(existing.timerId);
+    existing.timerId = null;
+  }
+  if (existing) {
+    existing.anchor = null;
+  }
+  root.querySelectorAll<HTMLElement>("[data-settings-highlighted]").forEach((el) => {
+    el.removeAttribute("data-settings-highlighted");
+    el.style.removeProperty("outline");
+    el.style.removeProperty("outline-offset");
+    el.style.removeProperty("background-color");
+    el.style.removeProperty("transition");
+  });
+}
+
+function applyHighlightVisuals(target: HTMLElement, anchor: SettingsAnchor): void {
+  let ancestorDetails = target.closest("details");
+  while (ancestorDetails) {
+    ancestorDetails.open = true;
+    ancestorDetails = ancestorDetails.parentElement?.closest("details") ?? null;
+  }
+
+  target.setAttribute("data-settings-highlighted", anchor);
+  target.style.transition = "outline-color 180ms ease, background-color 180ms ease";
+  target.style.outline = "2px solid rgba(59, 130, 246, 0.85)";
+  target.style.outlineOffset = "3px";
+  target.style.backgroundColor = "rgba(59, 130, 246, 0.10)";
+}
+
+/** Re-applies active highlight styling/expansion after a settings re-render without resetting timer or focus. */
+export function restoreActiveSettingsHighlight(root: HTMLElement): void {
+  const anchor = highlightStateByRoot.get(root)?.anchor ?? null;
+  if (!anchor) return;
+  const target = root.querySelector<HTMLElement>(`[data-settings-anchor="${anchor}"]`);
+  if (!target) return;
+  applyHighlightVisuals(target, anchor);
+}
+
+export function highlightSettingsAnchor(
+  root: HTMLElement,
+  anchor: SettingsAnchor,
+  durationMs: number = SETTINGS_HIGHLIGHT_DURATION_MS,
+): HTMLElement | null {
+  clearSettingsHighlight(root);
+  const target = root.querySelector<HTMLElement>(`[data-settings-anchor="${anchor}"]`);
+  if (!target) return null;
+
+  applyHighlightVisuals(target, anchor);
+
+  if (typeof target.scrollIntoView === "function") {
+    try {
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+    } catch {
+      target.scrollIntoView();
+    }
+  }
+
+  const body = root.querySelector<HTMLElement>(".cc-sheet-body");
+  if (body && body.contains(target)) {
+    const targetTop = target.offsetTop;
+    const bodyHeight = body.clientHeight;
+    if (bodyHeight > 0 && targetTop > 0) {
+      body.scrollTop = Math.max(0, targetTop - Math.floor(bodyHeight / 3));
+    }
+  }
+
+  const focusable = target.matches("input, select, textarea, button")
+    ? target
+    : target.querySelector<HTMLElement>("input, select, textarea, button");
+  focusable?.focus({ preventScroll: true });
+
+  const ownerWin = root.ownerDocument?.defaultView ?? window;
+  const state: HighlightTimerState = { timerId: null, anchor };
+  highlightStateByRoot.set(root, state);
+  state.timerId = ownerWin.setTimeout(() => {
+    if (highlightStateByRoot.get(root)?.anchor === anchor) {
+      clearSettingsHighlight(root);
+    }
+  }, durationMs);
+
+  return target;
+}
+
 export interface SettingsTabSpec {
   readonly id: SettingsTab;
   readonly title: string;
@@ -308,17 +435,12 @@ export interface SettingsViewContext {
 
   /**
    * Two-column macOS System Settings layout inside `.cc-settings-sheet`: translucent left rail
-   * (search + 5 colored category rows) beside the scrollable detail pane and bottom save bar.
+   * (5 colored category rows) beside the scrollable detail pane and bottom save bar.
    * Every panel stays mounted behind `hidden`, so drafts survive tab switches.
    */
   export function renderSettingsModal(ctx: SettingsViewContext): string {
     const activeTab = normalizeSettingsTab(ctx.activeTab);
     const activeSpec = getSettingsTabSpec(activeTab);
-    const searchPlaceholder = tr3(
-      "搜索设置",
-      "搜尋設定",
-      "Search",
-    );
     return `
       <div class="cc-sheet-backdrop">
         <div class="cc-sheet cc-settings-sheet" role="dialog" aria-modal="true" aria-label="${ctx.escapeHtml(tr3("设置", "設定", "Settings"))}">
@@ -328,33 +450,6 @@ export interface SettingsViewContext {
 
           <div class="cc-settings-shell">
             <aside class="cc-settings-sidebar">
-              <div class="cc-settings-search">
-                <div class="cc-settings-search-box">
-                  <span class="cc-settings-search-icon" aria-hidden="true">${SF_ICONS.search}</span>
-                  <input
-                    id="settings-search-input"
-                    class="cc-settings-search-input"
-                    type="search"
-                    autocomplete="off"
-                    placeholder="${ctx.escapeHtml(searchPlaceholder)}"
-                    aria-label="${ctx.escapeHtml(tr3("搜索设置", "搜尋設定", "Search Settings"))}"
-                  />
-                  <button
-                    type="button"
-                    class="cc-inline-pill"
-                    id="btn-clear-settings-search"
-                    hidden
-                    aria-label="${ctx.escapeHtml(tr3("清空搜索", "清空搜尋", "Clear Search"))}"
-                  >${ctx.escapeHtml(tr3("清空", "清空", "Clear"))}</button>
-                </div>
-                <div
-                  id="settings-search-results"
-                  class="cc-settings-search-results"
-                  role="listbox"
-                  hidden
-                ></div>
-              </div>
-
               <div class="cc-settings-nav cc-settings-tabs" role="tablist" aria-orientation="vertical" aria-label="${t("设置分类")}">
                 ${SETTINGS_TABS.map((tab) => {
                   const active = tab.id === activeTab;

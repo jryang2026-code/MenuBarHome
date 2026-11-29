@@ -47,13 +47,14 @@ import { getDdcDisplayController } from "./ddcDisplaySection.js";
 import { getTVBridgeController } from "./tvBridgeSection.js";
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { loadSettings, stripCredentialFieldsFromStoredCopies, evaluateLegacyOnboardingMigration, writeSettingsForStorage } from "./settings.js";
-import { normalizeSettingsTab, type SettingsTab } from "./settingsViews.js";
 import {
   clearSettingsHighlight,
   highlightSettingsAnchor,
   normalizeSettingsAnchor,
+  normalizeSettingsTab,
   type SettingsAnchor,
-} from "./settingsSearch.js";
+  type SettingsTab,
+} from "./settingsViews.js";
 import {
   clearHostActivitiesOnSignOut,
   collapseActivityStackOnHide,

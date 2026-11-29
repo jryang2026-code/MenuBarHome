@@ -28,7 +28,6 @@ enum CompanionSettingsCopy {
 struct AutomationSettingsSection: View {
     let store: HomeStore
 
-    @Environment(\.settingsSearchFocus) private var searchFocus
     @State private var companionCheckReport: CompanionCheckReport?
     @State private var showsCompanion = false
     /// Loaded in `onAppear`; a `@State` initializer would re-decode `UserDefaults` on every render.
@@ -126,7 +125,6 @@ struct AutomationSettingsSection: View {
             .foregroundStyle(DesignTokens.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .settingsRow(anchor: .scheduledCommands)
         .confirmationDialog(
             L10n.tr("关闭定时任务？", "Turn off scheduled commands?"),
             isPresented: Binding(
@@ -152,7 +150,7 @@ struct AutomationSettingsSection: View {
 
     var body: some View {
         let _ = store.effectiveLanguage
-        SettingsSection(title: L10n.tr("自动化与外部控制", "Automation & External Control"), anchor: .automationRules) {
+        SettingsSection(title: L10n.tr("自动化与外部控制", "Automation & External Control")) {
             scheduledCommandsToggle
 
             Toggle(L10n.tr("运行自动化规则", "Run automation rules"), isOn: Binding(
@@ -271,16 +269,11 @@ struct AutomationSettingsSection: View {
                 Text(L10n.tr("高级", "Advanced"))
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
             }
-            .settingsRow(anchor: .raycast)
         }
         .onAppear {
-            if searchFocus?.highlight == .raycast { showsCompanion = true }
             rules = store.automationRuleStore.load()
             refreshPausedQuickActions()
             locationAuthorized = MacHardwareProbe.isWiFiAuthorized
-        }
-        .onChange(of: searchFocus?.highlight) { _, highlight in
-            if highlight == .raycast { showsCompanion = true }
         }
         // Coming back from System Settings is the moment the state actually changed.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

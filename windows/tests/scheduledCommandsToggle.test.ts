@@ -47,7 +47,6 @@ import {
   scheduledCommandIdentity,
   setScheduledCommandsRunning,
 } from "../src/ui/scheduledCommands.js";
-import { resolveSettingsAnchorTab, searchSettings, UNRESTRICTED_SETTINGS_AVAILABILITY } from "../src/ui/settingsSearch.js";
 
 const now = 1_800_000_000_000;
 
@@ -538,7 +537,7 @@ describe("Timer switch: in-flight run", () => {
 });
 
 describe("Timer switch: settings entry", () => {
-  it("renders the switch, persists the choice and exposes a search anchor", async () => {
+  it("renders the switch and persists the choice", async () => {
     const instance = app();
     instance.activeSheet = "settings";
     instance.render();
@@ -546,11 +545,6 @@ describe("Timer switch: settings entry", () => {
     assert.ok(toggle, "the switch must be reachable from Settings");
     assert.equal(toggle!.checked, true);
     assert.ok(document.querySelector('[data-settings-anchor="scheduledCommands"]'));
-    assert.equal(resolveSettingsAnchorTab("scheduledCommands", false), "safety");
-    const hit = searchSettings("定时任务", UNRESTRICTED_SETTINGS_AVAILABILITY).hits.find(
-      (entry) => entry.anchor === "scheduledCommands",
-    );
-    assert.ok(hit, "定时任务 must be searchable");
 
     instance.scheduledCommands.push(timer("ui-off", now + 60_000));
     instance.scheduledCommandStore.persist();

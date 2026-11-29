@@ -621,14 +621,6 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     assert.ok(generalAfter.querySelector('[data-settings-anchor="tvBridge"]'), "TV Bridge card lives in General");
     assert.equal(safetyPanel.querySelector('[data-settings-anchor="externalDisplayDdc"]'), null);
     assert.equal(safetyPanel.querySelector('[data-settings-anchor="tvBridge"]'), null);
-
-    // Search deep-link auto-opens the folded 高级显示 section and preserves open state across re-render.
-    type("#settings-search-input", "不透明度");
-    await click('[data-settings-search-hit="panelOpacity"]');
-    assert.equal(
-      panel("general").querySelector<HTMLDetailsElement>('details.cc-conn-secondary[data-conn-section="advancedDisplay"]')?.open,
-      true,
-    );
   });
 
   it("uses §1.2 vocabulary in 家居连接, provides 填入常用地址 without overwriting existing input, keeps haDisconnect visible outside folded details, moves dashboardTitle to 常规 › 基础显示, and syncs plaintext warning across draft restore", async () => {
@@ -657,16 +649,6 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
       "resetting the title also discards the typed draft",
     );
     assert.equal(panel("general").querySelector("#btn-reset-custom-home-title"), null);
-
-    // Search for 面板标题 lands on general tab and highlights dashboardTitle.
-    await click('[data-settings-tab="connection"]');
-    type("#settings-search-input", "面板标题");
-    await click('[data-settings-search-hit="dashboardTitle"]');
-    assert.equal(visibleTab(), "general");
-    assert.equal(
-      panel("general").querySelector('[data-settings-anchor="dashboardTitle"]')?.getAttribute("data-settings-highlighted"),
-      "dashboardTitle",
-    );
 
     await click('[data-settings-tab="connection"]');
     const conn = panel("connection");
@@ -765,28 +747,6 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     await click("#btn-unhide-all-devices");
     assert.deepEqual(app.layout.hiddenDeviceIds ?? [], [], "panel tray unhide-all button also restores all devices");
     app.isEditingLayout = false;
-    app.render();
-    await setImmediate();
-
-    // 6. Search section captions match the new tab titles across zh-Hans, zh-Hant, and en.
-    for (const [lang, genSec, connSec] of [
-      ["zh-Hans", "常规", "家居连接"],
-      ["zh-Hant", "常規", "家居連線"],
-      ["en", "General", "Connections"],
-    ] as const) {
-      setLanguage(lang);
-      app.settings.interfaceLanguage = lang;
-      app.render();
-      await setImmediate();
-      type("#settings-search-input", lang === "en" ? "Appearance" : "外观");
-      const genHit = document.querySelector<HTMLElement>('[data-settings-search-hit="appearanceMode"]');
-      assert.ok(genHit?.textContent?.includes(genSec), `appearanceMode search hit in ${lang} should show section ${genSec}`);
-      type("#settings-search-input", "Home Assistant");
-      const connHit = document.querySelector<HTMLElement>('[data-settings-search-hit="haServerAddress"]');
-      assert.ok(connHit?.textContent?.includes(connSec), `haServerAddress search hit in ${lang} should show section ${connSec}`);
-    }
-    setLanguage("zh-Hans");
-    app.settings.interfaceLanguage = "zh-Hans";
     app.render();
     await setImmediate();
 

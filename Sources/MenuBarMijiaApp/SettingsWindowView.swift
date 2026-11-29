@@ -4,40 +4,11 @@ import MijiaCore
 
 // MARK: - Settings Window (#42)
 
-/// The ⌘, window, laid out like System Settings: a vibrancy sidebar of categories on the left, one
-/// pane of cards on the right, and a search field that reaches individual rows.
+/// The ⌘, window, laid out like System Settings: a vibrancy sidebar of categories on the left and
+/// one pane of cards on the right.
 ///
 /// Everything that used to live in the menu-bar popover's long form is here so it survives switching
-/// to the browser to copy a token (audit #42). The sidebar replaced the old capsule rail: six
-/// categories no longer fit comfortably across the top of a 740 pt window once each carries a
-/// coloured tile, and a vertical rail also leaves room for search results to appear in place.
-@MainActor
-private enum SettingsSearchMemoCache {
-    struct Key: Equatable {
-        let query: String
-        let availability: SettingsSearchAvailability
-        let language: AppLanguage
-    }
-
-    private static var lastKey: Key?
-    private static var lastOutcome = SettingsSearchOutcome()
-
-    static func search(
-        query: String,
-        availability: SettingsSearchAvailability,
-        language: AppLanguage
-    ) -> SettingsSearchOutcome {
-        let key = Key(query: query, availability: availability, language: language)
-        if lastKey == key {
-            return lastOutcome
-        }
-        let outcome = SettingsSearch.search(query, availability: availability)
-        lastKey = key
-        lastOutcome = outcome
-        return outcome
-    }
-}
-
+/// to the browser to copy a token (audit #42).
 enum SettingsTopUpdateBanner {
     enum Prompt: Equatable {
         case release(AppRelease, readyToRelaunch: Bool)
@@ -87,14 +58,10 @@ public struct SettingsWindowView: View {
     @State private var lgWakeDisclosure = LGWebOSSettingsSaveGuard.WakeDisclosureState()
     @State private var safetyDisclosure = SafetySettingsDisclosure.State()
     @State private var aboutDisclosure = AboutSettingsDisclosure.State()
-    @State private var focus = SettingsSearchFocus()
+    @State private var anchorFocus = SettingsAnchorFocus()
     @State private var unsaved = SettingsUnsavedChanges()
-    @State private var highlightedResult: Int?
     /// The ⌘, window is a separate scene, so it must apply the app's appearance itself.
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
-    /// The height control lives behind the resolved theme, so the window reads the same stored value
-    /// the general pane does and resolves it identically.
-    @AppStorage(PanelTheme.storageKey) private var panelThemeRaw: String = PanelTheme.defaultValue.rawValue
     @Environment(\.effectiveReduceMotion) private var reduceMotion
 
     public init(store: HomeStore) {
@@ -116,29 +83,6 @@ public struct SettingsWindowView: View {
         _aboutDisclosure = State(initialValue: aboutDisclosure)
     }
 
-    /// Which rows this window is actually drawing, so search never offers a row that is not there.
-    private var searchAvailability: SettingsSearchAvailability {
-        SettingsSearchAvailability(
-            backend: store.homeBackend,
-            hiddenDeviceCount: store.hiddenDevices.count,
-            storedPanelTheme: panelThemeRaw,
-            liquidGlassAvailable: PanelTheme.isLiquidGlassAvailable,
-            hasLocalNetworkBlock: !store.effectiveLocalNetworkBlocks.isEmpty
-        )
-    }
-
-    private var outcome: SettingsSearchOutcome {
-        focus.isSearching
-            ? SettingsSearchMemoCache.search(
-                query: focus.query,
-                availability: searchAvailability,
-                language: store.effectiveLanguage
-            )
-            : SettingsSearchOutcome()
-    }
-
-    private var hits: [SettingsSearchHit] { outcome.hits }
-
     public var body: some View {
         let _ = store.effectiveLanguage
         let opener = SettingsWindowOpener.shared
@@ -146,8 +90,6 @@ public struct SettingsWindowView: View {
             HStack(spacing: 0) {
                 SettingsSidebar(
                     selection: guardedTab,
-                    isSearching: focus.isSearching,
-                    searchField: AnyView(searchField),
                     hasUpdateBadge: SettingsTopUpdateBanner.showsSidebarBadge(for: store.updateState),
                     onSelectCategory: selectCategory
                 )
@@ -178,7 +120,7 @@ public struct SettingsWindowView: View {
         .frame(minWidth: 740, idealWidth: 820, minHeight: 560, idealHeight: 660)
         .font(.system(size: DesignTokens.TypeSize.body))
         .controlSize(.regular)
-        .environment(\.settingsSearchFocus, focus)
+        .environment(\.settingsAnchorFocus, anchorFocus)
         .environment(\.settingsUnsavedChanges, unsaved)
         .background(WindowCloseGuard {
             // Save, Discard or Cancel; a save that fails keeps the window open (#148).
@@ -190,18 +132,9 @@ public struct SettingsWindowView: View {
         .onChange(of: store.toastNotice?.id) { _, _ in
             AppDiagnosticsLog.shared.record(store.toastNotice)
         }
-        .onChange(of: focus.query) { _, _ in
-            // Start on the best match, which is exactly what Return commits. Leaving it nil would
-            // draw no highlighted row while Return still acted on the first one.
-            highlightedResult = SettingsSearchSelection.clamped(0, count: hits.count)
-        }
         .onChange(of: tab) { _, newTab in
-            // A jump changes the tab too; it only abandons its highlight by leaving the pane that
-            // holds the row. Leaving search itself is `selectCategory`'s job: `onChange` does not
-            // fire when the clicked category is already selected, which is how a query used to
-            // survive a click on the category already on screen.
-            if let highlight = focus.highlight, destinationTab(for: highlight) != newTab {
-                focus.endHighlight()
+            if let highlight = anchorFocus.highlight, highlight.tab.canonicalTab != newTab {
+                anchorFocus.endHighlight()
             }
         }
         .onAppear {
@@ -218,46 +151,7 @@ public struct SettingsWindowView: View {
         }
     }
 
-    // MARK: Search
-
-    private var searchField: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SettingsSearchField(
-                text: Binding(get: { focus.query }, set: { focus.query = $0 }),
-                onSubmit: commitSearch,
-                onMove: moveSearch,
-                onCancel: clearSearch
-            )
-            if focus.isSearching {
-                SettingsSearchResults(
-                    hits: hits,
-                    selection: highlightedResult,
-                    blocked: outcome.blocked
-                ) { hit in
-                    jump(to: hit)
-                }
-                .padding(.top, 6)
-            }
-        }
-    }
-
-    private func moveSearch(_ delta: Int) {
-        highlightedResult = SettingsSearchSelection.clamped(
-            SettingsSearchSelection.moved(highlightedResult, by: delta, count: hits.count),
-            count: hits.count
-        )
-    }
-
-    private func commitSearch() {
-        let index = SettingsSearchSelection.commitIndex(highlightedResult, count: hits.count)
-        guard let index else { return }
-        jump(to: hits[index])
-    }
-
-    private func clearSearch() {
-        focus.clearQuery()
-        highlightedResult = nil
-    }
+    // MARK: Navigation
 
     private func consumeOpenerRequestIfNeeded(_ opener: SettingsWindowOpener) {
         if let requestedAnchor = opener.requestedAnchor {
@@ -268,18 +162,11 @@ public struct SettingsWindowView: View {
         }
         if let requested = opener.requestedTab {
             opener.requestedTab = nil
-            // A panel button asking for a pane is a category choice like a sidebar click, so it
-            // leaves search too; otherwise the result list keeps covering the rail.
             selectCategory(requested)
         }
     }
 
-    /// A click on a category in the rail. It leaves search *here*, not through `onChange(of: tab)`:
-    /// clicking the category already on screen does not change `selection`, so the callback was never
-    /// reached and a live query kept covering the rail with no selected row in sight.
     private func selectCategory(_ category: SettingsTab) {
-        focus.clearQuery()
-        highlightedResult = nil
         let destination = category.canonicalTab
         guard leavesTabSafely(for: destination) else { return }
         advancedDisplay.expandIfNeeded(forRequestedTab: category)
@@ -299,36 +186,11 @@ public struct SettingsWindowView: View {
         Binding(get: { tab.canonicalTab }, set: { _ in })
     }
 
-    private func destinationTab(for anchor: SettingsAnchor) -> SettingsTab {
-        if anchor == .setupGuide && !store.hasCompletedOnboarding {
-            return .general
-        }
-        return anchor.tab.canonicalTab
-    }
-
-    private func expandDisclosures(for anchor: SettingsAnchor) {
-        advancedDisplay.expandIfNeeded(forHighlight: anchor)
-        connectionAdvancedDisclosure.expandForHighlightIfNeeded(anchor)
-        lgWakeDisclosure.expandForHighlightIfNeeded(anchor)
-        safetyDisclosure.expandForHighlightIfNeeded(anchor)
-        aboutDisclosure.expandForHighlightIfNeeded(anchor)
-    }
-
     private func jump(toAnchor anchor: SettingsAnchor) {
-        // Order matters. `clearQuery()` hides the result list and ends any previous highlight, so
-        // the landing highlight has to be requested *after* it; setting it first would be wiped by
-        // the query change and the jump would arrive with nothing to scroll to or point at.
-        focus.clearQuery()
-        highlightedResult = nil
-        let destination = destinationTab(for: anchor)
+        let destination = anchor.tab.canonicalTab
         guard leavesTabSafely(for: destination) else { return }
-        expandDisclosures(for: anchor)
         tab = destination
-        focus.jump(to: anchor)
-    }
-
-    private func jump(to hit: SettingsSearchHit) {
-        jump(toAnchor: hit.anchor)
+        anchorFocus.jump(to: anchor)
     }
 
     private func jumpToSoftwareUpdate() {
@@ -351,9 +213,6 @@ public struct SettingsWindowView: View {
 
     private var detailPane: some View {
         ScrollViewReader { proxy in
-            // The pane has to scroll: it holds six cards plus their explanatory lines, and
-            // `proxy.scrollTo` below is what a search hit lands on. Without this `ScrollView` a
-            // jump would silently do nothing and the lower cards would be unreachable.
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: DesignTokens.Settings.cardSpacing) {
                     if let prompt = SettingsTopUpdateBanner.prompt(
@@ -372,26 +231,25 @@ public struct SettingsWindowView: View {
                 .coordinateSpace(name: SettingsScrollSpace.name)
             }
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.34))
-            .onChange(of: focus.generation) { _, targetGeneration in
-                guard let anchor = focus.highlight else { return }
-                let destination = destinationTab(for: anchor)
+            .onChange(of: anchorFocus.generation) { _, targetGeneration in
+                guard let anchor = anchorFocus.highlight else { return }
+                let destination = anchor.tab.canonicalTab
                 if tab.canonicalTab != destination {
                     guard leavesTabSafely(for: destination) else {
-                        focus.endHighlight()
+                        anchorFocus.endHighlight()
                         return
                     }
                     tab = destination
                 }
-                expandDisclosures(for: anchor)
                 scrollToAnchor(anchor, using: proxy)
-                // Cross-tab jumps and newly expanded disclosures mount their `.id(anchor)` row
-                // asynchronously after state changes, so re-scroll once the layout settles.
+                // Cross-tab jumps mount their `.id(anchor)` row asynchronously after state changes,
+                // so re-scroll once the layout settles.
                 Task { @MainActor in
                     await Task.yield()
-                    guard focus.generation == targetGeneration, focus.highlight == anchor else { return }
+                    guard anchorFocus.generation == targetGeneration, anchorFocus.highlight == anchor else { return }
                     scrollToAnchor(anchor, using: proxy)
                     try? await Task.sleep(for: .milliseconds(40))
-                    guard focus.generation == targetGeneration, focus.highlight == anchor else { return }
+                    guard anchorFocus.generation == targetGeneration, anchorFocus.highlight == anchor else { return }
                     scrollToAnchor(anchor, using: proxy)
                 }
             }
@@ -612,10 +470,6 @@ struct SettingsToggleRow: View {
 // MARK: - General
 
 enum GeneralSettingsDisclosure {
-    static let advancedDisplayAnchors: Set<SettingsAnchor> = [
-        .panelTheme, .panelHeight, .compactGrid, .climatePanelModule, .hideGroupedLights, .menuBarPinnedReadouts
-    ]
-
     struct State: Equatable, Sendable {
         var isExpanded: Bool = false
         private(set) var hasAppliedInitialDefaults = false
@@ -651,16 +505,6 @@ enum GeneralSettingsDisclosure {
                 isExpanded = true
             }
         }
-
-        mutating func expandIfNeeded(forHighlight anchor: SettingsAnchor?) {
-            if GeneralSettingsDisclosure.shouldExpandAdvancedDisplay(forHighlight: anchor) {
-                isExpanded = true
-            }
-        }
-    }
-
-    static func shouldExpandAdvancedDisplay(forHighlight anchor: SettingsAnchor?) -> Bool {
-        anchor.map(advancedDisplayAnchors.contains) ?? false
     }
 
     static func shouldExpandAdvancedDisplay(forRequestedTab tab: SettingsTab?) -> Bool {
@@ -687,7 +531,6 @@ enum GeneralSettingsDisclosure {
 
 struct ContinueOnboardingSection: View {
     let store: HomeStore
-    var anchor: SettingsAnchor? = nil
     @Environment(\.settingsUnsavedChanges) private var unsaved
 
     @MainActor
@@ -712,7 +555,7 @@ struct ContinueOnboardingSection: View {
     }
 
     var body: some View {
-        SettingsSection(title: L10n.tr("初始设置", "Initial Setup"), anchor: anchor) {
+        SettingsSection(title: L10n.tr("初始设置", "Initial Setup")) {
             HStack(spacing: 12) {
                 Text(L10n.tr(
                     "完成设备连接与基础引导",
@@ -744,7 +587,6 @@ struct ContinueOnboardingSection: View {
 private struct GeneralSettingsTab: View {
     let store: HomeStore
     @Binding var advancedDisplay: GeneralSettingsDisclosure.State
-    @Environment(\.settingsSearchFocus) private var searchFocus
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @State private var showNotificationRationale = false
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
@@ -768,7 +610,7 @@ private struct GeneralSettingsTab: View {
         let _ = store.effectiveLanguage
         VStack(alignment: .leading, spacing: 16) {
             if !store.hasCompletedOnboarding {
-                ContinueOnboardingSection(store: store, anchor: .setupGuide)
+                ContinueOnboardingSection(store: store)
             }
 
             SettingsSection(title: L10n.tr("基础显示", "Basic Display")) {
@@ -785,7 +627,6 @@ private struct GeneralSettingsTab: View {
                     .frame(width: DesignTokens.Settings.fieldWidth)
                 }
                 .frame(minHeight: DesignTokens.Settings.rowHeight)
-                .settingsRow(anchor: .appearanceMode)
 
                 Divider().overlay(Color.primary.opacity(0.06))
 
@@ -800,7 +641,6 @@ private struct GeneralSettingsTab: View {
                     }
                     .labelsHidden()
                 }
-                .settingsRow(anchor: .language)
 
                 SettingsValueRow(title: L10n.tr("温度单位", "Temperature Unit")) {
                     Picker(L10n.tr("温度单位", "Temperature Unit"), selection: $temperatureUnitRaw) {
@@ -810,7 +650,6 @@ private struct GeneralSettingsTab: View {
                     }
                     .labelsHidden()
                 }
-                .settingsRow(anchor: .temperatureUnit)
 
                 SettingsValueRow(title: L10n.tr("面板标题", "Dashboard Title")) {
                     TextField(KeychainHelper.localizedDefaultHomeName, text: Binding(
@@ -820,7 +659,6 @@ private struct GeneralSettingsTab: View {
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel(L10n.tr("面板标题", "Dashboard Title"))
                 }
-                .settingsRow(anchor: .dashboardTitle)
 
                 SettingsValueRow(title: L10n.tr("菜单栏旁显示", "Menu Bar Readout")) {
                     Picker(L10n.tr("菜单栏旁显示", "Menu Bar Readout"), selection: Binding(
@@ -833,7 +671,6 @@ private struct GeneralSettingsTab: View {
                     }
                     .labelsHidden()
                 }
-                .settingsRow(anchor: .menuBarReadout)
             }
 
             SettingsSection(title: L10n.tr("交互", "Interaction")) {
@@ -844,7 +681,6 @@ private struct GeneralSettingsTab: View {
                         set: { store.showQuickActionsBar = $0 }
                     )
                 )
-                .settingsRow(anchor: .quickScenesBar)
 
                 SettingsToggleRow(
                     title: L10n.tr("面板顶部显示「我家现在」摘要行", "Show Home Summary Row"),
@@ -853,13 +689,11 @@ private struct GeneralSettingsTab: View {
                         set: { store.showHomeSummaryRow = $0 }
                     )
                 )
-                .settingsRow(anchor: .homeSummaryRow)
 
                 SettingsToggleRow(
                     title: L10n.tr("操作声音反馈", "Play Feedback Sounds"),
                     isOn: $soundFeedbackEnabled
                 )
-                .settingsRow(anchor: .soundFeedback)
 
                 SettingsToggleRow(
                     title: L10n.tr("语音输入", "Voice Input"),
@@ -868,7 +702,6 @@ private struct GeneralSettingsTab: View {
                         set: { store.enableVoiceInput = $0 }
                     )
                 )
-                .settingsRow(anchor: .voiceInput)
 
                 Text(L10n.tr(
                     "按 V，或长按菜单栏图标、快捷键说话",
@@ -894,7 +727,6 @@ private struct GeneralSettingsTab: View {
                     .controlSize(.regular)
                 }
                 .frame(minHeight: DesignTokens.Settings.rowHeight)
-                .settingsRow(anchor: .launchAtLogin)
 
                 if store.launchAtLoginPolicy.needsManualApproval {
                     HStack(alignment: .top, spacing: 8) {
@@ -940,7 +772,6 @@ private struct GeneralSettingsTab: View {
 
                     CustomHotkeyBindingsSection(store: store)
                 }
-                .settingsRow(anchor: .globalHotkey)
             }
 
             SettingsSection(title: L10n.tr("设备可见性", "Device Visibility")) {
@@ -951,7 +782,6 @@ private struct GeneralSettingsTab: View {
                         set: { store.hideOfflineDevices = $0 }
                     )
                 )
-                .settingsRow(anchor: .hideOfflineDevices)
 
                 if !store.hiddenDevices.isEmpty {
                     Divider().overlay(Color.primary.opacity(0.06))
@@ -1006,7 +836,6 @@ private struct GeneralSettingsTab: View {
                             }
                         }
                     }
-                    .settingsRow(anchor: .hiddenDevices)
                 }
             }
 
@@ -1031,7 +860,6 @@ private struct GeneralSettingsTab: View {
                                 .frame(width: 210)
                             }
                             .frame(minHeight: DesignTokens.Settings.rowHeight)
-                            .settingsRow(anchor: .panelTheme)
 
                             Divider().overlay(Color.primary.opacity(0.06))
                         }
@@ -1048,7 +876,6 @@ private struct GeneralSettingsTab: View {
                                 .frame(width: 210)
                             }
                             .frame(minHeight: DesignTokens.Settings.rowHeight)
-                            .settingsRow(anchor: .panelHeight)
 
                             Divider().overlay(Color.primary.opacity(0.06))
                         }
@@ -1057,19 +884,16 @@ private struct GeneralSettingsTab: View {
                             title: L10n.tr("双列紧凑磁贴视图", "2-Column Compact Grid"),
                             isOn: Binding(get: { store.isCompactGridMode }, set: { store.isCompactGridMode = $0 })
                         )
-                        .settingsRow(anchor: .compactGrid)
 
                         SettingsToggleRow(
                             title: L10n.tr("空调使用整行面板模块", "Full-Width Climate Panel"),
                             isOn: $climatePanelModule
                         )
-                        .settingsRow(anchor: .climatePanelModule)
 
                         SettingsToggleRow(
                             title: L10n.tr("灯组内的单灯不重复显示", "Hide individual lights inside groups"),
                             isOn: Binding(get: { store.hideGroupedLights }, set: { store.hideGroupedLights = $0 })
                         )
-                        .settingsRow(anchor: .hideGroupedLights)
 
                         Divider().overlay(Color.primary.opacity(0.06))
 
@@ -1104,7 +928,6 @@ private struct GeneralSettingsTab: View {
                                 }
                             }
                         }
-                        .settingsRow(anchor: .menuBarPinnedReadouts)
                     }
                     .padding(.top, 6)
                 } label: {
@@ -1125,7 +948,6 @@ private struct GeneralSettingsTab: View {
                         }
                     )
                 )
-                .settingsRow(anchor: .weeklyReport)
 
                 HStack {
                     Spacer()
@@ -1163,11 +985,7 @@ private struct GeneralSettingsTab: View {
                 hideGroupedLights: store.hideGroupedLights,
                 hasPinnedMenuBarReadouts: !store.menuBarPinnedReadouts.isEmpty
             )
-            advancedDisplay.expandIfNeeded(forHighlight: searchFocus?.highlight)
             launchAtLogin.refresh()
-        }
-        .onChange(of: searchFocus?.highlight) { _, highlight in
-            advancedDisplay.expandIfNeeded(forHighlight: highlight)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin.refresh()
@@ -1227,15 +1045,6 @@ enum HAConnectionSaveGuard {
               address.scheme == "http",
               let host = address.host else { return false }
         return !["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased())
-    }
-
-    /// Search anchors that live inside the collapsed Home Assistant card.
-    static let collapsedAnchors: Set<SettingsAnchor> = [.haServerAddress, .haToken, .haDiscovery]
-
-    /// A search hit inside the folded card opens it for good: the highlight itself fades after about
-    /// 1.6 s, and the form must not vanish while the user is typing or scanning.
-    static func shouldLatchExpansion(forHighlight anchor: SettingsAnchor?) -> Bool {
-        anchor.map(collapsedAnchors.contains) ?? false
     }
 
     static func showsConnectionStatusHeader(hasHASource: Bool) -> Bool {
@@ -1410,8 +1219,6 @@ enum CorruptRemovalRecoveryGuidance {
 }
 
 enum ConnectionSettingsDisclosure {
-    static let advancedConnectionAnchors: Set<SettingsAnchor> = [.miMultiAccounts]
-
     struct State: Equatable, Sendable {
         var isExpanded: Bool = false
         private(set) var hasAppliedInitialDefaults = false
@@ -1428,17 +1235,10 @@ enum ConnectionSettingsDisclosure {
                 isExpanded = true
             }
         }
-
-        mutating func expandForHighlightIfNeeded(_ highlight: SettingsAnchor?) {
-            guard let highlight, ConnectionSettingsDisclosure.advancedConnectionAnchors.contains(highlight) else {
-                return
-            }
-            isExpanded = true
-        }
     }
 
     @MainActor
-    static func requestAddMiAccount(trigger: inout Int, focus: SettingsSearchFocus?) {
+    static func requestAddMiAccount(trigger: inout Int, focus: SettingsAnchorFocus?) {
         trigger &+= 1
         focus?.jump(to: .miAccount)
     }
@@ -1480,7 +1280,7 @@ private struct ConnectionSettingsTab: View {
     @State private var showHARemovalDetails = false
     @State private var confirmsDiscardCorruptRemoval = false
     @State private var pendingHARemovalPauseConfirmation: HADisableConnectionConfirmation?
-    @Environment(\.settingsSearchFocus) private var searchFocus
+    @Environment(\.settingsAnchorFocus) private var anchorFocus
     @Environment(\.settingsUnsavedChanges) private var unsaved
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     /// The address and token as loaded or last saved; edits that differ are unsaved (#148).
@@ -1579,8 +1379,7 @@ private struct ConnectionSettingsTab: View {
     }
 
     private var showsHomeAssistantForm: Bool {
-        if haExpanded || store.hasHASource { return true }
-        return HAConnectionSaveGuard.shouldLatchExpansion(forHighlight: searchFocus?.highlight)
+        haExpanded || store.hasHASource
     }
 
     var body: some View {
@@ -1614,7 +1413,6 @@ private struct ConnectionSettingsTab: View {
                     Text(L10n.tr("先逛逛示例家庭", "Explore Demo Home"))
                 }
                 .toggleStyle(.switch)
-                .settingsRow(anchor: .demoMode)
 
                 if store.homeBackend == .demo {
                     Text(L10n.tr("示例家庭，不会控制真实设备", "Demo home; won't control real devices"))
@@ -1636,7 +1434,6 @@ private struct ConnectionSettingsTab: View {
                             theme: .liquidGlass,
                             inSettings: true
                         )
-                        .settingsRow(anchor: .localNetwork)
                     }
                 }
 
@@ -1681,7 +1478,7 @@ private struct ConnectionSettingsTab: View {
                                 Button {
                                     ConnectionSettingsDisclosure.requestAddMiAccount(
                                         trigger: &addMiAccountTrigger,
-                                        focus: searchFocus
+                                        focus: anchorFocus
                                     )
                                 } label: {
                                     HStack(spacing: 4) {
@@ -1691,7 +1488,6 @@ private struct ConnectionSettingsTab: View {
                                 }
                                 .buttonStyle(PillActionButtonStyle())
                             }
-                            .settingsRow(anchor: .miMultiAccounts)
 
                             Divider().overlay(Color.primary.opacity(0.06))
 
@@ -1714,19 +1510,11 @@ private struct ConnectionSettingsTab: View {
             showHARemovalDetails = false
             unsaved?.unregister("home-assistant")
         }
-        .onChange(of: searchFocus?.highlight) { _, highlight in
-            if HAConnectionSaveGuard.shouldLatchExpansion(forHighlight: highlight) { haExpanded = true }
-            advancedConnections.expandForHighlightIfNeeded(highlight)
-        }
         .onAppear {
-            if HAConnectionSaveGuard.shouldLatchExpansion(forHighlight: searchFocus?.highlight) {
-                haExpanded = true
-            }
             advancedConnections.applyInitialDefaultsIfNeeded(
                 accountCount: store.miAccounts.count,
                 isDualSourceActive: store.hasMiSource && store.hasHASource
             )
-            advancedConnections.expandForHighlightIfNeeded(searchFocus?.highlight)
             urlDraft = HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource)
             let initialHAToken = HAConnectionSaveGuard.loadInitialToken(from: store)
             tokenDraft = initialHAToken.token
@@ -1791,7 +1579,7 @@ private struct ConnectionSettingsTab: View {
 
     @ViewBuilder
     private var homeAssistantConfiguredSection: some View {
-        SettingsSection(title: "Home Assistant", anchor: .haServerAddress) {
+        SettingsSection(title: "Home Assistant") {
             if HAConnectionSaveGuard.showsConnectionStatusHeader(hasHASource: store.hasHASource) {
                 haConnectionStatusHeader
             }
@@ -1812,7 +1600,6 @@ private struct ConnectionSettingsTab: View {
                 }
                 .buttonStyle(PillActionButtonStyle())
                 .disabled(store.isDiscoveringHA || !store.isHAConnectionEnabled)
-                .settingsRow(anchor: .haDiscovery)
 
                 Button(L10n.tr("填入默认地址", "Use Default URL")) {
                     urlDraft = KeychainHelper.defaultNASURL
@@ -2188,9 +1975,6 @@ private struct ConnectionSettingsTab: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            // The card is anchored as a whole for the server address; the token field earns its own
-            // anchor because "令牌" is what people search for and it sits below the fold of that card.
-            .settingsRow(anchor: .haToken)
         }
     }
 
@@ -2324,34 +2108,16 @@ enum SafetySettingsDisclosure {
                 isDoorbellAdvancedExpanded = true
             }
         }
-
-        mutating func expandForHighlightIfNeeded(_ anchor: SettingsAnchor?) {
-            if SafetySettingsDisclosure.shouldExpandDoorbellAdvanced(forHighlight: anchor) {
-                isDoorbellAdvancedExpanded = true
-            }
-            if SafetySettingsDisclosure.shouldExpandAllOffScope(forHighlight: anchor) {
-                isAllOffScopeExpanded = true
-            }
-        }
     }
 
     static func hasNonDefaultDoorbellPopupSeconds(_ seconds: Int) -> Bool {
         seconds != HomeStore.defaultDoorbellPopupSeconds
-    }
-
-    static func shouldExpandDoorbellAdvanced(forHighlight anchor: SettingsAnchor?) -> Bool {
-        anchor == .doorbellAutoCloseSeconds
-    }
-
-    static func shouldExpandAllOffScope(forHighlight anchor: SettingsAnchor?) -> Bool {
-        anchor == .allOffScope
     }
 }
 
 private struct PrivacySettingsTab: View {
     let store: HomeStore
     @Binding var disclosure: SafetySettingsDisclosure.State
-    @Environment(\.settingsSearchFocus) private var searchFocus
     @State private var showNotificationRationale = false
     @State private var confirmsAdvancedFacetWrites = false
     @State private var confirmsDirectControl = false
@@ -2366,7 +2132,7 @@ private struct PrivacySettingsTab: View {
         let includedCount = store.allOffIncludedDevices.count
 
         VStack(alignment: .leading, spacing: 16) {
-            SettingsSection(title: L10n.tr("投屏隐私", "Screen Sharing Privacy"), anchor: .hideFromScreenSharing) {
+            SettingsSection(title: L10n.tr("投屏隐私", "Screen Sharing Privacy")) {
                 SettingsToggleRow(
                     title: L10n.tr("共享屏幕时隐藏面板与摄像机窗口", "Hide from screen sharing"),
                     isOn: Binding(
@@ -2383,7 +2149,7 @@ private struct PrivacySettingsTab: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
 
-            SettingsSection(title: L10n.tr("锁屏控制", "Lock-Screen Protection"), anchor: .blockControlWhileLocked) {
+            SettingsSection(title: L10n.tr("锁屏控制", "Lock-Screen Protection")) {
                 SettingsToggleRow(
                     title: L10n.tr("锁屏时禁止控制设备", "Block device control while locked"),
                     isOn: Binding(
@@ -2411,7 +2177,6 @@ private struct PrivacySettingsTab: View {
                         }
                     )
                 )
-                .settingsRow(anchor: .safetyAlerts)
 
                 ForEach(SensorAlertKind.allCases) { kind in
                     SettingsToggleRow(
@@ -2425,7 +2190,6 @@ private struct PrivacySettingsTab: View {
                         )
                     )
                 }
-                .settingsRow(anchor: .sensorAlerts)
 
                 SettingsToggleRow(
                     title: L10n.tr(
@@ -2437,7 +2201,6 @@ private struct PrivacySettingsTab: View {
                         set: { store.sensorAlertsOnlyWhenAway = $0 }
                     )
                 )
-                .settingsRow(anchor: .alertsOnlyWhenAway)
 
                 Divider().overlay(Color.primary.opacity(0.06))
 
@@ -2451,7 +2214,6 @@ private struct PrivacySettingsTab: View {
                         }
                     )
                 )
-                .settingsRow(anchor: .doorbellAutoView)
 
                 SettingsToggleRow(
                     title: L10n.tr("门铃响时播放提示音", "Play a chime when the doorbell rings"),
@@ -2463,7 +2225,6 @@ private struct PrivacySettingsTab: View {
                         }
                     )
                 )
-                .settingsRow(anchor: .doorbellChime)
 
                 if !store.hasMiSource && !store.hasHASource && store.homeBackend != .demo {
                 }
@@ -2499,7 +2260,6 @@ private struct PrivacySettingsTab: View {
                         }
                     }
                     .padding(.top, 4)
-                    .settingsRow(anchor: .doorbellAutoCloseSeconds)
                 } label: {
                     Text(L10n.tr("高级门铃选项", "Advanced Doorbell Options"))
                         .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
@@ -2509,7 +2269,6 @@ private struct PrivacySettingsTab: View {
                 Divider().overlay(Color.primary.opacity(0.06))
 
                 NotificationPermissionRow()
-                    .settingsRow(anchor: .notificationPermission)
 
                 if showNotificationRationale {
                     NotificationRationaleCard(
@@ -2524,7 +2283,7 @@ private struct PrivacySettingsTab: View {
                 }
             }
 
-            SettingsSection(title: L10n.tr("全关范围", "All Off Scope"), anchor: .allOffScope) {
+            SettingsSection(title: L10n.tr("全关范围", "All Off Scope")) {
                 HStack(spacing: 12) {
                     Text(L10n.tr("已包含 \(includedCount) 台设备", "\(includedCount) device(s) included"))
                         .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
@@ -2692,7 +2451,6 @@ private struct PrivacySettingsTab: View {
                     .foregroundStyle(Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .settingsRow(anchor: .allowURLControl)
 
                 Divider().overlay(Color.primary.opacity(0.06))
 
@@ -2716,16 +2474,11 @@ private struct PrivacySettingsTab: View {
                     .foregroundStyle(DesignTokens.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .settingsRow(anchor: .spotlightIndex)
             }
         }
         .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }
         .onAppear {
             disclosure.applyInitialDefaultsIfNeeded(doorbellPopupSeconds: store.doorbellPopupSeconds)
-            disclosure.expandForHighlightIfNeeded(searchFocus?.highlight)
-        }
-        .onChange(of: searchFocus?.highlight) { _, highlight in
-            disclosure.expandForHighlightIfNeeded(highlight)
         }
     }
 
@@ -2751,16 +2504,6 @@ enum AboutSettingsDisclosure {
         init(isResetExpanded: Bool = false) {
             self.isResetExpanded = isResetExpanded
         }
-
-        mutating func expandForHighlightIfNeeded(_ anchor: SettingsAnchor?) {
-            if AboutSettingsDisclosure.shouldExpandReset(forHighlight: anchor) {
-                isResetExpanded = true
-            }
-        }
-    }
-
-    static func shouldExpandReset(forHighlight anchor: SettingsAnchor?) -> Bool {
-        anchor == .signOut
     }
 }
 
@@ -2804,7 +2547,6 @@ private struct DiagnosticsRefreshKey: Equatable {
 private struct AboutSettingsTab: View {
     let store: HomeStore
     @Binding var disclosure: AboutSettingsDisclosure.State
-    @Environment(\.settingsSearchFocus) private var searchFocus
     @Environment(\.settingsUnsavedChanges) private var unsaved
     @State private var didCopy = false
     @State private var showsDiagnosticsPreview = false
@@ -2850,10 +2592,6 @@ private struct AboutSettingsTab: View {
             .onAppear {
                 scanner.invalidateIfContextChanged(for: store)
                 refreshDiagnosticsPreviewIfNeeded()
-                disclosure.expandForHighlightIfNeeded(searchFocus?.highlight)
-            }
-            .onChange(of: searchFocus?.highlight) { _, highlight in
-                disclosure.expandForHighlightIfNeeded(highlight)
             }
             .onChange(of: showsDiagnosticsPreview) { _, isExpanded in
                 guard isExpanded else { return }
@@ -2910,7 +2648,7 @@ private struct AboutSettingsTab: View {
     }
 
     private var aboutHeader: some View {
-        SettingsSection(title: L10n.tr("关于 MenuBarHome", "About MenuBarHome"), anchor: .aboutVersion) {
+        SettingsSection(title: L10n.tr("关于 MenuBarHome", "About MenuBarHome")) {
             HStack(spacing: 10) {
                 Image(systemName: "house.fill")
                     .font(.system(size: DesignTokens.TypeSize.title, weight: .bold))
@@ -2954,7 +2692,7 @@ private struct AboutSettingsTab: View {
     }
 
     private var aboutSetupGuide: some View {
-        SettingsSection(title: L10n.tr("初始设置引导", "Setup Guide"), anchor: .setupGuide) {
+        SettingsSection(title: L10n.tr("初始设置引导", "Setup Guide")) {
             HStack(spacing: 12) {
                 Text(L10n.tr("再走一遍连接平台和挑选设备", "Walk through connecting and picking devices again"))
                     .font(.system(size: DesignTokens.TypeSize.caption))
@@ -2981,7 +2719,7 @@ private struct AboutSettingsTab: View {
     }
 
     private var aboutPrivacy: some View {
-        SettingsSection(title: L10n.tr("隐私", "Privacy"), anchor: .privacyNotes) {
+        SettingsSection(title: L10n.tr("隐私", "Privacy")) {
             privacyBullet(L10n.tr("语音只在本机识别时可完全离线；不支持的语种会提示改用苹果服务器。", "On-device speech stays on this Mac; unsupported languages say they fall back to Apple's servers."))
             privacyBullet(L10n.tr("诊断报告不含设备 ID、令牌、服务器地址或账号信息。", "Diagnostics never include device IDs, tokens, server addresses or account info."))
             privacyBullet(L10n.tr("演示模式完全离线，不发起任何网络请求。", "Demo mode is fully offline and sends no requests."))
@@ -2993,7 +2731,7 @@ private struct AboutSettingsTab: View {
     private var aboutDiagnostics: some View {
         let errorTimestamps = errorLog.errorTimestamps
 
-        SettingsSection(title: L10n.tr("诊断与排障工具", "Diagnostics & Troubleshooting"), anchor: .copyDiagnostics) {
+        SettingsSection(title: L10n.tr("诊断与排障工具", "Diagnostics & Troubleshooting")) {
             // One action per row, explanation on the left, like every other settings row.
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -3188,7 +2926,6 @@ private struct AboutSettingsTab: View {
                         .buttonStyle(PillActionButtonStyle())
                     }
                     .padding(.top, 6)
-                    .settingsRow(anchor: .signOut)
                 }
             } label: {
                 Text(L10n.tr("清除米家、HA 与 AI 凭据", "Clear Xiaomi Home, HA and AI credentials"))
@@ -3199,7 +2936,7 @@ private struct AboutSettingsTab: View {
     }
 
     private var aboutQuit: some View {
-        SettingsSection(title: L10n.tr("退出", "Quit"), anchor: .quitApp) {
+        SettingsSection(title: L10n.tr("退出", "Quit")) {
             HStack {
                 Spacer()
                 Button {
@@ -3340,12 +3077,6 @@ enum LGWebOSSettingsSaveGuard {
                 isExpanded = true
             }
         }
-
-        mutating func expandForHighlightIfNeeded(_ highlight: SettingsAnchor?) {
-            if highlight == .lgTV {
-                isExpanded = true
-            }
-        }
     }
 
     @MainActor
@@ -3426,13 +3157,12 @@ struct LGWebOSSettingsSection: View {
     @State private var macDraft: String = ""
     @State private var isScanning: Bool = false
     @State private var confirmsTrustReset = false
-    @Environment(\.settingsSearchFocus) private var searchFocus
 
     var body: some View {
         let _ = store.effectiveLanguage
         let isPaired = !store.lgConfig.clientKey.isEmpty
         let hasHost = !hostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        SettingsSection(title: L10n.tr("LG 电视", "LG TV"), anchor: .lgTV) {
+        SettingsSection(title: L10n.tr("LG 电视", "LG TV")) {
             HStack(spacing: 10) {
                 Text(L10n.tr("启用 LG 电视局域网控制", "Enable LG TV LAN Control"))
                     .font(.system(size: DesignTokens.TypeSize.body))
@@ -3554,16 +3284,12 @@ struct LGWebOSSettingsSection: View {
             hostDraft = store.lgConfig.host
             macDraft = store.lgConfig.macAddress
             wakeDisclosure.applyInitialDefaultsIfNeeded(macAddress: macDraft)
-            wakeDisclosure.expandForHighlightIfNeeded(searchFocus?.highlight)
         }
         .onChange(of: store.lgConfig.isEnabled) { _, newValue in
             isEnabled = newValue
             if newValue {
                 wakeDisclosure.applyInitialDefaultsIfNeeded(macAddress: macDraft)
             }
-        }
-        .onChange(of: searchFocus?.highlight) { _, highlight in
-            wakeDisclosure.expandForHighlightIfNeeded(highlight)
         }
     }
 

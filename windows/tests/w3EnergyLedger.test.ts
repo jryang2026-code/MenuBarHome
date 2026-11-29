@@ -19,7 +19,6 @@ import { homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import type { SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
-import { searchSettings } from "../src/ui/settingsSearch.js";
 
 let dom: Window;
 let activeApps: MenuMijiaWindowsApp[] = [];
@@ -372,43 +371,7 @@ describe("Wave 3 · B3 Smart Plug 31-Day Energy Ledger Core Engine", () => {
   });
 });
 
-describe("Wave 3 · B3 Energy Settings Panel, Plug Drawer Today Cell & Settings Search", () => {
-  it("registers search anchors for 用电统计 / 插座电量 / 电费 / 电价 / energy / electricity / tariff / kwh", async () => {
-    const queries = [
-      "用电统计",
-      "插座电量",
-      "电费",
-      "电价",
-      "energy",
-      "electricity",
-      "tariff",
-      "kwh",
-      "yongdian",
-      "dianfei",
-    ];
-    for (const q of queries) {
-      const outcome = searchSettings(q);
-      assert.ok(
-        outcome.hits.some((h) => h.anchor === "energyHistory" && h.tab === "safety"),
-        `Expected query "${q}" to match energyHistory on safety tab`,
-      );
-    }
-
-    startApp();
-    await click("#btn-settings");
-    assert.equal(element('[data-settings-tab="general"]').getAttribute("aria-selected"), "true");
-
-    typeText("#settings-search-input", "电费");
-    await setImmediate();
-    await click('[data-settings-search-hit="energyHistory"]');
-
-    assert.equal(element('[data-settings-tab="safety"]').getAttribute("aria-selected"), "true");
-    assert.equal(
-      element('[data-settings-anchor="energyHistory"]').classList.contains("is-search-highlighted"),
-      true,
-    );
-  });
-
+describe("Wave 3 · B3 Energy Settings Panel & Plug Drawer Today Cell", () => {
   it("shows 今日用电 and estimated cost inside the plug detail drawer without backfilling baseline", async () => {
     const app = startApp();
     app.devices = [

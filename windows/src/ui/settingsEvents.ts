@@ -60,14 +60,6 @@ import {
   type OnboardingRenderViewHost,
 } from "./onboardingGuide.js";
 import { writeAskWhenUnsure, writeSettingsForStorage } from "./settings.js";
-import {
-  SettingsSearchSelection,
-  clearSettingsHighlight,
-  highlightSettingsAnchor,
-  resolveSettingsAnchorTab,
-  searchSettings,
-  type SettingsAnchor,
-} from "./settingsSearch.js";
 import { copyCompanionConfig, detectCompanionIntegration, setCompanionNotice, setPendingMiVaultDeletion, setRaycastIntegrationEnabled } from "./speechGuard.js";
 import { switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
 import { createTransport, invokeTauriVoid } from "./transport.js";
@@ -76,7 +68,15 @@ import { bindConnectionsAndDiagEvents, reportProblemOnHost, type ConnectionsAndD
 import { bindEnergySettingsEvents } from "./energySettingsView.js";
 import { clearGenericCameraRemovalConfirmation } from "./genericCameraSettingsView.js";
 import { bindDeviceTypeSelectionEvents, clearDeviceTypeSelectionSession } from "./deviceTypeSelectionView.js";
-import { getSettingsTabSpec, normalizeSettingsTab, type SettingsTab } from "./settingsViews.js";
+import {
+  clearSettingsHighlight,
+  getSettingsTabSpec,
+  highlightSettingsAnchor,
+  normalizeSettingsTab,
+  resolveSettingsAnchorTab,
+  type SettingsAnchor,
+  type SettingsTab,
+} from "./settingsViews.js";
 import { normalizeHaEndpoint } from "./haEndpoint.js";
 import {
   cancelHomeAssistantDiscovery,
@@ -166,8 +166,6 @@ export interface SettingsEventsHost extends SourceSwitchHost {
 interface SettingsUiSessionState {
   launchAtLoginSynced: boolean;
   habitItemsExpanded: boolean;
-  searchQuery: string;
-  searchSelectedIndex: number | null;
   aiTestStatus: { text: string; state: "idle" | "testing" | "ok" | "error" } | null;
   envImportStatus: { text: string; isError: boolean } | null;
   haDiscovering: boolean;
@@ -184,8 +182,6 @@ function getSettingsSession(host: object): SettingsUiSessionState {
     state = {
       launchAtLoginSynced: false,
       habitItemsExpanded: false,
-      searchQuery: "",
-      searchSelectedIndex: null,
       aiTestStatus: null,
       envImportStatus: null,
       haDiscovering: false,
@@ -253,19 +249,6 @@ function syncSettingsHaDiscoveryUi(host: SettingsEventsHost, session: SettingsUi
       candidatesEl.innerHTML = "";
     }
   }
-}
-
-function escapeHtmlFallback(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function escapeForHost(host: SettingsEventsHost, raw: string): string {
-  return typeof host.escapeHtml === "function" ? host.escapeHtml(raw) : escapeHtmlFallback(raw);
 }
 
 function storedKeyForURL(host: SettingsEventsHost, baseURL: string): string {
@@ -975,8 +958,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
   if (host.activeSheet !== "settings") {
     session.launchAtLoginSynced = false;
     session.habitItemsExpanded = false;
-    session.searchQuery = "";
-    session.searchSelectedIndex = null;
     session.aiTestStatus = null;
     session.envImportStatus = null;
     cancelSettingsHaDiscovery(session, true);
@@ -1223,26 +1204,10 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     host.openSettingsSheet(host.availableUpdate ? "general" : "about");
   });
 
-  const searchInput = host.root.querySelector<HTMLInputElement>("#settings-search-input");
-  const clearSearchBtn = host.root.querySelector<HTMLElement>("#btn-clear-settings-search");
-  const searchResultsEl = host.root.querySelector<HTMLElement>("#settings-search-results");
-
-  const clearSearchUI = () => {
-    session.searchQuery = "";
-    session.searchSelectedIndex = null;
-    if (searchInput) searchInput.value = "";
-    if (clearSearchBtn) clearSearchBtn.hidden = true;
-    if (searchResultsEl) {
-      searchResultsEl.hidden = true;
-      searchResultsEl.innerHTML = "";
-    }
-  };
-
   const commitAnchorJump = (anchor: SettingsAnchor) => {
     const targetTab = resolveSettingsAnchorTab(anchor, host.availableUpdate !== null);
     host.settingsTab = targetTab;
     showSettingsTab(host.root, targetTab);
-    clearSearchUI();
     highlightSettingsAnchor(host.root, anchor);
   };
 
@@ -1260,119 +1225,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     void reportProblemOnHost(host as unknown as ConnectionsAndDiagHost);
   });
 
-  const renderSearchDropdown = () => {
-    if (!searchInput || !searchResultsEl) return;
-    const rawQuery = searchInput.value;
-    session.searchQuery = rawQuery;
-    const trimmed = rawQuery.trim();
-    if (clearSearchBtn) clearSearchBtn.hidden = trimmed === "";
-    if (trimmed === "") {
-      session.searchSelectedIndex = null;
-      searchResultsEl.hidden = true;
-      searchResultsEl.innerHTML = "";
-      return;
-    }
-
-    const outcome = searchSettings(rawQuery, {
-      hasCloudConsentEndpoints: host.settings.cloudConsentEndpoints.length > 0,
-      hasAvailableUpdate: host.availableUpdate !== null,
-    });
-
-    searchResultsEl.hidden = false;
-    if (outcome.hits.length > 0) {
-      session.searchSelectedIndex = SettingsSearchSelection.clamped(
-        session.searchSelectedIndex,
-        outcome.hits.length,
-      );
-      const activeIdx = session.searchSelectedIndex ?? 0;
-      searchResultsEl.innerHTML = outcome.hits
-        .map((hit, idx) => {
-          const selected = idx === activeIdx;
-          return `<button
-            type="button"
-            role="option"
-            aria-selected="${selected}"
-            data-settings-search-hit="${escapeForHost(host, hit.anchor)}"
-            class="cc-seg-pill ${selected ? "is-active" : ""}"
-            style="display: flex; width: 100%; justify-content: space-between; align-items: center; text-align: left; padding: 6px 8px; margin-bottom: 2px;"
-          >
-            <span>${escapeForHost(host, hit.title)}</span>
-            <span class="cc-field-hint" style="margin: 0; font-size: 11px;">${escapeForHost(host, hit.section)}</span>
-          </button>`;
-        })
-        .join("");
-      searchResultsEl.querySelectorAll<HTMLElement>("[data-settings-search-hit]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const anchor = btn.dataset.settingsSearchHit as SettingsAnchor | undefined;
-          if (anchor) commitAnchorJump(anchor);
-        });
-      });
-    } else if (outcome.blocked) {
-      session.searchSelectedIndex = null;
-      searchResultsEl.innerHTML = `<div class="cc-field-hint" data-settings-search-blocked="${escapeForHost(
-        host,
-        outcome.blocked.reason,
-      )}" style="padding: 6px 8px; margin: 0;">${escapeForHost(host, outcome.blocked.explanation)}</div>`;
-    } else {
-      session.searchSelectedIndex = null;
-      searchResultsEl.innerHTML = `<div class="cc-field-hint" data-settings-search-empty style="padding: 6px 8px; margin: 0;">${escapeForHost(
-        host,
-        tr3("未找到匹配的设置项", "找不到相符的設定項", "No matching settings found"),
-      )}</div>`;
-    }
-  };
-
-  if (searchInput) {
-    if (session.searchQuery !== "") {
-      searchInput.value = session.searchQuery;
-      renderSearchDropdown();
-    }
-    searchInput.addEventListener("input", () => {
-      clearSettingsHighlight(host.root);
-      renderSearchDropdown();
-    });
-    searchInput.addEventListener("keydown", (event) => {
-      if (!searchResultsEl || searchResultsEl.hidden) return;
-      const hitButtons = [...searchResultsEl.querySelectorAll<HTMLElement>("[data-settings-search-hit]")];
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        session.searchSelectedIndex = SettingsSearchSelection.moved(
-          session.searchSelectedIndex,
-          1,
-          hitButtons.length,
-        );
-        renderSearchDropdown();
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        session.searchSelectedIndex = SettingsSearchSelection.moved(
-          session.searchSelectedIndex,
-          -1,
-          hitButtons.length,
-        );
-        renderSearchDropdown();
-      } else if (event.key === "Enter") {
-        const commitIdx = SettingsSearchSelection.commitIndex(
-          session.searchSelectedIndex,
-          hitButtons.length,
-        );
-        if (commitIdx !== null) {
-          event.preventDefault();
-          const targetAnchor = hitButtons[commitIdx]?.dataset.settingsSearchHit as SettingsAnchor | undefined;
-          if (targetAnchor) commitAnchorJump(targetAnchor);
-        }
-      } else if (event.key === "Escape" && searchInput.value.trim() !== "") {
-        event.preventDefault();
-        event.stopPropagation();
-        clearSearchUI();
-      }
-    });
-  }
-
-  clearSearchBtn?.addEventListener("click", () => {
-    clearSearchUI();
-    searchInput?.focus();
-  });
-
   host.root.querySelectorAll<HTMLElement>("[data-settings-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const rawTab = btn.dataset.settingsTab;
@@ -1388,7 +1240,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
       }
       const tab = normalizeSettingsTab(rawTab);
       clearSettingsHighlight(host.root);
-      clearSearchUI();
       if (tab === host.settingsTab) return;
       host.settingsTab = tab;
       showSettingsTab(host.root, tab);
