@@ -346,8 +346,6 @@ public struct TVSpec: Equatable, Sendable {
     public var volumePercent: Int
     public var isMuted: Bool
     public var muteSwitchEntityId: String?
-    public var isScreenOff: Bool
-    public var isPairingPromptActive: Bool
     public var currentSource: String?
     public var availableSources: [String]
     public var turnOnButtonId: String?
@@ -371,8 +369,6 @@ public struct TVSpec: Equatable, Sendable {
         volumePercent: Int,
         isMuted: Bool = false,
         muteSwitchEntityId: String? = nil,
-        isScreenOff: Bool = false,
-        isPairingPromptActive: Bool = false,
         currentSource: String? = nil,
         availableSources: [String] = [],
         turnOnButtonId: String? = nil,
@@ -397,8 +393,6 @@ public struct TVSpec: Equatable, Sendable {
         self.volumePercent = volumePercent
         self.isMuted = isMuted
         self.muteSwitchEntityId = muteSwitchEntityId
-        self.isScreenOff = isScreenOff
-        self.isPairingPromptActive = isPairingPromptActive
         self.currentSource = currentSource
         self.availableSources = availableSources
         self.turnOnButtonId = turnOnButtonId
@@ -1496,7 +1490,6 @@ public struct SmartDevice: Identifiable, Equatable, Sendable {
             next.kind = .cover(spec)
         case (.tv(var spec), .tv(let want)):
             spec.state = want.state
-            spec.isScreenOff = want.isScreenOff
             next.kind = .tv(spec)
         case (.appliance(var spec), .appliance(let want)):
             spec.isOn = want.isOn
@@ -1541,7 +1534,7 @@ public struct SmartDevice: Identifiable, Equatable, Sendable {
         case .tv(let spec):
             return spec.powerWritable || (spec.volumeWritable && spec.volumePresent)
                 || spec.muteSwitchEntityId != nil || !spec.availableSources.isEmpty
-                || spec.isPairingPromptActive || spec.playback != nil || spec.supportsRemotePad
+                || spec.playback != nil || spec.supportsRemotePad
         case .plug(let s):
             return s.powerWatts != nil || s.energyKwh != nil || s.childLockEntityId != nil
         case .sensor:

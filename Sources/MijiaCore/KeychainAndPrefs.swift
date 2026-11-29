@@ -172,11 +172,6 @@ public enum KeychainHelper {
         for accountName in assistantSecretAccounts {
             migratePlaintextSecret(defaults: defaults, plaintextKey: secretFallbackKey(for: accountName), account: accountName, vault: vault)
         }
-        migratePlaintextSecret(
-            defaults: defaults,
-            plaintextKey: LGWebOSConfig.clientKeyDefaultsKey,
-            account: LGWebOSConfig.clientKeyAccount, vault: vault
-        )
         migratePlaintextSession(defaults: defaults, vault: vault)
     }
 

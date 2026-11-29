@@ -261,70 +261,6 @@ struct PanelHealthTests {
         }
     }
 
-    @Test("An expired Mi session still controls a LAN LG TV; the Mi light stays refused")
-    func blockedSessionDoesNotBlockLGViaLAN() async throws {
-        let lgTV = SmartDevice(
-            id: LGWebOSProtocol.deviceId,
-            name: "LG C2 电视",
-            roomId: "ke_ting",
-            roomName: "客厅",
-            model: "lg.webos.oled42c2pca",
-            isOnline: true,
-            kind: .tv(TVSpec(
-                mediaEntityId: LGWebOSProtocol.mediaEntityId,
-                state: "standby",
-                volumePercent: 18,
-                currentSource: "HDMI 1",
-                availableSources: ["HDMI 1", "HDMI 2"]
-            ))
-        )
-        let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [
-            lgTV,
-            try #require(Self.lampHome.devices.first),
-        ]))
-        let store = try await makeStore(backend: .xiaomiCloud, session: expiredSession(), provider: provider)
-        store.lgWebOSClient = LGWebOSClient(
-            config: LGWebOSConfig(isEnabled: false),
-            onDeviceUpdated: { _ in },
-            onClientKeyRegistered: { _ in },
-            onSecurityFailure: { _ in },
-            sendFrameOverrideForTesting: { _ in }
-        )
-        #expect(store.miSessionBlocksControl)
-
-        try await L10n.$overrideLanguage.withValue(.zhHans) {
-            // The card tap is answered over the LAN: no expiry toast, nothing sent to the provider.
-            let tv = try #require(store.devices.first { $0.id == LGWebOSProtocol.deviceId })
-            let task = try #require(store.togglePrimary(tv))
-            #expect(await task.value)
-            #expect(store.toastNotice == nil)
-            #expect(await provider.executedCommands.isEmpty)
-            #expect(store.devices.first { $0.id == LGWebOSProtocol.deviceId }?.isActiveOn == true)
-
-            store.toggleTVMute(LGWebOSProtocol.deviceId)
-            for _ in 0..<500 {
-                if case .tv(let spec)? = store.devices.first(where: { $0.id == LGWebOSProtocol.deviceId })?.kind, spec.isMuted {
-                    break
-                }
-                await Task.yield()
-            }
-            #expect(store.toastNotice == nil)
-            if case .tv(let spec)? = store.devices.first(where: { $0.id == LGWebOSProtocol.deviceId })?.kind {
-                #expect(spec.isMuted)
-            } else {
-                Issue.record("the LG TV row is missing")
-            }
-
-            // A Mi light still sends nothing and explains the expired session.
-            let lamp = try #require(store.devices.first { $0.id == "lamp" })
-            #expect(store.togglePrimary(lamp) == nil)
-            #expect(store.toastNotice?.message == "米家登录已过期")
-            #expect(store.toastNotice?.persistent == true)
-            #expect(store.toastNotice?.action == ToastAction(title: "扫码", kind: .presentMiReauth))
-            #expect(await provider.executedCommands.isEmpty)
-        }
-    }
-
     @Test("A blocked toggle leaves no optimistic lock or fake row on a cover")
     func blockedCoverToggleLeavesNoLock() async throws {
         let cover = SmartDevice(
@@ -354,40 +290,6 @@ struct PanelHealthTests {
         #expect(store.optimisticLockUntil[cover.id] == nil, "a refused tap takes no row lock")
         #expect(store.devices.first == cover, "a refused tap shows no fake row")
         #expect(store.toastNotice?.message == "米家登录已过期")
-    }
-
-    @Test("All Off of only LAN TVs runs while every Mi session is expired")
-    func blockedSessionAllowsLGOnlyAllOff() async throws {
-        let lgTV = SmartDevice(
-            id: LGWebOSProtocol.deviceId,
-            name: "LG C2 电视",
-            roomId: "ke_ting",
-            roomName: "客厅",
-            model: "lg.webos.oled42c2pca",
-            isOnline: true,
-            kind: .tv(TVSpec(
-                mediaEntityId: LGWebOSProtocol.mediaEntityId,
-                state: "on",
-                volumePercent: 18
-            ))
-        )
-        let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [lgTV]))
-        let store = try await makeStore(backend: .xiaomiCloud, session: expiredSession(), provider: provider)
-        store.lgWebOSClient = LGWebOSClient(
-            config: LGWebOSConfig(isEnabled: false),
-            onDeviceUpdated: { _ in },
-            onClientKeyRegistered: { _ in },
-            onSecurityFailure: { _ in },
-            sendFrameOverrideForTesting: { _ in }
-        )
-        #expect(store.miSessionBlocksControl)
-
-        let task = try #require(store.turnAllOff(), "an all-LAN 全关 does not need the Mi session")
-        await task.value
-        #expect(store.toastNotice == nil)
-        #expect(await provider.executedCommands.isEmpty)
-        #expect(store.devices.first { $0.id == LGWebOSProtocol.deviceId }?.isActiveOn == false)
-        #expect(store.undoBanner != nil)
     }
 
     @Test("All Off with no device on is a result, not an error")
@@ -431,46 +333,6 @@ struct PanelHealthTests {
         #expect(store.devices.first { $0.id == "lamp-b" }?.isActiveOn == true)
         #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.a", isOn: true)])
         #expect(store.undoBanner?.deviceCount == 1)
-        #expect(store.toastNotice?.message == "米家登录已过期")
-        #expect(store.toastNotice?.persistent == true)
-    }
-
-    @Test("A mixed LG and Mi 全关 sends the LAN TV and refuses only the Mi row")
-    func mixedLGAAndMiAllOffSendsLG() async throws {
-        let lgTV = SmartDevice(
-            id: LGWebOSProtocol.deviceId,
-            name: "LG C2 电视",
-            roomId: "ke_ting",
-            roomName: "客厅",
-            model: "lg.webos.oled42c2pca",
-            isOnline: true,
-            kind: .tv(TVSpec(
-                mediaEntityId: LGWebOSProtocol.mediaEntityId,
-                state: "on",
-                volumePercent: 18
-            ))
-        )
-        let lamp = try #require(Self.lampHome.devices.first)
-        let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [lgTV, lamp]))
-        let store = try await makeStore(backend: .xiaomiCloud, session: expiredSession(), provider: provider)
-        store.lgWebOSClient = LGWebOSClient(
-            config: LGWebOSConfig(isEnabled: false),
-            onDeviceUpdated: { _ in },
-            onClientKeyRegistered: { _ in },
-            onSecurityFailure: { _ in },
-            sendFrameOverrideForTesting: { _ in }
-        )
-        #expect(store.miSessionBlocksControl)
-
-        let task = try #require(store.turnAllOff(), "a mixed batch sends its LAN targets")
-        let outcome = await task.value
-        #expect(outcome == .refusedByMiSession)
-        #expect(await provider.executedCommands.isEmpty, "the Mi light is refused, not sent")
-        #expect(store.devices.first { $0.id == LGWebOSProtocol.deviceId }?.isActiveOn == false)
-        #expect(store.devices.first { $0.id == "lamp" }?.isActiveOn == true)
-        #expect(store.undoBanner?.restoreCommands == [
-            .setSwitch(entityId: LGWebOSProtocol.powerEntityId, isOn: true),
-        ])
         #expect(store.toastNotice?.message == "米家登录已过期")
         #expect(store.toastNotice?.persistent == true)
     }
@@ -573,88 +435,6 @@ struct PanelHealthTests {
         try await L10n.$overrideLanguage.withValue(.zhHans) {
             #expect(store.panelHealth == .degraded(reason: "Home Assistant 未连接（已拒绝明文）"))
         }
-    }
-
-    @Test("A mixed undo sends the LAN restore and keeps the refused Mi restore in the banner")
-    func mixedUndoSendsLGAndKeepsMi() async throws {
-        let lgTV = SmartDevice(
-            id: LGWebOSProtocol.deviceId,
-            name: "LG C2 电视",
-            roomId: "ke_ting",
-            roomName: "客厅",
-            model: "lg.webos.oled42c2pca",
-            isOnline: true,
-            kind: .tv(TVSpec(
-                mediaEntityId: LGWebOSProtocol.mediaEntityId,
-                state: "on",
-                volumePercent: 18
-            ))
-        )
-        let lamp = try #require(Self.lampHome.devices.first)
-        let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [lgTV, lamp]))
-        let store = try await makeStore(backend: .xiaomiCloud, session: validSession(), provider: provider)
-        store.lgWebOSClient = LGWebOSClient(
-            config: LGWebOSConfig(isEnabled: false),
-            onDeviceUpdated: { _ in },
-            onClientKeyRegistered: { _ in },
-            onSecurityFailure: { _ in },
-            sendFrameOverrideForTesting: { _ in }
-        )
-
-        let allOff = try #require(store.turnAllOff())
-        #expect(await allOff.value == .completed)
-        #expect(store.undoBanner != nil)
-
-        // The undo starts after the session expired, but its LAN restore still runs.
-        store.miSessionExpiresAt = expiredAt
-        store.miAccounts = [MiAccount(session: expiredSession())]
-        #expect(store.miSessionBlocksControl)
-
-        let undo = try #require(store.undoTurnAllOff(), "a mixed undo is not refused outright")
-        await undo.value
-
-        #expect(store.devices.first { $0.id == LGWebOSProtocol.deviceId }?.isActiveOn == true)
-        #expect(store.devices.first { $0.id == "lamp" }?.isActiveOn == false)
-        #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.lamp", isOn: true)])
-        #expect(store.toastNotice?.message == "米家登录已过期", "the generic undo failure must not replace the scan toast")
-        #expect(store.toastNotice?.persistent == true)
-    }
-
-    @Test("A stale expiry toast does not turn a completed LAN-only 全关 into an error")
-    func staleExpiryToastDoesNotFailLGOnlyAllOff() async throws {
-        let lgTV = SmartDevice(
-            id: LGWebOSProtocol.deviceId,
-            name: "LG C2 电视",
-            roomId: "ke_ting",
-            roomName: "客厅",
-            model: "lg.webos.oled42c2pca",
-            isOnline: true,
-            kind: .tv(TVSpec(
-                mediaEntityId: LGWebOSProtocol.mediaEntityId,
-                state: "on",
-                volumePercent: 18
-            ))
-        )
-        let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [lgTV]))
-        let store = try await makeStore(backend: .xiaomiCloud, session: expiredSession(), provider: provider)
-        store.lgWebOSClient = LGWebOSClient(
-            config: LGWebOSConfig(isEnabled: false),
-            onDeviceUpdated: { _ in },
-            onClientKeyRegistered: { _ in },
-            onSecurityFailure: { _ in },
-            sendFrameOverrideForTesting: { _ in }
-        )
-        #expect(store.miSessionBlocksControl)
-
-        // An earlier Mi tap left the persistent toast up.
-        #expect(store.rejectWritesBlockedByMiSession())
-
-        await L10n.$overrideLanguage.withValue(.zhHans) {
-            let result = await store.executeBuiltInURLScene(.allOff)
-            #expect(!result.isError, "the LAN batch completed, so the link must not report the stale toast")
-            #expect(result.message == "已关闭 1 台设备")
-        }
-        #expect(store.toastNotice?.message == "米家登录已过期", "the Mi session is still expired")
     }
 
     @Test("A slider write refused mid-debounce keeps the scan toast")
@@ -851,7 +631,7 @@ struct PanelHealthTests {
 
         let demoWithStaleBlocks = try await makeStore(backend: .demo)
         demoWithStaleBlocks.connectionStatus = .connected
-        demoWithStaleBlocks.localNetworkBlocks = [.homeAssistant, .xiaomiLAN, .lgWebOS]
+        demoWithStaleBlocks.localNetworkBlocks = [.homeAssistant, .xiaomiLAN]
 
         let staleDevice = SmartDevice(
             id: "stale-lamp", name: "离线缓存灯", roomId: "room", roomName: "书房",

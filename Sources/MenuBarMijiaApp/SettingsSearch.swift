@@ -41,7 +41,6 @@ enum SettingsAnchor: String, CaseIterable, Hashable, Sendable {
     case haDiscovery
     case miAccount
     case miCloudRegion
-    case lgTV
     case miMultiAccounts
 
     // AI 助手
@@ -99,7 +98,7 @@ enum SettingsAnchor: String, CaseIterable, Hashable, Sendable {
              .scheduledCommands, .automationRules, .raycast, .energyHistory,
              .appearanceMode, .panelTheme, .panelHeight, .climatePanelModule:
             return .general
-        case .demoMode, .localNetwork, .haServerAddress, .haToken, .haDiscovery, .miAccount, .miCloudRegion, .lgTV,
+        case .demoMode, .localNetwork, .haServerAddress, .haToken, .haDiscovery, .miAccount, .miCloudRegion,
              .miMultiAccounts:
             return .connection
         case .askWhenUnsure, .assistantEnable, .assistantLocalModel, .assistantProvider, .assistantRemoveProvider,
@@ -189,12 +188,11 @@ struct SettingsSearchAvailability: Equatable, Sendable {
     func blockReason(for anchor: SettingsAnchor) -> SettingsSearchBlockReason? {
         switch anchor {
         // Rendered inside `if store.homeBackend != .demo` in `ConnectionSettingsTab`, including
-        // `haToken` (attached inside `homeAssistantForm`, which only that branch calls) and `lgTV`
-        // (`LGWebOSSettingsSection`, whose call site is inside the same branch).
+        // `haToken` (attached inside `homeAssistantForm`, which only that branch calls).
         case .localNetwork:
             if backend == .demo { return .demoMode }
             return hasLocalNetworkBlock ? nil : .noLocalNetworkBlock
-        case .haServerAddress, .haToken, .haDiscovery, .miAccount, .miCloudRegion, .lgTV,
+        case .haServerAddress, .haToken, .haDiscovery, .miAccount, .miCloudRegion,
              .miMultiAccounts:
             return backend == .demo ? .demoMode : nil
         case .hiddenDevices:
@@ -363,10 +361,6 @@ enum SettingsSearch {
                   enTitle: "Cloud Region",
                   synonyms: ["地区", "区域", "服务器地区", "切换区域", "米家地区", "cn", "sg", "de", "us",
                              "region", "cloud region", "server region", "switch region"]),
-            entry(.lgTV, section: connectionSection, zhTitle: "LG 电视",
-                  enTitle: "LG TV",
-                  synonyms: ["电视", "lg", "webos", "ssap", "wake on lan", "wol", "tv", "mac",
-                             "网络硬件地址", "远程开机", "网络唤醒"]),
             entry(.miMultiAccounts, section: connectionSection, zhTitle: "添加更多米家账号",
                   enTitle: "Add More Xiaomi Accounts",
                   synonyms: ["多账号", "更多账号", "添加账号", "第二个账号", "添加更多米家账号",

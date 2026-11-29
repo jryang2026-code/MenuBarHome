@@ -1285,7 +1285,7 @@ extension HomeStore {
         case .speaker(let s):
             return RaycastDeviceCapabilities(canTogglePower: isWritable && device.kind.canTogglePower, volumeWritable: isWritable && s.volumeWritable, volumePercent: s.volumePresent ? s.volumePercent : nil, muteWritable: isWritable && s.muteSwitchEntityId != nil, isMuted: s.isMuted, canPlayPause: isWritable && s.playback?.canPlayPause == true, isHighRisk: isHighRisk)
         case .tv(let s):
-            return RaycastDeviceCapabilities(canTogglePower: isWritable && device.kind.canTogglePower, volumeWritable: isWritable && s.volumeWritable, volumePercent: s.volumePresent ? s.volumePercent : nil, muteWritable: isWritable && (LGWebOSProtocol.isLGEntity(s.mediaEntityId) || s.muteSwitchEntityId != nil), isMuted: s.isMuted, canPlayPause: isWritable && s.playback?.canPlayPause == true, isHighRisk: isHighRisk)
+            return RaycastDeviceCapabilities(canTogglePower: isWritable && device.kind.canTogglePower, volumeWritable: isWritable && s.volumeWritable, volumePercent: s.volumePresent ? s.volumePercent : nil, muteWritable: isWritable && s.muteSwitchEntityId != nil, isMuted: s.isMuted, canPlayPause: isWritable && s.playback?.canPlayPause == true, isHighRisk: isHighRisk)
         default:
             return RaycastDeviceCapabilities(
                 canTogglePower: isWritable && device.kind.canTogglePower,

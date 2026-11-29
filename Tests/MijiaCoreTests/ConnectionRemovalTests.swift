@@ -63,7 +63,6 @@ struct ConnectionRemovalTests {
         #expect(MiSessionStore.saveAccounts([accA, accB], defaults: defaults, vault: vault))
         #expect(vault.set(Data("sk-openai".utf8), for: "assistant_api_key_openai"))
         #expect(vault.set(Data("sk-openrouter".utf8), for: "assistant_api_key_openrouter"))
-        #expect(vault.set(Data("lg-key".utf8), for: LGWebOSConfig.clientKeyAccount))
     }
 
     @Test("Strict record parsing preserves unknown fields, rejects foreign slots, and quarantines corrupt payloads fail-closed")
@@ -171,7 +170,6 @@ struct ConnectionRemovalTests {
         #expect(MiSessionStore.loadAccounts(defaults: defaults, vault: vault).map(\.id) == [Self.accA.id, Self.accB.id])
         #expect(vault.lookup("assistant_api_key_openai") == .value(Data("sk-openai".utf8)))
         #expect(vault.lookup("assistant_api_key_openrouter") == .value(Data("sk-openrouter".utf8)))
-        #expect(vault.lookup(LGWebOSConfig.clientKeyAccount) == .value(Data("lg-key".utf8)))
         // HA-scoped bindings cleared; HA history preserved under its original scope ("历史按原归属保留").
         #expect(!HAPlaintextConsent.isApproved(Self.haURL, defaults: defaults))
         #expect(defaults.string(forKey: HAAddressPolicy.rememberedUUIDKey) == nil)

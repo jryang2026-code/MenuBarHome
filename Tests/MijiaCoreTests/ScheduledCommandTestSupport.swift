@@ -45,11 +45,6 @@ enum ScheduledCommandTestSupport {
         kind: .light(LightSpec(entityId: "miot:{{DEVICE_ab12cd34}}:2", isOn: true)),
         accountId: deAccount.id
     )
-    static let lgTV = SmartDevice(
-        id: LGWebOSProtocol.deviceId, name: "LG电视", roomId: "ke_ting", roomName: "客厅",
-        model: "lg.webos.oled42c2pca", isOnline: true,
-        kind: .tv(TVSpec(mediaEntityId: LGWebOSProtocol.mediaEntityId, state: "on", volumePercent: 12))
-    )
 
     /// Home Assistant plus one Xiaomi account, both configured.
     @MainActor

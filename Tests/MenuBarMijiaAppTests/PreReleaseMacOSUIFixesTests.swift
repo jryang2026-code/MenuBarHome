@@ -114,7 +114,7 @@ struct PreReleaseMacOSUIFixesTests {
         #expect(AutomationEngine.needsContextPolling([AutomationRule(trigger: .cameraInUse, action: .devices(ids: ["d1"], isOn: true), isEnabled: true)]))
     }
 
-    @Test("HAConnectionSaveGuard, LGWebOSSettingsSaveGuard, SettingsUnsavedChanges, and settings disclosures preserve credentials and user collapse")
+    @Test("HAConnectionSaveGuard, SettingsUnsavedChanges, and settings disclosures preserve credentials and user collapse")
     func saveGuardsUnsavedChangesAndSettingsDisclosures() async throws {
         #expect(HAConnectionSaveGuard.resolve(draftToken: "  ", initialLookupWasUnavailable: true, retryLookup: { .unavailable }) == .blockedKeychainUnavailable)
         #expect(HAConnectionSaveGuard.resolve(draftToken: "", initialLookupWasUnavailable: true, retryLookup: { .value(Data("secret-ha-token".utf8)) }) == .proceed(token: "secret-ha-token", clearUnavailableFlag: true))
@@ -165,24 +165,10 @@ struct PreReleaseMacOSUIFixesTests {
         HAConnectionSaveGuard.save(serverURL: "https://new-ha.example:8123", tokenDraft: &draft, initialLookupWasUnavailable: &wasUnavailable, in: store)
         #expect(wasUnavailable && store.toastNotice?.isError == true && box.blob == seeded)
 
-        var lgEnabled = false
-        var lgHost = "192.0.2.50"
-        var lgMac = "AA:BB:CC:DD:EE:FF"
-        #expect(!LGWebOSSettingsSaveGuard.toggleEnabled(true, isEnabled: &lgEnabled, hostDraft: lgHost, macDraft: lgMac, in: store))
-        #expect(!lgEnabled && !store.lgConfig.isEnabled)
-
         box.readable = true
         box.writable = true
         HAConnectionSaveGuard.save(serverURL: "https://new-ha.example:8123", tokenDraft: &draft, initialLookupWasUnavailable: &wasUnavailable, in: store)
         #expect(!wasUnavailable && draft == "secret-ha-token" && store.loadHAToken() == "secret-ha-token")
-
-        lgEnabled = true
-        #expect(LGWebOSSettingsSaveGuard.saveDrafts(isEnabled: &lgEnabled, hostDraft: &lgHost, macDraft: &lgMac, in: store))
-        #expect(store.applyLGClientKey("saved-key"))
-        box.writable = false
-        let resetTask = try #require(LGWebOSSettingsSaveGuard.resetTrustAndPair(isEnabled: &lgEnabled, hostDraft: &lgHost, macDraft: &lgMac, in: store))
-        #expect(await resetTask.value == false && store.lgConfig.clientKey == "saved-key")
-        await store.lgWebOSClient?.shutdown()
 
         var genState = GeneralSettingsDisclosure.State()
         genState.expandIfNeeded(forRequestedTab: .appearance)
@@ -219,7 +205,7 @@ struct PreReleaseMacOSUIFixesTests {
         #expect(unsaved.resolveBeforeLeaving(allowCancel: false) { _, _ in .discard } && discarded == 1)
     }
 
-    @Test("ActivityStackView collapse, DeviceFacetSection nil select binding, MenuBarPanelController idle timer, card context menus, LG discovery, stale sensor/climate a11y, and AllOffHoldLatch rehearsal lock")
+    @Test("ActivityStackView collapse, DeviceFacetSection nil select binding, MenuBarPanelController idle timer, card context menus, stale sensor/climate a11y, and AllOffHoldLatch rehearsal lock")
     func activityStackFacetsMenuBarTimerCardsStaleA11yAndAllOffLatch() async throws {
         let defaults = InMemoryUserDefaults()
         let store = HomeStore(
@@ -272,12 +258,6 @@ struct PreReleaseMacOSUIFixesTests {
         let generic = SmartDevice(id: "gen1", name: "未知设备", roomId: "r1", roomName: "客厅", model: "fixture.generic", isOnline: true, kind: .generic(GenericSpec(deviceType: "switch", typeTitle: "开关", isOn: true, isReadOnly: false)))
         #expect(DeviceCardView.showsAllOffMenuOption(for: light) && !DeviceCardView.showsAllOffMenuOption(for: curtain) && !DeviceCardView.showsAllOffMenuOption(for: generic))
         #expect(ClassicDeviceCardView.showsAllOffMenuOption(for: light) && !ClassicDeviceCardView.showsAllOffMenuOption(for: curtain) && !ClassicDeviceCardView.showsAllOffMenuOption(for: generic))
-
-        var hostDraft = "8.8.8.8"
-        LGWebOSSettingsSection.handleDiscoveryResult([], hostHint: hostDraft, store: store) { hostDraft = $0 }
-        #expect(store.toastNotice?.isError == true && store.toastNotice?.message.contains("8.8.8.8") == true)
-        LGWebOSSettingsSection.handleDiscoveryResult([LGWebOSDiscoveredTV(host: "192.168.1.55", friendlyName: "LG C2")], hostHint: "8.8.8.8", store: store) { hostDraft = $0 }
-        #expect(hostDraft == "192.168.1.55" && store.toastNotice?.isError == false)
 
         let sSpec = SensorSpec(temperature: 26.4, humidity: 58, battery: 87)
         let staleSensor = SmartDevice(id: "sensor-1", name: "书房温湿度计", roomId: "r1", roomName: "书房", model: "miaomiaoce.sensor_ht.t2", isOnline: true, kind: .sensor(sSpec), telemetryStale: true)

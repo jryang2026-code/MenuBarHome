@@ -1029,18 +1029,6 @@ public final class HomeStore {
     public internal(set) var genericCameras: [GenericCameraSource] = []
     public internal(set) var genericCameraRevision = 0
     public var onGenericCameraChanged: ((String) -> Void)?
-    /// Rows reported by an optional out-of-process adapter (ADR-0026 TV bridge). Built-in rows win.
-    public internal(set) var adapterDevices: [SmartDevice] = []
-    /// Normalized MACs an adapter reported per row id, matched against `builtInHardwareIds`.
-    @ObservationIgnored public internal(set) var adapterHardwareIds: [String: [String]] = [:]
-    /// Normalized MACs of built-in rows from the last snapshot's pairing evidence.
-    @ObservationIgnored var builtInHardwareIds: [String: [String]] = [:]
-    /// Sends a command whose target is an `adapter:` row. Installed by the app while an adapter is on.
-    @ObservationIgnored public var adapterCommandHandler: (@MainActor (DeviceCommand) async throws -> Void)?
-    /// Told about every panel/system/low-power change so an adapter can poll, sleep or stop.
-    @ObservationIgnored public var adapterPollingContextHandler: (@MainActor (PollingContext) -> Void)?
-    /// Notified when `capabilityGeneration` advances so a running adapter stays in sync.
-    @ObservationIgnored public var adapterCapabilityGenerationHandler: (@MainActor (Int) -> Void)?
     public var onOpenCameraLiveView: ((SmartDevice) -> Void)?
     public internal(set) var activeLiveCameraDeviceId: String?
     public static let cameraStreamURLsKey = ViewPreferenceKeys.cameraStreamURLs
@@ -1078,34 +1066,6 @@ public final class HomeStore {
     public var updateRelaunchWatchdogInterval: Duration? = .seconds(30)
     var updateRelaunchWatchdogTask: Task<Void, Never>?
 
-    static var lgKeychainSaveErrorMessage: String {
-        L10n.tr(
-            "无法把电视配对密钥写入钥匙串，请授权钥匙串访问后重试",
-            "Could not save the TV pairing key to Keychain; allow Keychain access and try again"
-        )
-    }
-
-    public var lgConfig: LGWebOSConfig {
-        didSet {
-            let previousEffective = effectiveLocalNetworkBlocks(
-                for: localNetworkBlocks,
-                lgConfig: oldValue
-            )
-            syncLocalNetworkBlockedNoticeDismissal(from: previousEffective)
-            guard !suppressNextLGConfigDidSetSave else { return }
-            lgConfigSaveFailed = !lgConfig.save(to: userDefaults, vault: credentialVault)
-            if lgConfigSaveFailed {
-                showToast(Self.lgKeychainSaveErrorMessage, isError: true)
-            }
-        }
-    }
-    @ObservationIgnored var lgConfigSaveFailed = false
-    @ObservationIgnored var suppressNextLGConfigDidSetSave = false
-    @ObservationIgnored var lgTrustResetInFlight = false
-    /// Suspends `resetLGWebOSTrustAndPair` after the trust store was cleared and before the result is
-    /// committed, so tests can change LG settings exactly inside that window (#262).
-    @ObservationIgnored var lgTrustResetSuspensionHookForTesting: (@MainActor () async -> Void)?
-
     public internal(set) var discoveredHAInstances: [HADiscoveredInstance] = []
     /// Another Home Assistant address found after disconnects; only used if the user taps 切换 (#18).
     public internal(set) var pendingHAAddressSuggestion: HADiscoveredInstance?
@@ -1121,16 +1081,7 @@ public final class HomeStore {
     }
     var providerGeneration: UInt64 = 0
     var controlContextID = UUID()
-    var lgWebOSClient: LGWebOSClient? {
-        didSet {
-            if lgWebOSClient !== oldValue {
-                lgWebOSClientID = nil
-            }
-        }
-    }
-    var lgWebOSClientID: UUID?
     let isTestEnvironment: Bool
-    var latestLGDevice: SmartDevice?
     var eventTask: Task<Void, Never>?
     var providerShutdownTask: Task<Void, Never>?
     /// True while a disabled Home Assistant connection is still tearing down its live provider.
@@ -1294,11 +1245,6 @@ public final class HomeStore {
                     self.automationAvailabilityDidChange()
                 }
             }
-            if oldValue.enabledCategories.contains(.tv) != capabilitySelection.enabledCategories.contains(.tv),
-               let lgDev = latestLGDevice {
-                // Restoring a card the type toggle hid keeps the user's favorite choice.
-                applyLGDeviceUpdate(lgDev, favoritesNewCard: false)
-            }
             if oldValue.enabledCategories != capabilitySelection.enabledCategories {
                 scheduleRaycastSnapshotExport()
             }
@@ -1312,13 +1258,7 @@ public final class HomeStore {
     }
     public internal(set) var capabilityResolutionMode: CapabilityInstallResolutionMode = .freshInstall
     public internal(set) var identityMigrationDiagnostic: String?
-    public internal(set) var capabilityGeneration: Int = 0 {
-        didSet {
-            if capabilityGeneration != oldValue {
-                adapterCapabilityGenerationHandler?(capabilityGeneration)
-            }
-        }
-    }
+    public internal(set) var capabilityGeneration: Int = 0
     public internal(set) var haCredentialGeneration: Int = 0
     #if DEBUG
     public func bumpHACredentialGenerationForTesting() { haCredentialGeneration &+= 1 }
@@ -1338,7 +1278,6 @@ public final class HomeStore {
     public internal(set) var isRemovingConnectionScopes: Set<String> = []
     /// Test seam invoked right after drain completes and before credential slots are mutated.
     @ObservationIgnored var connectionRemovalBeforeSlotDeleteHook: (@MainActor (ConnectionRemovalRecord) async -> Void)?
-    @ObservationIgnored var lgWebOSConnectionOverrideForTesting: (@Sendable () async throws -> Void)?
     @ObservationIgnored var capabilityStoreRevision: Int?
     @ObservationIgnored let usesInjectedProvider: Bool
     @ObservationIgnored var preDemoBackend: HomeBackend?
@@ -1481,8 +1420,6 @@ public final class HomeStore {
         // Defer legacy bare home ID migration until `resolveLaunchCapabilities` confirms Keychain/account
         // readability so a transient Keychain failure never deletes `mi_selected_home_id` (P1-1).
         self.selectedMiHomeId = ud.string(forKey: MiCloudProvider.selectedHomeKey)
-        let initialLGConfig = LGWebOSConfig.load(from: ud, vault: credentialVault)
-        self.lgConfig = initialLGConfig
         self.homeName = HomePreferences.homeName.load(from: ud)
         self.isHabitLearningEnabled = boolOrDefaultTrue("assistant_habit_learning_enabled")
         let habitShareKey = "assistant_habit_share_enabled"
@@ -1570,7 +1507,6 @@ public final class HomeStore {
             accountsResult: initialAccountsResult,
             hasHASource: initialHasHASource,
             serverURLString: savedURL,
-            lgHasConfiguredHost: initialLGConfig.hasConfiguredHost,
             isTestEnvironment: isTestEnvironment,
             checkHATokenVault: needsInitialHAToken,
             legacyVoiceInput: HomePreferences.enableVoiceInput.load(from: ud),
@@ -1657,11 +1593,6 @@ public final class HomeStore {
             startListening()
         }
         restoreScheduledCommands()
-        // Demo mode, uncertain identity launches, and unconfigured fresh installs are strictly offline:
-        // no LAN discovery at launch, and LG webOS only starts when identity is confirmed and a host is configured (#47, P4a-M).
-        if provider == nil, dualSource == nil, initialBackend != .demo, !isIdentityUncertain {
-            startLGWebOSIfNeeded()
-        }
         let interruptedRemovals = initialRemovalState.records.filter { $0.stage != .failed }
         if !isIdentityUncertain, !interruptedRemovals.isEmpty {
             Task { @MainActor [weak self] in

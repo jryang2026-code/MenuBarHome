@@ -51,7 +51,6 @@ struct SettingsSearchTests {
             ("自动化", .automationRules),
             ("令牌", .haToken),
             ("米家", .miAccount),
-            ("电视", .lgTV),
             ("把握度", .askWhenUnsure),
             ("习惯", .habitMemory),
             ("浅色", .appearanceMode),
@@ -293,8 +292,7 @@ struct SettingsSearchTests {
         for (query, anchor) in [
             ("nabu casa", SettingsAnchor.haServerAddress),
             ("access token", .haToken),
-            ("xiaomi", .miAccount),
-            ("ssap", .lgTV)
+            ("xiaomi", .miAccount)
         ] {
             let outcome = SettingsSearch.search(query, availability: demo)
             #expect(outcome.hits.isEmpty, "demo mode must not offer \(anchor.rawValue)")
@@ -419,7 +417,6 @@ struct SettingsSearchTests {
             ("查找家中的 Home Assistant", .haDiscovery),
             ("先逛逛示例家庭", .demoMode),
             ("添加更多米家账号", .miMultiAccounts),
-            ("网络硬件地址", .lgTV),
         ]
         for (query, expectedAnchor) in everydayQueries {
             let hits = SettingsSearch.search(query)

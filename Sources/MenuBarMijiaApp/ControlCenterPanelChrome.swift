@@ -942,13 +942,8 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
 
         let hasMi = store.hasMiSource || !store.miAccounts.isEmpty
         let hasHA = store.hasHASource
-        let hasLGTV = store.hasConfiguredLGTVSource
-        let lgOnline = hasLGTV && !store.effectiveLocalNetworkBlocks.contains(.lgWebOS) && store.devices.contains { device in
-            guard device.isOnline, case .tv(let spec) = device.kind else { return false }
-            return LGWebOSProtocol.isLGEntity(spec.mediaEntityId)
-        }
 
-        if !hasMi && !hasHA && !hasLGTV {
+        if !hasMi && !hasHA {
             return PanelConnectionStatusPresentation(
                 badge: .notConfigured,
                 text: L10n.tr("还没连接家居平台", "No smart home platform connected"),
@@ -959,8 +954,7 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
 
         let miItem = hasMi ? resolveMiSource(store: store) : nil
         let haItem = hasHA ? resolveHASource(store: store) : nil
-        let lgItem = hasLGTV ? resolveLGSource(store: store, isOnline: lgOnline) : nil
-        let sources = [miItem, haItem, lgItem].compactMap { $0 }
+        let sources = [miItem, haItem].compactMap { $0 }
 
         if store.allConfiguredSourcesTurnedOff {
             return PanelConnectionStatusPresentation(
@@ -973,15 +967,6 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
         }
 
         if store.miSessionBlocksControl {
-            if lgOnline {
-                return PanelConnectionStatusPresentation(
-                    badge: .degraded,
-                    text: L10n.tr("米家暂不可用，LG 电视仍可控制", "Xiaomi Home unavailable; LG TV still controllable"),
-                    inlineActionTitle: L10n.tr("重新扫码", "Re-scan"),
-                    inlineAction: .presentMiReauth,
-                    sources: sources
-                )
-            }
             return PanelConnectionStatusPresentation(
                 badge: .reauthRequired,
                 text: L10n.tr("米家登录已过期", "Xiaomi Home session expired"),
@@ -1056,13 +1041,6 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
                 )
             }
             if !miItem.isOnline && !haItem.isOnline {
-                if lgOnline {
-                    return PanelConnectionStatusPresentation(
-                        badge: .degraded,
-                        text: L10n.tr("米家与 Home Assistant 暂不可用，LG 电视仍可控制", "Xiaomi Home and Home Assistant unavailable; LG TV still controllable"),
-                        sources: sources
-                    )
-                }
                 if miItem.badge == .connecting || haItem.badge == .connecting {
                     return PanelConnectionStatusPresentation(
                         badge: .connecting,
@@ -1081,13 +1059,6 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
         }
 
         if let miItem = activeMiItem, activeHAItem == nil, !miItem.isOnline {
-            if lgOnline {
-                return PanelConnectionStatusPresentation(
-                    badge: .degraded,
-                    text: L10n.tr("米家暂不可用，LG 电视仍可控制", "Xiaomi Home unavailable; LG TV still controllable"),
-                    sources: sources
-                )
-            }
             if miItem.badge == .connecting {
                 return PanelConnectionStatusPresentation(
                     badge: .connecting,
@@ -1105,13 +1076,6 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
         }
 
         if let haItem = activeHAItem, activeMiItem == nil, !haItem.isOnline {
-            if lgOnline {
-                return PanelConnectionStatusPresentation(
-                    badge: .degraded,
-                    text: L10n.tr("Home Assistant 暂不可用，LG 电视仍可控制", "Home Assistant unavailable; LG TV still controllable"),
-                    sources: sources
-                )
-            }
             if haItem.badge == .connecting {
                 return PanelConnectionStatusPresentation(
                     badge: .connecting,
@@ -1229,23 +1193,6 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
                 badge: isAuth ? .reauthRequired : .disconnected
             )
         }
-    }
-
-    @MainActor
-    private static func resolveLGSource(store: HomeStore, isOnline: Bool) -> PanelConnectionSourceItem {
-        let name = L10n.tr("LG 电视", "LG TV")
-        if store.effectiveLocalNetworkBlocks.contains(.lgWebOS) {
-            return PanelConnectionSourceItem(
-                id: "lg", name: name,
-                statusText: L10n.tr("本地网络权限受阻", "Local network access blocked"),
-                isOnline: false, badge: .degraded
-            )
-        }
-        return PanelConnectionSourceItem(
-            id: "lg", name: name,
-            statusText: isOnline ? L10n.tr("在线", "Online") : L10n.tr("待机或离线", "Standby or offline"),
-            isOnline: isOnline, badge: isOnline ? .online : .degraded
-        )
     }
 }
 

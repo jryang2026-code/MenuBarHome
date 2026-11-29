@@ -66,12 +66,8 @@ extension HomeStore {
         hasHASource && isHAConnectionEnabled
     }
 
-    public var hasConfiguredLGTVSource: Bool {
-        lgConfig.isEnabled && lgConfig.hasConfiguredHost
-    }
-
     public var hasEnabledConfiguredSource: Bool {
-        hasEnabledMiSource || hasEnabledHASource || hasConfiguredLGTVSource
+        hasEnabledMiSource || hasEnabledHASource
     }
 
     public var allConfiguredSourcesTurnedOff: Bool {
@@ -232,14 +228,8 @@ extension HomeStore {
     /// Devices a closed type keeps only for enabled alerts: evaluated for safety, never drawn, listed
     /// or controlled (architecture.md §D 安全保留集).
     public var typeHiddenSafetyDevices: [SmartDevice] {
+        guard !miotTypePruneReports.isEmpty else { return [] }
         let visible = Set(devices.map(\.id))
-        // A closed TV type hides the LAN LG card, but a favorited TV still raises its offline alert.
-        var hiddenLG: [SmartDevice] = []
-        if let lg = latestLGDevice, !visible.contains(lg.id), favoriteDeviceIds.contains(lg.id),
-           homeBackend != .demo, lgConfig.isEnabled, lgConfig.hasConfiguredHost {
-            hiddenLG = [lg]
-        }
-        guard !miotTypePruneReports.isEmpty else { return hiddenLG }
         var order: [String] = []
         var freshest: [String: SmartDevice] = [:]
         for scope in miotTypePruneReports.keys.sorted() {
@@ -258,7 +248,7 @@ extension HomeStore {
                 }
             }
         }
-        return order.compactMap { freshest[$0] } + hiddenLG.filter { freshest[$0.id] == nil }
+        return order.compactMap { freshest[$0] }
     }
 
     /// Lower is fresher: unverified telemetry first, then an offline card.
@@ -685,7 +675,6 @@ extension HomeStore {
 
     private func isHAExclusivelyOwnedRow(_ device: SmartDevice) -> Bool {
         if homeBackend == .demo { return false }
-        if lgClientServes(device) || device.id == LGWebOSProtocol.deviceId || Self.isAdapterDeviceId(device.id) { return false }
         if hasEnabledMiSource && pairedDeviceIDs.contains(device.id) { return false }
         if deviceBackends[device.id] == .homeAssistant { return true }
         if deviceBackends[device.id] == .xiaomiCloud { return false }
@@ -1114,7 +1103,7 @@ extension HomeStore {
               !isHAConnectionEnabled else {
             return nil
         }
-        if MiotAddress.parse(entityId) != nil || LGWebOSProtocol.isLGEntity(entityId) {
+        if MiotAddress.parse(entityId) != nil {
             return nil
         }
         guard let dot = entityId.firstIndex(of: ".") else { return nil }
@@ -1135,7 +1124,7 @@ extension HomeStore {
         case .property, .action:
             return false
         case nil:
-            if LGWebOSProtocol.isLGEntity(control.id) || MiotAddress.parse(control.id) != nil {
+            if MiotAddress.parse(control.id) != nil {
                 return false
             }
             guard let dot = control.id.firstIndex(of: ".") else { return false }
@@ -1251,7 +1240,6 @@ extension HomeStore {
 
     func owningDeviceIdForCommand(_ command: DeviceCommand) -> String? {
         let entityId = command.targetEntityId
-        if LGWebOSProtocol.isLGEntity(entityId) { return LGWebOSProtocol.deviceId }
         if let live = devices.first(where: { $0.referencedEntityIds.contains(entityId) }) { return live.id }
         if let facetOwner = deviceFacets.first(where: { $0.value.contains { $0.referencedEntityIds.contains(entityId) } })?.key {
             return facetOwner
@@ -1732,8 +1720,6 @@ extension HomeStore {
 
     func inferSource(for device: SmartDevice) -> (ConnectionCapabilityID?, String) {
         if device.id.hasPrefix(GenericCameraSource.devicePrefix) { return (nil, "local") }
-        if Self.isAdapterDeviceId(device.id) { return (nil, "local") }
-        if lgClientServes(device) || device.id == LGWebOSProtocol.deviceId { return (nil, "lan:lg-webos") }
         let haManaged = hasHASource || explicitlyDisabledConnections.contains(.homeAssistant)
         let miManaged = !miAccounts.isEmpty || hasMiSource || explicitlyDisabledConnections.contains(.xiaomiCloud)
         if homeBackend != .demo {
@@ -1901,19 +1887,6 @@ extension HomeStore {
         return (groups, corrupted)
     }
 
-    /// True when every target of the plan is an LG LAN card. These rows are driven by the LAN client,
-    /// so no cloud scope can strand them (ADR-0023); the raw id check also covers a card the index has
-    /// not seen yet.
-    func timerTargetsAreAllLGLan(_ plan: IntentPlan, indexedById: [String: CapabilityIndexedDevice]? = nil) -> Bool {
-        let targets = plan.intents.map(\.targetId)
-        guard !targets.isEmpty else { return false }
-        return targets.allSatisfy { target in
-            target == LGWebOSProtocol.deviceId
-                || (indexedById ?? indexedDevicesById)[target]?.sourceScope == "lan:lg-webos"
-                || devices.first(where: { $0.id == target }).map { lgClientServes($0) } == true
-        }
-    }
-
     private func makeTimerReference(
         for cmd: ScheduledCommand,
         partition: TimerPartition,
@@ -1922,10 +1895,9 @@ extension HomeStore {
     ) -> TimerReference {
         let targets = cmd.plan.intents.map(\.targetId)
         let scopes = cmd.effectiveSourceScopes ?? (connectionScopeIdentifier.map { [$0] } ?? [])
-        let allLG = timerTargetsAreAllLGLan(cmd.plan, indexedById: indexedById)
         return TimerReference(
             id: cmd.id.uuidString, name: cmd.reply, partition: partition,
-            targetIds: targets, sourceScopes: scopes, allTargetsLGLan: allLG,
+            targetIds: targets, sourceScopes: scopes,
             pausedCapabilities: pausedCapabilities
         )
     }
@@ -2235,7 +2207,7 @@ extension HomeStore {
             }
             let disposition: PausedTimerResumeDisposition
             if paused.requiresTimerRevalidation {
-                let knownSource = cmd.effectiveSourceScopes != nil || timerTargetsAreAllLGLan(cmd.plan, indexedById: indexedById)
+                let knownSource = cmd.effectiveSourceScopes != nil
                 // Foreign entries wait for their own home to return and pass the live checks.
                 guard knownSource ? timerScopeMatches(cmd) : connectionScopeIdentifier != nil,
                       timerPlanCanResume(cmd.plan),

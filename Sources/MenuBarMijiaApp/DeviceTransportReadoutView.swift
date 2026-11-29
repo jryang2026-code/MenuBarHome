@@ -15,12 +15,11 @@ enum LocalNetworkSystemSettings {
     }
 
     static func blockedSubsystemSummary(_ blocked: Set<LocalNetworkBlockedFeature>) -> String {
-        let ordered: [LocalNetworkBlockedFeature] = [.xiaomiLAN, .homeAssistant, .lgWebOS]
+        let ordered: [LocalNetworkBlockedFeature] = [.xiaomiLAN, .homeAssistant]
         let names = ordered.filter { blocked.contains($0) }.map { feature in
             switch feature {
             case .xiaomiLAN: return L10n.tr("小米局域网控制", "Xiaomi LAN control")
             case .homeAssistant: return "Home Assistant"
-            case .lgWebOS: return L10n.tr("LG 电视", "LG TV")
             }
         }
         return names.isEmpty ? L10n.tr("局域网设备", "local network devices") : names.joined(separator: L10n.tr("、", ", "))

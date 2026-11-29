@@ -788,7 +788,7 @@ extension HomeStore {
         var updated = device; let entityId: String; let wasMuted: Bool
         switch device.kind {
         case .speaker(var s): guard let eid = s.muteSwitchEntityId else { return (true, L10n.format("%@ 不支持静音控制", "%@ does not support mute", device.name), true) }; wasMuted = s.isMuted; s.isMuted = isMuted; updated.kind = .speaker(s); entityId = eid
-        case .tv(var s): guard let eid = LGWebOSProtocol.isLGEntity(s.mediaEntityId) ? LGWebOSProtocol.muteEntityId : s.muteSwitchEntityId else { return (true, L10n.format("%@ 不支持静音控制", "%@ does not support mute", device.name), true) }; wasMuted = s.isMuted; s.isMuted = isMuted; updated.kind = .tv(s); entityId = eid
+        case .tv(var s): guard let eid = s.muteSwitchEntityId else { return (true, L10n.format("%@ 不支持静音控制", "%@ does not support mute", device.name), true) }; wasMuted = s.isMuted; s.isMuted = isMuted; updated.kind = .tv(s); entityId = eid
         default: return (true, L10n.format("%@ 不是电视或音箱", "%@ is not a TV or speaker", device.name), true)
         }
         if wasMuted == isMuted { return (true, isMuted ? L10n.format("%@ 已经是静音状态", "%@ is already muted", device.name) : L10n.format("%@ 已经取消静音", "%@ is already unmuted", device.name), false) }

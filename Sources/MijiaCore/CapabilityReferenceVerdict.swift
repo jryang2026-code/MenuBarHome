@@ -162,21 +162,20 @@ public enum QuickActionReferenceKind: String, CaseIterable, Codable, Hashable, S
 
 public struct TimerReference: Codable, Equatable, Sendable {
     public let id: String, name: String, partition: TimerPartition, targetIds: [String], sourceScopes: [String]
-    public let allTargetsLGLan: Bool, pausedCapabilities: [CapabilityID]
-    private enum CodingKeys: String, CodingKey { case id, name, partition, targetIds, sourceScopes, allTargetsLGLan, pausedCapabilities }
+    public let pausedCapabilities: [CapabilityID]
+    private enum CodingKeys: String, CodingKey { case id, name, partition, targetIds, sourceScopes, pausedCapabilities }
     public init(
         id: String, name: String, partition: TimerPartition, targetIds: [String],
-        sourceScopes: [String], allTargetsLGLan: Bool = false, pausedCapabilities: [CapabilityID] = []
+        sourceScopes: [String], pausedCapabilities: [CapabilityID] = []
     ) {
         self.id = id; self.name = name; self.partition = partition; self.targetIds = targetIds
-        self.sourceScopes = sourceScopes; self.allTargetsLGLan = allTargetsLGLan; self.pausedCapabilities = pausedCapabilities
+        self.sourceScopes = sourceScopes; self.pausedCapabilities = pausedCapabilities
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id); name = try c.decode(String.self, forKey: .name)
         partition = try c.decode(TimerPartition.self, forKey: .partition)
         targetIds = try c.decode([String].self, forKey: .targetIds); sourceScopes = try c.decode([String].self, forKey: .sourceScopes)
-        allTargetsLGLan = try c.decodeIfPresent(Bool.self, forKey: .allTargetsLGLan) ?? false
         pausedCapabilities = try c.decodeIfPresent([CapabilityID].self, forKey: .pausedCapabilities) ?? []
     }
 }
@@ -459,13 +458,6 @@ public enum CapabilityReferenceEngine {
 
         for t in references.timers {
             let kind: AffectedReferenceKind = switch t.partition { case .waiting: .waitingTimer; case .missed: .missedTimer; case .foreign: .foreignTimer }
-            if t.allTargetsLGLan {
-                let lostLG = expand(t.targetIds).filter { (beforeAvail.contains($0) && !afterAvail.contains($0)) || (disabledCats.contains(.tv) && devById[$0] == nil) }
-                if !lostLG.isEmpty {
-                    addItem(kind, id: t.id, name: t.name, scopes: t.sourceScopes, targets: lostLG, caps: lostCaps(for: lostLG) + (disabledCats.contains(.tv) ? [.deviceCategory(.tv)] : []))
-                }
-                continue
-            }
             let r = inspect(refId: t.id, rawIds: t.targetIds, scopes: t.sourceScopes)
             if !r.blocked && !r.targets.isEmpty { addItem(kind, id: t.id, name: t.name, scopes: r.scopes.isEmpty ? t.sourceScopes : r.scopes, targets: r.targets, caps: r.caps) }
         }
@@ -574,12 +566,11 @@ public enum CapabilityReferenceEngine {
         activeConnectionScopes: Set<String>, selection: CapabilitySelection,
         devices: [CapabilityIndexedDevice], scenes: [SceneReference] = [], deviceGroups: [DeviceGroupReference] = []
     ) -> PausedTimerResumeDisposition {
-        if !timer.allTargetsLGLan && !timerScopesMatch(stampedScopes: timer.sourceScopes, activeConnectionScopes: activeConnectionScopes) {
+        if !timerScopesMatch(stampedScopes: timer.sourceScopes, activeConnectionScopes: activeConnectionScopes) {
             return .partitionForeign
         }
-        if timer.allTargetsLGLan && !selection.enabledCategories.contains(.tv) { return .keepPaused }
         let activeStamped = timer.sourceScopes.filter { activeConnectionScopes.contains($0) }
-        if !timer.allTargetsLGLan && !activeStamped.contains(where: { selection.isSourceEnabled(connection: nil, scope: $0) }) {
+        if !activeStamped.contains(where: { selection.isSourceEnabled(connection: nil, scope: $0) }) {
             return .keepPaused
         }
         for cap in timer.pausedCapabilities {
@@ -614,7 +605,7 @@ public enum CapabilityReferenceEngine {
             }
         }
         if hasMissingTarget {
-            if !timer.allTargetsLGLan && activeStamped.contains(where: { !selection.isSourceEnabled(connection: nil, scope: $0) }) {
+            if activeStamped.contains(where: { !selection.isSourceEnabled(connection: nil, scope: $0) }) {
                 return .keepPaused
             }
             return .moveToMissed

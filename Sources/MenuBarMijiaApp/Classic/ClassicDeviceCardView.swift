@@ -1094,26 +1094,9 @@ public struct ClassicDeviceCardView: View {
     // MARK: - 8. TV / Monitor Controls
 
     private func tvDrawer(_ spec: TVSpec) -> some View {
-        let isLG = LGWebOSProtocol.isLGEntity(spec.mediaEntityId)
-        let showMute = isLG || spec.muteSwitchEntityId != nil
+        let showMute = spec.muteSwitchEntityId != nil
         let showVolume = spec.volumeWritable && spec.volumePresent
         return VStack(alignment: .leading, spacing: 8) {
-            if spec.isPairingPromptActive {
-                HStack(spacing: 8) {
-                    Image(systemName: "tv.badge.wifi")
-                        .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                        .foregroundStyle(.orange)
-                    Text(L10n.tr("电视已弹出配对提示，请用遥控器点击「接受」", "Pairing prompt shown on TV; accept with your remote"))
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Button(L10n.tr("重发请求", "Retry")) {
-                        store.triggerLGWebOSPairing()
-                    }
-                    .buttonStyle(ClassicPillActionButtonStyle(tintColor: accent))
-                }
-            }
-
             if TVDetailDrawer.hasContent(spec) {
                 TVDetailDrawer(device: device, spec: spec, store: store, accent: accent, classic: true)
             }
@@ -1151,7 +1134,7 @@ public struct ClassicDeviceCardView: View {
                 }
             }
 
-            if spec.powerWritable || isLG || !spec.availableSources.isEmpty {
+            if spec.powerWritable || !spec.availableSources.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     AdaptiveGlassContainer(spacing: 6) {
                         HStack(spacing: 6) {
@@ -1163,15 +1146,6 @@ public struct ClassicDeviceCardView: View {
                                     Label(device.isActiveOn ? L10n.tr("关机待机", "Standby") : L10n.tr("唤醒开机", "Wake"), systemImage: "power")
                                 }
                                 .buttonStyle(ClassicPillActionButtonStyle(isSelected: device.isActiveOn, tintColor: accent))
-                            }
-
-                            if isLG {
-                                Button {
-                                    store.toggleTVScreenOff(device.id)
-                                } label: {
-                                    Label(spec.isScreenOff ? L10n.tr("点亮屏幕", "Screen On") : L10n.tr("OLED 熄屏", "Screen Off"), systemImage: "moon.fill")
-                                }
-                                .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.isScreenOff, tintColor: accent))
                             }
 
                             ForEach(spec.availableSources, id: \.self) { src in

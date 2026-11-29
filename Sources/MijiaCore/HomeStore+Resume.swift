@@ -46,24 +46,22 @@ extension HomeStore {
     }
 
     /// Stops active tasks, tears down the debounced resume coordinator, and shuts down the
-    /// active provider and LG webOS client synchronously from `@MainActor`.
+    /// active provider synchronously from `@MainActor`.
     public func stop() {
         let state = cancelResumeAndStoreTasks()
         Task {
             await state.coordinator?.shutdown()
             await state.pendingProviderShutdown?.value
             await state.provider.shutdown()
-            await state.lgClient?.shutdown()
         }
     }
 
-    /// Async counterpart to `stop()`, awaiting coordinator, provider, and LG client teardown.
+    /// Async counterpart to `stop()`, awaiting coordinator and provider teardown.
     public func shutdown() async {
         let state = cancelResumeAndStoreTasks()
         await state.coordinator?.shutdown()
         await state.pendingProviderShutdown?.value
         await state.provider.shutdown()
-        await state.lgClient?.shutdown()
     }
 
     /// Waits for any queued resume-state updates to reach the coordinator (deterministic test seam).
@@ -134,9 +132,6 @@ extension HomeStore {
                 if wakeIdentityProviderGeneration == providerGeneration {
                     rebuildLiveProvider(migrateLegacyMiEnvelope: false)
                 }
-                if lgWebOSClient == nil {
-                    startLGWebOSIfNeeded(startImmediately: false)
-                }
             }
         }
         guard !shouldSuppressBackgroundNetworkWork else { return }
@@ -154,23 +149,12 @@ extension HomeStore {
             }
         }
         await targetProvider.refreshNow()
-        guard canContinueDebouncedResumeRefresh(
-            expectedProviderGeneration: expectedProviderGeneration,
-            expectedProvider: targetProvider
-        ),
-        lgConfig.isEnabled,
-        lgConfig.hasConfiguredHost,
-        let lgClient = lgWebOSClient else {
-            return
-        }
-        await lgClient.start()
     }
 
     private func cancelResumeAndStoreTasks() -> (
         coordinator: DebouncedResumeCoordinator?,
         pendingProviderShutdown: Task<Void, Never>?,
-        provider: any HomeProvider,
-        lgClient: LGWebOSClient?
+        provider: any HomeProvider
     ) {
         isResumeShutdown = true
         wakeIdentityProviderGeneration = nil
@@ -217,8 +201,6 @@ extension HomeStore {
         clearOptimisticLocks()
 
         let currentProvider = provider
-        let currentLG = lgWebOSClient
-        lgWebOSClient = nil
-        return (coordinator, pendingProviderShutdown, currentProvider, currentLG)
+        return (coordinator, pendingProviderShutdown, currentProvider)
     }
 }
