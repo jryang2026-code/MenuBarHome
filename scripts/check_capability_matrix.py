@@ -82,7 +82,7 @@ CODE_ANCHORS = (
     {
         "id": "keyboard-search",
         "macos": {
-            "path": "Sources/MenuBarMijiaApp/ControlCenterPanel.swift",
+            "path": "Sources/MenuBarMijiaApp/Classic/ClassicControlCenterPanel.swift",
             "symbol": "isSearchFieldFocused",
         },
         "windows": {
@@ -175,7 +175,7 @@ CODE_ANCHORS = (
     {
         "id": "sensor-history",
         "macos": {
-            "path": "Sources/MenuBarMijiaApp/SensorCardView.swift",
+            "path": "Sources/MenuBarMijiaApp/Classic/ClassicSensorCardView.swift",
             "symbol": "SensorHistoryPoint",
         },
         "windows": {
@@ -380,7 +380,7 @@ SUPPLEMENTARY_CODE_ANCHORS = (
                     "symbols": ("ttsNotifyEntityId", "directiveNotifyEntityId"),
                 },
                 {
-                    "path": "Sources/MenuBarMijiaApp/DeviceCardView.swift",
+                    "path": "Sources/MenuBarMijiaApp/Classic/ClassicDeviceCardView.swift",
                     "symbol": "submitSpeakerInput",
                 },
             ),
