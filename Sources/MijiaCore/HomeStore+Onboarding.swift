@@ -118,7 +118,6 @@ extension HomeStore {
             || defaults.object(forKey: Self.onboardingMilestonesKey) != nil
             || defaults.object(forKey: "home_name") != nil
             || defaults.object(forKey: ConnectionRemovalStore.storageKey) != nil
-            || defaults.object(forKey: RaycastSnapshotExporter.integrationEnabledKey) != nil
             || defaults.object(forKey: URLDirectControl.allowDirectControlKey) != nil
             || lgHasConfiguredHost
         let hasLocalData = !DevicePreferenceIndex.referencedIDs(defaults: defaults).isEmpty
@@ -136,8 +135,6 @@ extension HomeStore {
             hasPersistedLocalData: hasLocalData,
             legacyFeatureFlags: [
                 .voiceInput: legacyVoiceInput,
-                // macOS shipped Raycast integration off by default; upgrades keep the old switch.
-                .companionIntegration: defaults.bool(forKey: RaycastSnapshotExporter.integrationEnabledKey),
             ],
             connectionRemovalReadError: connectionRemovalReadError
         )

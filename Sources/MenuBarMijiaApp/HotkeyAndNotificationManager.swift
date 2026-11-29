@@ -964,7 +964,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     }
 
     func configuredSafetyNotificationContent(for alert: SafetyAlert) -> UNMutableNotificationContent? {
-        guard let content = notificationContent(for: .safetyAlert(alert)) else { return nil }
+        let content = notificationContent(for: .safetyAlert(alert))
         content.title = alert.title
         content.body = alert.body
         content.userInfo = [Self.alertDeviceIdKey: alert.deviceId]
@@ -994,43 +994,33 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     /// Weekly home health report summary (#182); the full report is exported from Settings.
     private func deliverWeeklyHealthReport(_ report: WeeklyHealthReport) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        Task { @MainActor [weak self] in
-            guard let self,
-                  let content = await self.notificationContentReconcilingFocus(for: .weeklyHealthReport) else {
-                return
-            }
-            content.title = L10n.tr("家庭健康周报", "Weekly Home Health Report")
-            content.body = report.notificationSummary()
-            let request = UNNotificationRequest(
-                identifier: "weekly-health-report-\(Int(Date().timeIntervalSince1970))",
-                content: content,
-                trigger: nil
-            )
-            try? await UNUserNotificationCenter.current().add(request)
-        }
+        let content = notificationContent(for: .weeklyHealthReport)
+        content.title = L10n.tr("家庭健康周报", "Weekly Home Health Report")
+        content.body = report.notificationSummary()
+        let request = UNNotificationRequest(
+            identifier: "weekly-health-report-\(Int(Date().timeIntervalSince1970))",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
     }
 
-    /// Banner for actions invoked from outside the panel (URL Scheme / App Intents, #57).
+    /// Banner for actions invoked from outside the panel (URL Scheme, #57).
     ///
     /// This never asks for permission: if the user has not allowed notifications, it silently does
-    /// nothing and the in-panel toast / intent dialog remains the feedback. The bundle check keeps
+    /// nothing and the in-panel toast remains the feedback. The bundle check keeps
     /// `swift test` from touching `UNUserNotificationCenter` (#55).
     public func deliverExternalActionNotification(title: String, body: String) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        Task { @MainActor [weak self] in
-            guard let self,
-                  let content = await self.notificationContentReconcilingFocus(for: .externalAction) else {
-                return
-            }
-            content.title = title
-            content.body = body
-            let request = UNNotificationRequest(
-                identifier: "external-action-\(UUID().uuidString)",
-                content: content,
-                trigger: nil
-            )
-            try? await UNUserNotificationCenter.current().add(request)
-        }
+        let content = notificationContent(for: .externalAction)
+        content.title = title
+        content.body = body
+        let request = UNNotificationRequest(
+            identifier: "external-action-\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
     }
 
     /// A doorbell press as a banner with the camera's snapshot (#10).
@@ -1049,7 +1039,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
                 picture = await DoorbellNotificationThumbnail.picture(for: device, store: store)
             }
 
-            guard let content = self.notificationContent(for: .doorbell) else { return }
+            let content = self.notificationContent(for: .doorbell)
             content.title = event.title
             content.body = event.body
             content.threadIdentifier = "doorbell"
@@ -1084,7 +1074,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     private func openDoorbellCamera(deviceId: String) {
         guard let store else { return }
         // Same order as `menumijia://focus`: move the panel to the card, then show it.
-        _ = store.focusRaycastDevice(deviceId: deviceId)
+        _ = store.focusURLDevice(deviceId: deviceId)
         ensureMenuBarExtraWindowVisible()
         guard let device = store.devices.first(where: { $0.id == deviceId }),
               device.isOnline,
@@ -1094,28 +1084,23 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
 
     private func deliverMissedTimerNotification(for entry: ScheduledCommand) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        Task { @MainActor [weak self] in
-            guard let self,
-                  let content = await self.notificationContentReconcilingFocus(for: .missedTimer) else {
-                return
-            }
-            content.title = L10n.tr("已错过定时任务", "Missed Scheduled Command")
-            content.body = L10n.tr(
-                "应用关闭或电脑睡眠时错过的定时：「\(entry.reply)」。没有自动执行，可点通知按钮立即补执行。",
-                "Missed while the app was closed or the Mac was asleep: \"\(entry.reply)\". It did not run. Click Run Now to run it."
-            )
-            if content.interruptionLevel != .passive {
-                content.sound = .default
-            }
-            content.categoryIdentifier = Self.missedTimerCategoryId
-
-            let request = UNNotificationRequest(
-                identifier: MissedTimerNotificationIdentifier(commandId: entry.id).rawValue,
-                content: content,
-                trigger: nil
-            )
-            try? await UNUserNotificationCenter.current().add(request)
+        let content = notificationContent(for: .missedTimer)
+        content.title = L10n.tr("已错过定时任务", "Missed Scheduled Command")
+        content.body = L10n.tr(
+            "应用关闭或电脑睡眠时错过的定时：「\(entry.reply)」。没有自动执行，可点通知按钮立即补执行。",
+            "Missed while the app was closed or the Mac was asleep: \"\(entry.reply)\". It did not run. Click Run Now to run it."
+        )
+        if content.interruptionLevel != .passive {
+            content.sound = .default
         }
+        content.categoryIdentifier = Self.missedTimerCategoryId
+
+        let request = UNNotificationRequest(
+            identifier: MissedTimerNotificationIdentifier(commandId: entry.id).rawValue,
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
     }
 
     private static let hasTimeSensitiveEntitlement: Bool = {
@@ -1124,37 +1109,14 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         return SecTaskCopyValueForEntitlement(task, key, nil) as? Bool == true
     }()
 
-    /// Reconciles `FocusFilterStorage` with `MenuBarHomeFocusFilter.current` before deciding whether
-    /// an ordinary (non-safety) notification is suppressed, so direct Focus switches take effect
-    /// immediately even when `MacContextObserver` is not running (#443).
-    private func notificationContentReconcilingFocus(
-        for category: NotificationCategory
-    ) async -> UNMutableNotificationContent? {
-        let focusActive = MacContextObserver.focusActive()
-        let focusFilter = await FocusFilterStorage.reconcile(
-            isFocusActive: focusActive,
-            currentFilter: { await MenuBarHomeFocusFilter.currentQueryResult() }
-        )
-        return notificationContent(
-            for: category,
-            isFocusActive: focusActive == true,
-            focusFilter: focusFilter
-        )
-    }
-
-    /// `nil` means the user's Focus filter asked for silence for this category (#575). Safety alerts
-    /// and the doorbell never reach that branch: `NotificationDeliveryPolicy` refuses to suppress them.
     private func notificationContent(
         for category: NotificationCategory,
-        isFocusActive: Bool = MacContextObserver.focusActive() == true,
-        focusFilter: FocusFilterProfile = FocusFilterStorage.load()
-    ) -> UNMutableNotificationContent? {
+        isFocusActive: Bool = MacContextObserver.focusActive() == true
+    ) -> UNMutableNotificationContent {
         let policy = NotificationDeliveryPolicy.resolve(
             for: category,
-            isFocusActive: isFocusActive,
-            focusFilter: focusFilter
+            isFocusActive: isFocusActive
         )
-        guard !policy.isSuppressed else { return nil }
         let content = UNMutableNotificationContent()
         content.interruptionLevel = switch policy.interruptionLevel {
         case .passive: .passive
@@ -1214,7 +1176,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             }
             guard let store else { return .ignored }
             if store.isControlBlockedByScreenLock {
-                _ = store.focusRaycastDevice(deviceId: deviceId)
+                _ = store.focusURLDevice(deviceId: deviceId)
                 return .blockedByScreenLock
             }
             openDoorbellCamera(deviceId: deviceId)
@@ -1263,10 +1225,10 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
                 refreshScreenLockState()
             }
             if store.isControlBlockedByScreenLock {
-                _ = store.focusRaycastDevice(deviceId: deviceId)
+                _ = store.focusURLDevice(deviceId: deviceId)
                 return .blockedByScreenLock
             }
-            let result = store.focusRaycastDevice(deviceId: deviceId)
+            let result = store.focusURLDevice(deviceId: deviceId)
             if result.isError {
                 store.showToast(result.message, isError: true)
                 return .staleHome

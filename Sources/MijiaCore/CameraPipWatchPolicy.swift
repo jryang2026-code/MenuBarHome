@@ -21,8 +21,7 @@ public enum CameraPipWatchPolicy {
         cameraOptIn: Bool,
         globalDoorbellAutoPopup: Bool = false,
         isScreenLocked: Bool,
-        isFocusActive: Bool,
-        focusFilter: FocusFilterProfile = .inactive
+        isFocusActive: Bool
     ) -> Bool {
         guard !isScreenLocked else { return false }
         let optedIn: Bool = switch eventKind {
@@ -37,17 +36,15 @@ public enum CameraPipWatchPolicy {
         case .doorbell:
             let policy = NotificationDeliveryPolicy.resolve(
                 for: .doorbell,
-                isFocusActive: isFocusActive,
-                focusFilter: focusFilter
+                isFocusActive: isFocusActive
             )
-            return !policy.isSuppressed
+            return policy.interruptionLevel != .passive
         case .motion, .person, .package:
             let policy = NotificationDeliveryPolicy.resolve(
                 for: .externalAction,
-                isFocusActive: isFocusActive,
-                focusFilter: focusFilter
+                isFocusActive: isFocusActive
             )
-            return !policy.isSuppressed
+            return policy.interruptionLevel != .passive
         }
     }
 

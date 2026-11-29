@@ -73,69 +73,7 @@ struct HAConnectionAppGateTests {
         return (store, mock, defaults)
     }
 
-    // MARK: - 1. App Intents (ToggleDeviceIntent & RunSceneIntent)
-
-    @Test("App Intents reject disabled HA devices and scenes with distinct copy and zero writes")
-    func appIntentsRejectDisabledHADevicesAndScenes() async throws {
-        let haLamp = SmartDevice(
-            id: "ha-lamp-1",
-            name: "书房台灯",
-            roomId: "ha-study",
-            roomName: "书房",
-            model: "ha.light",
-            isOnline: true,
-            kind: .light(LightSpec(entityId: "light.study_desk", isOn: true))
-        )
-        let movieScene = HomeScene(id: "scene.cinema", name: "家庭影院", entityId: "scene.cinema")
-        var snapshot = SynthesizedHome(devices: [haLamp], scenes: [movieScene])
-        snapshot.isInitialLoadComplete = true
-
-        let (store, mock, _) = try Self.makeHAStore(snapshot: snapshot)
-        try await store.waitForTestSnapshot()
-        #expect(store.visibleScenes.map(\.id) == ["scene.cinema"])
-
-        _ = store.setHAConnectionEnabled(
-            false,
-            pauseConfirmed: true,
-            expectedGeneration: store.capabilityGeneration
-        )
-        #expect(store.visibleScenes.isEmpty)
-        let commandsBefore = await mock.executedCommands.count
-
-        // ToggleDeviceIntent: disabled HA device vs unknown device.
-        let toggleDisabled = ToggleDeviceIntent()
-        toggleDisabled.device = DeviceEntity(device: haLamp)
-        let disabledDeviceReply = try await toggleDisabled.execute(in: store)
-        #expect(disabledDeviceReply == "Home Assistant 已停用")
-
-        let toggleMissing = ToggleDeviceIntent()
-        toggleMissing.device = DeviceEntity(device: SmartDevice(
-            id: "ghost-device",
-            name: "不存在的灯",
-            roomId: "r",
-            roomName: "书房",
-            model: "ha.light",
-            isOnline: true,
-            kind: .light(LightSpec(entityId: "light.ghost", isOn: false))
-        ))
-        let missingDeviceReply = try await toggleMissing.execute(in: store)
-        #expect(missingDeviceReply.contains("找不到可控设备"))
-
-        // RunSceneIntent: known disabled HA scene vs unknown scene.
-        let runDisabledScene = RunSceneIntent()
-        runDisabledScene.scene = SceneEntity(scene: movieScene)
-        let disabledSceneReply = try await runDisabledScene.execute(in: store)
-        #expect(disabledSceneReply == "Home Assistant 已停用")
-
-        let runUnknownScene = RunSceneIntent()
-        runUnknownScene.scene = SceneEntity(scene: HomeScene(id: "scene.unknown", name: "未知场景", entityId: "scene.unknown"))
-        let unknownSceneReply = try await runUnknownScene.execute(in: store)
-        #expect(unknownSceneReply.contains("找不到场景"))
-
-        #expect(await mock.executedCommands.count == commandsBefore)
-    }
-
-    // MARK: - 2. URLCommandHandler (`menumijia://` Pre-Modal & Mid-Modal Generation Race)
+    // MARK: - 1. URLCommandHandler (`menumijia://` Pre-Modal & Mid-Modal Generation Race)
 
     @Test("URLCommandHandler blocks menumijia:// toggle, power, and scene links before confirmation and if HA is disabled mid-modal")
     func urlCommandHandlerBlocksDisabledHAAndMidModalDisable() async throws {

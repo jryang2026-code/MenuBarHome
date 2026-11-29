@@ -45,8 +45,8 @@ struct HATypePruneAppGateTests {
         return (store, mock)
     }
 
-    @Test("URL links and Shortcuts refuse a closed Home Assistant type before confirming, with zero writes")
-    func urlAndShortcutsRefuseAClosedType() async throws {
+    @Test("URL links refuse a closed Home Assistant type before confirming, with zero writes")
+    func urlLinksRefuseAClosedType() async throws {
         let (store, mock) = try await Self.makeStore()
         let closed = ControlTargetRejectionReason.categoryDisabled(.plug).userMessage
 
@@ -54,16 +54,12 @@ struct HATypePruneAppGateTests {
         var prompts = 0
         handler.windowVisibilityHandler = {}
         handler.confirmationHandler = { _ in prompts += 1; return true }
-        for link in ["menumijia://toggle?device=dev_plug&request_id=r1", "menumijia://power?device=dev_plug&state=off&request_id=r2"] {
+        for link in ["menumijia://toggle?device=dev_plug", "menumijia://power?device=dev_plug&state=off"] {
             store.dismissToast()
             await handler.handle(try #require(URL(string: link)), in: store)
             #expect(store.toastNotice?.message == closed)
         }
         #expect(prompts == 0)
-
-        let toggle = ToggleDeviceIntent()
-        toggle.device = DeviceEntity(device: Self.hiddenPlug)
-        #expect(try await toggle.execute(in: store) == closed)
 
         #expect(await mock.executedCommands.isEmpty)
     }

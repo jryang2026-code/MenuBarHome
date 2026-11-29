@@ -82,8 +82,7 @@ extension HomeStore {
     public func handleCameraAutoOpenEvent(
         cameraId: String,
         kind: CameraEvent.Kind,
-        isFocusActive: Bool = false,
-        focusFilter: FocusFilterProfile = .inactive
+        isFocusActive: Bool = false
     ) -> Bool {
         if kind != .doorbell {
             _ = cameraEventStore.record(cameraID: cameraId, kind: kind, timestamp: Date())
@@ -94,8 +93,7 @@ extension HomeStore {
             cameraOptIn: isCameraPipAutoOpenEnabled(for: cameraId),
             globalDoorbellAutoPopup: doorbellAutoPopup,
             isScreenLocked: isControlBlockedByScreenLock,
-            isFocusActive: isFocusActive,
-            focusFilter: focusFilter
+            isFocusActive: isFocusActive
         ) else {
             return false
         }

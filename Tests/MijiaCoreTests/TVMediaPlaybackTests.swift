@@ -275,8 +275,8 @@ struct TVMediaPlaybackTests {
         #expect(store.togglePrimary(noPwrDev) == nil && store.expandedDeviceId == "tv-nopwr")
         let offTask = try #require(store.togglePrimary(pwrDev))
         #expect(await offTask.value)
-        let raycast = await store.executeRaycastPower(deviceId: "tv-pwr", isOn: true)
-        #expect(raycast.handled && !raycast.isError)
+        let urlPower = await store.executeURLPower(deviceId: "tv-pwr", isOn: true)
+        #expect(urlPower.handled && !urlPower.isError)
         #expect(await mock.executedCommands == [.setSwitch(entityId: "media_player.pwr_tv", isOn: false), .setSwitch(entityId: "media_player.pwr_tv", isOn: true)])
     }
 

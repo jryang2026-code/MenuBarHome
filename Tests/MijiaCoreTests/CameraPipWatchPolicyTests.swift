@@ -18,39 +18,30 @@ struct CameraPipWatchPolicyTests {
         }
     }
 
-    @Test("Per-camera opt-in respects Focus/DND (#475): doorbell never suppressed, alarm suppressed when Focus quiets non-safety")
+    @Test("Per-camera opt-in respects Focus/DND (#475): doorbell never suppressed, alarm suppressed while Focus is active")
     func focusAndDndPolicy() {
-        let quietFocus = FocusFilterProfile(
-            isEnabled: true,
-            suppressNonSafetyNotifications: true,
-            focusModeName: "睡眠"
-        )
-
-        // Doorbell is NEVER suppressed even under a quiet Focus filter.
+        // Doorbell is NEVER suppressed even while Focus is active.
         #expect(CameraPipWatchPolicy.shouldAutoOpen(
             eventKind: .doorbell,
             cameraOptIn: true,
             isScreenLocked: false,
-            isFocusActive: true,
-            focusFilter: quietFocus
+            isFocusActive: true
         ))
 
-        // Motion/person/package alarm events ARE suppressed when Focus quiets non-safety notifications.
+        // Motion/person/package alarm events ARE suppressed while Focus is active.
         for kind in [CameraEvent.Kind.motion, .person, .package] {
             #expect(!CameraPipWatchPolicy.shouldAutoOpen(
                 eventKind: kind,
                 cameraOptIn: true,
                 isScreenLocked: false,
-                isFocusActive: true,
-                focusFilter: quietFocus
+                isFocusActive: true
             ))
             // Allowed when Focus is inactive.
             #expect(CameraPipWatchPolicy.shouldAutoOpen(
                 eventKind: kind,
                 cameraOptIn: true,
                 isScreenLocked: false,
-                isFocusActive: false,
-                focusFilter: quietFocus
+                isFocusActive: false
             ))
         }
 
@@ -162,12 +153,11 @@ struct CameraPipWatchPolicyTests {
         #expect(!store.handleCameraAutoOpenEvent(cameraId: cam.id, kind: .motion))
         #expect(openedIds.isEmpty)
 
-        // Opt in for cam.front -> motion opens when Focus is off, suppressed when Focus quiets non-safety.
+        // Opt in for cam.front -> motion suppressed when Focus is active, doorbell still opens.
         store.setCameraPipAutoOpen(true, for: cam.id)
         #expect(store.isCameraPipAutoOpenEnabled(for: cam.id))
-        let quietFocus = FocusFilterProfile(isEnabled: true, suppressNonSafetyNotifications: true, focusModeName: "睡眠")
-        #expect(!store.handleCameraAutoOpenEvent(cameraId: cam.id, kind: .motion, isFocusActive: true, focusFilter: quietFocus))
-        #expect(store.handleCameraAutoOpenEvent(cameraId: cam.id, kind: .doorbell, isFocusActive: true, focusFilter: quietFocus))
+        #expect(!store.handleCameraAutoOpenEvent(cameraId: cam.id, kind: .motion, isFocusActive: true))
+        #expect(store.handleCameraAutoOpenEvent(cameraId: cam.id, kind: .doorbell, isFocusActive: true))
         #expect(openedIds == [cam.id])
 
         // Pinning switches caps at 2 (FIFO replacement on 3rd).

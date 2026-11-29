@@ -433,7 +433,8 @@ public struct AutomationTriggerOptions: Codable, Equatable, Sendable {
         self.batteryThresholdPercent = min(100, max(1, batteryThresholdPercent))
         let trimmedSSID = wifiSSID?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.wifiSSID = (trimmedSSID?.isEmpty ?? true) ? nil : trimmedSSID
-        self.focusModeName = FocusFilterProfile.normalizedModeName(focusModeName)
+        let trimmedFocusMode = focusModeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.focusModeName = (trimmedFocusMode?.isEmpty ?? true) ? nil : trimmedFocusMode
         self.lateNightWindow = LateNightWindow(
             startHour: lateNightStartHour,
             endHour: lateNightEndHour

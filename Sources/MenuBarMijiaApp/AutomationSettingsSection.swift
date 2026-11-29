@@ -2,25 +2,6 @@ import AppKit
 import SwiftUI
 import MijiaCore
 
-/// Localized copy for the companion integration block (Raycast / CLI / MCP, P6a-M).
-enum CompanionSettingsCopy {
-    static var toggleTitle: String { L10n.tr("Raycast / CLI / MCP 集成", "Raycast / CLI / MCP integration") }
-    static var statusEnabled: String { L10n.tr("仅本机可读，不共享账号凭据", "Readable on this Mac only; account sign-ins are never shared") }
-    static var copyConfigButton: String { L10n.tr("复制配置", "Copy Config") }
-    static var checkButton: String { L10n.tr("检测", "Check") }
-    static var disconnectButton: String { L10n.tr("断开", "Disconnect") }
-    static var copyConfigHelp: String { L10n.tr("复制 MCP 与本地快照配置片段（不含令牌或家居凭据）", "Copy the MCP and local snapshot config snippet (contains no token or home credentials)") }
-    static var checkHelp: String { L10n.tr("只读检查本地快照、令牌和权限状态", "Read-only check of local snapshot, token, and file permissions") }
-    static var disconnectHelp: String { L10n.tr("立即关闭伴生集成、作废旧令牌并删除本地快照", "Turn off companion integration, revoke old tokens, and delete the local snapshot") }
-    static var copiedToast: String {
-        L10n.tr(
-            "已复制开箱即用的 MCP 配置（不含令牌），可直接粘贴到 Claude Desktop、Cursor 等客户端。",
-            "Copied ready-to-use MCP config (no token). Paste it directly into Claude Desktop, Cursor, or another MCP client."
-        )
-    }
-    static func snapshotPathLine(_ path: String) -> String { L10n.format("快照路径：%@", "Snapshot path: %@", path) }
-}
-
 /// Settings → 通用 → 自动化与外部控制 (#57, #59).
 ///
 /// Rules are stored in `UserDefaults` and start empty. `AutomationEngine` reads the same store on
@@ -28,8 +9,6 @@ enum CompanionSettingsCopy {
 struct AutomationSettingsSection: View {
     let store: HomeStore
 
-    @State private var companionCheckReport: CompanionCheckReport?
-    @State private var showsCompanion = false
     /// Loaded in `onAppear`; a `@State` initializer would re-decode `UserDefaults` on every render.
     @State private var rules: [AutomationRule] = []
     /// Paused groups and quick actions whose connection was removed: the fail-safe keeps them paused,
@@ -39,9 +18,8 @@ struct AutomationSettingsSection: View {
     /// Mirrors the Location authorization so the conditions editor can explain a silent rule.
     @State private var locationAuthorized = MacHardwareProbe.isWiFiAuthorized
 
-    init(store: HomeStore, initialCompanionCheckReport: CompanionCheckReport? = nil) {
+    init(store: HomeStore) {
         self.store = store
-        self._companionCheckReport = State(initialValue: initialCompanionCheckReport)
     }
 
     @State private var newTrigger: AutomationTrigger = .away
@@ -187,88 +165,6 @@ struct AutomationSettingsSection: View {
 
             Divider().overlay(Color.primary.opacity(0.06))
             newRuleBuilder
-
-            Divider().overlay(Color.primary.opacity(0.06))
-
-            DisclosureGroup(isExpanded: $showsCompanion) {
-            VStack(alignment: .leading, spacing: 8) {
-                SettingsToggleRow(
-                    title: CompanionSettingsCopy.toggleTitle,
-                    isOn: Binding(
-                        get: { store.companionIntegrationEnabled },
-                        set: {
-                            store.setCompanionIntegrationEnabled($0)
-                            companionCheckReport = nil
-                        }
-                    )
-                )
-                .disabled(store.identityMigrationDiagnostic != nil && !store.companionIntegrationEnabled)
-
-                let isCompanionPaused = store.companionIntegrationEnabled && store.identityMigrationDiagnostic != nil
-                if store.companionIntegrationEnabled {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(isCompanionPaused ? Color.orange : (store.companionIntegrationEnabled ? Color.green : DesignTokens.secondaryText.opacity(0.45)))
-                        .frame(width: 7, height: 7)
-                    Text(isCompanionPaused
-                         ? HomeStore.companionIdentityUnavailableMessage
-                         : CompanionSettingsCopy.statusEnabled)
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                }
-
-                HStack(spacing: 8) {
-                    // Copy and Disconnect only mean something while the integration is on; Check stays to explain why it is off.
-                    if store.companionIntegrationEnabled {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(store.companionMCPConfigurationJSON(), forType: .string)
-                        store.showToast(CompanionSettingsCopy.copiedToast)
-                    } label: { Label(CompanionSettingsCopy.copyConfigButton, systemImage: "doc.on.doc").font(.system(size: DesignTokens.TypeSize.caption, weight: .medium)) }
-                        .buttonStyle(PillActionButtonStyle()).help(CompanionSettingsCopy.copyConfigHelp)
-                    }
-
-                    Button { companionCheckReport = store.checkCompanionIntegrationStatus() } label: {
-                        Label(CompanionSettingsCopy.checkButton, systemImage: "checkmark.shield").font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    }
-                    .buttonStyle(PillActionButtonStyle()).help(CompanionSettingsCopy.checkHelp)
-
-                    if store.companionIntegrationEnabled {
-                    Button {
-                        store.disconnectCompanionIntegration()
-                        companionCheckReport = store.checkCompanionIntegrationStatus()
-                    } label: { Label(CompanionSettingsCopy.disconnectButton, systemImage: "link.badge.minus").font(.system(size: DesignTokens.TypeSize.caption, weight: .medium)) }
-                        .buttonStyle(PillActionButtonStyle())
-                        .help(CompanionSettingsCopy.disconnectHelp)
-                    }
-                }
-
-                if let report = companionCheckReport {
-                    let (symbol, color): (String, Color) = switch report.status {
-                    case .ready: ("checkmark.circle.fill", .green)
-                    case .needsAttention: ("exclamationmark.triangle.fill", .orange)
-                    case .disabled: ("minus.circle", DesignTokens.secondaryText)
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: symbol).font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold)).foregroundStyle(color)
-                            Text(report.summary).font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(Color.primary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Text(CompanionSettingsCopy.snapshotPathLine(report.snapshotPath))
-                            .font(.system(size: DesignTokens.TypeSize.caption)).foregroundStyle(DesignTokens.secondaryText)
-                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, 6).padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-                }
-            }
-            .padding(.top, 6)
-            } label: {
-                Text(L10n.tr("高级", "Advanced"))
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
-            }
         }
         .onAppear {
             rules = store.automationRuleStore.load()

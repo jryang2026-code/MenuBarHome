@@ -48,22 +48,14 @@ final class MacContextObserver: MacContextProviding {
     private let eventStore = EKEventStore()
     private let locationManager = CLLocationManager()
     private let focusActiveProvider: @MainActor () -> Bool?
-    private let focusFilterReader: @MainActor () async -> FocusFilterQueryResult
-    private let focusFilterDefaults: UserDefaults
     static let refreshInterval: TimeInterval = 10
     private static let calendarQueryInterval: TimeInterval = 30
     private static let calendarLookahead: TimeInterval = 60 * 60
 
     init(
-        focusActiveProvider: @escaping @MainActor () -> Bool? = { MacContextObserver.focusActive() },
-        focusFilterReader: @escaping @MainActor () async -> FocusFilterQueryResult = {
-            await MenuBarHomeFocusFilter.currentQueryResult()
-        },
-        focusFilterDefaults: UserDefaults = .standard
+        focusActiveProvider: @escaping @MainActor () -> Bool? = { MacContextObserver.focusActive() }
     ) {
         self.focusActiveProvider = focusActiveProvider
-        self.focusFilterReader = focusFilterReader
-        self.focusFilterDefaults = focusFilterDefaults
     }
 
     func start(_ handler: @escaping @MainActor (MacContextSnapshot, Date) async -> Void) {
@@ -120,14 +112,6 @@ final class MacContextObserver: MacContextProviding {
     func captureSnapshot(at now: Date = Date()) async -> MacContextSnapshot {
         let (powerSource, batteryPercent) = Self.readPowerState()
         let focusActive = focusActiveProvider()
-        // Reconcile against `MenuBarHomeFocusFilter.current` on every tick so switching directly
-        // from Focus A (with filter) to Focus B (different filter or no filter) replaces or clears
-        // the stale profile even though `focusActive` stays `true` (#443).
-        let focusProfile = await FocusFilterStorage.reconcile(
-            isFocusActive: focusActive,
-            currentFilter: { await self.focusFilterReader() },
-            defaults: focusFilterDefaults
-        )
         let cameraInUse = Self.cameraInUse()
         let microphoneInUse = Self.microphoneInUse()
         return MacContextSnapshot(
@@ -138,7 +122,7 @@ final class MacContextObserver: MacContextProviding {
             wifiSSID: wifiSSID(),
             isWiFiAuthorized: isWiFiAuthorized,
             isFocusActive: focusActive,
-            focusModeName: focusActive == true ? focusProfile.activeFocusModeName : nil,
+            focusModeName: nil,
             isUserPresent: Self.isUserPresent(),
             meetings: calendarMeetings(now: now),
             isCameraUsageAvailable: cameraInUse != nil,

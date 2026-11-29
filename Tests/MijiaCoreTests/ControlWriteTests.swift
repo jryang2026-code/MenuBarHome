@@ -108,11 +108,11 @@ struct ControlWriteTests {
         #expect(store.optimisticLockUntil["lamp"] == nil)
     }
 
-    @Test("A failed Raycast cover write also clears the cover travel origin")
-    func raycastFailureClearsCoverOrigin() async throws {
+    @Test("A failed URL cover write also clears the cover travel origin")
+    func urlFailureClearsCoverOrigin() async throws {
         let store = try await makeStore()
         store.coverCommandOrigins["curtain"] = 40
-        let result = await store.executeRaycastDirectCommand("把窗帘开到70%")
+        let result = await store.executeURLCoverPosition(deviceId: "curtain", percent: 70)
         #expect(result.handled && result.isError)
         guard case .cover(let s) = store.devices.first(where: { $0.id == "curtain" })?.kind else {
             Issue.record("curtain missing")
@@ -123,22 +123,13 @@ struct ControlWriteTests {
         #expect(store.optimisticLockUntil["curtain"] == nil)
     }
 
-    @Test("A Raycast link with a delay or a second target is left to the assistant")
-    func raycastDirectMatchNeedsTheWholeTarget() async throws {
-        let store = try await makeStore()
-        for text in ["十分钟后把窗帘开到50%", "半小时后把风扇风速调到30%", "打开窗帘和台灯", "打开窗帘灯"] {
-            let result = await store.executeRaycastDirectCommand(text)
-            #expect(!result.handled, "\(text)")
-        }
-    }
-
-    @Test("A Raycast cover move records where the cover started, like a card move")
-    func raycastCoverMoveRecordsOrigin() async throws {
+    @Test("A URL cover move records where the cover started, like a card move")
+    func urlCoverMoveRecordsOrigin() async throws {
         let provider = RefusingProvider(snapshot: SynthesizedHome(devices: [Self.curtain]), refuses: false)
         let store = HomeStore(provider: provider, defaultsSuiteName: "test.controlwrite.\(UUID().uuidString)")
         store.toastAutoDismissInterval = nil
         try await store.waitForTestSnapshot()
-        let result = await store.executeRaycastDirectCommand("把窗帘开到70%")
+        let result = await store.executeURLCoverPosition(deviceId: "curtain", percent: 70)
         #expect(result.handled && !result.isError)
         #expect(store.coverCommandOrigins["curtain"] == 40)
         guard case .cover(let s) = store.devices.first(where: { $0.id == "curtain" })?.kind else {

@@ -4781,9 +4781,9 @@ struct HybridProviderAndDoorbellTests {
         #expect(await provider.lanTransportState(for: "70849337").isCoolingDown == false)
         #expect(await udpTransport.broadcastCalls == 1)
 
-        // External Raycast/URL power off + preset mode commands succeed via Xiaomi Cloud with 0 extra LAN packets.
+        // External URL power off + preset mode commands succeed via Xiaomi Cloud with 0 extra LAN packets.
         let udpSendsBeforeCommands = await udpTransport.sends.count
-        let powerResult = await store.executeRaycastPower(deviceId: "357621783", isOn: false)
+        let powerResult = await store.executeURLPower(deviceId: "357621783", isOn: false)
         #expect(powerResult.handled == true && powerResult.isError == false)
         try await provider.execute(.setFanPresetMode(entityId: "miot:70849337:2", presetMode: "Sleep"))
         #expect(await udpTransport.sends.count == udpSendsBeforeCommands)

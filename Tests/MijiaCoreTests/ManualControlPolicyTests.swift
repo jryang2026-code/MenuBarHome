@@ -206,26 +206,7 @@ struct ManualControlPolicyTests {
         }
 
         let kitchenLight = positives[0]
-        let uvLamp = negatives[1]
         let kitchenPlug = makePlug(id: "kitchen_plug", name: "厨房插座", model: "cuco.plug.cp1")
-
-        let provider = MockHomeProvider(
-            snapshot: SynthesizedHome(
-                rooms: [RoomArea(id: "kitchen", name: "厨房", sortOrder: 0)],
-                devices: [kitchenLight, uvLamp, kitchenPlug]
-            )
-        )
-        let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
-        try await store.waitForTestSnapshot()
-        let snapshot = store.buildRaycastSnapshot()
-
-        let lightItem = try #require(snapshot.devices.first { $0.id == kitchenLight.id })
-        #expect(lightItem.capabilities.isHighRisk == false)
-        #expect(lightItem.category == "light")
-
-        let uvItem = try #require(snapshot.devices.first { $0.id == uvLamp.id })
-        #expect(uvItem.capabilities.isHighRisk == true)
-        #expect(uvItem.category == "plug")
 
         let entity = HAEntityEntry(entity_id: "switch.kitchen_led", translation_key: "led")
         let states = ["switch.kitchen_led": HAEntityState(entityId: "switch.kitchen_led", state: "on")]
@@ -516,32 +497,16 @@ struct ManualControlPolicyTests {
         #expect(DevicePreferenceIndex.referencedIDs(defaults: defaults).contains(wall.id))
     }
 
-    @Test("Store mark updates Raycast snapshot, respects aliased names, and external togglePrimary omits mark button (#104)")
+    @Test("Store mark stops toggle prompts, respects aliased names, and external togglePrimary omits mark button (#104)")
     @MainActor
     func storeMarkStopsTogglePrompt() async throws {
         let wall = Self.wallSwitch(id: "wall-e2e")
         let initiallyLightNamed = Self.wallSwitch(id: "wall-aliased", name: "厨房灯")
         let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [wall, initiallyLightNamed], scenes: []))
         let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
-        let snapshotURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("raycast-switch-mark-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: snapshotURL)
-        }
         store.controlDebounceInterval = .milliseconds(10)
-        store.raycastSnapshotTestURL = snapshotURL
-        store.raycastExportSleep = { _ in }
         try await store.waitForTestSnapshot()
-        store.setRaycastIntegration(enabled: true)
         let device = try #require(store.devices.first { $0.id == wall.id })
-
-        let readSnapshotHighRisk: (String) throws -> Bool = { id in
-            let data = try Data(contentsOf: snapshotURL)
-            let snap = try JSONDecoder().decode(RaycastSnapshot.self, from: data)
-            let item = try #require(snap.devices.first { $0.id == id })
-            return item.capabilities.isHighRisk
-        }
-        #expect(try readSnapshotHighRisk(wall.id) == true)
 
         var prompts: [ManualControlConfirmation] = []
         store.manualControlConfirmationHandler = { prompt in
@@ -568,10 +533,9 @@ struct ManualControlPolicyTests {
         #expect(prompts.count == 2)
         #expect(prompts[1].markAsLight?.deviceId == wall.id)
 
-        // Marking updates `raycast-snapshot.json` immediately after debounce and stops primary-power prompts.
+        // Marking stops primary-power prompts.
         store.markSwitchAsLight(wall.id)
         #expect(store.isSwitchMarkedAsLight(wall.id))
-        await waitUntil { (try? readSnapshotHighRisk(wall.id)) == false }
 
         _ = await store.togglePrimary(try #require(store.devices.first { $0.id == wall.id }))?.value
         #expect(await provider.executedCommands.count == 4)
@@ -579,9 +543,9 @@ struct ManualControlPolicyTests {
         #expect(await provider.executedCommands.count == 5)
         #expect(prompts.count == 2, "the marked wall switch no longer asks")
 
-        // Unmarking restores both the confirmation and `isHighRisk: true` in the Raycast snapshot.
+        // Unmarking restores confirmation.
         store.unmarkSwitchAsLight(wall.id)
-        await waitUntil { (try? readSnapshotHighRisk(wall.id)) == true }
+        #expect(!store.isSwitchMarkedAsLight(wall.id))
 
         // Aliasing a `"厨房灯"` wall switch to `"左键"` makes it eligible by its aliased name.
         store.applyDeviceAliases([initiallyLightNamed.id: "左键"])

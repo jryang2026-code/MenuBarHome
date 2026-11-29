@@ -2,13 +2,12 @@ import AppKit
 import Foundation
 import MijiaCore
 
-/// Executes `menumijia://` links (#57).
+/// Executes `menumijia://` and `menubarhome://` links (#57).
 ///
 /// Web pages can navigate to a custom scheme without a verifiable user gesture, so each control
-/// action is shown in an app-modal confirmation sheet unless the user turned on “允许 URL 直控”
-/// or the link carries the local `0600` companion `bridgeToken`.
-/// The sheet names the device and the exact action (turn on/off, run scene, run command) so the
-/// user is never asked to approve an opaque request.
+/// action is shown in an app-modal confirmation sheet unless the user turned on “允许外部链接直控”.
+/// The sheet names the device and the exact action (turn on/off, run scene) so the user is never
+/// asked to approve an opaque request. Retired companion `token=` links fail closed.
 @MainActor
 final class URLCommandHandler {
     static let shared = URLCommandHandler()
@@ -17,7 +16,6 @@ final class URLCommandHandler {
         case toggle(SmartDevice)
         case scene(HomeScene)
         case builtInScene(BuiltInURLScene)
-        case ask(String)
         case power(SmartDevice, Bool)
         case brightness(SmartDevice, Int)
         case colorTemp(SmartDevice, Int)
@@ -39,8 +37,7 @@ final class URLCommandHandler {
         }
     }
 
-    private struct PendingURL { let url: URL; let generation: UInt64; let isCompanion: Bool }
-    private var pendingURLs: [PendingURL] = []
+    private var pendingURLs: [URL] = []
     private var isDraining = false
     private var drainTask: Task<Void, Never>?
 
@@ -51,25 +48,9 @@ final class URLCommandHandler {
 
     init() {}
 
-    /// Drops queued companion links so disabling (even if re-enabled right away) never runs older commands.
-    func invalidatePendingCommands() {
-        pendingURLs.removeAll { $0.isCompanion }
-    }
-
     func enqueue(_ urls: [URL], in store: HomeStore = HomeStore.shared) {
         guard !urls.isEmpty else { return }
-        let generation = store.companionGeneration
-        var accepted: [PendingURL] = []
-        for url in urls {
-            let isCompanion = AppURLParser.parseEnvelope(url)?.token != nil
-            if isCompanion, !store.companionIntegrationEnabled {
-                store.showToast(HomeStore.companionDisabledMessage, isError: true)
-                continue
-            }
-            accepted.append(PendingURL(url: url, generation: generation, isCompanion: isCompanion))
-        }
-        guard !accepted.isEmpty else { return }
-        pendingURLs.append(contentsOf: accepted)
+        pendingURLs.append(contentsOf: urls)
         guard !isDraining else { return }
         isDraining = true
         drainTask = Task { @MainActor [weak self] in
@@ -83,157 +64,76 @@ final class URLCommandHandler {
 
     private func drain(in store: HomeStore) async {
         while !pendingURLs.isEmpty {
-            let item = pendingURLs.removeFirst()
-            if item.isCompanion, !store.companionCanExecute(generation: item.generation) { continue }
-            await handle(item.url, in: store, expectedGeneration: item.isCompanion ? item.generation : nil)
+            let url = pendingURLs.removeFirst()
+            await handle(url, in: store)
         }
         isDraining = false
         drainTask = nil
     }
 
-    func handle(_ url: URL, in store: HomeStore = HomeStore.shared, expectedGeneration: UInt64? = nil) async {
-        guard let envelope = AppURLParser.parseEnvelope(url) else {
+    func handle(_ url: URL, in store: HomeStore = HomeStore.shared) async {
+        let command: AppURLCommand
+        switch AppURLParser.parseResult(url) {
+        case .command(let parsed):
+            command = parsed
+        case .retiredToken:
+            store.showToast(URLDirectControl.retiredTokenMessage, isError: true)
+            return
+        case .invalid:
             let message = L10n.tr("无法识别的控制链接", "Unrecognized control link")
             store.showToast(message, isError: true)
-            store.recordRaycastCommandFeedback(requestId: nil, command: "invalid", message: message, isError: true)
             return
         }
 
-        // Token-bearing links are companion commands (Raycast / CLI / MCP): reject immediately when
-        // companion integration is off or the token is stale/revoked — never downgrade to ordinary
-        // link confirmation or `allow_url_direct_control` (P6a-M, aligned with P6a-W #350).
-        if envelope.token != nil {
-            guard store.companionIntegrationEnabled else {
-                store.showToast(HomeStore.companionDisabledMessage, isError: true)
-                return
-            }
-            let activeGeneration = expectedGeneration ?? store.companionGeneration
-            guard store.companionCanExecute(generation: activeGeneration) else { return }
-            if URLDirectControl.isRejectedCompanionToken(envelope.token, expectedToken: store.raycastBridgeToken) {
-                let message = HomeStore.companionInvalidTokenMessage
-                store.showToast(message, isError: true)
-                store.recordRaycastCommandFeedback(
-                    requestId: envelope.requestId,
-                    command: commandLabel(for: envelope.command),
-                    message: message,
-                    isError: true,
-                    expectedGeneration: activeGeneration
-                )
-                return
-            }
-            await store.withCompanionCommandGeneration(activeGeneration) {
-                await handleValidated(envelope, companionGeneration: activeGeneration, in: store)
-            }
-            return
-        }
-
-        // Ordinary links without `token=` continue following the existing confirmation / direct-control rules.
-        await handleValidated(envelope, companionGeneration: nil, in: store)
-    }
-
-    private func handleValidated(
-        _ envelope: AppURLCommandEnvelope,
-        companionGeneration: UInt64?,
-        in store: HomeStore
-    ) async {
         // A link can be the launch reason; wait briefly for the provider's first snapshot so the
         // confirmation sheet can name the device instead of failing.
         do {
             try await store.waitForInitialSnapshot()
         } catch {
-            finish(error.localizedDescription, isError: true, envelope: envelope, store: store)
+            finish(error.localizedDescription, isError: true, store: store)
             return
         }
-        if let generation = companionGeneration {
-            guard store.companionCanExecute(generation: generation) else {
-                if !store.companionIntegrationEnabled { store.showToast(HomeStore.companionDisabledMessage, isError: true) }
-                return
-            }
-            if URLDirectControl.isRejectedCompanionToken(envelope.token, expectedToken: store.raycastBridgeToken) {
-                let message = HomeStore.companionInvalidTokenMessage
-                store.showToast(message, isError: true)
-                store.recordRaycastCommandFeedback(requestId: envelope.requestId, command: commandLabel(for: envelope.command), message: message, isError: true, expectedGeneration: generation)
-                return
-            }
-        }
 
-        guard let resolved = resolve(envelope.command, store: store) else {
-            let message = disabledAccountRejectionMessage(for: envelope.command, store: store)
+        guard let resolved = resolve(command, store: store) else {
+            let message = disabledAccountRejectionMessage(for: command, store: store)
                 ?? L10n.tr(
                     "链接里的设备或场景不存在，或尚未加载",
                     "The device or scene in the link is missing or not loaded yet"
                 )
             store.showToast(message, isError: true)
-            store.recordRaycastCommandFeedback(
-                requestId: envelope.requestId,
-                command: commandLabel(for: envelope.command),
-                message: message,
-                isError: true,
-                expectedGeneration: companionGeneration
-            )
             return
         }
 
         if let rejection = resolvedCapabilityRejectionMessage(for: resolved, store: store) {
             store.showToast(rejection, isError: true)
-            store.recordRaycastCommandFeedback(
-                requestId: envelope.requestId,
-                command: commandLabel(for: envelope.command),
-                message: rejection,
-                isError: true,
-                expectedGeneration: companionGeneration
-            )
             return
         }
 
         if store.isControlBlockedByScreenLock {
-            finish(store.screenLockBlockedMessage, isError: true, envelope: envelope, store: store)
+            finish(store.screenLockBlockedMessage, isError: true, store: store)
             return
         }
 
-        let isTrustedBridge = URLDirectControl.isValidBridgeToken(
-            envelope.token,
-            expectedToken: store.raycastBridgeToken
-        )
-
         var didConfirm = false
         if resolved.controlsDevice,
-           URLDirectControl.requiresConfirmation(
-               in: store.userDefaults,
-               providedToken: envelope.token,
-               expectedToken: store.raycastBridgeToken
-           ) {
+           URLDirectControl.requiresConfirmation(in: store.userDefaults) {
             let preConfirmGeneration = store.capabilityGeneration
             let prompt = description(for: resolved)
             let approved = confirmationHandler?(prompt) ?? confirm(prompt)
-            if let generation = companionGeneration, !store.companionCanExecute(generation: generation) {
-                if !store.companionIntegrationEnabled { store.showToast(HomeStore.companionDisabledMessage, isError: true) }
-                return
-            }
-            guard approved else {
-                store.recordRaycastCommandFeedback(
-                    requestId: envelope.requestId,
-                    command: commandLabel(for: envelope.command),
-                    message: L10n.tr("已取消外部链接执行", "Cancelled external link execution"),
-                    isError: true,
-                    expectedGeneration: companionGeneration
-                )
-                return
-            }
+            guard approved else { return }
             if store.isControlBlockedByScreenLock {
-                finish(store.screenLockBlockedMessage, isError: true, envelope: envelope, store: store)
+                finish(store.screenLockBlockedMessage, isError: true, store: store)
                 return
             }
             if let rejection = resolvedCapabilityRejectionMessage(for: resolved, store: store)
-                ?? disabledAccountRejectionMessage(for: envelope.command, store: store) {
-                finish(rejection, isError: true, envelope: envelope, store: store)
+                ?? disabledAccountRejectionMessage(for: command, store: store) {
+                finish(rejection, isError: true, store: store)
                 return
             }
             if store.capabilityGeneration != preConfirmGeneration {
                 finish(
                     L10n.tr("功能或连接状态已变化，请重新操作", "Feature or connection state changed; please try again"),
                     isError: true,
-                    envelope: envelope,
                     store: store
                 )
                 return
@@ -241,18 +141,13 @@ final class URLCommandHandler {
             didConfirm = true
         }
 
-        if let generation = companionGeneration, !store.companionCanExecute(generation: generation) { return }
-
-        // Keep Raycast/Tinycast keyboard focus when invoked with a valid local bridgeToken;
-        // only open the menu-bar window upfront for untrusted external links. `focus` opens it
+        // Open the menu-bar window upfront for device-controlling external links; `focus` opens it
         // itself after it has moved the panel to the device.
-        if !isTrustedBridge, resolved.controlsDevice {
+        if resolved.controlsDevice {
             openMenuBarWindowIfNeeded()
         }
         await execute(
             resolved,
-            envelope: envelope,
-            isTrustedBridge: isTrustedBridge,
             didConfirm: didConfirm,
             store: store
         )
@@ -293,8 +188,6 @@ final class URLCommandHandler {
                 return .builtInScene(builtIn)
             }
             return nil
-        case .ask(let text):
-            return .ask(text)
         case .power(let deviceId, let isOn):
             guard let device = Self.device(deviceId, in: store) else { return nil }
             return .power(device, isOn)
@@ -341,7 +234,7 @@ final class URLCommandHandler {
             return nil
         case .scene(let scene):
             return store.capabilitySceneControlRejectionMessage(forSceneIdOrName: scene.id)
-        case .builtInScene, .ask:
+        case .builtInScene:
             return nil
         }
     }
@@ -362,8 +255,6 @@ final class URLCommandHandler {
                 return nil
             }
             return store.capabilitySceneControlRejectionMessage(forSceneIdOrName: name)
-        case .ask:
-            return nil
         }
     }
 
@@ -390,8 +281,6 @@ final class URLCommandHandler {
             return L10n.format("触发场景「%@」", "Run scene \"%@\"", scene.name)
         case .builtInScene(let builtIn):
             return L10n.format("执行快捷动作「%@」", "Run quick action \"%@\"", builtIn.displayTitle)
-        case .ask(let text):
-            return L10n.format("执行指令：「%@」", "Run command: \"%@\"", text)
         case .power(let device, let isOn):
             let room = L10n.displayRoomName(device.roomName)
             let verb = isOn ? L10n.tr("打开", "Turn on") : L10n.tr("关闭", "Turn off")
@@ -461,8 +350,6 @@ final class URLCommandHandler {
 
     private func execute(
         _ resolved: Resolved,
-        envelope: AppURLCommandEnvelope,
-        isTrustedBridge: Bool,
         didConfirm: Bool,
         store: HomeStore
     ) async {
@@ -471,14 +358,13 @@ final class URLCommandHandler {
             guard let device = store.devices.first(where: { $0.id == snapshot.id }) else {
                 let message = store.capabilityControlRejectionMessage(forDeviceId: snapshot.id)
                     ?? L10n.tr("设备已不在面板中", "The device is no longer available")
-                finish(message, isError: true, envelope: envelope, store: store)
+                finish(message, isError: true, store: store)
                 return
             }
             guard device.isOnline else {
                 finish(
                     L10n.format("%@ 当前离线", "%@ is offline", device.name),
                     isError: true,
-                    envelope: envelope,
                     store: store
                 )
                 return
@@ -492,7 +378,6 @@ final class URLCommandHandler {
                     device.isActiveOn
                         ? L10n.format("%@ 已经开启", "%@ is already on", device.name)
                         : L10n.format("%@ 已经关闭", "%@ is already off", device.name),
-                    envelope: envelope,
                     store: store
                 )
                 return
@@ -512,7 +397,6 @@ final class URLCommandHandler {
                         for: device
                     ),
                     isError: true,
-                    envelope: envelope,
                     store: store
                 )
                 return
@@ -526,7 +410,6 @@ final class URLCommandHandler {
                         for: device
                     ),
                     isError: true,
-                    envelope: envelope,
                     store: store
                 )
                 return
@@ -535,7 +418,6 @@ final class URLCommandHandler {
             if isMomentary {
                 finish(
                     L10n.format("已触发 %@", "Triggered %@", device.name),
-                    envelope: envelope,
                     store: store
                 )
                 return
@@ -544,177 +426,84 @@ final class URLCommandHandler {
                 isOnNow
                     ? L10n.format("已打开 %@", "Turned on %@", device.name)
                     : L10n.format("已关闭 %@", "Turned off %@", device.name),
-                envelope: envelope,
                 store: store
             )
         case .scene(let snapshot):
             if let rejection = store.capabilitySceneControlRejectionMessage(forSceneIdOrName: snapshot.id) {
-                finish(rejection, isError: true, envelope: envelope, store: store)
+                finish(rejection, isError: true, store: store)
                 return
             }
             guard let scene = store.visibleScenes.first(where: { $0.id == snapshot.id }) else {
                 let message = L10n.tr("场景已不在列表中", "The scene is no longer available")
-                finish(message, isError: true, envelope: envelope, store: store)
+                finish(message, isError: true, store: store)
                 return
             }
             let succeeded = await store.triggerScene(scene).value
-            if let activeGeneration = store.activeCompanionCommandGeneration,
-               !store.companionCanExecute(generation: activeGeneration) { return }
             let message = succeeded
                 ? L10n.format("已触发场景：%@", "Activated scene: %@", scene.name)
                 : L10n.format("场景「%@」执行失败", "Scene \"%@\" failed", scene.name)
-            store.recordRaycastCommandFeedback(
-                requestId: envelope.requestId,
-                command: commandLabel(for: envelope.command),
-                message: message,
-                isError: !succeeded,
-                expectedGeneration: store.activeCompanionCommandGeneration
-            )
             // `triggerScene` already reports success/failure through the store toast; only mirror it
-            // to the notification banner so a Raycast/Stream Deck trigger is visible.
+            // to the notification banner so an external trigger is visible.
             HotkeyAndNotificationManager.shared.deliverExternalActionNotification(
                 title: L10n.tr("MenuBarHome 外部链接", "MenuBarHome external link"),
                 body: message
             )
         case .builtInScene(let builtIn):
             let outcome = await store.executeBuiltInURLScene(builtIn)
-            finish(outcome.message, isError: outcome.isError, envelope: envelope, store: store)
-        case .ask(let text):
-            let direct = await store.executeRaycastDirectCommand(text)
-            if direct.handled {
-                finish(direct.message, isError: direct.isError, envelope: envelope, store: store)
-                return
-            }
-            if let gen = store.activeCompanionCommandGeneration, !store.companionCanExecute(generation: gen) { return }
-            let plan = await store.runAssistantCommand(text)
-            if let gen = store.activeCompanionCommandGeneration, !store.companionCanExecute(generation: gen) { return }
-            let state = store.assistantState
-            if store.pendingCloudConsent != nil {
-                // The consent card lives in the assistant bar; open it so the user can allow the
-                // request the link asked for.
-                if isTrustedBridge {
-                    openMenuBarWindowIfNeeded()
-                }
-                store.presentAssistantBar()
-                finish(
-                    L10n.tr(
-                        "这条指令需要云端 AI。请在面板里确认后重试。",
-                        "This command needs cloud AI. Confirm it in the panel and try again."
-                    ),
-                    isError: true,
-                    envelope: envelope,
-                    store: store
-                )
-            } else if case .awaitingChoice(let reply) = state {
-                if isTrustedBridge {
-                    openMenuBarWindowIfNeeded()
-                }
-                store.presentAssistantBar()
-                finish(reply, isError: false, envelope: envelope, store: store)
-            } else if case .failed(let reason) = state {
-                finish(reason, isError: true, envelope: envelope, store: store)
-            } else if case .done(let reply) = state, !reply.isEmpty {
-                finish(reply, isError: false, envelope: envelope, store: store)
-            } else if let plan, !plan.reply.isEmpty {
-                finish(plan.reply, isError: false, envelope: envelope, store: store)
-            } else {
-                switch state {
-                case .failed(let reason):
-                    finish(reason, isError: true, envelope: envelope, store: store)
-                case .done(let reply), .awaitingChoice(let reply):
-                    finish(reply, envelope: envelope, store: store)
-                case .thinking:
-                    finish(L10n.tr("正在执行…", "Working…"), envelope: envelope, store: store)
-                case .idle:
-                    finish(
-                        L10n.tr("没有找到可执行的设备操作", "No matching device actions"),
-                        isError: true,
-                        envelope: envelope,
-                        store: store
-                    )
-                }
-            }
+            finish(outcome.message, isError: outcome.isError, store: store)
         case .power(let device, let isOn):
-            let outcome = await store.executeRaycastPower(deviceId: device.id, isOn: isOn)
-            finish(outcome.message, isError: outcome.isError, envelope: envelope, store: store)
+            let outcome = await store.executeURLPower(deviceId: device.id, isOn: isOn)
+            finish(outcome.message, isError: outcome.isError, store: store)
         case .brightness(let device, let percent):
-            let outcome = await store.executeRaycastBrightness(deviceId: device.id, percent: percent)
-            finish(outcome.message, isError: outcome.isError, envelope: envelope, store: store)
+            let outcome = await store.executeURLBrightness(deviceId: device.id, percent: percent)
+            finish(outcome.message, isError: outcome.isError, store: store)
         case .colorTemp(let device, let kelvin):
-            let outcome = await store.executeRaycastColorTemp(deviceId: device.id, kelvin: kelvin)
-            finish(outcome.message, isError: outcome.isError, envelope: envelope, store: store)
+            let outcome = await store.executeURLColorTemp(deviceId: device.id, kelvin: kelvin)
+            finish(outcome.message, isError: outcome.isError, store: store)
         case .temperature(let device, let celsius):
-            let outcome = await store.executeRaycastTemperature(deviceId: device.id, celsius: celsius)
-            finish(outcome.message, isError: outcome.isError, envelope: envelope, store: store)
+            let outcome = await store.executeURLTemperature(deviceId: device.id, celsius: celsius)
+            finish(outcome.message, isError: outcome.isError, store: store)
         case .fan(let device, let percent, let preset):
-            let outcome = await store.executeRaycastFan(deviceId: device.id, percent: percent, preset: preset)
-            finish(outcome.message, isError: outcome.isError, envelope: envelope, store: store)
-        case .coverPosition(let d, let p): let o = await store.executeRaycastCoverPosition(deviceId: d.id, percent: p); finish(o.message, isError: o.isError, envelope: envelope, store: store)
-        case .volume(let d, let p): let o = await store.executeRaycastVolume(deviceId: d.id, percent: p); finish(o.message, isError: o.isError, envelope: envelope, store: store)
-        case .mute(let d, let m): let o = await store.executeRaycastMute(deviceId: d.id, isMuted: m); finish(o.message, isError: o.isError, envelope: envelope, store: store)
-        case .mediaPlayPause(let d): let o = await store.executeRaycastMediaPlayPause(deviceId: d.id); finish(o.message, isError: o.isError, envelope: envelope, store: store)
+            let outcome = await store.executeURLFan(deviceId: device.id, percent: percent, preset: preset)
+            finish(outcome.message, isError: outcome.isError, store: store)
+        case .coverPosition(let d, let p):
+            let o = await store.executeURLCoverPosition(deviceId: d.id, percent: p)
+            finish(o.message, isError: o.isError, store: store)
+        case .volume(let d, let p):
+            let o = await store.executeURLVolume(deviceId: d.id, percent: p)
+            finish(o.message, isError: o.isError, store: store)
+        case .mute(let d, let m):
+            let o = await store.executeURLMute(deviceId: d.id, isMuted: m)
+            finish(o.message, isError: o.isError, store: store)
+        case .mediaPlayPause(let d):
+            let o = await store.executeURLMediaPlayPause(deviceId: d.id)
+            finish(o.message, isError: o.isError, store: store)
         case .focus(let device):
-            let outcome = store.focusRaycastDevice(deviceId: device.id)
-            finish(outcome.message, isError: outcome.isError, envelope: envelope, store: store)
-            if !outcome.isError,
-               store.activeCompanionCommandGeneration.map(store.companionCanExecute(generation:)) ?? true {
+            let outcome = store.focusURLDevice(deviceId: device.id)
+            finish(outcome.message, isError: outcome.isError, store: store)
+            if !outcome.isError {
                 openMenuBarWindowIfNeeded()
             }
         case .focusRoom(let room):
             if store.isControlBlockedByScreenLock {
-                finish(store.screenLockBlockedMessage, isError: true, envelope: envelope, store: store)
+                finish(store.screenLockBlockedMessage, isError: true, store: store)
                 return
             }
             _ = store.selectRoom(room.id)
             finish(
                 L10n.format("已切换到「%@」", "Showing \"%@\"", L10n.displayRoomName(room.name)),
-                envelope: envelope,
                 store: store
             )
             openMenuBarWindowIfNeeded()
         }
     }
 
-    private func commandLabel(for command: AppURLCommand) -> String {
-        switch command {
-        case .toggle(let deviceId): return "toggle:\(deviceId)"
-        case .scene(let name): return "scene:\(name)"
-        case .ask(let text): return "ask:\(text)"
-        case .power(let deviceId, let isOn): return "power:\(deviceId):\(isOn ? "on" : "off")"
-        case .brightness(let deviceId, let percent): return "brightness:\(deviceId):\(percent)"
-        case .colorTemp(let deviceId, let kelvin): return "color-temp:\(deviceId):\(kelvin)"
-        case .temperature(let deviceId, let celsius):
-            return "temperature:\(deviceId):\(IntentReply.formatTemperature(celsius))"
-        case .fan(let deviceId, let percent, let preset):
-            if let percent { return "fan:\(deviceId):\(percent)" }
-            return "fan:\(deviceId):\(preset ?? "")"
-        case .coverPosition(let deviceId, let percent): return "cover-position:\(deviceId):\(percent)"
-        case .volume(let deviceId, let percent): return "volume:\(deviceId):\(percent)"
-        case .mute(let deviceId, let isMuted): return "mute:\(deviceId):\(isMuted ? "on" : "off")"
-        case .mediaPlayPause(let deviceId): return "media-play-pause:\(deviceId)"
-        case .focus(let deviceId): return "focus:\(deviceId)"
-        case .focusRoom(let roomId): return "focus-room:\(roomId)"
-        }
-    }
-
     private func finish(
         _ message: String,
         isError: Bool = false,
-        envelope: AppURLCommandEnvelope,
         store: HomeStore
     ) {
-        if let activeGeneration = store.activeCompanionCommandGeneration,
-           !store.companionCanExecute(generation: activeGeneration) {
-            return
-        }
         store.showToast(message, isError: isError)
-        store.recordRaycastCommandFeedback(
-            requestId: envelope.requestId,
-            command: commandLabel(for: envelope.command),
-            message: message,
-            isError: isError,
-            expectedGeneration: store.activeCompanionCommandGeneration
-        )
         HotkeyAndNotificationManager.shared.deliverExternalActionNotification(
             title: L10n.tr("MenuBarHome 外部链接", "MenuBarHome external link"),
             body: message

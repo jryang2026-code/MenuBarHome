@@ -27,11 +27,7 @@
     },
     {
       "url": "menumijia://ask?text=%20%E6%89%93%E5%BC%80%E4%B9%A6%E6%88%BF%E7%81%AF%20",
-      "expected": {
-        "kind": "ask",
-        "text": "打开书房灯",
-        "controlsDevice": true
-      }
+      "expected": null
     },
     {
       "url": "menumijia://power?device=dev_light&on=false",
@@ -168,14 +164,27 @@
       "expected": null
     },
     {
-      "url": "menumijia://focus?device=dev_fan&token=0123456789abcdef0123456789abcdef&id=req-42",
+      "url": "menumijia://focus?device=dev_fan",
       "expected": {
         "kind": "focus",
         "deviceId": "dev_fan",
-        "controlsDevice": false,
-        "token": "0123456789abcdef0123456789abcdef",
-        "requestId": "req-42"
+        "controlsDevice": false
       }
+    },
+    {
+      "url": "menumijia://focus?device=dev_fan&token=0123456789abcdef0123456789abcdef&id=req-42",
+      "expected": null,
+      "rejectedReason": "retiredToken"
+    },
+    {
+      "url": "menumijia://toggle?device=dev_study_ceiling&token=0123456789abcdef0123456789abcdef",
+      "expected": null,
+      "rejectedReason": "retiredToken"
+    },
+    {
+      "url": "menubarhome://power?device=dev_light&on=true&TOKEN=",
+      "expected": null,
+      "rejectedReason": "retiredToken"
     },
     {
       "url": "https://toggle?device=light_bed",
@@ -267,36 +276,6 @@
     { "raw": "undo", "expected": "undo" },
     { "raw": "撤销上一步", "expected": "undo" },
     { "raw": "unknown_custom_scene", "expected": null }
-  ],
-  "bridgeTokenCases": [
-    {
-      "allowDirectControl": false,
-      "providedToken": "0123456789abcdef0123456789abcdef",
-      "expectedToken": "0123456789abcdef0123456789abcdef",
-      "validToken": true,
-      "requiresConfirmation": false
-    },
-    {
-      "allowDirectControl": false,
-      "providedToken": "wrong-token-1234567890abcdef1234",
-      "expectedToken": "0123456789abcdef0123456789abcdef",
-      "validToken": false,
-      "requiresConfirmation": true
-    },
-    {
-      "allowDirectControl": false,
-      "providedToken": "short",
-      "expectedToken": "short",
-      "validToken": false,
-      "requiresConfirmation": true
-    },
-    {
-      "allowDirectControl": true,
-      "providedToken": null,
-      "expectedToken": "0123456789abcdef0123456789abcdef",
-      "validToken": false,
-      "requiresConfirmation": false
-    }
   ],
   "snapTemperatureCases": [
     { "celsius": 25.3, "min": 16.0, "max": 30.0, "step": 0.5, "expected": 25.5 },

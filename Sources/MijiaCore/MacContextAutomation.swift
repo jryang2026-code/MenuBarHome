@@ -71,7 +71,8 @@ public struct MacContextSnapshot: Equatable, Sendable {
         self.wifiSSID = wifiSSID
         self.isWiFiAuthorized = isWiFiAuthorized
         self.isFocusActive = isFocusActive
-        self.focusModeName = FocusFilterProfile.normalizedModeName(focusModeName)
+        let trimmedFocusMode = focusModeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.focusModeName = (trimmedFocusMode?.isEmpty ?? true) ? nil : trimmedFocusMode
         self.isUserPresent = isUserPresent
         self.meetings = meetings
     }

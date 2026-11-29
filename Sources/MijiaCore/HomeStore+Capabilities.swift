@@ -751,7 +751,6 @@ extension HomeStore {
 
         guard homeBackend != .demo else {
             clearHATeardownState()
-            scheduleRaycastSnapshotExport()
             return
         }
 
@@ -893,7 +892,6 @@ extension HomeStore {
             }
         }
         trackHATeardownIfNeeded(before: shutdownBefore)
-        scheduleRaycastSnapshotExport()
     }
 
     private func applyMiAccountDisabledRuntimeState(id: String) {
@@ -1013,7 +1011,6 @@ extension HomeStore {
                 sourceStatuses = [:]
             }
         }
-        scheduleRaycastSnapshotExport()
     }
 
     // MARK: - Host Control Write Gate
@@ -1092,8 +1089,8 @@ extension HomeStore {
         return nil
     }
 
-    /// O(1) single-device write gate for hot list loops (`allOffTargets`, `controllableDevices`,
-    /// `buildRaycastSnapshot`) without scanning `devices` or sorting the full device index.
+    /// O(1) single-device write gate for hot list loops (`allOffTargets`, `controllableDevices`)
+    /// without scanning `devices` or sorting the full device index.
     func capabilityWriteRejection(for device: SmartDevice) -> ControlTargetRejectionReason? {
         deviceControlGate(for: makeIndexedDevice(from: device), deviceId: device.id).rejectionReason
     }

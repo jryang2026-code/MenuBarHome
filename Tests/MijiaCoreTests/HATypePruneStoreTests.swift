@@ -115,9 +115,9 @@ struct HATypePruneStoreTests {
             #expect(store.assistantState == .failed("有 1 項未能復原。\n請在設定中重新開啟「插座與開關」裝置類型。\n接著再說或輸入「撤銷」。"))
             #expect(store.toastNotice?.message == "有 1 項未能復原。\n請在設定中重新開啟「插座與開關」裝置類型。\n接著再說或輸入「撤銷」。")
         }
-        // Companion (Raycast).
-        let raycast = await store.executeRaycastPower(deviceId: Self.hiddenPlug.id, isOn: false)
-        #expect(raycast.isError && raycast.message == closed)
+        // External URL control.
+        let urlResult = await store.executeURLPower(deviceId: Self.hiddenPlug.id, isOn: false)
+        #expect(urlResult.isError && urlResult.message == closed)
 
         #expect(prompts == 0, "the gate runs before any confirmation")
         #expect(await mock.executedCommands.isEmpty)

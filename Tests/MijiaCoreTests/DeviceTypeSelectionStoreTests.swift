@@ -367,7 +367,7 @@ struct DeviceTypeSelectionStoreTests {
         #expect(!store.categoryVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(!store.filteredDevices.contains { $0.id == Self.plug.id })
         #expect(!store.visibleDevices.contains { $0.id == Self.plug.id })
-        #expect(!store.raycastVisibleDevices.contains { $0.id == Self.plug.id })
+        #expect(!store.panelVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(store.filteredDevices.map(\.id).sorted() == [Self.leakSensor.id, Self.light.id].sorted())
 
         _ = await store.runAssistantCommand("我要睡觉了")
@@ -379,7 +379,7 @@ struct DeviceTypeSelectionStoreTests {
         #expect(store.applyDeviceCategorySelection(allTypes) == .applied)
         #expect(store.categoryVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(store.filteredDevices.contains { $0.id == Self.plug.id }, "reopening the type brings the card back")
-        #expect(store.raycastVisibleDevices.contains { $0.id == Self.plug.id })
+        #expect(store.panelVisibleDevices.contains { $0.id == Self.plug.id })
 
         _ = await store.runAssistantCommand("我要睡觉了")
         let reopenedCatalog = try #require(capturedBodies.last)
@@ -393,7 +393,7 @@ struct DeviceTypeSelectionStoreTests {
         store.lgConfig = LGWebOSConfig(isEnabled: true, host: "192.0.2.10")
         store.applyLGDeviceUpdate(Self.lgTV)
         #expect(store.filteredDevices.contains { $0.id == Self.lgTV.id })
-        #expect(store.raycastVisibleDevices.contains { $0.id == Self.lgTV.id })
+        #expect(store.panelVisibleDevices.contains { $0.id == Self.lgTV.id })
         #expect(store.favoriteDeviceIds.contains(Self.lgTV.id), "a newly found TV is favorited once")
 
         #expect(store.applyDeviceCategorySelection(allTypes.subtracting([.tv])) == .applied)
@@ -406,7 +406,7 @@ struct DeviceTypeSelectionStoreTests {
         #expect(store.typeHiddenSafetyDevices.isEmpty, "an unfavorited TV leaves the safety set")
         #expect(!store.devices.contains { $0.id == Self.lgTV.id })
         #expect(!store.filteredDevices.contains { $0.id == Self.lgTV.id })
-        #expect(!store.raycastVisibleDevices.contains { $0.id == Self.lgTV.id })
+        #expect(!store.panelVisibleDevices.contains { $0.id == Self.lgTV.id })
 
         store.applyLGDeviceUpdate(Self.lgTV)
         #expect(!store.devices.contains { $0.id == Self.lgTV.id }, "a fresh TV report stays hidden while TVs are closed")
@@ -419,7 +419,7 @@ struct DeviceTypeSelectionStoreTests {
 
         #expect(store.applyDeviceCategorySelection(allTypes) == .applied)
         #expect(store.filteredDevices.contains { $0.id == Self.lgTV.id }, "reopening TVs restores the card without a new report")
-        #expect(store.raycastVisibleDevices.contains { $0.id == Self.lgTV.id })
+        #expect(store.panelVisibleDevices.contains { $0.id == Self.lgTV.id })
         #expect(!store.favoriteDeviceIds.contains(Self.lgTV.id), "reopening TVs keeps the user's unfavorite")
         #expect(!store.favoriteOrder.contains(Self.lgTV.id))
     }

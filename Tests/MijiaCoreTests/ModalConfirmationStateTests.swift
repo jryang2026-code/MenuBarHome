@@ -539,28 +539,6 @@ struct ModalConfirmationStateTests {
         #expect((await coverMock.executedCommands).isEmpty)
         #expect(coverStore.coverCommandOrigins["garage"] == nil && coverStore.devices.first?.coverSpec?.positionPercent == 65)
 
-        func deskLamp(accountId: String, brightness: Int, kelvin: Int) -> SmartDevice {
-            SmartDevice(
-                id: "lamp", name: "书房台灯", roomId: "study", roomName: "书房", model: "yeelink.light.lamp4", isOnline: true,
-                kind: .light(LightSpec(entityId: "light.study", isOn: true, brightnessPercent: brightness, colorTempKelvin: kelvin, minKelvin: 2700, maxKelvin: 6500, powerWritable: true, brightnessWritable: true, colorWritable: true)),
-                accountId: accountId
-            )
-        }
-        var lampHome = SynthesizedHome(devices: [deskLamp(accountId: "acc-1", brightness: 80, kelvin: 5000)])
-        lampHome.deviceBackends = ["lamp": .xiaomiCloud]
-        let (lampStore, lampMock) = try await Self.makeStore(lampHome)
-        await lampMock.holdSnapshots()
-        await lampMock.holdNextExecute()
-        let raycastTask = Task { await lampStore.executeRaycastDirectCommand("把书房台灯设为柔和月光模式") }
-        await waitUntil { await lampMock.executeStarted == 1 }
-        var switchedLampHome = SynthesizedHome(devices: [deskLamp(accountId: "acc-2", brightness: 90, kelvin: 5500)])
-        switchedLampHome.deviceBackends = ["lamp": .homeAssistant]
-        lampStore.handleProviderEvent(.snapshotUpdated(switchedLampHome))
-        await lampMock.releaseExecute()
-        let raycastResult = await raycastTask.value
-        #expect(raycastResult.handled && raycastResult.isError)
-        #expect(await lampMock.executedCommands == [.setLightBrightness(entityId: "light.study", percent: 15)])
-
         let (lockStore, lockMock) = try await Self.makeStore(SynthesizedHome(devices: [Self.heaterClimate(isOn: false)]))
         lockStore.manualControlConfirmationHandler = { _ in lockStore.setScreenLocked(true); return true }
         let plan = try #require(await lockStore.runAssistantCommand("打开卧室取暖器"))

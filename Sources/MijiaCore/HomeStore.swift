@@ -126,12 +126,7 @@ public final class HomeStore {
     public internal(set) var connectionStatus: ConnectionStatus = .connecting {
         didSet { updateValueFreshness() }
     }
-    public internal(set) var rooms: [RoomArea] = [] {
-        didSet {
-            scheduleRaycastSnapshotExport()
-            scheduleSpotlightIndexUpdate()
-        }
-    }
+    public internal(set) var rooms: [RoomArea] = []
     /// Mi Home 家庭 list from the cloud backend; empty elsewhere.
     public internal(set) var homes: [HomeOption] = []
     public internal(set) var selectedMiHomeId: String? = UserDefaults.standard.string(forKey: MiCloudProvider.selectedHomeKey)
@@ -208,8 +203,6 @@ public final class HomeStore {
     public internal(set) var devices: [SmartDevice] = [] {
         didSet {
             syncIndexedDevices(from: devices)
-            scheduleRaycastSnapshotExport()
-            scheduleSpotlightIndexUpdate()
         }
     }
     /// Generic drawer rows under 更多设置, keyed by card id (#5). Values follow the snapshot except
@@ -229,9 +222,7 @@ public final class HomeStore {
     }
     /// Member did → Mi light-group did from the current snapshot; folding reads it (#189).
     public internal(set) var lightGroupOwners: [String: String] = [:]
-    public internal(set) var environmentReadings: [EnvironmentReading] = [] {
-        didSet { scheduleRaycastSnapshotExport() }
-    }
+    public internal(set) var environmentReadings: [EnvironmentReading] = []
     public internal(set) var moods: [MoodSnapshot]
 
     public internal(set) var scenes: [HomeScene] = [] {
@@ -239,8 +230,6 @@ public final class HomeStore {
             if !scenes.isEmpty {
                 syncIndexedScenes(from: scenes)
             }
-            scheduleRaycastSnapshotExport()
-            scheduleSpotlightIndexUpdate()
         }
     }
     public internal(set) var hasReceivedInitialSnapshot = false
@@ -250,13 +239,7 @@ public final class HomeStore {
     public var waitingDeviceIds: Set<String> { readBackTickets.waitingDeviceIds }
     /// True after the cloud drops once a snapshot has been shown. Cleared only by a later connect.
     /// A retry that is still `.connecting` leaves this set, so the last reading stays unmarked as current.
-    public internal(set) var deviceValuesAreStale = false {
-        didSet {
-            if deviceValuesAreStale != oldValue {
-                scheduleRaycastSnapshotExport()
-            }
-        }
-    }
+    public internal(set) var deviceValuesAreStale = false
     /// Bumped on every snapshot so a toggle can tell a read-back from the row it already had.
     @ObservationIgnored var snapshotGeneration: UInt64 = 0
     /// How long to wait before a second property poll when the first read still shows the old power.
@@ -315,7 +298,6 @@ public final class HomeStore {
     public var hideOfflineDevices: Bool {
         didSet {
             HomePreferences.hideOfflineDevices.save(hideOfflineDevices, to: userDefaults)
-            scheduleRaycastSnapshotExport()
         }
     }
 
@@ -323,7 +305,6 @@ public final class HomeStore {
     public var hideGroupedLights: Bool {
         didSet {
             HomePreferences.hideGroupedLights.save(hideGroupedLights, to: userDefaults)
-            scheduleRaycastSnapshotExport()
         }
     }
 
@@ -364,37 +345,23 @@ public final class HomeStore {
         didSet { HomePreferences.showHomeSummaryRow.save(showHomeSummaryRow, to: userDefaults) }
     }
 
-    /// Mirror devices, rooms and scenes into the system Spotlight index (#575). Off by default.
-    public var spotlightIndexEnabled: Bool {
-        didSet {
-            HomePreferences.spotlightIndexEnabled.save(spotlightIndexEnabled, to: userDefaults)
-            // Turning it off has to clear what earlier runs indexed, not just stop future writes.
-            scheduleSpotlightIndexUpdate()
-        }
-    }
-
     public var favoriteDeviceIds: Set<String> {
         didSet {
             HomePreferences.favoriteDeviceIds.save(favoriteDeviceIds, to: userDefaults)
             // 收藏设备离线提醒 reads favourites, so a hidden type keeps or drops their reads here.
             syncMiotTypePrunePolicy()
-            scheduleRaycastSnapshotExport()
         }
     }
 
     public var favoriteOrder: [String] {
         didSet {
             HomePreferences.favoriteOrder.save(favoriteOrder, to: userDefaults)
-            scheduleRaycastSnapshotExport()
         }
     }
 
     public var hiddenDeviceIds: Set<String> {
         didSet {
             HomePreferences.hiddenDeviceIds.save(hiddenDeviceIds, to: userDefaults)
-            scheduleRaycastSnapshotExport()
-            // Hiding a device has to remove it from Spotlight now, not at the next poll (#575).
-            scheduleSpotlightIndexUpdate()
         }
     }
 
@@ -402,7 +369,6 @@ public final class HomeStore {
     public var allOffOverrides: [String: Bool] {
         didSet {
             HomePreferences.allOffOverrides.save(allOffOverrides, to: userDefaults)
-            scheduleRaycastSnapshotExport()
         }
     }
 
@@ -836,7 +802,6 @@ public final class HomeStore {
             if !devices.isEmpty {
                 syncIndexedDevices(from: devices)
             }
-            scheduleRaycastSnapshotExport()
         }
     }
     @ObservationIgnored let pinnedDeviceSourcesBox: DeviceSourcePinBox
@@ -1003,7 +968,6 @@ public final class HomeStore {
             if let undoBanner, undoBanner.id != oldValue?.id {
                 bannerUndoRevision &+= 1
             }
-            scheduleRaycastSnapshotExport()
         }
     }
     var bannerUndoRevision: UInt64 = 0
@@ -1282,10 +1246,6 @@ public final class HomeStore {
         enabledCategories: Set(DeviceCategoryID.allCases)
     ) {
         didSet {
-            if !isPersistingCompanionToggle, !companionRevokedForSession,
-               oldValue.enabledFeatures.contains(.companionIntegration) != companionIntegrationEnabled {
-                applyCompanionIntegrationTransition(enabled: companionIntegrationEnabled)
-            }
             if oldValue.enabledFeatures.contains(.eventAutomation) != eventAutomationEnabled {
                 automationGeneration &+= 1
                 let generation = automationGeneration
@@ -1298,9 +1258,6 @@ public final class HomeStore {
                let lgDev = latestLGDevice {
                 // Restoring a card the type toggle hid keeps the user's favorite choice.
                 applyLGDeviceUpdate(lgDev, favoritesNewCard: false)
-            }
-            if oldValue.enabledCategories != capabilitySelection.enabledCategories {
-                scheduleRaycastSnapshotExport()
             }
             defer { refreshGenericCameraCards() }
             guard oldValue.enabledCategories.contains(.camera),
@@ -1353,18 +1310,6 @@ public final class HomeStore {
     @ObservationIgnored var automationGeneration: UInt64 = 0
     @ObservationIgnored var reconciledAutomationGeneration: UInt64 = 0
     public var onAutomationRulesChanged: (@MainActor () -> Void)?
-    /// Monotonic generation for companion integration (Raycast / CLI / MCP / external links).
-    public internal(set) var companionGeneration: UInt64 = 0
-    @TaskLocal static var companionCommandContext: (owner: ObjectIdentifier, generation: UInt64)?
-    public var activeCompanionCommandGeneration: UInt64? {
-        guard let context = Self.companionCommandContext, context.owner == ObjectIdentifier(self) else { return nil }
-        return context.generation
-    }
-    var companionRevokedForSession = false
-    @ObservationIgnored var isPersistingCompanionToggle = false
-    public var onCompanionIntegrationChanged: (@MainActor (Bool) -> Void)?
-    /// Installed by the app's `SpotlightIndexer`; tests leave it nil so no system index is touched (#575).
-    @ObservationIgnored public var onSpotlightIndexUpdate: (@MainActor (SpotlightIndexUpdate) -> Void)?
     @ObservationIgnored var miAccountsProviderFactory: (@MainActor ([MiAccount]) -> MiAccountsProvider)?
     @ObservationIgnored var haProviderFactory: (@MainActor (String, String) -> any HomeProvider)?
     @ObservationIgnored var explicitlyDisabledConnections: Set<ConnectionCapabilityID> = []
@@ -1537,7 +1482,6 @@ public final class HomeStore {
         self.isCompactGridMode = HomePreferences.isCompactGridMode.load(from: ud)
         self.showQuickActionsBar = HomePreferences.showQuickActionsBar.load(from: ud)
         self.showHomeSummaryRow = HomePreferences.showHomeSummaryRow.load(from: ud)
-        self.spotlightIndexEnabled = HomePreferences.spotlightIndexEnabled.load(from: ud)
         self.menuBarTargetId = HomePreferences.menuBarTargetId.load(from: ud)
         self.menuBarPinnedReadouts = MenuBarPinnedReadout.normalize(HomePreferences.menuBarPinnedReadouts.load(from: ud))
         self.lastManuallyUsedLightId = ud.string(forKey: Self.lastManualLightIdKey)
@@ -1727,7 +1671,6 @@ public final class HomeStore {
                 homeName = localizedDefault
             }
         }
-        scheduleRaycastSnapshotExport()
     }
 
     public func showToast(
@@ -1909,7 +1852,6 @@ public final class HomeStore {
             if lastAssistantUndo != nil {
                 assistantUndoRevision &+= 1
             }
-            scheduleRaycastSnapshotExport()
         }
     }
     public var lastAssistantActionAt: Date? { lastAssistantUndo?.at }
@@ -1922,17 +1864,7 @@ public final class HomeStore {
     /// A timer that wakes up later than this (the Mac slept, the app was frozen) waits for the user (#22).
     nonisolated static let lateTimerGrace: TimeInterval = 60
 
-    // MARK: - Raycast Companion Bridge State
-
-    public internal(set) var lastRaycastCommandFeedback: RaycastCommandFeedback?
-    @ObservationIgnored public var raycastSnapshotTestURL: URL?
     @ObservationIgnored var isApplyingProviderSnapshot: Bool = false
-    /// Pending coalesced export; see `scheduleRaycastSnapshotExport()`.
-    @ObservationIgnored var raycastExportTask: Task<Void, Never>?
-    /// Test seam for the quiet period before a coalesced Raycast export.
-    @ObservationIgnored var raycastExportSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
-    /// Last snapshot written to disk, compared without `updatedAt` to skip identical writes.
-    @ObservationIgnored var lastExportedRaycastSnapshot: RaycastSnapshot?
 
     // MARK: - Debounced Resume State
 

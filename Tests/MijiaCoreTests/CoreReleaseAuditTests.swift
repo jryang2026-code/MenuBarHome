@@ -504,9 +504,6 @@ struct CoreReleaseAuditTests {
             defaults: InMemoryUserDefaults()
         )
         try await c3Store.waitForTestSnapshot()
-        let snap1 = c3Store.buildRaycastSnapshot(now: now)
-        let snap2 = c3Store.buildRaycastSnapshot(now: now.addingTimeInterval(30))
-        #expect(snap1 != snap2 && snap1.hasSameExportedContent(as: snap2))
 
         c3Store.setAIAssistantEnabled(true)
         c3Store.homeBackend = .xiaomiCloud

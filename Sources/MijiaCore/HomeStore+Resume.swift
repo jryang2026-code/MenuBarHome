@@ -200,8 +200,6 @@ extension HomeStore {
         undoTimerTask = nil
         miSessionExpiryTimerTask?.cancel()
         miSessionExpiryTimerTask = nil
-        raycastExportTask?.cancel()
-        raycastExportTask = nil
         proactiveRefreshTask?.cancel()
         proactiveRefreshTask = nil
         assistantResetTask?.cancel()
