@@ -6,7 +6,7 @@ import {
 } from "../core/appUrlCommand.js";
 import { allOffResultText, t } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
-import { hasDetailDrawer, isActiveDevice, type EnvironmentReading, type SmartDevice } from "../core/models.js";
+import { cameraSupportsLiveView, hasDetailDrawer, isActiveDevice, type EnvironmentReading, type SmartDevice } from "../core/models.js";
 import { planQuickAction, quickActionTitle, type QuickActionId } from "../core/quickActions.js";
 import { formatTemperature } from "../core/temperature.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
@@ -992,7 +992,7 @@ export function enqueueIncomingOpenUrl(
                   adapter.focusDeviceFromUrl(deviceId);
                   if (kind === "doorbell") {
                     const cam = host.devices.find((d) => d.id === deviceId);
-                    if (cam && cam.kind.kind === "camera" && cam.isOnline) {
+                    if (cam && cam.kind.kind === "camera" && cam.isOnline && cameraSupportsLiveView(cam.kind)) {
                       host.cameraLive.openCameraLiveView(deviceId);
                     }
                   }

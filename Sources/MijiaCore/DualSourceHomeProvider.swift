@@ -2142,38 +2142,11 @@ public actor DualSourceHomeProvider: HomeProvider {
     }
 
     public func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: .hd)
-    }
-
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality
-    ) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: 0)
-    }
-
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int
-    ) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: channel, audioEnabled: false)
-    }
-
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int,
-        audioEnabled: Bool
-    ) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: channel, audioEnabled: audioEnabled, explicitlyDisabledBackends: [])
+        try await resolveCameraStream(for: device, explicitlyDisabledBackends: [])
     }
 
     func resolveCameraStream(
         for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int,
-        audioEnabled: Bool = false,
         explicitlyDisabledBackends: Set<HomeBackend>
     ) async throws -> CameraStreamSource {
         let disabled = disabledBackendsGate.snapshot()
@@ -2187,22 +2160,13 @@ public actor DualSourceHomeProvider: HomeProvider {
             switch route.backend {
             case .homeAssistant:
                 if let activeHA {
-                    let source = try await activeHA.resolveCameraStream(
-                        for: route.sourceDevice,
-                        quality: quality,
-                        channel: channel
-                    )
+                    let source = try await activeHA.resolveCameraStream(for: route.sourceDevice)
                     activeCameraRoutes[device.id] = route
                     return source
                 }
             case .xiaomiCloud:
                 if let activeMi {
-                    let source = try await activeMi.resolveCameraStream(
-                        for: route.sourceDevice,
-                        quality: quality,
-                        channel: channel,
-                        audioEnabled: audioEnabled
-                    )
+                    let source = try await activeMi.resolveCameraStream(for: route.sourceDevice)
                     activeCameraRoutes[device.id] = route
                     return source
                 }
@@ -2220,12 +2184,7 @@ public actor DualSourceHomeProvider: HomeProvider {
                             : HomeProviderError.backendNotConfigured(.xiaomiCloud).localizedDescription
                     )
                 }
-                let source = try await activeMi.resolveCameraStream(
-                    for: device,
-                    quality: quality,
-                    channel: channel,
-                    audioEnabled: audioEnabled
-                )
+                let source = try await activeMi.resolveCameraStream(for: device)
                 activeCameraRoutes[device.id] = DeviceMergeRoute(
                     backend: .xiaomiCloud,
                     sourceDeviceID: device.id,
@@ -2241,11 +2200,7 @@ public actor DualSourceHomeProvider: HomeProvider {
                         : HomeProviderError.backendNotConfigured(.homeAssistant).localizedDescription
                 )
             }
-            let source = try await activeHA.resolveCameraStream(
-                for: device,
-                quality: quality,
-                channel: channel
-            )
+            let source = try await activeHA.resolveCameraStream(for: device)
             activeCameraRoutes[device.id] = DeviceMergeRoute(
                 backend: .homeAssistant,
                 sourceDeviceID: device.id,
@@ -2254,11 +2209,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             return source
         }
         if let activeHA {
-            let source = try await activeHA.resolveCameraStream(
-                for: device,
-                quality: quality,
-                channel: channel
-            )
+            let source = try await activeHA.resolveCameraStream(for: device)
             activeCameraRoutes[device.id] = DeviceMergeRoute(
                 backend: .homeAssistant,
                 sourceDeviceID: device.id,
@@ -2267,11 +2218,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             return source
         }
         if let activeMi {
-            let source = try await activeMi.resolveCameraStream(
-                for: device,
-                quality: quality,
-                channel: channel
-            )
+            let source = try await activeMi.resolveCameraStream(for: device)
             activeCameraRoutes[device.id] = DeviceMergeRoute(
                 backend: .xiaomiCloud,
                 sourceDeviceID: device.id,

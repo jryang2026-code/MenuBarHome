@@ -35,12 +35,12 @@ public struct ClassicDeviceCardView: View {
     private var layoutScope: String { store.selectedRoomId ?? "all" }
 
     private var isCameraDevice: Bool {
-        if case .camera = device.kind { return true }
+        if case .camera(let spec) = device.kind { return spec.supportsLiveView }
         return false
     }
 
     public static func showsAllOffMenuOption(for device: SmartDevice) -> Bool {
-        !device.kind.isGenericDevice && !device.kind.isCover
+        !device.kind.isGenericDevice && !device.kind.isCover && !device.kind.isCamera
     }
 
     private var panelLayout: PanelLayoutStore { PanelLayoutStore.shared(for: store.userDefaults) }
@@ -288,14 +288,14 @@ public struct ClassicDeviceCardView: View {
                         : device.name)
             .panelControlGesture(for: device, store: store, ringAlignment: .leading,
                                  ringDiameter: 38, slideAlignment: .trailing, slideWidth: 72, reserveSlideSpace: true,
-                                 opensCameraLive: true, label: device.name)
+                                 opensCameraLive: isCameraDevice, label: device.name)
 
             // Quick Index Pill + Favorite Star + Drawer Chevron
             HStack(spacing: 0) {
                 if let quickIndex, shouldShowQuickBadge {
                     quickIndexPill(quickIndex)
                 }
-                if case .camera = device.kind, device.isOnline {
+                if isCameraDevice, device.isOnline {
                     Button {
                         guard !isEditingLayout else { return }
                         store.openCameraLiveView(device.id)

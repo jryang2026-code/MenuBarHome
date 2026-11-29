@@ -385,13 +385,14 @@ export function demoDevices(): SmartDevice[] {
       isOnline: true,
       kind: {
         kind: "camera",
-        entityId: "miot:camera.living_cam:2",
+        entityId: "camera.living_cam",
         isOn: true,
         nightShot: "Auto",
         availableNightShots: ["Off", "On", "Auto"],
-        motionDetectionEntityId: "miot:camera.living_cam:5",
+        motionDetectionEntityId: "switch.living_cam_motion",
         isMotionDetectionOn: true,
-        streamEntityId: "miot:camera.living_cam:20",
+        streamEntityId: "camera.living_cam",
+        supportsLiveView: true,
       },
     },
   ];

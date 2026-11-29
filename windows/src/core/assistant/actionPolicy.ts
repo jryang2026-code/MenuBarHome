@@ -435,7 +435,7 @@ export const ManualControlPolicy = {
   ): boolean {
     const device = devices.find((d) => d.id === intent.targetId);
     if (!device) return false;
-    if (deescalatesHazard(intent.operation) && device.kind.kind !== "cover") return false;
+    if (deescalatesHazard(intent.operation) && device.kind.kind !== "cover" && device.kind.kind !== "camera") return false;
     // #104: a wall switch the user marked as an ordinary light stops asking on primary power here —
     // the single decision point — so no UI layer can decide to skip the gate. The mark never
     // widens: the wall-switch rule re-runs, so a stale id on a plug, cover, lock or heater still asks,

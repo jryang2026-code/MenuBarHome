@@ -16,7 +16,6 @@ public actor MiCloudProvider: HomeProvider {
     private let sessionLoader: @Sendable () -> MiSession?
     private let apiFactory: APIFactory
     private let specSource: any MiotSpecSource
-    private let cameraBridge: any XiaomiCameraBridging
     private let localClient: LocalMiIOClient?
     private let topologyCache: MiTopologyCache?
     private var manualScenes: [MiCloudScene] = []
@@ -31,7 +30,6 @@ public actor MiCloudProvider: HomeProvider {
     private let closedPollInterval: Duration
     private let deviceRefreshEveryPolls: Int
     private let followUpDelay: Duration
-    private let cameraSessionReleaseDelay: Duration
     private let selectedHomeLoader: @Sendable () -> String?
 
     struct LANEndpointBinding: Equatable, Sendable {
@@ -91,11 +89,7 @@ public actor MiCloudProvider: HomeProvider {
     /// Polling, wake refreshes and commands stay off until `serviceToken` changes (a new scan) or the
     /// account signs out.
     private var rejectedSession: MiSession?
-    private var pendingCameraReleases: [String: Task<Void, Never>] = [:]
     private var followUpTasks: [UUID: Task<Void, Never>] = [:]
-    /// The hub DID and camera subdid used the last time this camera's bridge started.
-    /// Teardown keeps that pair after the hub later looks offline.
-    private var cameraBridgeBindings: [String: (did: String, subdid: String?)] = [:]
     private var lanHealthByDid: [String: LANHealthState] = [:]
     private var lanBindingsByDid: [String: LANEndpointBinding] = [:]
     private var didSeedLANBindingsFromCache = false
@@ -210,7 +204,6 @@ public actor MiCloudProvider: HomeProvider {
         sessionLoader: @escaping @Sendable () -> MiSession? = { MiSessionStore.loadAccounts().first?.session },
         apiFactory: @escaping APIFactory = { MiCloudClient(session: $0) },
         specSource: any MiotSpecSource = MiotSpecStore(),
-        cameraBridge: any XiaomiCameraBridging = XiaomiCameraBridge.shared,
         localClient: LocalMiIOClient? = LocalMiIOClient(),
         topologyCache: MiTopologyCache? = nil,
         lanFailureThreshold: Int = 3,
@@ -221,7 +214,6 @@ public actor MiCloudProvider: HomeProvider {
         closedPollInterval: Duration = PollingPolicy.panelClosedInterval,
         deviceRefreshEveryPolls: Int = 20,
         followUpDelay: Duration = .milliseconds(800),
-        cameraSessionReleaseDelay: Duration = .milliseconds(2500),
         selectedHomeLoader: @escaping @Sendable () -> String? = { UserDefaults.standard.string(forKey: MiCloudProvider.selectedHomeKey) },
         typePrunePolicyLoader: @escaping @Sendable () -> MiotTypePrunePolicy = { .unpruned() },
         initialHomeGeneration: UInt64 = 0
@@ -230,7 +222,6 @@ public actor MiCloudProvider: HomeProvider {
         self.sessionLoader = sessionLoader
         self.apiFactory = apiFactory
         self.specSource = specSource
-        self.cameraBridge = cameraBridge
         self.localClient = localClient
         self.topologyCache = topologyCache
         self.lanFailureThreshold = max(1, lanFailureThreshold)
@@ -241,7 +232,6 @@ public actor MiCloudProvider: HomeProvider {
         self.closedPollInterval = closedPollInterval
         self.deviceRefreshEveryPolls = max(1, deviceRefreshEveryPolls)
         self.followUpDelay = followUpDelay
-        self.cameraSessionReleaseDelay = cameraSessionReleaseDelay
         self.selectedHomeLoader = selectedHomeLoader
         self.typePrunePolicyLoader = typePrunePolicyLoader
         self.homeGeneration = initialHomeGeneration
@@ -302,22 +292,13 @@ public actor MiCloudProvider: HomeProvider {
             task.cancel()
         }
         followUpTasks.removeAll()
-        for task in pendingCameraReleases.values {
-            task.cancel()
-        }
-        pendingCameraReleases.removeAll()
         doorbellBaselineTime.removeAll()
         lastDoorbellTimestamp.removeAll()
-        let bindings = Array(cameraBridgeBindings.values)
-        cameraBridgeBindings.removeAll()
         await localClient?.shutdown()
         await api?.shutdown()
         api = nil
         continuation?.finish()
         continuation = nil
-        for binding in bindings {
-            await cameraBridge.stopBridge(did: binding.did, subdid: binding.subdid)
-        }
     }
 
     public func switchMiHome(generation: UInt64) async {
@@ -2775,323 +2756,15 @@ public actor MiCloudProvider: HomeProvider {
     // MARK: Camera Live Stream Resolution
 
     public func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: .sd)
-    }
-
-    public func resolveCameraStream(for device: SmartDevice, quality: XiaomiCameraStreamQuality) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: 0)
-    }
-
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int
-    ) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: channel, audioEnabled: false)
-    }
-
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int,
-        audioEnabled: Bool
-    ) async throws -> CameraStreamSource {
-        guard case .camera(let cameraSpec) = device.kind else {
+        guard case .camera = device.kind else {
             throw MiotCommandError.unsupported("camera")
         }
-        try Task.checkCancellation()
-        if isSessionRejected { throw MiCloudError.sessionExpired }
-        var failureReason: String?
-        if let api,
-           let record = devices.first(where: { $0.did == device.id }) ?? devices.first(where: { $0.miotDid == device.id }),
-           let spec = specsByModel[record.model] {
-            let did = record.miotDid
-            if CameraHubCatalog.isHub(model: record.model) {
-                throw HomeProviderError.serviceCallFailed(
-                    501,
-                    L10n.tr(
-                        "这是电池摄像机的室内机中继底座，不提供实时画面；请在机位条选择对应的摄像机",
-                        "This is the indoor hub for a battery camera and has no live video. Select the camera in the camera rail."
-                    )
-                )
-            }
-            let hub = Self.hubRecord(for: record, devices: devices, rooms: rooms)
-            if CameraHubCatalog.hubModel(for: record.model) != nil, hub == nil {
-                throw HomeProviderError.serviceCallFailed(
-                    501,
-                    L10n.tr(
-                        "找不到这台电池摄像机的室内机中继。请确认室内机在线后重试",
-                        "Could not find the indoor hub for this battery camera. Make sure the hub is online and retry."
-                    )
-                )
-            }
-            let bridgeRecord = hub ?? record
-            let bridgeDid = bridgeRecord.miotDid
-            let subdid = hub == nil ? nil : record.did
-            if let pending = pendingCameraReleases[did] {
-                await pending.value
-                if pendingCameraReleases[did] == pending {
-                    pendingCameraReleases.removeValue(forKey: did)
-                }
-            }
-            try Task.checkCancellation()
-            let streamService: MiotService? = {
-                if let streamId = cameraSpec.streamEntityId,
-                   let (_, siid) = MiotAddress.parse(streamId),
-                   let svc = spec.service(iid: siid),
-                   svc.action(named: "start-hls-stream") != nil {
-                    return svc
-                }
-                return spec.services(named: "camera-stream-for-google-home").first { $0.action(named: "start-hls-stream") != nil }
-            }()
-            if channel == 0,
-               hub == nil,
-               let svc = streamService,
-               let act = svc.action(named: "start-hls-stream") {
-                if let result = try? await api.callAction(MiotActionCall(did: did, siid: svc.iid, aiid: act.iid, inputs: [])),
-                   let url = Self.extractStreamURL(from: result) {
-                    try Task.checkCancellation()
-                    return .hls(url)
-                }
-                try Task.checkCancellation()
-                if let result = try? await api.callAction(MiotActionCall(did: did, siid: svc.iid, aiid: act.iid, inputs: [.number(1)])),
-                   let url = Self.extractStreamURL(from: result) {
-                    try Task.checkCancellation()
-                    return .hls(url)
-                }
-            }
-            try Task.checkCancellation()
-
-            var startedP2PSession = false
-            let abortIfCancelled = { () async throws in
-                if Task.isCancelled {
-                    if startedP2PSession {
-                        await self.stopCameraStream(for: device)
-                    }
-                    throw CancellationError()
-                }
-            }
-
-            // Private CS2/TUTK P2P camera stream (e.g. chuangmi.camera.061a01, isa.camera.*)
-            if let p2pService = spec.services.first(where: { $0.action(named: "start-p2p-stream") != nil }) {
-                if let stopAct = p2pService.action(named: "stop-stream") {
-                    if (try? await api.callAction(MiotActionCall(did: did, siid: p2pService.iid, aiid: stopAct.iid, inputs: []))) != nil {
-                        try? await Task.sleep(for: cameraSessionReleaseDelay)
-                    }
-                }
-                try Task.checkCancellation()
-                if let startAct = p2pService.action(named: "start-p2p-stream") {
-                    if (try? await api.callAction(MiotActionCall(did: did, siid: p2pService.iid, aiid: startAct.iid, inputs: []))) != nil {
-                        startedP2PSession = true
-                    }
-                }
-            }
-            try await abortIfCancelled()
-
-            let resolvedIP: String = await {
-                let cached = bridgeRecord.localIp?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !cached.isEmpty { return cached }
-                let fetched = try? await api.cameraLocalIP(did: bridgeDid)
-                return fetched?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            }()
-            try await abortIfCancelled()
-
-            if !resolvedIP.isEmpty {
-                let kp = XiaomiCameraBridge.makeX25519KeyPair()
-                if let vendor = try? await api.cameraP2PVendor(did: bridgeDid, appPublicKey: kp.publicKeyHex),
-                   !vendor.devicePublicKey.isEmpty,
-                   !vendor.sign.isEmpty {
-                    try await abortIfCancelled()
-                    let endpoints: XiaomiCameraStreamEndpoints?
-                    do {
-                        endpoints = try await cameraBridge.startBridge(
-                            did: bridgeDid,
-                            model: bridgeRecord.model,
-                            localIP: resolvedIP,
-                            clientPublic: kp.publicKeyHex,
-                            clientPrivate: kp.privateKeyHex,
-                            devicePublic: vendor.devicePublicKey,
-                            sign: vendor.sign,
-                            vendor: vendor.vendorName,
-                            uid: vendor.p2pId,
-                            quality: quality,
-                            channel: channel,
-                            subdid: subdid,
-                            audioEnabled: audioEnabled
-                        )
-                    } catch {
-                        if Task.isCancelled || error is CancellationError {
-                            await stopCameraStream(for: device)
-                            throw CancellationError()
-                        }
-                        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                        failureReason = detail
-                        logger.error("Xiaomi camera P2P bridge failed for \(did, privacy: .public): \(detail, privacy: .public)")
-                        endpoints = nil
-                    }
-                    if let endpoints {
-                        if Task.isCancelled {
-                            await stopCameraStream(for: device)
-                            throw CancellationError()
-                        }
-                        cameraBridgeBindings[did] = (did: bridgeDid, subdid: subdid)
-                        let capability = CameraPTZCapability.resolve(
-                            model: bridgeRecord.model,
-                            vendor: vendor.vendorName
-                        )
-                        let binding = capability.map {
-                            CameraPTZBinding(
-                                capability: $0,
-                                streamName: XiaomiCameraBridge.rawStreamName(
-                                    cleanDid: XiaomiCameraBridge.streamKey(
-                                        cleanDid: XiaomiCameraBridge.sanitizeDid(bridgeDid),
-                                        subdid: subdid
-                                    ),
-                                    channel: channel
-                                )
-                            )
-                        }
-                        return .liveMP4(endpoints.mp4, mjpegFallback: endpoints.mjpeg, ptz: binding)
-                    }
-                } else {
-                    failureReason = L10n.tr(
-                        "该摄像机型号（\(record.model)）未返回受支持的局域网 P2P 加密协商参数，暂无法直连解码；可通过 Home Assistant 接入或点击右上角 🔗 填写流地址",
-                        "Camera model (\(record.model)) did not return supported LAN P2P parameters; connect via Home Assistant or click 🔗 to set a custom stream URL"
-                    )
-                }
-            } else {
-                failureReason = L10n.tr(
-                    "未能获取摄像机（\(record.model)）的局域网 IP 地址，请确认电脑与摄像机连接在同一路由器/局域网下后重试",
-                    "Could not obtain LAN IP for camera (\(record.model)). Ensure your Mac and camera are on the same local network and retry"
-                )
-            }
-            if startedP2PSession {
-                await stopCameraStream(for: device)
-            }
-            try await abortIfCancelled()
-        }
-
-        try Task.checkCancellation()
-        if let localURL = await probeLocalGo2RTC(for: device, audioEnabled: audioEnabled) {
-            try Task.checkCancellation()
-            return .hls(localURL)
-        }
-
         throw HomeProviderError.serviceCallFailed(
             501,
-            failureReason ?? L10n.tr(
-                "米家云直连摄像头采用私有 P2P 加密流；可在下方填写本地 go2rtc / HLS 流地址，或接入 Home Assistant 观看实时画面",
-                "Xiaomi Cloud cameras use private P2P streaming; enter a local go2rtc / HLS URL below or connect via Home Assistant"
+            L10n.tr(
+                "米家云直连摄像机不支持实时画面，请通过 Home Assistant 接入查看",
+                "Xiaomi Cloud cameras do not support live video; connect via Home Assistant to view live streams"
             )
         )
-    }
-
-    public func stopCameraStream(for device: SmartDevice) async {
-        let record = devices.first(where: { $0.did == device.id }) ?? devices.first(where: { $0.miotDid == device.id })
-        let did = record?.miotDid ?? device.id
-        let saved = cameraBridgeBindings.removeValue(forKey: did)
-        let hub = record.flatMap { Self.hubRecord(for: $0, devices: devices, rooms: rooms) }
-        let bridgeDid = saved?.did ?? hub?.miotDid ?? did
-        let subdid: String?
-        if let saved {
-            subdid = saved.subdid
-        } else {
-            subdid = hub == nil ? nil : record?.did
-        }
-        let bridge = cameraBridge
-        let apiClient = api
-        let releaseDelay = cameraSessionReleaseDelay
-        let stopCall: MiotActionCall? = {
-            guard let record,
-                  let spec = specsByModel[record.model],
-                  let p2pService = spec.services.first(where: { $0.action(named: "stop-stream") != nil }),
-                  let stopAct = p2pService.action(named: "stop-stream") else {
-                return nil
-            }
-            return MiotActionCall(did: did, siid: p2pService.iid, aiid: stopAct.iid, inputs: [])
-        }()
-        let previousRelease = pendingCameraReleases[did]
-        let releaseTask = Task<Void, Never> {
-            await previousRelease?.value
-            await bridge.stopBridge(did: bridgeDid, subdid: subdid)
-            if let apiClient, let stopCall {
-                _ = try? await apiClient.callAction(stopCall)
-                try? await Task.sleep(for: releaseDelay)
-            }
-        }
-        pendingCameraReleases[did] = releaseTask
-        await releaseTask.value
-        if pendingCameraReleases[did] == releaseTask {
-            pendingCameraReleases.removeValue(forKey: did)
-        }
-    }
-
-    static func hubRecord(
-        for record: MiDeviceRecord,
-        devices: [MiDeviceRecord],
-        rooms: [MiRoom]
-    ) -> MiDeviceRecord? {
-        guard let hubModel = CameraHubCatalog.hubModel(for: record.model) else { return nil }
-        let hubs = devices.filter { $0.model.lowercased().hasPrefix(hubModel) }
-        guard !hubs.isEmpty else { return nil }
-        let hubDids = Set(hubs.map(\.did))
-        let cameraRooms = rooms.filter { $0.dids.contains(record.did) }
-        // A camera can sit in an earlier room that has no hub. That room must not hide
-        // the later room that actually contains the indoor base.
-        let cameraRoom = cameraRooms.first { room in
-            room.dids.contains { hubDids.contains($0) }
-        } ?? cameraRooms.first
-
-        let scoped: [MiDeviceRecord]
-        if let cameraRoom, !cameraRoom.homeId.isEmpty {
-            let homeDids = Set(rooms.filter { $0.homeId == cameraRoom.homeId }.flatMap(\.dids))
-            scoped = hubs.filter { homeDids.contains($0.did) }
-        } else if hubs.count == 1 {
-            scoped = hubs
-        } else if let cameraRoom {
-            scoped = hubs.filter { cameraRoom.dids.contains($0.did) }
-        } else {
-            scoped = []
-        }
-
-        let online = scoped.filter(\.isOnline)
-        if let cameraRoom {
-            let sameRoom = online.filter { cameraRoom.dids.contains($0.did) }
-            if sameRoom.count > 1 { return nil }
-            if let only = sameRoom.first { return only }
-        }
-        guard scoped.count == 1 else { return nil }
-        return online.first
-    }
-
-    public static func extractStreamURL(from value: JSONValue) -> URL? {
-        switch value {
-        case .string(let s):
-            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"),
-               let url = URL(string: trimmed) {
-                return url
-            }
-            return nil
-        case .array(let items):
-            for item in items {
-                if let found = extractStreamURL(from: item) { return found }
-            }
-            return nil
-        case .object(let dict):
-            if let out = dict["out"], let found = extractStreamURL(from: out) { return found }
-            if let addr = dict["stream_address"], let found = extractStreamURL(from: addr) { return found }
-            if let val = dict["value"], let found = extractStreamURL(from: val) { return found }
-            for v in dict.values {
-                if let found = extractStreamURL(from: v) { return found }
-            }
-            return nil
-        default:
-            return nil
-        }
-    }
-
-    private func probeLocalGo2RTC(for device: SmartDevice, audioEnabled: Bool = false) async -> URL? {
-        await cameraBridge.probeRegisteredStream(candidates: [device.id, device.name, device.model], audioEnabled: audioEnabled)
     }
 }

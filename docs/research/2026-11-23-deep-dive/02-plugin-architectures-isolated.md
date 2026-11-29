@@ -273,7 +273,7 @@ Scrypted（以视频 NVR、HomeKit/Matter 桥接和低延迟设备自动化闻�
 | [Shared/capability-manifest.json](../../../Shared/capability-manifest.json) | 静态记录内置连接/功能/设备类型及依赖，受静态门禁校验 | SmartThings `config.yaml`（权限声明）+ Homebridge `config.schema.json`（UI 表单） | 保持内置清单纯洁；若引入外部适配器，使用独立 `adapter-manifest.json`（含 `permissions` 与 `configSchema`），与内置清单隔离 | **S** |
 | [HomeStore+Capabilities.swift](../../../Sources/MijiaCore/HomeStore+Capabilities.swift) / [HomeStore+Security.swift](../../../Sources/MijiaCore/HomeStore+Security.swift) | 已有完备的单点写入门（`capabilityWriteRejection`）与高风险二次确认防漂移核验（`ModalDeviceContext`） | Scrypted `AccessControls` 四维过滤；ioBroker `States` ACK 隔离 | **直接复用并作为强约束**：所有进程外适配器写请求必须经过此写入门与 `ManualControlPolicy`，严禁适配器旁路直控 | **S** |
 | [CredentialVault.swift](../../../Sources/MijiaCore/CredentialVault.swift) / [secureStore.ts](../../../windows/src/core/secureStore.ts) | 全应用凭据收敛于单一 Keychain Vault / Windows 凭据槽 | Node-RED `credentials.js` 分库加密；ioBroker `encryptedNative` 按实例隔离密钥 | 为外部适配器分配独立隔离槽位（`adapter:<id>:secret`），仅通过 stdin RPC 按需单次下发给对应子进程，严禁读取主 Vault | **M** |
-| [XiaomiCameraBridge.swift](../../../Sources/MijiaCore/MiCloud/XiaomiCameraBridge.swift) / `windows/src-tauri/src/companion.rs` | 已有子进程二进制路径/mtime 校验（`Go2RTCOwnerRecord`）与 Rust Loopback Secret HTTP IPC | Homebridge `ChildBridgeService`（`maxRestarts=4` + `stableRunResetMs=5min`）+ ioBroker `MAX_CRASHES=3` + Scrypted `ping` 心跳 | 把 `XiaomiCameraBridge` 的“进程身份校验”与 Homebridge/ioBroker 的“崩溃退避熔断 + 稳定期复位”抽象为通用子进程监督基元 | **M** |
+| `Sources/MijiaCore/MiCloud/XiaomiCameraBridge.swift` / `windows/src-tauri/src/companion.rs` | 已有子进程二进制路径/mtime 校验（`Go2RTCOwnerRecord`）与 Rust Loopback Secret HTTP IPC | Homebridge `ChildBridgeService`（`maxRestarts=4` + `stableRunResetMs=5min`）+ ioBroker `MAX_CRASHES=3` + Scrypted `ping` 心跳 | 把 `XiaomiCameraBridge` 的“进程身份校验”与 Homebridge/ioBroker 的“崩溃退避熔断 + 稳定期复位”抽象为通用子进程监督基元 | **M** |
 | [UpdateSignature.swift](../../../Sources/MijiaCore/UpdateSignature.swift) | 已具备 Ed25519 离线公钥验签基础设施 | SmartThings Edge 通道签名 + ioBroker `BlocklistManager` 阻断失效版本 | 复用 `UpdateSignature` 校验适配器清单与 SHA-256，补充本地/远端版本黑名单机制 | **S** |
 | `scripts/mijia-mcp` / [SettingsWindowView.swift](../../../Sources/MenuBarMijiaApp/SettingsWindowView.swift) | `mijia-mcp` 只作上行只读快照+URL 桥；设置页为原生手写表单（ADR-0020 第 5 条刻意不做通用表单） | Homebridge `SchemaFormComponent`（JSON Schema 渲染动态配置） | 内置后端保留手写设置页；若未来上线进程外适配器，仅在“适配器配置弹窗”局部引入轻量 JSON Schema 子集渲染器，不渲染第三方 HTML/JS | **L** |
 
@@ -324,7 +324,7 @@ Scrypted（以视频 NVR、HomeKit/Matter 桥接和低延迟设备自动化闻�
 - [Sources/MijiaCore/ManualControlPolicy.swift](../../../Sources/MijiaCore/ManualControlPolicy.swift)
 - [Sources/MijiaCore/CredentialVault.swift](../../../Sources/MijiaCore/CredentialVault.swift)
 - [Sources/MijiaCore/UpdateSignature.swift](../../../Sources/MijiaCore/UpdateSignature.swift)
-- [Sources/MijiaCore/MiCloud/XiaomiCameraBridge.swift](../../../Sources/MijiaCore/MiCloud/XiaomiCameraBridge.swift)
+- `Sources/MijiaCore/MiCloud/XiaomiCameraBridge.swift`
 - `scripts/mijia-mcp`
 - [windows/src/core/homeProvider.ts](../../../windows/src/core/homeProvider.ts)
 - `windows/src-tauri/src/companion.rs`

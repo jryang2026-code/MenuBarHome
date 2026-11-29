@@ -225,7 +225,7 @@ function switchConnectionModeInOnboarding(
   mode: ConnectionMode,
   options: { readonly allowNetworkRefresh?: boolean } = {},
 ): void {
-  if (host.cameraLive.activeLiveCameraId !== null || host.cameraLive.liveCameraKeepAliveTimer !== null) {
+  if (host.cameraLive.activeLiveCameraId !== null) {
     host.cameraLive.closeCameraLiveView();
   }
   if (mode === "demo" && host.settings.connectionMode !== "demo") {

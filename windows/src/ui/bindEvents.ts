@@ -12,7 +12,7 @@ import {
 } from "../core/assistant.js";
 import {
   type DeviceCommand, type DeviceIntent, type FacetControl, type SmartDevice,
-  applianceModeStartsHeating, deviceCanTogglePower, hasDetailDrawer, isDeviceActiveOn,
+  applianceModeStartsHeating, cameraSupportsLiveView, deviceCanTogglePower, hasDetailDrawer, isDeviceActiveOn,
   localizeApplianceFanLevel, localizeApplianceMode, localizeHvacMode, localizeNightShot,
   localizeFridgeMode, localizeSwingMode,
 } from "../core/models.js";
@@ -1122,7 +1122,7 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
 
     const openCameraPrimaryForHost = (id: string): void => {
       const dev = host.devices.find((d) => d.id === id);
-      if (!dev || dev.kind.kind !== "camera" || !dev.isOnline) return;
+      if (!dev || dev.kind.kind !== "camera" || !dev.isOnline || !cameraSupportsLiveView(dev.kind)) return;
       if (!host.settings.blockControlWhileLocked || !window.__TAURI_INTERNALS__?.invoke) {
         if (deviceCanTogglePower(dev) && !dev.kind.isOn) {
           toggleDeviceForHost(host, id);
@@ -1133,13 +1133,13 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       void (async () => {
         if (await rejectIfControlBlockedWhileLocked(host)) {
           const latestLocked = host.devices.find((d) => d.id === id);
-          if (latestLocked && latestLocked.kind.kind === "camera" && latestLocked.isOnline) {
+          if (latestLocked && latestLocked.kind.kind === "camera" && latestLocked.isOnline && cameraSupportsLiveView(latestLocked.kind)) {
             host.cameraLive.openCameraLiveView(id, { alreadyCountedLockBlock: true });
           }
           return;
         }
         const latest = host.devices.find((d) => d.id === id);
-        if (!latest || latest.kind.kind !== "camera" || !latest.isOnline) return;
+        if (!latest || latest.kind.kind !== "camera" || !latest.isOnline || !cameraSupportsLiveView(latest.kind)) return;
         if (deviceCanTogglePower(latest) && !latest.kind.isOn) {
           toggleDeviceForHost(host, id);
         }

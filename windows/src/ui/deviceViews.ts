@@ -6,7 +6,7 @@ import { renderApplianceDrawer, renderClimateSwingRow, renderCoverDrawer, render
 import { renderMoreSettings } from "./facetViews.js";
 import { renderSpeakerMediaSection, renderTvMediaSection, speakerDrawerHasMedia, tvDrawerHasMedia } from "./tvMediaDrawer.js";
 import {
-  deviceCanTogglePower, devicePresentsAsActive, deviceReadout, deviceStatusSummary, hasDetailDrawer,
+  cameraSupportsLiveView, deviceCanTogglePower, devicePresentsAsActive, deviceReadout, deviceStatusSummary, hasDetailDrawer,
   localizeAirQuality, localizeApplianceMode, localizeFanPreset, localizeFridgeMode, localizeNightShot,
   type EnvironmentReading, type FacetControl, type SmartDevice,
 } from "../core/models.js";
@@ -516,9 +516,13 @@ function renderPrimaryDrawer(
       return `
         <div class="cc-tile-drawer">
           <div class="cc-segmented-pills">
-            <button class="cc-seg-pill is-active" data-camera-live="${id}">
-              ${t("放大实时画面")}
-            </button>
+            ${
+              cameraSupportsLiveView(k)
+                ? `<button class="cc-seg-pill is-active" data-camera-live="${id}">
+                    ${t("放大实时画面")}
+                  </button>`
+                : ""
+            }
             ${k.powerWritable === false ? "" : `<button class="cc-seg-pill ${!k.isOn ? "is-active" : ""}" data-toggle-device="${id}" aria-pressed="${!k.isOn}">
               ${k.isOn ? t("镜头休眠") : t("唤醒镜头")}
             </button>`}

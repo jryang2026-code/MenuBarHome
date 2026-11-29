@@ -9,17 +9,19 @@ extension ClassicDeviceCardView {
             ScrollView(.horizontal, showsIndicators: false) {
                 AdaptiveGlassContainer(spacing: 6) {
                     HStack(spacing: 6) {
-                        Button {
-                            if spec.powerWritable, !spec.isOn {
-                                _ = store.togglePrimary(device)
+                        if spec.supportsLiveView {
+                            Button {
+                                if spec.powerWritable, !spec.isOn {
+                                    _ = store.togglePrimary(device)
+                                }
+                                store.openCameraLiveView(device.id)
+                            } label: {
+                                Label(L10n.tr("放大实时画面", "Open Live View"), systemImage: "pip.enter")
                             }
-                            store.openCameraLiveView(device.id)
-                        } label: {
-                            Label(L10n.tr("放大实时画面", "Open Live View"), systemImage: "pip.enter")
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: accent))
+                            .panelControlGesture(for: device, store: store, opensCameraLive: true)
+                            .disabled(!device.isOnline)
                         }
-                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: accent))
-                        .panelControlGesture(for: device, store: store, opensCameraLive: true)
-                        .disabled(!device.isOnline)
 
                         if spec.powerWritable {
                             Button {

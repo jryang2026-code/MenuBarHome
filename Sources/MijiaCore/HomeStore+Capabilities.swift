@@ -1636,7 +1636,9 @@ extension HomeStore {
             connection: stored.connection, sourceScope: stored.sourceScope,
             isSourceAvailable: isScopeConfiguredAndAvailable(connection: stored.connection, scope: stored.sourceScope),
             upstreamHiddenOrDisabled: stored.upstreamHiddenOrDisabled,
-            participatesInAllOff: allOffOverrides[stored.id] ?? stored.participatesInAllOff,
+            participatesInAllOff: (stored.category == .cover || stored.category == .camera)
+                ? false
+                : (allOffOverrides[stored.id] ?? stored.participatesInAllOff),
             safetySignals: stored.safetySignals, readKeys: stored.readKeys, safetyReadKeys: stored.safetyReadKeys
         )
     }

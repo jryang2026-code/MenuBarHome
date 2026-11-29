@@ -20,7 +20,6 @@ public enum ViewPreferenceKeys {
     public static let customOrder = "device_custom_order"
     public static let groupMap = "device_group_map"
     public static let cameraStreamURLs = "camera_stream_urls_v1"
-    public static let cameraStreamQuality = "camera_stream_quality_v1"
     public static let lastManualLightId = "last_manual_light_id"
     public static let menuBarTargetId = "menubar_target_id"
     public static let menuBarPinnedReadouts = "menubar_pinned_readouts"
@@ -69,7 +68,6 @@ public enum DevicePreferenceIndex {
         addArray(ViewPreferenceKeys.switchesMarkedAsLights)
         addDictionaryKeys(ViewPreferenceKeys.allOffOverrides)
         addDictionaryKeys(ViewPreferenceKeys.cameraStreamURLs)
-        addDictionaryKeys(ViewPreferenceKeys.cameraStreamQuality)
         addDictionaryKeys(ViewPreferenceKeys.pinnedDeviceSources)
         jsonKeys(ViewPreferenceKeys.customOrder).forEach { add($0) }
         jsonKeys(ViewPreferenceKeys.deviceAliases).forEach { add($0) }

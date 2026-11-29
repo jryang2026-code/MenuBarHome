@@ -1038,8 +1038,6 @@ public enum MiotSynthesizer {
         let nightShot = r.ref("night-shot", in: s)
         let motionService = r.spec.services(named: "motion-detection").first
         let motion = motionService.flatMap { r.ref("motion-detection", in: $0) }
-        let streamService = r.spec.services(named: "camera-stream-for-google-home")
-            .first { $0.action(named: "start-hls-stream") != nil }
 
         return .camera(CameraSpec(
             entityId: MiotAddress.make(did: r.did, siid: s.iid),
@@ -1048,7 +1046,7 @@ public enum MiotSynthesizer {
             availableNightShots: nightShot?.property.isWritable == true ? (nightShot?.property.valueList?.map(\.description) ?? []) : [],
             motionDetectionEntityId: motion?.property.isWritable == true ? motion.map { MiotAddress.make(did: r.did, siid: $0.service.iid) } : nil,
             isMotionDetectionOn: motion?.value?.miotBool,
-            streamEntityId: streamService.map { MiotAddress.make(did: r.did, siid: $0.iid) },
+            streamEntityId: nil,
             powerWritable: on?.property.isWritable == true
         ))
     }

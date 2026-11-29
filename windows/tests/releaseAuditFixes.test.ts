@@ -400,39 +400,24 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
     assert.equal(app.settings.miSession, null);
   });
 
-  it("F36 & 5-2: resolveHaCameraStreamUrl avoids /api/api/ duplication and closing a removed live camera still releases P2P", async () => {
-    const cameraSpec: MiotDeviceSpec = {
-      type: "urn:miot-spec-v2:device:camera:0000A01C:test-cam:1",
-      services: [
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:service:camera-control:0000782F:test-cam:1",
-          properties: [{ iid: 1, type: "urn:miot-spec-v2:property:on:00000006:test-cam:1", format: "bool", access: ["read", "write"] }],
-          actions: [],
-        },
-        {
-          iid: 3,
-          type: "urn:miot-spec-v2:service:stream-p2p:00007881:test-cam:1",
-          properties: [],
-          actions: [{ iid: 2, type: "urn:miot-spec-v2:action:stop-stream:00002822:test-cam:1" }],
-        },
-      ],
-    };
-
-    let stopStreamActionCalls = 0;
+  it("F36 & 5-2: resolveHaCameraStreamUrl avoids /api/api/ duplication and closing a removed live camera stops the HA proxy", async () => {
+    let proxyStops = 0;
+    const tok = "0123456789abcdef0123456789abcdef";
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
       value: {
-        invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
-          if (cmd !== "native_http") return null;
-          const url = String(args.url ?? "");
-          if (url.includes("/instances?")) return jsonResponse({ instances: [{ model: "isa.camera.hlc7", type: cameraSpec.type }] });
-          if (url.includes("/instance?")) return jsonResponse(cameraSpec);
-          if (url.includes("miotspec/action")) {
-            stopStreamActionCalls += 1;
-            return jsonResponse({ code: 0, result: { code: 0 } });
+        invoke: async (cmd: string) => {
+          if (cmd === "start_ha_camera_proxy") {
+            return {
+              streamUrl: `http://127.0.0.1:45125/${tok}/stream`,
+              snapshotUrl: `http://127.0.0.1:45125/${tok}/snapshot`,
+            };
           }
-          return jsonResponse({ code: 0, result: {} });
+          if (cmd === "stop_ha_camera_proxy") {
+            proxyStops += 1;
+            return null;
+          }
+          return null;
         },
       },
     });
@@ -445,29 +430,21 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
         kind: "camera", entityId: "camera.front_door", isOn: true, powerWritable: false,
         availableNightShots: [], motionDetectionEntityId: null, isMotionDetectionOn: null,
         nightShot: null, streamEntityId: "camera.front_door", snapshotPath: "/api/camera_proxy/camera.front_door?token=abc",
+        supportsLiveView: true,
       },
     };
     assert.equal(app.cameraLive.resolveHaCameraStreamUrl(haCam), "http://ha.local:8123/api/camera_proxy_stream/camera.front_door?token=abc");
 
-    app.settings.connectionMode = "xiaomiCloud";
-    app.settings.miSession = TEST_SESSION;
-    app.devices = [{
-      id: "cam-mi-1", name: "客厅摄像机", roomId: "living", roomName: "客厅", model: "isa.camera.hlc7", isOnline: true,
-      kind: {
-        kind: "camera", entityId: "miot:cam-mi-1:2", isOn: false, powerWritable: true,
-        availableNightShots: [], motionDetectionEntityId: null, isMotionDetectionOn: null,
-        nightShot: null, streamEntityId: null, snapshotPath: null,
-      },
-    }];
-    app.cameraLive.openCameraLiveView("cam-mi-1");
-    assert.equal(app.cameraLive.activeLiveCameraId, "cam-mi-1");
+    app.devices = [haCam];
+    app.cameraLive.openCameraLiveView(haCam.id);
+    await flushAsync();
+    assert.equal(app.cameraLive.activeLiveCameraId, haCam.id);
 
     app.devices = [];
     app.cameraLive.closeCameraLiveView();
     await flushAsync();
-    await flushAsync();
     assert.equal(app.cameraLive.activeLiveCameraId, null);
-    assert.equal(stopStreamActionCalls, 1);
+    assert.equal(proxyStops, 1);
   });
 
   it("F37: Fahrenheit climate slider clamps converted Celsius within [minTemp, maxTemp]", async () => {

@@ -159,11 +159,9 @@ public enum HAPlaintextConsent {
         return lhsOrigin == rhsOrigin
     }
 
-    /// Returns `true` for a local go2rtc bridge URL owned by `XiaomiCameraBridge` or an explicit
-    /// loopback custom camera URL configured by the user. Internal loopback helper ports (such as
-    /// active HLS relays) are always blocked from arbitrary loopback access.
+    /// Returns `true` for an explicit loopback custom camera URL configured by the user.
+    /// Internal loopback helper ports (such as active HLS relays) are always blocked.
     public static func isAllowedLoopbackStreamURL(_ url: URL, customStreamURL: String?) async -> Bool {
-        if await XiaomiCameraBridge.shared.isManagedStreamURL(url) { return true }
         guard let customStreamURL else { return false }
         let trimmedCustom = customStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedCustom.isEmpty,
@@ -288,6 +286,26 @@ public enum HAPlaintextConsent {
             "未连接 \(host)：你拒绝了以明文发送令牌。改用 https 或局域网地址后再连接。",
             "Not connected to \(host): you declined sending the token unencrypted. Use an https or local-network address."
         )
+    }
+
+    /// Strips embedded `user:pass@` from custom stream URLs and sends them via `Authorization: Basic`.
+    public static func authorizedURLRequest(for url: URL, method: String = "GET") -> URLRequest {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            return req
+        }
+        let user = comps.user
+        let password = comps.password
+        comps.user = nil
+        comps.password = nil
+        var req = URLRequest(url: comps.url ?? url)
+        req.httpMethod = method
+        if let user, let password, !user.isEmpty {
+            let token = Data("\(user):\(password)".utf8).base64EncodedString()
+            req.setValue("Basic \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return req
     }
 }
 

@@ -197,7 +197,8 @@ struct DualSourceFallbackGraceTests {
     private func makeRig(
         _ teardown: Teardown,
         haStream: String? = "camera.door_stream",
-        miStream: String = "miot:\(Self.did):5"
+        miStream: String? = nil,
+        pinnedBackends: @escaping @Sendable () -> [String: HomeBackend] = { [:] }
     ) async -> Rig {
         let haHome = home([camera(id: Self.haID, entity: "switch.door_cam_power", stream: haStream)], identityID: Self.haID)
         let miHome = home([camera(id: Self.did, entity: "miot:\(Self.did):2", stream: miStream)], identityID: Self.did)
@@ -205,7 +206,7 @@ struct DualSourceFallbackGraceTests {
         let miMock = MockHomeProvider(snapshot: miHome)
         let clock = TestClock()
         let gate = GraceTimerGate()
-        let provider = DualSourceHomeProvider(homeAssistant: haMock, xiaomiCloud: miMock, graceNow: { clock.now }, fallbackRecheckTimer: gate)
+        let provider = DualSourceHomeProvider(homeAssistant: haMock, xiaomiCloud: miMock, pinnedBackends: pinnedBackends, graceNow: { clock.now }, fallbackRecheckTimer: gate)
         let collector = RouteCollector()
         let pump = Task {
             for await event in provider.events() { await collector.append(event) }
@@ -300,8 +301,6 @@ struct DualSourceFallbackGraceTests {
             await #expect(throws: HomeProviderError.serviceCallFailed(501, miMissing)) {
                 try await haOnly.resolveCameraStream(for: miCamera)
             }
-            #expect(await ha.requestedCameraQualities.isEmpty)
-            #expect(await mi.requestedCameraQualities.isEmpty)
             await haOnly.shutdown()
             await miOnly.shutdown()
 
@@ -318,16 +317,14 @@ struct DualSourceFallbackGraceTests {
             }
             await #expect(throws: HomeProviderError.serviceCallFailed(501, haDisabled)) {
                 try await dual.resolveCameraStream(
-                    for: haCamera, quality: .auto, channel: 0, explicitlyDisabledBackends: [.homeAssistant]
+                    for: haCamera, explicitlyDisabledBackends: [.homeAssistant]
                 )
             }
             await #expect(throws: HomeProviderError.serviceCallFailed(501, miDisabled)) {
                 try await dual.resolveCameraStream(
-                    for: miCamera, quality: .auto, channel: 0, explicitlyDisabledBackends: [.xiaomiCloud]
+                    for: miCamera, explicitlyDisabledBackends: [.xiaomiCloud]
                 )
             }
-            #expect(await disabledHA.requestedCameraQualities.isEmpty)
-            #expect(await disabledMi.requestedCameraQualities.isEmpty)
             await dual.shutdown()
         }
     }
@@ -376,7 +373,7 @@ struct DualSourceFallbackGraceTests {
             await waitForBackend(rig, cardID: Self.haID, .xiaomiCloud)
             await waitUntil { await rig.haMock.stoppedCameraIDs == [Self.haID] }
 
-            let miRig = await makeRig(teardown, haStream: nil)
+            let miRig = await makeRig(teardown, haStream: nil, pinnedBackends: { [Self.haID: .xiaomiCloud] })
             await waitForBackend(miRig, cardID: Self.haID, .xiaomiCloud)
             let miCard = try #require(await miRig.collector.latestHome?.devices.first { $0.id == Self.haID })
             _ = try await miRig.provider.resolveCameraStream(for: miCard)
@@ -397,23 +394,20 @@ struct DualSourceFallbackGraceTests {
             let accountB = MiAccount(session: MiSession(userId: "10010022", cUserId: "c-b", ssecurity: "ssec-b", serviceToken: "tok-b", region: "cn"))
             let apiA = makeCamAPI(isOnline: true)
             let apiB = makeCamAPI(isOnline: false)
-            let bridge = StubXiaomiCameraBridge()
             let miAccounts = MiAccountsProvider(
                 accounts: [accountA, accountB],
                 apiFactory: { $0.userId == accountA.session.userId ? apiA : apiB },
                 specSource: SharedSpecSource(),
-                cameraBridge: bridge,
                 localClientFactory: { nil },
                 pollInterval: .seconds(3600),
                 closedPollInterval: .seconds(3600),
-                cameraSessionReleaseDelay: .milliseconds(5),
                 selectedHomeLoader: { nil },
                 clearSelectedHome: {}
             )
             let haMock = MockHomeProvider(snapshot: home([camera(id: Self.haID, entity: "switch.door_cam_power", stream: nil)], identityID: Self.haID))
             let clock = TestClock()
             let gate = GraceTimerGate()
-            let provider = DualSourceHomeProvider(homeAssistant: haMock, xiaomiCloud: miAccounts, graceNow: { clock.now }, fallbackRecheckTimer: gate)
+            let provider = DualSourceHomeProvider(homeAssistant: haMock, xiaomiCloud: miAccounts, pinnedBackends: { [Self.haID: .xiaomiCloud] }, graceNow: { clock.now }, fallbackRecheckTimer: gate)
             let collector = RouteCollector()
             let pump = Task { for await event in provider.events() { await collector.append(event) } }
             track(teardown, provider: provider, gate: gate, pump: pump)
@@ -424,9 +418,6 @@ struct DualSourceFallbackGraceTests {
                 let b = await collector.accountIsConnected(accountB.id)
                 return backend == .xiaomiCloud && a && b
             }
-            let initialCard = try #require(await collector.latestHome?.devices.first { $0.id == Self.haID })
-            _ = try await provider.resolveCameraStream(for: initialCard)
-            #expect(await bridge.startCalls.count == 1)
 
             await collector.clearSnapshots()
             await apiA.setGetPropsFailure(.http(502))
@@ -436,7 +427,6 @@ struct DualSourceFallbackGraceTests {
                 return disc && gate.waiting == 1
             }
             #expect(await collector.backend(forCard: Self.haID) == .xiaomiCloud)
-            #expect(await bridge.stopCalls.isEmpty)
 
             await apiA.setGetPropsFailure(nil)
             await miAccounts.refreshNow()
@@ -445,7 +435,6 @@ struct DualSourceFallbackGraceTests {
                 return conn && gate.waiting == 0
             }
             #expect((await collector.snapshots).allSatisfy { $0.deviceBackends[Self.haID] == .xiaomiCloud })
-            #expect(await bridge.stopCalls.isEmpty)
 
             await apiA.setGetPropsFailure(.http(502))
             await miAccounts.refreshNow()
@@ -458,7 +447,6 @@ struct DualSourceFallbackGraceTests {
             // Recompute on the provider actor so the expiry uses the advanced clock.
             provider.requestRecompute()
             await waitUntil { await collector.backend(forCard: Self.haID) == .homeAssistant }
-            await waitUntil { await bridge.stopCalls.contains(Self.did) }
         }
     }
 
@@ -560,17 +548,14 @@ struct DualSourceFallbackGraceTests {
                 ]
             )
             let api2 = makeCamAPI(isOnline: true, includePlug: true)
-            let bridge = StubXiaomiCameraBridge()
             let miAccounts = MiAccountsProvider(
                 accounts: [account1, account2],
                 apiFactory: { $0.userId == session1.userId ? api1 : api2 },
                 specSource: SharedSpecSource(),
-                cameraBridge: bridge,
                 localClientFactory: { nil },
                 pollInterval: .seconds(3600),
                 closedPollInterval: .seconds(3600),
                 followUpDelay: .zero,
-                cameraSessionReleaseDelay: .zero,
                 selectedHomeLoader: { nil },
                 clearSelectedHome: {}
             )
@@ -598,7 +583,7 @@ struct DualSourceFallbackGraceTests {
             let provider = DualSourceHomeProvider(
                 homeAssistant: haMock,
                 xiaomiCloud: miAccounts,
-                pinnedBackends: { [exclusiveHAID: .xiaomiCloud] },
+                pinnedBackends: { [Self.haID: .xiaomiCloud, exclusiveHAID: .xiaomiCloud] },
                 graceNow: { clock.now },
                 fallbackRecheckTimer: gate
             )
@@ -610,12 +595,10 @@ struct DualSourceFallbackGraceTests {
                 let b1 = await collector.backend(forCard: Self.haID)
                 let b2 = await collector.backend(forCard: sharedPlugDID)
                 let b3 = await collector.backend(forCard: exclusiveHAID)
-                return b1 == .xiaomiCloud && b2 == .xiaomiCloud && b3 == .xiaomiCloud
+                let a1 = await collector.accountIsConnected(account1.id)
+                let a2 = await collector.accountIsConnected(account2.id)
+                return b1 == .xiaomiCloud && b2 == .xiaomiCloud && b3 == .xiaomiCloud && a1 && a2
             }
-            let sharedCam = try #require(await collector.latestHome?.devices.first { $0.id == Self.haID })
-            let exclusiveCam = try #require(await collector.latestHome?.devices.first { $0.id == exclusiveHAID })
-            _ = try await provider.resolveCameraStream(for: sharedCam)
-            _ = try await provider.resolveCameraStream(for: exclusiveCam)
 
             await collector.clearSnapshots()
             await api1.setSetPropsFailure(.sessionExpired)
@@ -623,7 +606,6 @@ struct DualSourceFallbackGraceTests {
 
             await waitUntil { await collector.expiredSessions.count == 1 }
             await waitUntil(timeout: .seconds(2)) { await collector.backend(forCard: exclusiveHAID) == .homeAssistant }
-            await waitUntil(timeout: .seconds(2)) { await bridge.stopCalls == [exclusiveCamDID] }
             await waitUntil(timeout: .seconds(2)) {
                 await collector.latestHome?.devices.first { $0.id == Self.haID }?.accountId == account2.id
             }
@@ -699,7 +681,6 @@ struct DualSourceFallbackGraceTests {
             let apiA = makeCamAPI(isOnline: true, specType: Self.camSpec.type)
             let apiBViewOnly = makeCamAPI(isOnline: true, specType: Self.viewOnlyCamSpec.type)
             let apiCWritable = makeCamAPI(isOnline: true, specType: Self.camSpec.type)
-            let bridge = StubXiaomiCameraBridge()
             let miAccounts = MiAccountsProvider(
                 accounts: [accountA, accountB, accountC],
                 apiFactory: { session in
@@ -710,19 +691,17 @@ struct DualSourceFallbackGraceTests {
                     }
                 },
                 specSource: SharedSpecSource(),
-                cameraBridge: bridge,
                 localClientFactory: { nil },
                 pollInterval: .seconds(3600),
                 closedPollInterval: .seconds(3600),
                 followUpDelay: .zero,
-                cameraSessionReleaseDelay: .zero,
                 selectedHomeLoader: { nil },
                 clearSelectedHome: {}
             )
             let haMock = MockHomeProvider(snapshot: home([camera(id: Self.haID, entity: "switch.door_cam_power", stream: nil)], identityID: Self.haID))
             let clock = TestClock()
             let gate = GraceTimerGate()
-            let provider = DualSourceHomeProvider(homeAssistant: haMock, xiaomiCloud: miAccounts, graceNow: { clock.now }, fallbackRecheckTimer: gate)
+            let provider = DualSourceHomeProvider(homeAssistant: haMock, xiaomiCloud: miAccounts, pinnedBackends: { [Self.haID: .xiaomiCloud] }, graceNow: { clock.now }, fallbackRecheckTimer: gate)
             let collector = RouteCollector()
             let pump = Task { for await event in provider.events() { await collector.append(event) } }
             track(teardown, provider: provider, gate: gate, pump: pump)
@@ -734,14 +713,11 @@ struct DualSourceFallbackGraceTests {
                 let c = await collector.accountIsConnected(accountC.id)
                 return backend == .xiaomiCloud && a && b && c
             }
-            let card = try #require(await collector.latestHome?.devices.first { $0.id == Self.haID })
-            _ = try await provider.resolveCameraStream(for: card)
 
             await apiA.setGetPropsFailure(.http(502))
             await miAccounts.refreshNow()
             await waitUntil { await collector.accountIsDisconnected(accountA.id) }
             #expect(await collector.backend(forCard: Self.haID) == .xiaomiCloud)
-            #expect(await bridge.stopCalls.isEmpty)
 
             try await provider.execute(.setSwitch(entityId: "miot:\(Self.did):2", isOn: false))
             #expect(await apiA.setPropsCalls.isEmpty)
@@ -790,7 +766,6 @@ struct DualSourceFallbackGraceTests {
                     }
                 },
                 specSource: SharedSpecSource(),
-                cameraBridge: StubXiaomiCameraBridge(),
                 localClientFactory: { nil },
                 pollInterval: .seconds(3600),
                 closedPollInterval: .seconds(3600),

@@ -15,7 +15,6 @@ import { cloudFixture } from "./cloudFixture.js";
 import { MiCloudClient, MiotSynthesizer, inferFallbackSpec, parseMiotDeviceSpec } from "../src/core/miCloudClient.js";
 import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import { isSwitchMarkedAsLight, unmarkSwitchAsLight } from "../src/core/switchLightMarks.js";
-import type { CameraLiveController } from "../src/ui/cameraLive.js";
 import type { DeviceCommand, FacetControl, GenericSpec, SmartDevice } from "../src/core/models.js";
 
 let dom: Window;
@@ -110,20 +109,6 @@ async function withTimeout<T>(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-}
-
-/**
- * Drains microtasks plus already-armed timer callbacks without parking on the wall
- * clock: there is no deadline, so a slow machine only takes longer — it cannot
- * time out. Queued continuations (aborted frame gaps, late negotiation follow-ups)
- * get to run here so later assertions can require the counters to stay frozen.
- */
-async function drainAsyncQueue(): Promise<void> {
-  for (let round = 0; round < 3; round += 1) {
-    await setImmediate();
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  }
-  await setImmediate();
 }
 
 beforeEach(() => {
@@ -1156,9 +1141,11 @@ describe("Bare category commands (#273)", () => {
     assert.match(tile("light.study_desk"), /已关闭/);
   });
 
-  it("关监控 closes the only camera that is on and leaves the rest alone", async () => {
+  it("关监控 asks confirmation for the only camera that is on (B3) and leaves the rest alone", async () => {
     startDemo();
     await command("关监控");
+    assert.match(tile("camera.living_cam"), /监控中/);
+    await click("#btn-diff-confirm");
     assert.match(tile("camera.living_cam"), /休眠中/);
     assert.match(tile("light.living_ceiling"), /已开启/);
   });
@@ -1475,13 +1462,14 @@ describe("Unverified MIoT fallback controls (#154)", () => {
           isOnline: true,
           kind: {
             kind: "camera",
-            entityId: "miot:cam-ro:2",
+            entityId: "camera.cam_ro",
             isOn: true,
             nightShot: null,
             availableNightShots: [],
             motionDetectionEntityId: null,
             isMotionDetectionOn: null,
-            streamEntityId: null,
+            streamEntityId: "camera.cam_ro",
+            supportsLiveView: true,
             powerWritable: false,
           },
         },
@@ -1494,13 +1482,14 @@ describe("Unverified MIoT fallback controls (#154)", () => {
           isOnline: true,
           kind: {
             kind: "camera",
-            entityId: "miot:cam-off:2",
+            entityId: "camera.cam_off",
             isOn: false,
             nightShot: null,
             availableNightShots: [],
             motionDetectionEntityId: null,
             isMotionDetectionOn: null,
-            streamEntityId: null,
+            streamEntityId: "camera.cam_off",
+            supportsLiveView: true,
             powerWritable: false,
           },
         },
@@ -2084,66 +2073,7 @@ describe("Customizable global shortcut (#43)", () => {
 });
 
 describe("Smart camera support and live view (#97)", () => {
-  it("keeps one negotiation when a camera is opened repeatedly or reopened during its handshake", async () => {
-    let releaseBridge!: (value: string) => void;
-    const bridgeGate = new Promise<string>((resolve) => { releaseBridge = resolve; });
-    const bridges: string[] = [];
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name === "go2rtc_endpoint") return { origin: "http://127.0.0.1:43123" };
-      if (name === "bridge_hls_camera_stream") {
-        bridges.push(String(args.hlsUrl));
-        return bridgeGate;
-      }
-      if (name === "go2rtc_jpeg_frame") return "aGVsbG8";
-      return undefined;
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo", hasCompletedOnboarding: true,
-      cameraStreamURLs: { "camera.living_cam": "https://example.com/live.m3u8" },
-    }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    await click('[data-open-camera="camera.living_cam"]');
-    await waitFor(() => bridges.length === 1);
-    await click('[data-open-camera="camera.living_cam"]');
-    await click("#btn-close-camera-live");
-    await click('[data-open-camera="camera.living_cam"]');
-    releaseBridge("cam_mjpeg_living");
-    await waitFor(() => document.querySelector("#cc-camera-live-img") !== null);
-    assert.equal(bridges.length, 1, "reopening must reveal the existing handshake without stopping the camera");
-    assert.equal(app.cameraLive.liveCameraHidden, false);
-    app.cameraLive.closeCameraLiveView();
-  });
-
-  it("connects a camera that was powered on while its view was hidden", async () => {
-    const bridges: string[] = [];
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name === "go2rtc_endpoint") return { origin: "http://127.0.0.1:43123" };
-      if (name === "bridge_hls_camera_stream") {
-        bridges.push(String(args.hlsUrl));
-        return "cam_mjpeg_living";
-      }
-      if (name === "go2rtc_jpeg_frame") return "aGVsbG8";
-      return undefined;
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo", hasCompletedOnboarding: true,
-      cameraStreamURLs: { "camera.living_cam": "https://example.com/live.m3u8" },
-    }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    const camera = app.devices.find((device) => device.id === "camera.living_cam")!;
-    Object.assign(camera.kind, { isOn: false });
-    app.cameraLive.openCameraLiveView("camera.living_cam");
-    app.cameraLive.hideCameraLiveView();
-    assert.equal(bridges.length, 0);
-    Object.assign(camera.kind, { isOn: true });
-    app.cameraLive.openCameraLiveView("camera.living_cam");
-    await waitFor(() => bridges.length === 1);
-    app.cameraLive.closeCameraLiveView();
-  });
-
-  it("keeps native video playback position and mute state through panel renders and hot reopen", async () => {
+  it("keeps native video playback position and mute state through panel renders and resets on close", async () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo", hasCompletedOnboarding: true,
       cameraStreamURLs: { "camera.living_cam": "https://example.com/live.m3u8" },
@@ -2158,37 +2088,8 @@ describe("Smart camera support and live view (#97)", () => {
     assert.equal(video.currentTime, 42);
     assert.equal(video.muted, false);
     await click("#btn-close-camera-live");
-    await click('[data-open-camera="camera.living_cam"]');
-    assert.ok(element("#cc-camera-video") === video);
-    assert.equal(video.currentTime, 42);
-    assert.equal(video.muted, false);
-    app.cameraLive.closeCameraLiveView();
-  });
-
-  it("does not stop the new P2P session when an older cloud HLS bridge finishes late", async () => {
-    let releaseBridge!: (value: string) => void;
-    const bridgeGate = new Promise<string>((resolve) => { releaseBridge = resolve; });
-    let bridgeCount = 0;
-    const live = await openXiaomiCloudP2PCamera({
-      budgetMs: 5_000, retryMs: 0, frame: async () => "aGVsbG8",
-      hlsBridge: async () => {
-        bridgeCount += 1;
-        return bridgeCount === 1 ? bridgeGate : "";
-      },
-    });
-    await waitFor(() => bridgeCount === 1);
-    await click("#btn-reload-camera-live");
-    assert.equal(live.bridgeCalls.length, 0, "the new bridge must wait for the old HLS registration");
-    releaseBridge("");
-    await waitFor(() => live.bridgeCalls.length === 1);
-    await waitFor(() => document.querySelector("#cc-camera-live-img") !== null);
-    const picture = element("#cc-camera-live-img");
-    const stopsBefore = live.p2pStops.count;
-    await setImmediate();
-    await setImmediate();
-    assert.equal(live.p2pStops.count, stopsBefore, "the expired HLS fallback must not send stop-stream to the new session");
-    assert.equal(live.bridgeCalls.length, 1);
-    assert.ok(element("#cc-camera-live-img") === picture);
+    assertMissing(document.querySelector(".cc-camera-live-sheet"));
+    assert.equal(app.cameraLive.liveCameraMuted, true);
   });
 
   it("keeps a custom image through renders and retires old media when the source changes or reconnects", async () => {
@@ -2215,12 +2116,12 @@ describe("Smart camera support and live view (#97)", () => {
     assertMissing(document.querySelector("#cc-camera-video"));
   });
 
-  it("clicking a camera card opens the live stream window and supports night-shot, hot-hide reopen, timed teardown, motion detection, and undo", async () => {
+  it("clicking a camera card opens the live stream window and supports night-shot, immediate teardown, motion detection, and undo", async () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
     }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
+    new MenuMijiaWindowsApp(element("#app"));
     assert.match(tile("camera.living_cam"), /监控中 · 自动夜视 · 侦测开 · 点击看画面/);
 
     // Clicking the camera orb opens the enlarged live camera view modal.
@@ -2232,23 +2133,13 @@ describe("Smart camera support and live view (#97)", () => {
     await click('[data-cameranight="camera.living_cam:On"]');
     assert.match(tile("camera.living_cam"), /夜视开/);
 
-    // 「关闭画面」only hides the modal and keeps the session hot; reopening the card
-    // brings it straight back (the camera needs a long cooldown before a used P2P
-    // session can be re-negotiated, so full teardown waits for the keep-alive window).
+    // Closing the camera live modal tears down immediately.
     await click("#btn-close-camera-live");
-    const backdropAfterClose = element(".cc-camera-live-sheet").closest(".cc-sheet-backdrop") as HTMLElement;
-    assert.equal(backdropAfterClose.style.display, "none");
+    assertMissing(document.querySelector(".cc-camera-live-sheet"));
     await click('[data-open-camera="camera.living_cam"]');
-    const backdropAfterReopen = element(".cc-camera-live-sheet").closest(".cc-sheet-backdrop") as HTMLElement;
-    assert.equal(backdropAfterReopen.style.display, "");
     assert.match(document.body.textContent ?? "", /实时看护小窗预览/);
-
-    // When the keep-alive window expires with nobody watching, the modal is removed
-    // entirely (on the real backend that teardown also stops the bridge and asks the
-    // camera to release its P2P session; here we pin the window short and watch the DOM).
-    app.cameraKeepAliveMs = 30;
     await click("#btn-close-camera-live");
-    await waitFor(() => document.querySelector(".cc-camera-live-sheet") === null);
+    assertMissing(document.querySelector(".cc-camera-live-sheet"));
 
     await click("#btn-undo");
     assert.match(tile("camera.living_cam"), /自动夜视/);
@@ -2267,14 +2158,14 @@ describe("Smart camera support and live view (#97)", () => {
     assert.match(tile("camera.living_cam"), /侦测开/);
   });
 
-  it("persists the Xiaomi stream quality chosen inside the live window", async () => {
+  it("degrades Xiaomi cloud cameras to power-only cards without live view triggers (B3)", async () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "xiaomiCloud",
       hasCompletedOnboarding: true,
       cachedDevicesVersion: 1,
       cachedXiaomiDevices: [
         {
-          id: "camera.living_cam",
+          id: "mi_cam_1",
           name: "客厅摄像机",
           roomId: "room_living",
           roomName: "客厅",
@@ -2282,41 +2173,26 @@ describe("Smart camera support and live view (#97)", () => {
           isOnline: true,
           kind: {
             kind: "camera",
-            entityId: "miot:camera.living_cam:2",
+            entityId: "miot:mi_cam_1:2",
             isOn: true,
             nightShot: "Auto",
             availableNightShots: ["Off", "On", "Auto"],
-            motionDetectionEntityId: null,
-            isMotionDetectionOn: null,
+            motionDetectionEntityId: "miot:mi_cam_1:5",
+            isMotionDetectionOn: true,
             streamEntityId: null,
+            supportsLiveView: false,
             powerWritable: true,
           },
         },
       ],
     }));
     new MenuMijiaWindowsApp(element("#app"));
-    await click('[data-open-camera="camera.living_cam"]');
-
-    const values = Array.from(
-      document.querySelectorAll<HTMLElement>("[data-cameraquality]"),
-      (pill) => pill.dataset.cameraqualityValue,
-    );
-    assert.deepEqual(values, ["auto", "sd", "hd", "max"]);
-    assert.equal(
-      document.querySelector('[data-cameraquality-value="sd"]')?.getAttribute("aria-pressed"),
-      "true",
-      "sd is the default quality, as on macOS",
-    );
-
-    await click('[data-cameraquality-value="max"]');
-    assert.equal(
-      document.querySelector('[data-cameraquality-value="max"]')?.getAttribute("aria-pressed"),
-      "true",
-    );
-    const saved = JSON.parse(localStorage.getItem("menumijia.windows.settings.v2") ?? "{}") as {
-      cameraStreamQualities?: Record<string, string>;
-    };
-    assert.deepEqual(saved.cameraStreamQualities, { "camera.living_cam": "max" });
+    assertMissing(document.querySelector('[data-open-camera="mi_cam_1"]'));
+    assertMissing(document.querySelector("[data-quick-live-camera]"));
+    assert.doesNotMatch(tile("mi_cam_1"), /点击看画面/);
+    await click('[data-expand-device="mi_cam_1"]');
+    assert.ok(document.querySelector('[data-cameranight^="mi_cam_1:"]'));
+    assert.ok(document.querySelector('[data-cameramotion="mi_cam_1"]'));
   });
 
   it("persists a custom camera URL and keeps its scheme when the host is localhost", async () => {
@@ -2343,9 +2219,12 @@ describe("Smart camera support and live view (#97)", () => {
       "https://127.0.0.1:8443/live.m3u8",
     );
 
+    // Under B3, camera power-off also requires two-step confirmation.
+    await click('.cc-camera-live-sheet .cc-segmented-pills [data-toggle-device="camera.living_cam"]');
+    assert.match(document.body.textContent ?? "", /属于高风险设备，再点一次确认执行/);
     await click('.cc-camera-live-sheet .cc-segmented-pills [data-toggle-device="camera.living_cam"]');
     assert.match(document.body.textContent ?? "", /摄像机处于物理休眠状态/);
-    // Waking a camera is a hazard-table power-on, so the first tap only arms the confirmation.
+    // Waking a camera is also a high-risk action, so the first tap only arms the confirmation.
     await click('.cc-camera-stage.is-sleeping [data-toggle-device="camera.living_cam"]');
     assert.match(document.body.textContent ?? "", /属于高风险设备，再点一次确认执行/);
     await click('.cc-camera-stage.is-sleeping [data-toggle-device="camera.living_cam"]');
@@ -2418,9 +2297,8 @@ describe("Smart camera support and live view (#97)", () => {
     await click("#cc-camera-mute");
     assert.equal(app.cameraLive.liveCameraMuted, false);
 
-    app.cameraKeepAliveMs = 30;
     await click("#btn-close-camera-live");
-    await waitFor(() => document.querySelector(".cc-camera-live-sheet") === null);
+    assertMissing(document.querySelector(".cc-camera-live-sheet"));
     assert.equal(app.cameraLive.liveCameraMuted, true, "teardown returns the camera to its muted default");
 
     await click('[data-open-camera="camera.living_cam"]');
@@ -2429,9 +2307,9 @@ describe("Smart camera support and live view (#97)", () => {
     assert.equal(element("#cc-camera-mute").getAttribute("aria-pressed"), "true");
   });
 
-  it("bridges Home Assistant camera_proxy_stream URLs through native JPEG frames, not a browser fetch", async () => {
-    const bridgedCalls: Array<{ did: string; hlsUrl: string }> = [];
-    const frameCalls: string[] = [];
+  it("serves Home Assistant camera streams through the Rust loopback proxy, falls back to snapshot, and tears down on close", async () => {
+    const proxyStarts: Array<{ baseUrl: string; path: string; token: string | null }> = [];
+    let proxyStops = 0;
     const browserFetches: string[] = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -2439,14 +2317,23 @@ describe("Smart camera support and live view (#97)", () => {
       browserFetches.push(url);
       return new Response(null, { status: 401 });
     }) as typeof fetch;
+    const tok = "0123456789abcdef0123456789abcdef";
     const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
       if (name === "secure_store_get") return args.name === "ha_token" ? "ha-token" : null;
-      if (name === "go2rtc_endpoint") {
-        return { origin: "http://127.0.0.1:43123" };
+      if (name === "start_ha_camera_proxy") {
+        proxyStarts.push({
+          baseUrl: String(args.baseUrl),
+          path: String(args.path),
+          token: typeof args.token === "string" ? args.token : null,
+        });
+        return {
+          streamUrl: `http://127.0.0.1:45123/${tok}/stream`,
+          snapshotUrl: `http://127.0.0.1:45123/${tok}/snapshot`,
+        };
       }
-      if (name === "go2rtc_jpeg_frame") {
-        frameCalls.push(String(args.src));
-        return "aGVsbG8";
+      if (name === "stop_ha_camera_proxy") {
+        proxyStops += 1;
+        return undefined;
       }
       if (name === "ha_snapshot") {
         return {
@@ -2465,583 +2352,42 @@ describe("Smart camera support and live view (#97)", () => {
           ],
         };
       }
-      if (name === "bridge_hls_camera_stream") {
-        bridgedCalls.push({ did: String(args.did), hlsUrl: String(args.hlsUrl) });
-        return "cam_mjpeg_dev_cam";
-      }
       return undefined;
     };
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
     try {
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({
-        connectionMode: "homeAssistant",
-        hasCompletedOnboarding: true,
-        haBaseURL: "http://192.168.1.50:8123",
-      }),
-    );
-    new MenuMijiaWindowsApp(element("#app"));
-    await waitFor(() => document.querySelector('[data-body-device="dev_cam"]') !== null);
-    await click('[data-open-camera="dev_cam"]');
-    await waitFor(() => bridgedCalls.length === 1);
-    assert.deepEqual(bridgedCalls[0], {
-      did: "dev_cam",
-      hlsUrl: "http://192.168.1.50:8123/api/camera_proxy_stream/camera.front?token=short-lived",
-    });
-    await waitFor(() => frameCalls.length === 1);
-    assert.deepEqual(frameCalls, ["cam_mjpeg_dev_cam"]);
-    assert.equal(
-      (element("#cc-camera-live-img") as HTMLImageElement).getAttribute("src"),
-      "data:image/jpeg;base64,aGVsbG8",
-    );
-    assert.equal(browserFetches.some((url) => url.includes("127.0.0.1")), false);
+      localStorage.setItem(
+        "menumijia.windows.settings.v2",
+        JSON.stringify({
+          connectionMode: "homeAssistant",
+          hasCompletedOnboarding: true,
+          haBaseURL: "http://192.168.1.50:8123",
+        }),
+      );
+      new MenuMijiaWindowsApp(element("#app"));
+      await waitFor(() => document.querySelector('[data-body-device="dev_cam"]') !== null);
+      await click('[data-open-camera="dev_cam"]');
+      await waitFor(() => proxyStarts.length === 1 && document.querySelector("#cc-camera-live-img") !== null);
+      assert.deepEqual(proxyStarts[0], {
+        baseUrl: "http://192.168.1.50:8123",
+        path: "/api/camera_proxy_stream/camera.front?token=short-lived",
+        token: "ha-token",
+      });
+      const img = element("#cc-camera-live-img") as HTMLImageElement;
+      assert.equal(img.getAttribute("src"), `http://127.0.0.1:45123/${tok}/stream`);
+      assert.equal(img.getAttribute("src")?.includes("ha-token"), false);
+      assert.equal(browserFetches.some((url) => url.includes("127.0.0.1")), false);
+
+      // On MJPEG stream error, fall back to the proxy snapshot URL.
+      img.dispatchEvent(new Event("error"));
+      assert.match(img.src, new RegExp(`^http://127\\.0\\.0\\.1:45123/${tok}/snapshot\\?_t=`));
+
+      await click("#btn-close-camera-live");
+      assert.equal(proxyStops, 1);
+      assertMissing(document.querySelector(".cc-camera-live-sheet"));
     } finally {
       globalThis.fetch = originalFetch;
     }
-  });
-
-  it("bridges a loopback HLS server that is not the owned go2rtc origin", async () => {
-    const bridgedCalls: string[] = [];
-    const frameCalls: string[] = [];
-    let bridgedOwnedGo2rtc = false;
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name === "go2rtc_endpoint") return { origin: "http://127.0.0.1:43123" };
-      if (name === "bridge_hls_camera_stream") {
-        const hlsUrl = String(args.hlsUrl);
-        if (hlsUrl.includes("43123")) bridgedOwnedGo2rtc = true;
-        bridgedCalls.push(hlsUrl);
-        return "cam_mjpeg_living";
-      }
-      if (name === "go2rtc_jpeg_frame") {
-        frameCalls.push(String(args.src));
-        return "aGVsbG8";
-      }
-      return undefined;
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-    }));
-    new MenuMijiaWindowsApp(element("#app"));
-    await click('[data-open-camera="camera.living_cam"]');
-    await click("#btn-toggle-camera-url");
-    (element("#camera-stream-url-input") as HTMLInputElement).value = "http://127.0.0.1:8080/live.m3u8";
-    await click("#btn-save-camera-url");
-    await waitFor(() => bridgedCalls.length === 1);
-    assert.deepEqual(bridgedCalls, ["http://127.0.0.1:8080/live.m3u8"]);
-
-    bridgedCalls.length = 0;
-    await click("#btn-toggle-camera-url");
-    (element("#camera-stream-url-input") as HTMLInputElement).value = "https://localhost:8443/live.m3u8";
-    await click("#btn-save-camera-url");
-    await waitFor(() => bridgedCalls.length === 1);
-    assert.deepEqual(bridgedCalls, ["https://127.0.0.1:8443/live.m3u8"]);
-
-    bridgedCalls.length = 0;
-    await click("#btn-toggle-camera-url");
-    (element("#camera-stream-url-input") as HTMLInputElement).value = "http://127.0.0.1:43123/api/stream.m3u8?src=cam";
-    await click("#btn-save-camera-url");
-    await waitFor(() => frameCalls.includes("cam"));
-    assert.deepEqual(bridgedCalls, []);
-    assert.equal(
-      (element("#cc-camera-live-img") as HTMLImageElement).getAttribute("src"),
-      "data:image/jpeg;base64,aGVsbG8",
-    );
-
-    const framesBeforeReopen = frameCalls.length;
-    document.body.innerHTML = '<div id="app"></div>';
-    new MenuMijiaWindowsApp(element("#app"));
-    await click('[data-open-camera="camera.living_cam"]');
-    await waitFor(() => frameCalls.length > framesBeforeReopen && document.querySelector("#cc-camera-live-img") !== null);
-    assert.equal(frameCalls.at(-1), "cam");
-    assert.equal(
-      (element("#cc-camera-live-img") as HTMLImageElement).getAttribute("src"),
-      "data:image/jpeg;base64,aGVsbG8",
-    );
-    assert.equal(bridgedOwnedGo2rtc, false);
-  });
-
-  it("does not start a bridge after the camera closes during the endpoint refresh", async () => {
-    let releaseEndpoint: (value: { origin: string }) => void = () => {};
-    const endpointGate = new Promise<{ origin: string }>((resolve) => {
-      releaseEndpoint = resolve;
-    });
-    const bridgedCalls: string[] = [];
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name === "go2rtc_endpoint") return endpointGate;
-      if (name === "bridge_hls_camera_stream") {
-        bridgedCalls.push(String(args.hlsUrl));
-        return "cam_mjpeg_living";
-      }
-      return undefined;
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-    }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    app.cameraKeepAliveMs = 20;
-    await click('[data-open-camera="camera.living_cam"]');
-    await click("#btn-toggle-camera-url");
-    (element("#camera-stream-url-input") as HTMLInputElement).value = "http://127.0.0.1:8080/live.m3u8";
-    await click("#btn-save-camera-url");
-    await click("#btn-close-camera-live");
-    await waitFor(() => document.querySelector(".cc-camera-live-sheet") === null);
-    releaseEndpoint({ origin: "http://127.0.0.1:43123" });
-    await setImmediate();
-    assert.deepEqual(bridgedCalls, []);
-    assertMissing(document.querySelector(".cc-camera-live-sheet"));
-  });
-
-  it("releases an active P2P session when negotiation fails while the camera modal remains open", async () => {
-    const camSpec = {
-      type: "urn:miot-spec-v2:device:camera:0000A01C:chuangmi-81ac1:1",
-      services: [
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:service:camera-control:0000782F:chuangmi-81ac1:1",
-          properties: [
-            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:chuangmi-81ac1:1", format: "bool", access: ["read", "write"] },
-          ],
-          actions: [],
-        },
-        {
-          iid: 9,
-          type: "urn:miot-spec-v2:service:p2p-stream:00007881:chuangmi-81ac1:1",
-          properties: [],
-          actions: [
-            { iid: 1, type: "urn:miot-spec-v2:action:start-p2p-stream:00002839:chuangmi-81ac1:1", in: [], out: [] },
-            { iid: 2, type: "urn:miot-spec-v2:action:stop-stream:00002822:chuangmi-81ac1:1", in: [], out: [] },
-          ],
-        },
-      ],
-    };
-    const security = "AQIDBAUGBwgJCgsMDQ4PEA==";
-    const actionCalls: Array<{ siid: number; aiid: number }> = [];
-    let sessionActive = false;
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name !== "native_http") return undefined;
-      const url = String(args["url"] ?? "");
-      if (url.includes("/instance?")) {
-        return { status: 200, headers: {}, body: JSON.stringify(camSpec) };
-      }
-      if (url.includes("/instances?")) {
-        return { status: 200, headers: {}, body: JSON.stringify({ instances: [{ model: "chuangmi.camera.81ac1", type: camSpec.type }] }) };
-      }
-      let result: unknown = {};
-      if (url.includes("device_list")) {
-        // Missing localip forces P2P negotiation failure after start-p2p-stream succeeded.
-        result = {
-          list: [{ did: "cam-1", name: "客厅摄像机", model: "chuangmi.camera.81ac1", isOnline: true, spec_type: camSpec.type }],
-          has_more: false,
-        };
-      } else if (url.includes("homeroom/")) {
-        result = { homelist: [{ id: "1", name: "家", dids: [], roomlist: [{ id: "10", name: "客厅", dids: ["cam-1"] }] }] };
-      } else if (url.includes("miotspec/prop/")) {
-        result = [{ did: "cam-1", siid: 2, piid: 1, code: 0, value: true }];
-      } else if (url.includes("miotspec/action")) {
-        const fields = new URLSearchParams(String(args["body"] ?? ""));
-        const nonce = fields.get("_nonce") ?? "";
-        const encrypted = fields.get("data") ?? "";
-        const payload = JSON.parse(
-          MiCloudCrypto.decryptResponse(encrypted, MiCloudCrypto.signedNonce(security, nonce)),
-        ) as { params?: { siid: number; aiid: number } };
-        if (payload.params) {
-          actionCalls.push({ siid: payload.params.siid, aiid: payload.params.aiid });
-          if (payload.params.aiid === 1) {
-            sessionActive = true;
-            result = { code: 0, out: [] };
-          } else if (payload.params.aiid === 2) {
-            const wasActive = sessionActive;
-            sessionActive = false;
-            result = { code: wasActive ? 0 : -1, out: [] };
-          }
-        }
-      }
-      return { status: 200, headers: {}, body: JSON.stringify({ code: 0, result }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({
-        connectionMode: "xiaomiCloud",
-        hasCompletedOnboarding: true,
-        miSession: { userId: "100", cUserId: "c100", ssecurity: security, serviceToken: "tok", passToken: "", region: "cn" },
-        cachedModelTypes: { "chuangmi.camera.81ac1": camSpec.type },
-      }),
-    );
-    new MenuMijiaWindowsApp(element("#app"));
-    await waitFor(() => document.querySelector('[data-body-device="cam-1"]') !== null);
-    await click('[data-open-camera="cam-1"]');
-    await waitFor(() => actionCalls.some((c) => c.siid === 9 && c.aiid === 1) && !sessionActive);
-    assert.ok(document.querySelector(".cc-camera-live-sheet"), "modal remains open showing error state");
-    assert.equal(sessionActive, false, "failure cleanup released the started P2P session");
-  });
-
-  it("hides the Xiaomi quality pills when the cloud stream is not the P2P bridge", async () => {
-    const camSpec = {
-      type: "urn:miot-spec-v2:device:camera:0000A01C:chuangmi-81ac1:1",
-      services: [
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:service:camera-control:0000782F:chuangmi-81ac1:1",
-          properties: [
-            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:chuangmi-81ac1:1", format: "bool", access: ["read", "write"] },
-          ],
-          actions: [],
-        },
-        {
-          iid: 10,
-          type: "urn:miot-spec-v2:service:cloud-stream:00007882:chuangmi-81ac1:1",
-          properties: [],
-          actions: [
-            { iid: 1, type: "urn:miot-spec-v2:action:start-hls-stream:00002838:chuangmi-81ac1:1", in: [], out: [] },
-          ],
-        },
-      ],
-    };
-    const actionCalls: string[] = [];
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name === "go2rtc_endpoint") return { origin: "http://127.0.0.1:43123" };
-      if (name === "bridge_hls_camera_stream") return "cam_mjpeg_living";
-      if (name === "go2rtc_jpeg_frame") return "aGVsbG8";
-      if (name !== "native_http") return undefined;
-      const url = String(args["url"] ?? "");
-      if (url.includes("/instance?")) {
-        return { status: 200, headers: {}, body: JSON.stringify(camSpec) };
-      }
-      if (url.includes("/instances?")) {
-        return { status: 200, headers: {}, body: JSON.stringify({ instances: [{ model: "chuangmi.camera.81ac1", type: camSpec.type }] }) };
-      }
-      let result: unknown = {};
-      if (url.includes("device_list")) {
-        result = {
-          list: [{ did: "cam-1", name: "客厅摄像机", model: "chuangmi.camera.81ac1", isOnline: true, spec_type: camSpec.type }],
-          has_more: false,
-        };
-      } else if (url.includes("homeroom/")) {
-        result = { homelist: [{ id: "1", name: "家", dids: [], roomlist: [{ id: "10", name: "客厅", dids: ["cam-1"] }] }] };
-      } else if (url.includes("miotspec/prop/")) {
-        result = [{ did: "cam-1", siid: 2, piid: 1, code: 0, value: true }];
-      } else if (url.includes("miotspec/action")) {
-        actionCalls.push(url);
-        result = { url: "https://example.com/live.m3u8" };
-      }
-      return { status: 200, headers: {}, body: JSON.stringify({ code: 0, result }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    const security = "AQIDBAUGBwgJCgsMDQ4PEA==";
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({
-        connectionMode: "xiaomiCloud",
-        hasCompletedOnboarding: true,
-        cachedDevicesVersion: 1,
-        cachedXiaomiDevices: [
-          {
-            id: "cam-1",
-            name: "客厅摄像机",
-            roomId: "room_living",
-            roomName: "客厅",
-            model: "chuangmi.camera.81ac1",
-            isOnline: true,
-            kind: {
-              kind: "camera",
-              entityId: "miot:cam-1:2",
-              isOn: true,
-              nightShot: "Auto",
-              availableNightShots: ["Off", "On", "Auto"],
-              motionDetectionEntityId: null,
-              isMotionDetectionOn: null,
-              streamEntityId: null,
-              powerWritable: true,
-            },
-          },
-        ],
-        miSession: { userId: "100", cUserId: "c100", ssecurity: security, serviceToken: "tok", passToken: "", region: "cn" },
-        cachedModelTypes: { "chuangmi.camera.81ac1": camSpec.type },
-      }),
-    );
-    new MenuMijiaWindowsApp(element("#app"));
-    await waitFor(() => document.querySelector('[data-body-device="cam-1"]') !== null);
-    await click('[data-open-camera="cam-1"]');
-    await waitFor(() => document.querySelector("#cc-camera-stage") !== null);
-    assert.equal(
-      document.querySelectorAll("[data-cameraquality]").length,
-      0,
-      "cloud HLS playback does not consume the P2P quality subtype",
-    );
-  });
-
-  async function openXiaomiCloudP2PCamera(options: {
-    budgetMs: number;
-    retryMs: number;
-    frame: (src: string) => Promise<string>;
-    hlsBridge?: () => Promise<string>;
-  }): Promise<{
-    bridgeCalls: Array<Record<string, unknown>>;
-    stopBridgeCalls: Array<Record<string, unknown>>;
-    frameSrcs: string[];
-    p2pStarts: { count: number };
-    p2pStops: { count: number };
-    controller: CameraLiveController;
-  }> {
-    const camSpec = {
-      type: "urn:miot-spec-v2:device:camera:0000A01C:chuangmi-81ac1:1",
-      services: [
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:service:camera-control:0000782F:chuangmi-81ac1:1",
-          properties: [
-            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:chuangmi-81ac1:1", format: "bool", access: ["read", "write"] },
-          ],
-          actions: [],
-        },
-        {
-          iid: 9,
-          type: "urn:miot-spec-v2:service:p2p-stream:00007881:chuangmi-81ac1:1",
-          properties: [],
-          actions: [
-            { iid: 1, type: "urn:miot-spec-v2:action:start-p2p-stream:00002839:chuangmi-81ac1:1", in: [], out: [] },
-            { iid: 2, type: "urn:miot-spec-v2:action:stop-stream:00002822:chuangmi-81ac1:1", in: [], out: [] },
-          ],
-        },
-      ],
-    };
-    if (options.hlsBridge) camSpec.services.push({
-      iid: 10, type: "urn:miot-spec-v2:service:camera-stream-for-google-home:00007889:1",
-      properties: [], actions: [{ iid: 1, type: "urn:miot-spec-v2:action:start-hls-stream:00002838:1", in: [], out: [] }],
-    });
-    const security = "AQIDBAUGBwgJCgsMDQ4PEA==";
-    const bridgeCalls: Array<Record<string, unknown>> = [];
-    const stopBridgeCalls: Array<Record<string, unknown>> = [];
-    const frameSrcs: string[] = [];
-    const p2pStarts = { count: 0 };
-    const p2pStops = { count: 0 };
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name === "bridge_hls_camera_stream" && options.hlsBridge) return options.hlsBridge();
-      if (name === "start_xiaomi_camera_bridge") {
-        bridgeCalls.push(args);
-        return "cam_h264_cam1|cam_mjpeg_cam1";
-      }
-      if (name === "stop_xiaomi_camera_bridge") {
-        stopBridgeCalls.push(args);
-        return undefined;
-      }
-      if (name === "go2rtc_jpeg_frame") {
-        const src = String(args.src ?? "");
-        frameSrcs.push(src);
-        return options.frame(src);
-      }
-      if (name !== "native_http") return undefined;
-      const url = String(args["url"] ?? "");
-      if (url.includes("/instance?")) {
-        return { status: 200, headers: {}, body: JSON.stringify(camSpec) };
-      }
-      if (url.includes("/instances?")) {
-        return { status: 200, headers: {}, body: JSON.stringify({ instances: [{ model: "chuangmi.camera.81ac1", type: camSpec.type }] }) };
-      }
-      let result: unknown = {};
-      if (url.includes("device_list")) {
-        result = {
-          list: [{
-            did: "cam-1",
-            name: "客厅摄像机",
-            model: "chuangmi.camera.81ac1",
-            isOnline: true,
-            localip: "192.168.1.50",
-            spec_type: camSpec.type,
-          }],
-          has_more: false,
-        };
-      } else if (url.includes("miss_get_vendor")) {
-        result = {
-          public_key: "device-public",
-          sign: "device-sign",
-          vendor: { vendor: 4, vendor_params: { p2p_id: "uid-1" } },
-        };
-      } else if (url.includes("homeroom/")) {
-        result = { homelist: [{ id: "1", name: "家", dids: [], roomlist: [{ id: "10", name: "客厅", dids: ["cam-1"] }] }] };
-      } else if (url.includes("miotspec/prop/")) {
-        result = [{ did: "cam-1", siid: 2, piid: 1, code: 0, value: true }];
-      } else if (url.includes("miotspec/action")) {
-        const fields = new URLSearchParams(String(args["body"] ?? ""));
-        const nonce = fields.get("_nonce") ?? "";
-        const encrypted = fields.get("data") ?? "";
-        const payload = JSON.parse(
-          MiCloudCrypto.decryptResponse(encrypted, MiCloudCrypto.signedNonce(security, nonce)),
-        ) as { params?: { siid: number; aiid: number } };
-        if (payload.params?.siid === 10) {
-          result = { code: 0, out: ["https://example.com/live.m3u8"] };
-        } else if (payload.params?.aiid === 1) {
-          p2pStarts.count += 1;
-          result = { code: 0, out: [] };
-        } else if (payload.params?.aiid === 2) {
-          p2pStops.count += 1;
-          result = { code: -1, out: [] };
-        }
-      }
-      return { status: 200, headers: {}, body: JSON.stringify({ code: 0, result }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({
-        connectionMode: "xiaomiCloud",
-        hasCompletedOnboarding: true,
-        miSession: { userId: "100", cUserId: "c100", ssecurity: security, serviceToken: "tok", passToken: "", region: "cn" },
-        cachedModelTypes: { "chuangmi.camera.81ac1": camSpec.type },
-      }),
-    );
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    app.cameraLive.cameraFrameGiveUpMs = options.budgetMs;
-    app.cameraLive.cameraFrameRetryMs = options.retryMs;
-    app.cameraLive.cameraActiveFrameGapMs = 10;
-    await waitFor(() => document.querySelector('[data-body-device="cam-1"]') !== null);
-    await click('[data-open-camera="cam-1"]');
-    return { bridgeCalls, stopBridgeCalls, frameSrcs, p2pStarts, p2pStops, controller: app.cameraLive };
-  }
-
-  it("shows a picture after one missed Xiaomi cloud frame without opening a second bridge", async () => {
-    let misses = 0;
-    const live = await openXiaomiCloudP2PCamera({
-      budgetMs: 5_000,
-      retryMs: 0,
-      frame: async () => {
-        misses += 1;
-        if (misses === 1) throw "读取摄像机画面失败 (HTTP 404)";
-        return "aGVsbG8";
-      },
-    });
-    await waitFor(
-      () =>
-        (document.querySelector("#cc-camera-live-img") as HTMLImageElement | null)?.getAttribute("src") ===
-        "data:image/jpeg;base64,aGVsbG8",
-    );
-    assert.equal(live.bridgeCalls.length, 1);
-    assert.equal(live.p2pStarts.count, 1);
-    assertMissing(document.querySelector("#btn-copy-camera-diag"));
-    assert.equal((document.body.textContent ?? "").includes("正在握手并连接摄像机实时画面"), false);
-  });
-
-  it("stops a Xiaomi cloud live view after repeated frame failures instead of renegotiating", async () => {
-    const live = await openXiaomiCloudP2PCamera({
-      budgetMs: 80,
-      retryMs: 15,
-      frame: async () => {
-        throw "读取摄像机画面失败 (HTTP 500)";
-      },
-    });
-    // No explicit cap: the give-up budget (cameraFrameGiveUpMs 80 ms) is real wall
-    // clock in the product and the negotiation before it (signed MiCloud calls,
-    // X25519 keygen, bridge start) is load-dependent, so a sub-second deadline
-    // flakes on slow runners. The default 2 s deadline only bounds the wait; the
-    // assertions below are unchanged.
-    await waitFor(() => (document.body.textContent ?? "").includes("读取摄像机画面失败 (HTTP 500)"));
-    assert.match(document.body.textContent ?? "", /实时画面连接失败，请点右上角重新连接/);
-    assert.equal((document.body.textContent ?? "").includes("正在握手并连接摄像机实时画面"), false);
-    assert.ok(live.frameSrcs.length >= 2, `expected repeated frame reads, saw ${live.frameSrcs.length}`);
-    assert.ok(live.frameSrcs.every((src) => src === "cam_mjpeg_cam1"));
-    assert.equal(live.bridgeCalls.length, 1);
-    assert.equal(live.p2pStarts.count, 1);
-    assert.ok(document.querySelector("#btn-copy-camera-diag"));
-
-    // The give-up must end the frame pump for good: failLivePicture nulls the
-    // pump's AbortController before the error renders, so once the error text is
-    // visible no live frame reader exists. Drain queued continuations and require
-    // the counters to stay frozen — no blind wall-clock sleep, and no renegotiation.
-    assert.equal(live.controller.liveCameraAbort, null, "the failed pump must be aborted with no live frame reader");
-    const framesAtGiveUp = live.frameSrcs.length;
-    await drainAsyncQueue();
-    assert.equal(live.frameSrcs.length, framesAtGiveUp, "no residual frame retry may run after the give-up");
-    assert.equal(live.bridgeCalls.length, 1, "a missed frame must not open another P2P bridge");
-    assert.equal(live.p2pStarts.count, 1);
-
-    let copied = "";
-    Object.defineProperty(globalThis.navigator, "clipboard", {
-      configurable: true,
-      value: {
-        writeText: async (text: string) => {
-          copied = text;
-        },
-      },
-    });
-    await click("#btn-copy-camera-diag");
-    assert.match(copied, /HTTP 500/);
-    assert.match(copied, /chuangmi\.camera\.81ac1/);
-    assert.match(document.body.textContent ?? "", /已复制脱敏诊断信息/);
-
-    await click("#btn-reload-camera-live");
-    await waitFor(() => live.bridgeCalls.length === 2);
-    assert.deepEqual(live.stopBridgeCalls, [{ did: "cam-1" }]);
-    assert.equal(live.p2pStarts.count, 2);
-  });
-
-  it("tears down the running bridge when switching stream quality and skips redundant img.src writes on identical frames", async () => {
-    let framePolls = 0;
-    const live = await openXiaomiCloudP2PCamera({
-      budgetMs: 5_000,
-      retryMs: 0,
-      frame: async () => {
-        framePolls += 1;
-        return framePolls <= 2 ? "aGVsbG8" : "d29ybGQ";
-      },
-    });
-    await waitFor(
-      () =>
-        (document.querySelector("#cc-camera-live-img") as HTMLImageElement | null)?.getAttribute("src") ===
-        "data:image/jpeg;base64,aGVsbG8",
-    );
-    const img = document.querySelector("#cc-camera-live-img") as HTMLImageElement;
-    assert.ok(img);
-    let srcMutations = 0;
-    const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(img), "src");
-    Object.defineProperty(img, "src", {
-      configurable: true,
-      get() {
-        return origDesc?.get ? origDesc.get.call(this) : this.getAttribute("src") ?? "";
-      },
-      set(v: string) {
-        srcMutations += 1;
-        if (origDesc?.set) origDesc.set.call(this, v);
-        else this.setAttribute("src", v);
-      },
-    });
-    await waitFor(() => framePolls >= 3 && img.getAttribute("src") === "data:image/jpeg;base64,d29ybGQ");
-    assert.equal(srcMutations, 1, "identical consecutive base64 frame must not reassign img.src");
-
-    await click('[data-cameraquality="cam-1"][data-cameraquality-value="max"]');
-    await waitFor(() => live.bridgeCalls.length === 2);
-    assert.deepEqual(live.stopBridgeCalls, [{ did: "cam-1" }]);
-    assert.equal(live.bridgeCalls[1]?.["quality"], "max");
-  });
-
-  it("keeps the pending Xiaomi handshake alive when the live modal is reopened before the first frame", async () => {
-    const live = await openXiaomiCloudP2PCamera({
-      budgetMs: 5_000,
-      retryMs: 0,
-      frame: () => new Promise<string>(() => {}),
-    });
-    await waitFor(() => live.p2pStarts.count === 1 && live.frameSrcs.length >= 1);
-    const stopsBeforeReopen = live.p2pStops.count;
-    assert.ok(stopsBeforeReopen >= 1, "the first negotiation stops the stale session once");
-    const sheetVisible = () => {
-      const sheet = document.querySelector<HTMLElement>(".cc-camera-live-sheet");
-      return sheet !== null && sheet.closest<HTMLElement>(".cc-sheet-backdrop")?.style.display !== "none";
-    };
-    assert.equal(sheetVisible(), true);
-
-    await click("#btn-close-camera-live");
-    assert.equal(sheetVisible(), false);
-    await click('[data-open-camera="cam-1"]');
-
-    assert.equal(sheetVisible(), true, "reopening must reveal the live modal");
-    assert.equal(live.p2pStops.count, stopsBeforeReopen, "reopening must not stop the session that is still starting");
-    assert.equal(live.p2pStarts.count, 1, "reopening must not negotiate a second P2P session");
-    assert.equal(live.bridgeCalls.length, 1, "reopening must reuse the running bridge");
   });
 });
 
@@ -5885,6 +5231,109 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.equal(app.settings.allOffOverrides["cover.garage_door"], true, "old override stays untouched");
   });
 
+  it("excludes HA and MIoT cameras from hold All Off even when legacy allOffOverrides has true", async () => {
+    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
+      connectionMode: "demo",
+      hasCompletedOnboarding: true,
+      panelTheme: "fluent",
+      allOffOverrides: {
+        "camera.living": true,
+        "mi_cam_entry": true,
+      },
+    }));
+    const app = new MenuMijiaWindowsApp(element("#app"));
+    const haCamera: SmartDevice = {
+      id: "camera.living",
+      name: "客厅摄像头",
+      roomId: "living",
+      roomName: "客厅",
+      model: "chuangmi.camera.81ac1",
+      isOnline: true,
+      kind: {
+        kind: "camera",
+        entityId: "switch.camera_living_power",
+        isOn: true,
+        nightShot: null,
+        availableNightShots: [],
+        motionDetectionEntityId: null,
+        isMotionDetectionOn: null,
+        streamEntityId: "camera.living",
+        snapshotPath: "/api/camera_proxy/camera.living",
+        supportsLiveView: true,
+        powerWritable: true,
+      },
+    };
+    const miCamera: SmartDevice = {
+      id: "mi_cam_entry",
+      name: "玄关摄像头",
+      roomId: "living",
+      roomName: "客厅",
+      model: "chuangmi.camera.069a01",
+      isOnline: true,
+      kind: {
+        kind: "camera",
+        entityId: "miot:mi_cam_entry:2",
+        isOn: true,
+        nightShot: null,
+        availableNightShots: [],
+        motionDetectionEntityId: null,
+        isMotionDetectionOn: null,
+        streamEntityId: null,
+        supportsLiveView: false,
+        powerWritable: true,
+      },
+    };
+    const lamp: SmartDevice = {
+      id: "light.living_ceiling",
+      name: "客厅主灯",
+      roomId: "living",
+      roomName: "客厅",
+      model: "yeelink.light.ceiling22",
+      isOnline: true,
+      kind: {
+        kind: "light",
+        entityId: "light.living_ceiling",
+        isOn: true,
+        brightnessPercent: 80,
+        colorTempKelvin: 4000,
+        minKelvin: 2700,
+        maxKelvin: 6500,
+        currentEffect: null,
+        availableEffects: [],
+      },
+    };
+    app.devices = [haCamera, miCamera, lamp];
+    app.render();
+
+    assert.deepEqual(app.allOffTargets.map((d) => d.id), ["light.living_ceiling"]);
+    assert.match(textOf("#btn-all-off"), /全关 \(1\)/);
+
+    const dispatched: string[] = [];
+    const origApply = app.applyCommand.bind(app);
+    app.applyCommand = async (cmd, readBack) => {
+      dispatched.push(`${cmd.kind}:${"entityId" in cmd ? cmd.entityId : ""}`);
+      return origApply(cmd, readBack);
+    };
+
+    element("#btn-all-off").dispatchEvent(new Event("pointerdown"));
+    await flushPendingTimeouts();
+    await waitFor(() => {
+      const lampNow = app.devices.find((d) => d.id === "light.living_ceiling");
+      return lampNow?.kind.kind === "light" && !lampNow.kind.isOn;
+    });
+    await setImmediate();
+
+    assert.deepEqual(dispatched, ["setLightPower:light.living_ceiling"]);
+    const updatedHaCam = app.devices.find((d) => d.id === "camera.living")!;
+    const updatedMiCam = app.devices.find((d) => d.id === "mi_cam_entry")!;
+    const updatedLamp = app.devices.find((d) => d.id === "light.living_ceiling")!;
+    assert.equal(updatedHaCam.kind.kind === "camera" ? updatedHaCam.kind.isOn : false, true);
+    assert.equal(updatedMiCam.kind.kind === "camera" ? updatedMiCam.kind.isOn : false, true);
+    assert.equal(updatedLamp.kind.kind === "light" ? updatedLamp.kind.isOn : true, false);
+    assert.equal(app.settings.allOffOverrides["camera.living"], true, "old HA camera override stays untouched");
+    assert.equal(app.settings.allOffOverrides["mi_cam_entry"], true, "old MIoT camera override stays untouched");
+  });
+
   it("hides the undo control after 10 seconds, and after 15 seconds when three devices are involved", () => {
     const app = startDemoApp();
     const started = Date.now();
@@ -6619,14 +6068,9 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.ok(camCard.querySelector('.win-camera-actions [data-open-camera="camera.living_cam"]'));
 
     await click('.win-island--top .win-camera-actions [data-toggle-device="camera.living_cam"]');
+    await click('.win-island--top .win-camera-actions [data-toggle-device="camera.living_cam"]');
     const cam = app.devices.find((d) => d.id === "camera.living_cam")!;
     assert.equal(cam.kind.kind === "camera" && cam.kind.isOn, false);
-
-    app.cameraLive.activeLiveCameraId = "camera.living_cam";
-    app.cameraLive.liveCameraHidden = true;
-    app.render();
-    const standbyCard = element('.win-island--top details.win-camera-card');
-    assert.match(standbyCard.textContent ?? "", /连接保持中/);
   });
 
   it("closes an open subpage on Ctrl+F or / search shortcuts and reveals filtered-out camera drawers from Top Island", async () => {

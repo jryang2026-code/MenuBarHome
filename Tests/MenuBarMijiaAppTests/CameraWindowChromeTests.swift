@@ -10,19 +10,19 @@ struct CameraWindowChromeTests {
     func sleepRendersPowerUnselected() {
         L10n.$overrideLanguage.withValue(.zhHans) {
         let asleep = CameraSpec(entityId: "cam", isOn: false, powerWritable: true)
-        let off = CameraControlBar(spec: asleep, showsQuality: false, currentQuality: .sd)
+        let off = CameraControlBar(spec: asleep)
         #expect(off.power?.isSelected == false)
         #expect(off.power?.title == "镜头 关")
 
         let awake = CameraSpec(entityId: "cam", isOn: true, powerWritable: true)
-        let on = CameraControlBar(spec: awake, showsQuality: false, currentQuality: .sd)
+        let on = CameraControlBar(spec: awake)
         #expect(on.power?.isSelected == true)
         #expect(on.power?.title == "镜头 开")
         }
     }
 
-    @Test("Quality shows the current value, and motion is a checkmark rather than a state sentence")
-    func qualityAndMoreAreGrouped() {
+    @Test("Motion is a checkmark rather than a state sentence, grouped with night shot modes")
+    func motionAndNightShotAreGrouped() {
         L10n.$overrideLanguage.withValue(.zhHans) {
         let spec = CameraSpec(
             entityId: "cam",
@@ -32,9 +32,7 @@ struct CameraWindowChromeTests {
             motionDetectionEntityId: "switch.motion",
             isMotionDetectionOn: true
         )
-        let bar = CameraControlBar(spec: spec, showsQuality: true, currentQuality: .hd)
-        #expect(bar.qualityMenuTitle == "高清 ▾")
-        #expect(bar.qualityItems.filter(\.isSelected).map(\.title) == ["高清"])
+        let bar = CameraControlBar(spec: spec)
         #expect(bar.moreItems.map(\.title) == ["移动侦测", "夜视关", "夜视开", "自动夜视"])
         #expect(bar.moreItems.filter(\.isSelected).map(\.id) == ["motion", "night.Auto"])
         #expect(bar.moreItems.allSatisfy { !$0.title.contains("：") })

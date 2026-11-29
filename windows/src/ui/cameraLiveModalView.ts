@@ -1,11 +1,6 @@
 import { t } from "../core/i18n.js";
-import {
-  CAMERA_STREAM_QUALITIES,
-  DEFAULT_CAMERA_STREAM_QUALITY,
-} from "../core/cameraQuality.js";
-import { CameraHubCatalog } from "../core/miCloud/cameraHubs.js";
-import { localizeNightShot } from "../core/models.js";
-import { CAMERA_QUALITY_TITLES, SF_ICONS } from "./appConstants.js";
+import { cameraSupportsLiveView, localizeNightShot } from "../core/models.js";
+import { SF_ICONS } from "./appConstants.js";
 import type { CameraLiveController } from "./cameraLive.js";
 import { tr3 } from "./undoTracker.js";
 
@@ -32,41 +27,38 @@ export function computeQuarterTurnScale(
   return 0.5625;
 }
 
+const IMAGE_STREAM_URL_RE =
+  /\.(jpg|jpeg|png|webp|gif|avif)(\?|$)|snapshot|camera_proxy|frame\.jpeg|mjpeg|\/[0-9a-f]{32}\/(stream|snapshot)(\?|$)/i;
+
 export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
   const dev = ctrl.host.devices.find((d) => d.id === ctrl.activeLiveCameraId);
   if (!dev || dev.kind.kind !== "camera") return "";
   const k = dev.kind;
   const id = ctrl.host.escapeHtml(dev.id);
   const customURL = ctrl.cameraStreamURLs[dev.id] ?? "";
-  const savedManualIp = ctrl.cameraLocalIPs[dev.id] ?? "";
   const isNight = k.nightShot?.toLowerCase() === "on";
   const motionOn = Boolean(k.isMotionDetectionOn);
   const rotation = ctrl.cameraRotation(dev.id);
   const playableCameras = ctrl.host.devices.filter(
-    (item) => item.kind.kind === "camera" && (item.id === dev.id || !CameraHubCatalog.isHub(item.model)),
+    (item) => item.kind.kind === "camera" && cameraSupportsLiveView(item.kind),
   );
 
   let viewportHtml = "";
-  let mediaKind: "sleeping" | "frames" | "image" | "loading" | "video" | "demo" | "error";
+  let mediaKind: "sleeping" | "image" | "loading" | "video" | "demo" | "error";
   if (!k.isOn) {
     mediaKind = "sleeping";
-  } else if (ctrl.liveCameraMode) {
-    mediaKind = "frames";
   } else if (ctrl.liveCameraLoading) {
     mediaKind = "loading";
   } else if (ctrl.liveCameraError) {
     mediaKind = "error";
-  } else if (ctrl.liveCameraStreamURL && ctrl.isOwnedGo2rtcApiUrl(ctrl.liveCameraStreamURL)) {
-    mediaKind = "loading";
   } else if (ctrl.liveCameraStreamURL && /^https?:/i.test(ctrl.liveCameraStreamURL)) {
-    mediaKind = /\.(jpg|jpeg|png)|snapshot|camera_proxy|frame\.jpeg|mjpeg/i.test(ctrl.liveCameraStreamURL)
-      ? "image"
-      : "video";
+    mediaKind = IMAGE_STREAM_URL_RE.test(ctrl.liveCameraStreamURL) ? "image" : "video";
   } else if (ctrl.host.settings.connectionMode === "demo") {
     mediaKind = "demo";
   } else {
     mediaKind = "error";
   }
+
   if (mediaKind === "sleeping") {
     const canWake = k.powerWritable !== false;
     viewportHtml = `
@@ -80,8 +72,6 @@ export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
         }
       </div>
     `;
-  } else if (mediaKind === "frames") {
-    viewportHtml = `<div class="cc-camera-stage" id="cc-camera-stage"></div>`;
   } else if (mediaKind === "image") {
     const safeURL = ctrl.host.escapeHtml(ctrl.liveCameraStreamURL ?? "");
     const source = ctrl.liveCameraRawMediaEl ? "" : ` src="${safeURL}"`;
@@ -89,7 +79,7 @@ export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
   } else if (mediaKind === "loading") {
     viewportHtml = `
       <div class="cc-camera-stage" style="padding:28px 16px;text-align:center;">
-        <strong>${t("正在握手并连接摄像机实时画面…")}</strong>
+        <strong>${t("正在连接摄像机实时画面…")}</strong>
       </div>
     `;
   } else if (mediaKind === "video") {
@@ -111,81 +101,37 @@ export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
       </div>
     `;
   } else {
-    const showManualIpFallback =
-      ctrl.host.settings.connectionMode === "xiaomiCloud" &&
-      !customURL &&
-      (ctrl.liveCameraNeedsManualIp || Boolean(savedManualIp) || Boolean(ctrl.liveCameraLocalIpError));
-    const ipDraft = ctrl.liveCameraDraftIp ?? savedManualIp;
     viewportHtml = `
       <div class="cc-camera-stage is-error" style="padding:16px;text-align:center;">
-        <p style="margin-bottom:10px;">${ctrl.host.escapeHtml(ctrl.liveCameraError ?? t("可配置本地 go2rtc / HLS 流地址观看实时画面"))}</p>
+        <p style="margin-bottom:10px;">${ctrl.host.escapeHtml(ctrl.liveCameraError ?? t("可配置 Home Assistant / MJPEG 流地址观看实时画面"))}</p>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          <button class="cc-btn-secondary" data-toggle-camera-url="1">${t("填写 go2rtc / HLS 流地址")}</button>
+          <button class="cc-btn-secondary" data-toggle-camera-url="1">${t("填写流地址")}</button>
           <button class="cc-btn-secondary" id="btn-copy-camera-diag">${t("复制诊断")}</button>
         </div>
-        ${
-          showManualIpFallback
-            ? `<div class="cc-camera-ip-box">
-                <label for="camera-local-ip-input">${tr3("手动填写局域网 IP（云端未返回时备用）", "手動填寫區域網 IP（雲端未傳回時備用）", "Manual LAN IP fallback")}</label>
-                <div class="cc-camera-ip-row">
-                  <input id="camera-local-ip-input" class="cc-input" type="text" value="${ctrl.host.escapeHtml(ipDraft)}" placeholder="192.168.1.50" />
-                  <button type="button" class="cc-btn-primary" id="btn-save-camera-ip">${tr3("保存 IP", "儲存 IP", "Save IP")}</button>
-                  ${
-                    savedManualIp
-                      ? `<button type="button" class="cc-btn-secondary" id="btn-clear-camera-ip">${tr3("清除 IP", "清除 IP", "Clear IP")}</button>`
-                      : ""
-                  }
-                </div>
-                ${
-                  ctrl.liveCameraLocalIpError
-                    ? `<small class="cc-camera-ip-error" role="alert">${ctrl.host.escapeHtml(ctrl.liveCameraLocalIpError)}</small>`
-                    : ""
-                }
-              </div>`
-            : ""
-        }
       </div>
     `;
   }
 
   const muteLabel = t(ctrl.liveCameraMuted ? "开启声音" : "关闭声音");
   const videoOnlyReason =
-    mediaKind === "frames"
-      ? ctrl.liveCameraStreamURL?.startsWith("mbh_hls_")
+    mediaKind === "image"
+      ? {
+          code: "snapshot",
+          tip: tr3(
+            "当前地址为静态抓拍或 MJPEG 图像流，仅含画面不含音轨",
+            "目前位址為靜態抓拍或 MJPEG 影像串流，僅含畫面不含音訊",
+            "Current source is a snapshot or MJPEG image stream (video only, no audio track)",
+          ),
+        }
+      : mediaKind === "video" && ctrl.liveCameraHasAudioTrack === false
         ? {
-            code: "hls-mjpeg",
+            code: "video-only-track",
             tip: tr3(
-              "当前 HLS 流由本地桥接转码为 MJPEG 实时帧输出，仅传画面不含音轨",
-              "目前 HLS 串流由本機橋接轉碼為 MJPEG 即時影格輸出，僅傳畫面不含音訊",
-              "Current HLS stream is transcoded locally to MJPEG frames (video only, no audio track)",
+              "当前视频流不含音轨，仅传画面",
+              "目前視訊串流不含音軌，僅傳畫面",
+              "Current video stream has no audio track (video only)",
             ),
           }
-        : {
-            code: "p2p-mjpeg",
-            tip: tr3(
-              "当前米家 P2P / 本地 MJPEG 桥接仅传输实时画面帧，不含音频流",
-              "目前米家 P2P / 本機 MJPEG 橋接僅傳輸即時畫面影格，不含音訊串流",
-              "Current Mi Home P2P / local MJPEG bridge delivers live video frames only (no audio track)",
-            ),
-          }
-      : mediaKind === "image"
-        ? {
-            code: "snapshot",
-            tip: tr3(
-              "当前地址为静态抓拍或 MJPEG 图像流，仅含画面不含音轨",
-              "目前位址為靜態抓拍或 MJPEG 影像串流，僅含畫面不含音訊",
-              "Current source is a snapshot or MJPEG image stream (video only, no audio track)",
-            ),
-          }
-        : mediaKind === "video" && ctrl.liveCameraHasAudioTrack === false
-          ? {
-              code: "video-only-track",
-              tip: tr3(
-                "当前视频流不含音轨，仅传画面",
-                "目前視訊串流不含音軌，僅傳畫面",
-                "Current video stream has no audio track (video only)",
-              ),
-            }
         : mediaKind === "demo"
           ? {
               code: "demo",
@@ -213,9 +159,9 @@ export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
           <div style="display:flex;gap:6px;align-items:center;">
             ${audioControl}
             <button type="button" class="cc-circle-btn is-small cc-rotate-btn ${rotation !== 0 ? "is-active" : ""}" id="btn-rotate-camera-live" data-rotation="${rotation}" title="${ctrl.host.escapeHtml(rotateLabel)}" aria-label="${ctrl.host.escapeHtml(rotateLabel)}" aria-pressed="${rotation !== 0}">90°</button>
-            <button class="cc-circle-btn is-small" id="btn-reload-camera-live" title="${t("重新连接")}" aria-label="${t("重新连接")}">${SF_ICONS.arrowClockwise}</button>
-            <button class="cc-circle-btn is-small" id="btn-toggle-camera-url" title="${t("配置流地址")}" aria-label="${t("配置流地址")}">${SF_ICONS.link}</button>
-            <button class="cc-circle-btn is-small" id="btn-close-camera-live" title="${t("关闭画面")}" aria-label="${t("关闭画面")}">
+            <button type="button" class="cc-circle-btn is-small" id="btn-reload-camera-live" title="${t("重新连接")}" aria-label="${t("重新连接")}">${SF_ICONS.arrowClockwise}</button>
+            <button type="button" class="cc-circle-btn is-small" id="btn-toggle-camera-url" title="${t("配置流地址")}" aria-label="${t("配置流地址")}">${SF_ICONS.link}</button>
+            <button type="button" class="cc-circle-btn is-small" id="btn-close-camera-live" title="${t("关闭画面")}" aria-label="${t("关闭画面")}">
               ${SF_ICONS.xmark}
             </button>
           </div>
@@ -241,8 +187,8 @@ export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
         ${
           ctrl.liveCameraShowingURLInput
             ? `<div class="cc-field" style="margin-bottom:10px;">
-                <input id="camera-stream-url-input" class="cc-input" type="text" value="${ctrl.host.escapeHtml(customURL)}" placeholder="http://192.168.1.10:1984/api/stream.m3u8?src=cam" />
-                <small id="camera-stream-url-hint" class="cc-field-hint" style="display:block;margin-top:6px;">${t("请填写局域网地址；本机回环地址（127.0.0.1）需先加入已授权服务地址，应用自带的 go2rtc 流不受影响")}</small>
+                <input id="camera-stream-url-input" class="cc-input" type="text" value="${ctrl.host.escapeHtml(customURL)}" placeholder="http://192.168.1.10:8123/api/camera_proxy_stream/camera.door" />
+                <small id="camera-stream-url-hint" class="cc-field-hint" style="display:block;margin-top:6px;">${t("请填写局域网或本机回环地址（http://127.0.0.1:...）")}</small>
                 <div style="display:flex;gap:6px;margin-top:6px;">
                   <button class="cc-btn-primary" id="btn-save-camera-url">${t("连接流地址")}</button>
                 </div>
@@ -250,26 +196,6 @@ export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
             : ""
         }
         ${viewportHtml}
-        ${
-          ctrl.host.settings.connectionMode === "xiaomiCloud" && !customURL && ctrl.liveCameraQualityApplies && !ctrl.liveCameraLoading
-            ? `<div class="cc-segmented-pills" style="margin-top:10px;">
-                <span class="cc-pill-label">${t("画质")}</span>
-                ${CAMERA_STREAM_QUALITIES.map((quality) => {
-                  const selected = (ctrl.cameraStreamQualities[dev.id] ?? DEFAULT_CAMERA_STREAM_QUALITY) === quality;
-                  return `<button class="cc-seg-pill ${selected ? "is-active" : ""}" data-cameraquality="${id}" data-cameraquality-value="${quality}" aria-pressed="${selected}">
-                    ${t(CAMERA_QUALITY_TITLES[quality])}
-                  </button>`;
-                }).join("")}
-                ${
-                  mediaKind !== "error" && savedManualIp
-                    ? `<button type="button" class="cc-seg-pill" id="btn-clear-camera-ip" title="${tr3("清除手动局域网 IP", "清除手動區域網 IP", "Clear manual LAN IP")}">
-                        IP ${ctrl.host.escapeHtml(savedManualIp)} ×
-                      </button>`
-                    : ""
-                }
-              </div>`
-            : ""
-        }
         <div class="cc-segmented-pills" style="margin-top:12px;">
           ${k.powerWritable === false ? "" : `<button class="cc-seg-pill ${!k.isOn ? "is-active" : ""}" data-toggle-device="${id}" aria-pressed="${!k.isOn}">
             ${k.isOn ? t("镜头休眠") : t("唤醒镜头")}

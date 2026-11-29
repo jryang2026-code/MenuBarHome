@@ -14,7 +14,7 @@ import { MiAccountScope, type AccountScopedHomeOption, type AccountScopedSmartDe
 import { miAccountScope } from "./miAccountControl.js";
 import { parseMiotActionAddress, parseMiotAddress } from "./miCloud/spec.js";
 import type { MiDeviceRecord } from "./miCloudClient.js";
-import { deviceEnvironmentReading, environmentReadingPriority, type ConnectionStatus, type DeviceCommand,
+import { cameraSupportsLiveView, deviceEnvironmentReading, environmentReadingPriority, type ConnectionStatus, type DeviceCommand,
   type DeviceKind, type EnvironmentReading, type FacetControl, type HomeBackend, type HomeScene, type RoomCategory,
   type SmartDevice, type SynthesizedHome,
 } from "./models.js";
@@ -585,11 +585,9 @@ export const DeviceDeduplicator = {
         if (spec.powerControl !== null) score += 2; return score; } case "cover": { let score = 0;
         if (spec.openDescription !== null && spec.closeDescription !== null) score += 2;
         if (spec.positionWritable) score += 1; if (spec.batteryPercent !== null) score += 1; return score; } } }, 
-  hasLiveView(device: SmartDevice, backend: HomeBackend): boolean { if (device.kind.kind !== "camera") return false;
-    if (backend === "xiaomiCloud") return true;
-    return (Boolean(device.kind.streamEntityId && device.kind.streamEntityId.trim() !== "") ||
-      Boolean(device.kind.snapshotPath && device.kind.snapshotPath.trim() !== "")
-    );
+  hasLiveView(device: SmartDevice, backend: HomeBackend): boolean {
+    if (backend === "xiaomiCloud" || device.kind.kind !== "camera") return false;
+    return cameraSupportsLiveView(device.kind);
   }, 
   merge(options: { readonly homeAssistant?: DualSourceInputSnapshot | null;
     readonly xiaomiCloud?: DualSourceInputSnapshot | null;

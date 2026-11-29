@@ -237,7 +237,9 @@ extension SmartDevice {
             if s.isMotionDetectionOn == true {
                 parts.append(L10n.tr("侦测开", "Motion On"))
             }
-            parts.append(L10n.tr("点击看画面", "Live View"))
+            if s.supportsLiveView {
+                parts.append(L10n.tr("点击看画面", "Live View"))
+            }
             return parts.joined(separator: " · ")
 
         case .sensor(let s):

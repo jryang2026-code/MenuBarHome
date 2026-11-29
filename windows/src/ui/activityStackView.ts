@@ -39,7 +39,7 @@ import { sensorAlertSeverity, type AlertSeverity } from "../core/alertSeverity.j
 import { isSwitchMarkedAsLight } from "../core/switchLightMarks.js";
 import { getScopedEnergyHistory } from "../core/energyHistory.js";
 import { resolveSensorHistoryScope, sharedSensorHistoryStore } from "../core/sensorHistory.js";
-import { isDeviceActiveOn, type DeviceCommand, type FacetControl, type SmartDevice } from "../core/models.js";
+import { cameraSupportsLiveView, isDeviceActiveOn, type DeviceCommand, type FacetControl, type SmartDevice } from "../core/models.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import type { ReplyBannerState } from "./appTypes.js";
 import { SF_ICONS } from "./appConstants.js";
@@ -1313,9 +1313,11 @@ export async function ingestHostHASnapshotForDoorbell(
   });
 
   for (const ring of rings) {
+    const camDev = aliased.find((d) => d.id === ring.deviceId);
     const camName =
-      aliased.find((d) => d.id === ring.deviceId)?.name ??
+      camDev?.name ??
       tr3("门口门铃", "門口門鈴", "Doorbell", undefined, host.settings.interfaceLanguage);
+    const canOpenLive = camDev?.kind.kind === "camera" && cameraSupportsLiveView(camDev.kind);
     void dispatchDesktopNotification(
       host,
       {
@@ -1329,19 +1331,29 @@ export async function ingestHostHASnapshotForDoorbell(
           { name: camName },
           host.settings.interfaceLanguage,
         ),
-        body: tr3(
-          "点击面板查看门口实时画面",
-          "點擊面板查看門口即時畫面",
-          "Open the panel to view live doorway video",
-          undefined,
-          host.settings.interfaceLanguage,
-        ),
-        actions: [
-          {
-            label: tr3("查看画面", "查看畫面", "View Live", undefined, host.settings.interfaceLanguage),
-            arguments: `menumijia://notification/doorbell/${ring.deviceId}`,
-          },
-        ],
+        body: canOpenLive
+          ? tr3(
+              "点击面板查看门口实时画面",
+              "點擊面板查看門口即時畫面",
+              "Open the panel to view live doorway video",
+              undefined,
+              host.settings.interfaceLanguage,
+            )
+          : tr3(
+              "门口有人按铃",
+              "門口有人按鈴",
+              "Someone rang the doorbell",
+              undefined,
+              host.settings.interfaceLanguage,
+            ),
+        actions: canOpenLive
+          ? [
+              {
+                label: tr3("查看画面", "查看畫面", "View Live", undefined, host.settings.interfaceLanguage),
+                arguments: `menumijia://notification/doorbell/${ring.deviceId}`,
+              },
+            ]
+          : [],
       },
       nowMs,
     );
@@ -1503,6 +1515,7 @@ export function buildActivityFeed(
     if (center.dismissedActivityIds.has(itemId)) continue;
     const dev = aliased.find((d) => d.id === entry.ring.deviceId);
     const camName = dev?.name ?? entry.ring.entityId;
+    const canOpenLive = dev?.kind.kind === "camera" && cameraSupportsLiveView(dev.kind);
     items.push({
       id: itemId,
       kind: "doorbell",
@@ -1516,9 +1529,13 @@ export function buildActivityFeed(
       ),
       subtitle: dev?.roomName ?? "",
       tone: "accent",
-      actionLabel: tr3("查看画面", "查看畫面", "View Live", undefined, pref),
-      actionAttr: "data-activity-open-doorbell",
-      actionValue: entry.ring.key,
+      ...(canOpenLive
+        ? {
+            actionLabel: tr3("查看画面", "查看畫面", "View Live", undefined, pref),
+            actionAttr: "data-activity-open-doorbell",
+            actionValue: entry.ring.key,
+          }
+        : {}),
     });
   }
 

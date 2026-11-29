@@ -119,15 +119,12 @@ public actor MiAccountsProvider: HomeProvider {
     private let disabledAccountsGate = DisabledAccountsGate()
     private let apiFactory: MiCloudProvider.APIFactory
     private let specSource: any MiotSpecSource
-    private let cameraBridge: any XiaomiCameraBridging
-    private let cameraBridgeFactory: (@Sendable (MiSession) -> any XiaomiCameraBridging)?
     private let localClientFactory: @Sendable () -> LocalMiIOClient?
     private let topologyCache: MiTopologyCache?
     private let pollInterval: Duration
     private let closedPollInterval: Duration
     private let deviceRefreshEveryPolls: Int
     private let followUpDelay: Duration
-    private let cameraSessionReleaseDelay: Duration
     private let selectedHomeLoader: @Sendable () -> String?
     private let clearSelectedHome: @Sendable () -> Void
     /// Every child reads the same host policy; each one fills in its own account scope (P3a-M).
@@ -175,15 +172,12 @@ public actor MiAccountsProvider: HomeProvider {
         accounts: [MiAccount],
         apiFactory: @escaping MiCloudProvider.APIFactory = { MiCloudClient(session: $0) },
         specSource: any MiotSpecSource = MiotSpecStore(),
-        cameraBridge: any XiaomiCameraBridging = XiaomiCameraBridge.shared,
-        cameraBridgeFactory: (@Sendable (MiSession) -> any XiaomiCameraBridging)? = nil,
         localClientFactory: @escaping @Sendable () -> LocalMiIOClient? = { LocalMiIOClient() },
         topologyCache: MiTopologyCache? = nil,
         pollInterval: Duration = PollingPolicy.panelOpenInterval,
         closedPollInterval: Duration = PollingPolicy.panelClosedInterval,
         deviceRefreshEveryPolls: Int = 20,
         followUpDelay: Duration = .milliseconds(800),
-        cameraSessionReleaseDelay: Duration = .milliseconds(2500),
         selectedHomeLoader: @escaping @Sendable () -> String? = {
             UserDefaults.standard.string(forKey: MiCloudProvider.selectedHomeKey)
         },
@@ -197,15 +191,12 @@ public actor MiAccountsProvider: HomeProvider {
         self.scopeBox = AccountScopeBox(accounts: accounts)
         self.apiFactory = apiFactory
         self.specSource = specSource
-        self.cameraBridge = cameraBridge
-        self.cameraBridgeFactory = cameraBridgeFactory
         self.localClientFactory = localClientFactory
         self.topologyCache = topologyCache
         self.pollInterval = pollInterval
         self.closedPollInterval = closedPollInterval
         self.deviceRefreshEveryPolls = deviceRefreshEveryPolls
         self.followUpDelay = followUpDelay
-        self.cameraSessionReleaseDelay = cameraSessionReleaseDelay
         self.selectedHomeLoader = selectedHomeLoader
         self.clearSelectedHome = clearSelectedHome
         self.typePrunePolicyLoader = typePrunePolicyLoader
@@ -296,14 +287,12 @@ public actor MiAccountsProvider: HomeProvider {
             account: account,
             apiFactory: apiFactory,
             specSource: specSource,
-            cameraBridge: cameraBridgeFactory?(account.session) ?? cameraBridge,
             localClient: localClientFactory(),
             topologyCache: topologyCache,
             pollInterval: pollInterval,
             closedPollInterval: closedPollInterval,
             deviceRefreshEveryPolls: deviceRefreshEveryPolls,
             followUpDelay: followUpDelay,
-            cameraSessionReleaseDelay: cameraSessionReleaseDelay,
             selectedHomeLoader: scopedSelection(for: account),
             typePrunePolicyLoader: typePrunePolicyLoader,
             initialHomeGeneration: homeGeneration
@@ -1096,27 +1085,6 @@ public actor MiAccountsProvider: HomeProvider {
     }
 
     public func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: .hd)
-    }
-
-    public func resolveCameraStream(for device: SmartDevice, quality: XiaomiCameraStreamQuality) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: 0)
-    }
-
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int
-    ) async throws -> CameraStreamSource {
-        try await resolveCameraStream(for: device, quality: quality, channel: channel, audioEnabled: false)
-    }
-
-    public func resolveCameraStream(
-        for device: SmartDevice,
-        quality: XiaomiCameraStreamQuality,
-        channel: Int,
-        audioEnabled: Bool
-    ) async throws -> CameraStreamSource {
         let ownerId = preferredOwners(for: device.id).first ?? device.accountId
         guard let ownerId, let child = childProvider(for: ownerId) else {
             throw HomeProviderError.serviceCallFailed(
@@ -1124,7 +1092,7 @@ public actor MiAccountsProvider: HomeProvider {
                 L10n.tr("当前数据源暂未返回该摄像头的实时画面流", "Current backend did not return a live stream for this camera")
             )
         }
-        return try await child.resolveCameraStream(for: device, quality: quality, channel: channel, audioEnabled: audioEnabled)
+        return try await child.resolveCameraStream(for: device)
     }
 
     public func stopCameraStream(for device: SmartDevice) async {

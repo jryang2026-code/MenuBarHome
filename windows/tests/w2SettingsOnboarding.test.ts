@@ -616,4 +616,102 @@ describe("Wave 2 · Habit Memory Per-Item Viewing & Single-Item Deletion", () =>
     assert.ok(document.querySelector('[data-alloff-device="plug.router"]'));
     assert.equal(app.settings.allOffOverrides["cover.garage_door"], true, "legacy override is preserved on disk");
   });
+
+  it("omits HA and MIoT camera devices from the Settings 'all off' checklist even with legacy true overrides", async () => {
+    const app = startDemoApp({
+      allOffOverrides: {
+        "camera.living": true,
+        "mi_cam_entry": true,
+        "plug.router": true,
+      },
+    });
+    const haCamera: SmartDevice = {
+      id: "camera.living",
+      name: "客厅摄像头",
+      roomId: "living",
+      roomName: "客厅",
+      model: "chuangmi.camera.81ac1",
+      isOnline: true,
+      kind: {
+        kind: "camera",
+        entityId: "switch.camera_living_power",
+        isOn: true,
+        nightShot: null,
+        availableNightShots: [],
+        motionDetectionEntityId: null,
+        isMotionDetectionOn: null,
+        streamEntityId: "camera.living",
+        snapshotPath: "/api/camera_proxy/camera.living",
+        supportsLiveView: true,
+        powerWritable: true,
+      },
+    };
+    const miCamera: SmartDevice = {
+      id: "mi_cam_entry",
+      name: "玄关摄像头",
+      roomId: "living",
+      roomName: "客厅",
+      model: "chuangmi.camera.069a01",
+      isOnline: true,
+      kind: {
+        kind: "camera",
+        entityId: "miot:mi_cam_entry:2",
+        isOn: true,
+        nightShot: null,
+        availableNightShots: [],
+        motionDetectionEntityId: null,
+        isMotionDetectionOn: null,
+        streamEntityId: null,
+        supportsLiveView: false,
+        powerWritable: true,
+      },
+    };
+    const light: SmartDevice = {
+      id: "light.living",
+      name: "客厅灯",
+      roomId: "living",
+      roomName: "客厅",
+      model: "yeelink.light.lamp4",
+      isOnline: true,
+      kind: {
+        kind: "light",
+        entityId: "light.living",
+        isOn: true,
+        brightnessPercent: 80,
+        colorTempKelvin: 4000,
+        minKelvin: 2700,
+        maxKelvin: 6500,
+        currentEffect: null,
+        availableEffects: [],
+      },
+    };
+    const plug: SmartDevice = {
+      id: "plug.router",
+      name: "路由器插座",
+      roomId: "living",
+      roomName: "客厅",
+      model: "cuco.plug.v3",
+      isOnline: true,
+      kind: {
+        kind: "plug",
+        switchEntityId: "switch.router",
+        isOn: true,
+        powerWatts: 12,
+        childLockEntityId: null,
+        isChildLocked: false,
+      },
+    };
+    app.devices = [haCamera, miCamera, light, plug];
+    app.render();
+
+    await click("#btn-settings");
+    await click('[data-settings-tab="safety"]');
+
+    assertMissing(document.querySelector('[data-alloff-device="camera.living"]'));
+    assertMissing(document.querySelector('[data-alloff-device="mi_cam_entry"]'));
+    assert.ok(document.querySelector('[data-alloff-device="light.living"]'));
+    assert.ok(document.querySelector('[data-alloff-device="plug.router"]'));
+    assert.equal(app.settings.allOffOverrides["camera.living"], true, "legacy HA camera override is preserved on disk");
+    assert.equal(app.settings.allOffOverrides["mi_cam_entry"], true, "legacy MIoT camera override is preserved on disk");
+  });
 });

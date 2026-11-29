@@ -934,7 +934,7 @@ describe("B7: Home Assistant + Xiaomi Cloud dual-source parallel fusion, 3-tier 
     const speakerCid = res.miCanonicalIds["did-xiaoai"]!;
     assert.equal(res.routes[speakerCid]?.backend, "xiaomiCloud", "XiaoAi TTS beats basic HA media_player");
     const camCid = res.miCanonicalIds["did-cam-p2p"]!;
-    assert.equal(res.routes[camCid]?.backend, "xiaomiCloud", "Xiaomi P2P live view beats streamless HA camera");
+    assert.equal(res.routes[camCid]?.backend, "homeAssistant", "Xiaomi camera no longer claims live view and never displaces HA (B3)");
   });
 
   it("supports write-through + localStorage per-card source pinning and automatic offline fallback (fallbackActive: true, 离线，临时兜底)", () => {
@@ -1568,13 +1568,13 @@ describe("B9: Multi-account unsupported device scanner & zero-leak Markdown diag
     assert.deepEqual(cameras, [
       {
         model: CAMERA_MODEL,
-        streamMode: "xiaomi_p2p_mjpeg",
-        audioSupport: "none_mjpeg",
+        streamMode: "idle",
+        audioSupport: "unsupported",
         isOnline: true,
       },
       {
         model: "aqara.camera.g3",
-        streamMode: "ha_hls_bridge_mjpeg",
+        streamMode: "ha_proxy_mjpeg",
         audioSupport: "none_mjpeg",
         isOnline: true,
       },
@@ -1639,8 +1639,8 @@ describe("B9: Multi-account unsupported device scanner & zero-leak Markdown diag
     assert.match(reportZh, /米家地区: cn, sg \(已登录 2 个账号\)/);
     assert.match(reportZh, /米家家庭: 3 \(共享 1\) · 已筛选单个家庭/);
     assert.match(reportZh, /限流退避中（剩余 42 秒）/);
-    assert.match(reportZh, /`isa\.camera\.hlc7`: stream_mode=`xiaomi_p2p_mjpeg`, audio_support=`none_mjpeg`/);
-    assert.match(reportZh, /`aqara\.camera\.g3`: stream_mode=`ha_hls_bridge_mjpeg`, audio_support=`none_mjpeg`/);
+    assert.match(reportZh, /`isa\.camera\.hlc7`: stream_mode=`idle`, audio_support=`unsupported`/);
+    assert.match(reportZh, /`aqara\.camera\.g3`: stream_mode=`ha_proxy_mjpeg`, audio_support=`none_mjpeg`/);
     assert.match(reportZh, /`aqara\.valve\.v1` — 该设备没有向云端开放可控项 · type=`valve`/);
     assert.match(reportZh, /50 次（最近一次 2026-11-14 08:31 UTC）/);
 

@@ -23,7 +23,6 @@ public actor MockHomeProvider: HomeProvider {
     private var snapshotsHeld = false
     private var executeWaiter: CheckedContinuation<Void, Never>?
     public private(set) var executeStarted = 0
-    public private(set) var requestedCameraQualities: [XiaomiCameraStreamQuality] = []
     public private(set) var stoppedCameraIDs: [String] = []
 
     public init(snapshot: SynthesizedHome = .init()) {
@@ -209,11 +208,6 @@ public actor MockHomeProvider: HomeProvider {
             throw HomeProviderError.serviceCallFailed(500, L10n.tr("模拟网络失败", "Simulated network failure"))
         }
         return .demo(deviceId: device.id)
-    }
-
-    public func resolveCameraStream(for device: SmartDevice, quality: XiaomiCameraStreamQuality) async throws -> CameraStreamSource {
-        requestedCameraQualities.append(quality)
-        return try await resolveCameraStream(for: device)
     }
 
     public func stopCameraStream(for device: SmartDevice) async {

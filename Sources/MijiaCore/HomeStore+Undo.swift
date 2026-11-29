@@ -355,21 +355,22 @@ extension HomeStore {
     }
 
     public func joinsAllOff(_ device: SmartDevice) -> Bool {
-        if device.kind.isCover { return false }
+        if device.kind.isCover || device.kind.isCamera { return false }
         return allOffOverrides[device.id] ?? Self.joinsAllOffByDefault(device)
     }
 
     public func setJoinsAllOff(_ joins: Bool, deviceId: String) {
-        guard let device = devices.first(where: { $0.id == deviceId }), !device.kind.isCover else { return }
+        guard let device = devices.first(where: { $0.id == deviceId }),
+              !device.kind.isCover, !device.kind.isCamera else { return }
         allOffOverrides[deviceId] = joins == Self.joinsAllOffByDefault(device) ? nil : joins
     }
 
     /// Whether `device` can be configured to participate in 全关.
     ///
-    /// Covers never participate; closed valves with `closeWritable` still qualify so their 全关
+    /// Covers and cameras never participate; closed valves with `closeWritable` still qualify so their 全关
     /// membership can be configured while closed.
     public nonisolated static func canConfigureAllOff(_ device: SmartDevice) -> Bool {
-        guard !device.kind.isCover else { return false }
+        guard !device.kind.isCover, !device.kind.isCamera else { return false }
         if case .valve(var spec) = device.kind {
             spec.isOpen = true
             var probe = device
@@ -455,9 +456,6 @@ extension HomeStore {
         case .vacuum(var s):
             s.status = "returning"
             return (.vacuumAction(entityId: s.entityId, action: .returnToBase), .vacuumAction(entityId: s.entityId, action: .start), .vacuum(s))
-        case .camera(var s):
-            s.isOn = false
-            return (.setSwitch(entityId: s.entityId, isOn: false), .setSwitch(entityId: s.entityId, isOn: true), .camera(s))
         case .appliance(var s):
             guard s.powerWritable else { return nil }
             s.isOn = false
@@ -474,7 +472,7 @@ extension HomeStore {
             guard s.closeWritable, s.isOpen else { return nil }
             s.isOpen = false
             return (.setSwitch(entityId: s.entityId, isOn: false), .setSwitch(entityId: s.entityId, isOn: true), .valve(s))
-        case .speaker, .tv, .fridge, .sensor, .cover, .generic:
+        case .speaker, .tv, .fridge, .sensor, .cover, .camera, .generic:
             return nil
         }
     }

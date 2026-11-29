@@ -75,6 +75,39 @@ pub(crate) fn redirect_allowed(original_origin: &str, next: &reqwest::Url, extra
     url_origin(next).as_deref() == Some(original_origin) && check_url_allowed(next, extra).is_ok()
 }
 
+pub(crate) fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut index = 0;
+    while index + 3 <= data.len() {
+        let value = ((data[index] as u32) << 16)
+            | ((data[index + 1] as u32) << 8)
+            | (data[index + 2] as u32);
+        out.push(TABLE[((value >> 18) & 63) as usize] as char);
+        out.push(TABLE[((value >> 12) & 63) as usize] as char);
+        out.push(TABLE[((value >> 6) & 63) as usize] as char);
+        out.push(TABLE[(value & 63) as usize] as char);
+        index += 3;
+    }
+    if index < data.len() {
+        let remain = data.len() - index;
+        let mut value = (data[index] as u32) << 16;
+        if remain == 2 {
+            value |= (data[index + 1] as u32) << 8;
+        }
+        out.push(TABLE[((value >> 18) & 63) as usize] as char);
+        out.push(TABLE[((value >> 12) & 63) as usize] as char);
+        if remain == 2 {
+            out.push(TABLE[((value >> 6) & 63) as usize] as char);
+            out.push('=');
+        } else {
+            out.push('=');
+            out.push('=');
+        }
+    }
+    out
+}
+
 pub(crate) fn allowed_origins_snapshot() -> Result<HashSet<String>, String> {
     EXTRA_ALLOWED_ORIGINS
         .read()
@@ -240,7 +273,7 @@ impl EndpointAddressPolicy {
     }
 
     pub(crate) fn check_loopback_port(self) -> io::Result<()> {
-        if self.explicit_loopback && (crate::camera::is_camera_helper_port(self.port)
+        if self.explicit_loopback && (crate::ha_camera_proxy::is_camera_proxy_port(self.port)
             || crate::single_instance::is_single_instance_ipc_port(self.port))
         {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "endpoint targets an internal helper port"));

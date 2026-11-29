@@ -243,9 +243,10 @@ struct PreReleaseMacOSUIFixesTests {
 
         let light = SmartDevice(id: "l1", name: "客厅灯", roomId: "r1", roomName: "客厅", model: "yeelink.light.lamp4", isOnline: true, kind: .light(LightSpec(entityId: "light.1", isOn: true)))
         let curtain = SmartDevice(id: "c1", name: "客厅窗帘", roomId: "r1", roomName: "客厅", model: "fixture.curtain", isOnline: true, kind: .cover(CoverSpec(entityId: "cover.curtain", subtype: .curtain, positionPercent: 50, positionWritable: true)))
+        let camera = SmartDevice(id: "cam1", name: "客厅摄像头", roomId: "r1", roomName: "客厅", model: "chuangmi.camera.81ac1", isOnline: true, kind: .camera(CameraSpec(entityId: "miot:cam1:2", isOn: true, powerWritable: true)))
         let generic = SmartDevice(id: "gen1", name: "未知设备", roomId: "r1", roomName: "客厅", model: "fixture.generic", isOnline: true, kind: .generic(GenericSpec(deviceType: "switch", typeTitle: "开关", isOn: true, isReadOnly: false)))
-        #expect(DeviceCardView.showsAllOffMenuOption(for: light) && !DeviceCardView.showsAllOffMenuOption(for: curtain) && !DeviceCardView.showsAllOffMenuOption(for: generic))
-        #expect(ClassicDeviceCardView.showsAllOffMenuOption(for: light) && !ClassicDeviceCardView.showsAllOffMenuOption(for: curtain) && !ClassicDeviceCardView.showsAllOffMenuOption(for: generic))
+        #expect(DeviceCardView.showsAllOffMenuOption(for: light) && !DeviceCardView.showsAllOffMenuOption(for: curtain) && !DeviceCardView.showsAllOffMenuOption(for: camera) && !DeviceCardView.showsAllOffMenuOption(for: generic))
+        #expect(ClassicDeviceCardView.showsAllOffMenuOption(for: light) && !ClassicDeviceCardView.showsAllOffMenuOption(for: curtain) && !ClassicDeviceCardView.showsAllOffMenuOption(for: camera) && !ClassicDeviceCardView.showsAllOffMenuOption(for: generic))
 
         let sSpec = SensorSpec(temperature: 26.4, humidity: 58, battery: 87)
         let staleSensor = SmartDevice(id: "sensor-1", name: "书房温湿度计", roomId: "r1", roomName: "书房", model: "miaomiaoce.sensor_ht.t2", isOnline: true, kind: .sensor(sSpec), telemetryStale: true)

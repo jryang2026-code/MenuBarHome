@@ -122,7 +122,6 @@ struct CameraTypeDisableStoreTests {
         } catch let error as CapabilityControlBlockedError {
             #expect(error.reason == .categoryDisabled(.camera))
         }
-        #expect(await mock.requestedCameraQualities.isEmpty)
         #expect(await mock.executedCommands.isEmpty)
     }
 }

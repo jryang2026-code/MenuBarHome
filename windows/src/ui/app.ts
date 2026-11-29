@@ -612,9 +612,6 @@ export class MenuMijiaWindowsApp {
   public readonly specResolver: MiotSpecResolver;
   public readonly cameraLive: CameraLiveController;
 
-  get cameraKeepAliveMs(): number { return this.cameraLive.cameraKeepAliveMs; }
-  set cameraKeepAliveMs(ms: number) { this.cameraLive.cameraKeepAliveMs = ms; }
-
   // Personalisation / layout editing state (see panelPrefs.ts).
   public homes: HomeOption[] = [];
   public isHomeMenuOpen = false;
@@ -1044,10 +1041,9 @@ export class MenuMijiaWindowsApp {
     dismissPendingMoodPrompts(this);
     this.cancelAllOffHold();
     for (const stop of this.appDisposers.splice(0)) stop();
-    if (this.cameraLive.activeLiveCameraId !== null || this.cameraLive.liveCameraKeepAliveTimer !== null) {
+    if (this.cameraLive.activeLiveCameraId !== null) {
       this.cameraLive.closeCameraLiveView();
     }
-    this.cameraLive.discardRetainedCloudSessions();
     this.clearCachedMiHomeSnapshots();
     disposeTvMediaEvents(this);
   }

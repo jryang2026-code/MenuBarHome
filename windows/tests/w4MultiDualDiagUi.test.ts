@@ -888,33 +888,18 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     const pairedCam = app.devices.find((d) => d.kind.kind === "camera")!;
     const miPlug = app.devices.find((d) => d.kind.kind === "plug")!;
     assert.ok(pairedCam && miPlug);
-    assert.equal(pairedCam.sourceBackend, "xiaomiCloud", "paired camera routed to Xiaomi Cloud for live view");
-    assert.equal(pairedCam.kind.kind === "camera" ? pairedCam.kind.entityId : "", "miot:mi-cam-paired:2");
-
-    // Simulate active Xiaomi camera stream on the paired card (or hidden keep-alive).
-    const camAbort = new AbortController();
-    app.cameraLive.activeLiveCameraId = pairedCam.id;
-    app.cameraLive.liveCameraAbort = camAbort;
-    app.cameraLive.hideCameraLiveView();
-    assert.ok(app.cameraLive.liveCameraKeepAliveTimer !== null);
+    setHostDeviceSourcePin(app, pairedCam.id, "xiaomiCloud");
+    assert.equal(app.devices.find((d) => d.id === pairedCam.id)?.sourceBackend, "xiaomiCloud");
     app.expandedDeviceId = miPlug.id;
     app.waitingDeviceIds.add(miPlug.id);
 
-    cloudStopActions.length = 0;
-    bridgeStoppedDids.length = 0;
-
     signOutXiaomiAccount(app);
-    await Promise.all([...app.cameraLive.pendingCameraReleases.values()]);
     await settleUi(10);
 
     assert.equal(app.settings.miSession, null);
     assert.equal(isDualSourceEnabled(app), false, "dual-source disabled after signing out Xiaomi");
     assert.equal(app.settings.connectionMode, "homeAssistant");
-    assert.equal(app.cameraLive.activeLiveCameraId, null, "Xiaomi-backed paired camera live view must close");
-    assert.equal(app.cameraLive.liveCameraKeepAliveTimer, null);
-    assert.equal(camAbort.signal.aborted, true);
-    assert.ok(bridgeStoppedDids.length > 0, "stop_xiaomi_camera_bridge must be invoked on Xiaomi sign-out");
-    assert.ok(cloudStopActions.some((a) => a.did === "mi-cam-paired"), "stop-stream must be sent for Xiaomi camera");
+    assert.equal(app.cameraLive.activeLiveCameraId, null);
     assert.equal(app.devices.length, 1, "Xiaomi-only plug removed immediately, only HA devices remain");
     assert.equal(app.devices[0]?.id, pairedCam.id);
     assert.equal(
@@ -1015,16 +1000,15 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     assert.ok(haCam);
     assert.equal(haCam.sourceBackend, "homeAssistant");
 
-    const haAbort = new AbortController();
     app.cameraLive.activeLiveCameraId = haCam.id;
-    app.cameraLive.liveCameraAbort = haAbort;
+    const tokenBefore = app.cameraLive.liveCameraToken;
 
     signOutXiaomiAccount(app);
     await settleUi(10);
 
     assert.equal(app.cameraLive.activeLiveCameraId, haCam.id, "HA-native camera live view must not be closed by Xiaomi sign-out");
-    assert.equal(haAbort.signal.aborted, false, "HA-native camera stream must not be aborted");
-    assert.equal(bridgeStoppedDids.length, 0, "stop_xiaomi_camera_bridge must not fire for HA-native camera");
+    assert.equal(app.cameraLive.liveCameraToken, tokenBefore, "HA-native camera stream must not be stopped");
+    assert.equal(bridgeStoppedDids.length, 0);
     assert.equal(app.devices.length, 1);
     assert.equal(app.devices[0]?.id, haCam.id);
   });
@@ -1170,8 +1154,8 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     );
     app.cameraLive.activeLiveCameraId = "ha-dev-cam";
     assert.equal(
-      app.cameraLive.activeLiveCameraUsesXiaomiCloud(),
-      false,
+      app.cameraLive.activeLiveCameraUsesHomeAssistant(),
+      true,
       "the live view is HA-native once dual-source mode ended",
     );
   });
@@ -1273,10 +1257,9 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     const streamURL = app.cameraLive.resolveHaCameraStreamUrl(pairedCam);
     assert.equal(streamURL, "https://ha.example.test:8123/api/camera_proxy_stream/camera.entryway_ha?token=abc");
 
-    const camAbort = new AbortController();
     app.cameraLive.activeLiveCameraId = pairedCam.id;
     app.cameraLive.liveCameraStreamURL = streamURL;
-    app.cameraLive.liveCameraAbort = camAbort;
+    const tokenBefore = app.cameraLive.liveCameraToken;
 
     signOutXiaomiAccount(app);
     assert.equal(
@@ -1293,7 +1276,7 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
       "ha-dev-cam",
       "the post-sign-out HA refresh keeps the reconciled live view",
     );
-    assert.equal(camAbort.signal.aborted, false, "the HA stream keeps running");
+    assert.equal(app.cameraLive.liveCameraToken, tokenBefore, "the HA stream keeps running");
     assert.equal(app.cameraLive.liveCameraStreamURL, streamURL);
     assert.ok(
       app.cameraLive.renderCameraLiveModal().length > 0,
@@ -1361,10 +1344,9 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     await refreshDevices(app, false);
     // The post-sign-out HA refresh fails, so nothing else would notice the dangling live view.
     failHASnapshot = true;
-    const camAbort = new AbortController();
     app.cameraLive.activeLiveCameraId = "paired-cam-gone";
     app.cameraLive.liveCameraStreamURL = "https://ha.example.test:8123/api/camera_proxy_stream/camera.gone";
-    app.cameraLive.liveCameraAbort = camAbort;
+    const tokenBefore = app.cameraLive.liveCameraToken;
 
     signOutXiaomiAccount(app);
     assert.equal(
@@ -1374,7 +1356,7 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     );
     await settleUi(10);
     assert.equal(app.cameraLive.activeLiveCameraId, null);
-    assert.equal(camAbort.signal.aborted, true);
+    assert.notEqual(app.cameraLive.liveCameraToken, tokenBefore);
     assert.equal(app.cameraLive.liveCameraStreamURL, null);
   });
 
@@ -1465,9 +1447,8 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     const haCam = app.devices.find((d) => d.kind.kind === "camera")!;
     assert.ok(haCam);
 
-    const haAbort = new AbortController();
     app.cameraLive.activeLiveCameraId = haCam.id;
-    app.cameraLive.liveCameraAbort = haAbort;
+    const tokenBefore = app.cameraLive.liveCameraToken;
 
     openConnectionsAndDiagModal(app, "accounts");
     await settleUi(6);
@@ -1478,7 +1459,7 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     await settleUi(20);
 
     assert.equal(app.cameraLive.activeLiveCameraId, haCam.id, "HA-native camera live view must stay open on last account sign-out");
-    assert.equal(haAbort.signal.aborted, false);
+    assert.equal(app.cameraLive.liveCameraToken, tokenBefore);
     assert.equal(bridgeStoppedDids.length, 0);
     assert.equal(app.devices.length, 1);
     assert.equal(app.devices[0]?.id, haCam.id);
@@ -2133,11 +2114,15 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
       } as unknown as T;
     };
 
-    const haBridgeCalls: Array<{ did: string; hlsUrl: string }> = [];
+    const haProxyStarts: Array<{ baseUrl: string; path: string }> = [];
+    const proxyTok = "fedcba9876543210fedcba9876543210";
     const tauriInvoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> => {
-      if (cmd === "bridge_hls_camera_stream") {
-        haBridgeCalls.push({ did: String(args["did"] ?? ""), hlsUrl: String(args["hlsUrl"] ?? "") });
-        return "ha_paired_cam_mjpeg" as unknown as T;
+      if (cmd === "start_ha_camera_proxy") {
+        haProxyStarts.push({ baseUrl: String(args["baseUrl"] ?? ""), path: String(args["path"] ?? "") });
+        return {
+          streamUrl: `http://127.0.0.1:45124/${proxyTok}/stream`,
+          snapshotUrl: `http://127.0.0.1:45124/${proxyTok}/snapshot`,
+        } as unknown as T;
       }
       return secure.invoke<T>(cmd, args);
     };
@@ -2198,18 +2183,19 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
 
     // 2. Retained paired camera must choose HA immediately (no stale Xiaomi route fallback).
     miActionCalls.length = 0;
-    haBridgeCalls.length = 0;
+    haProxyStarts.length = 0;
     const camAfter = app.devices.find((d) => d.id === "ha-paired-cam")!;
     assert.ok(camAfter);
     const expectedHaStreamUrl =
       "https://ha.example.test:8123/api/camera_proxy_stream/camera.living_paired_cam?token=ha-cam-tok";
     assert.equal(app.cameraLive.resolveHaCameraStreamUrl(camAfter), expectedHaStreamUrl);
     app.cameraLive.openCameraLiveView(camAfter.id);
-    assert.equal(app.cameraLive.liveCameraStreamURL, expectedHaStreamUrl);
     await settleUi(4);
-    assert.deepEqual(haBridgeCalls, [{ did: "ha-paired-cam", hlsUrl: expectedHaStreamUrl }]);
-    assert.equal(app.cameraLive.liveCameraStreamURL, "ha_paired_cam_mjpeg");
-    assert.equal(app.cameraLive.activeLiveCameraUsesXiaomiCloud(), false);
+    assert.deepEqual(haProxyStarts, [
+      { baseUrl: "https://ha.example.test:8123", path: "/api/camera_proxy_stream/camera.living_paired_cam?token=ha-cam-tok" },
+    ]);
+    assert.equal(app.cameraLive.liveCameraStreamURL, `http://127.0.0.1:45124/${proxyTok}/stream`);
+    assert.equal(app.cameraLive.activeLiveCameraUsesHomeAssistant(), true);
     assert.equal(miActionCalls.length, 0, "opening demoted paired camera must not call Xiaomi Cloud");
     app.cameraLive.closeCameraLiveView();
 
@@ -2769,8 +2755,8 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
     await settleUi(6);
 
     assert.ok(clipboardText.includes("## MenuBarHome 诊断信息"));
-    assert.ok(clipboardText.includes("stream_mode=`xiaomi_p2p_mjpeg`"));
-    assert.ok(clipboardText.includes("stream_mode=`ha_hls_bridge_mjpeg`"));
+    assert.ok(clipboardText.includes("stream_mode=`idle`"));
+    assert.ok(clipboardText.includes("stream_mode=`ha_proxy_mjpeg`"));
     assert.ok(clipboardText.includes(VALVE_READONLY_MODEL));
     assert.ok(clipboardText.includes(SG_UNSUPPORTED_MODEL));
     assertZeroSensitiveLeaks(clipboardText);

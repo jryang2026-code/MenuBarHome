@@ -1,7 +1,7 @@
 import { renderMiSceneConfirmation } from "./sceneConfirmation.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { t } from "../core/i18n.js";
-import { deviceCanTogglePower, hasDetailDrawer, isDeviceActiveOn, type SmartDevice } from "../core/models.js";
+import { cameraSupportsLiveView, deviceCanTogglePower, hasDetailDrawer, isDeviceActiveOn, type SmartDevice } from "../core/models.js";
 import { normalizeSearch } from "../core/panelSearch.js";
 import { availableQuickActions, trText, type QuickActionId } from "../core/quickActions.js";
 import {
@@ -388,7 +388,7 @@ function renderNotificationStack(host: MenuMijiaWindowsApp, includeCameraDeck = 
 
     if (includeCameraDeck && (host.cameraLive.activeLiveCameraId === null || host.cameraLive.liveCameraHidden)) {
       const onlineCameras = withAliases(host.layout, host.devices).filter(
-        (d) => d.kind.kind === "camera" && d.isOnline,
+        (d) => d.kind.kind === "camera" && d.isOnline && cameraSupportsLiveView(d.kind),
       );
       const cam =
         onlineCameras.find((d) => d.id === host.cameraLive.activeLiveCameraId) ?? onlineCameras[0];

@@ -23,7 +23,7 @@ import { MiCloudClient,
   type MiSession,
   type MiotDeviceSpec,
 } from "./miCloudClient.js";
-import type { HomeBackend, SmartDevice, SynthesizedHome } from "./models.js";
+import { cameraSupportsLiveView, type HomeBackend, type SmartDevice, type SynthesizedHome } from "./models.js";
 import { defaultStorage, getXiaomiBackoffUntilMs, isXiaomiRateLimitError } from "./pollingPolicy.js";
 
 export const GITHUB_UNSUPPORTED_DEVICE_ISSUE_URL =
@@ -915,9 +915,7 @@ export class DiagnosticsLog { private entries: DiagnosticsErrorSnapshot[] = [];
 
 export const appDiagnosticsLog = new DiagnosticsLog();
 
-type CameraStreamMode = | "xiaomi_p2p_mjpeg"
-  | "xiaomi_gateway_p2p_mjpeg"
-  | "ha_hls_bridge_mjpeg"
+type CameraStreamMode =
   | "ha_proxy_mjpeg"
   | "custom_stream"
   | "direct_video"
@@ -952,18 +950,17 @@ export function deriveCameraDiagnostics(devices: readonly SmartDevice[],
     let streamMode: CameraStreamMode;
     if (isLive && options.activeLiveMode === "video") { streamMode = "direct_video";
     } else if (hasCustomUrl) { streamMode = "custom_stream";
-    } else if (backend === "homeAssistant") { streamMode = dev.kind.streamEntityId
-        ? "ha_hls_bridge_mjpeg"
-        : "ha_proxy_mjpeg";
-    } else if (dev.kind.gatewayModel) { streamMode = "xiaomi_gateway_p2p_mjpeg";
-    } else { streamMode = "xiaomi_p2p_mjpeg";
+    } else if (backend === "homeAssistant" && cameraSupportsLiveView(dev.kind)) { streamMode = "ha_proxy_mjpeg";
+    } else { streamMode = "idle";
     }
 
     const audioSupport: CameraAudioSupport = streamMode === "direct_video"
         ? options.activeLiveMuted !== false
           ? "muted_video"
           : "active_video"
-        : "none_mjpeg";
+        : streamMode === "idle"
+          ? "unsupported"
+          : "none_mjpeg";
 
     out.push({
       model: redactSensitiveText(dev.model || "unknown"),

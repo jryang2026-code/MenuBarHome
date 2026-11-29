@@ -50,27 +50,13 @@ for line in go.splitlines():
     if match:
         go_table[match.group(1)] = match.group(2).lower()
 
-swift = (ROOT / "Sources/MijiaCore/CameraPTZ.swift").read_text(encoding="utf-8")
-swift_tables = {}
-for name, mode in (("stepModels", "step"), ("continuousModels", "continuous"), ("pendingModels", "unknown")):
-    block = re.search(rf"let {name}: Set<String> = \[(.*?)\]", swift, re.S)
-    if not block:
-        sys.exit(f"missing {name} in CameraPTZ.swift")
-    for model in re.findall(r'"([a-z0-9.]+)"', block.group(1)):
-        swift_tables[model] = mode
-# The TUTK branch handles the two dafang models outside the sets.
-for model in ("isa.camera.df3", "isa.camera.isc5c1"):
-    swift_tables.setdefault(model, "continuous")
-
 errors = []
 for (model, mode), confidence in expected.items():
     if confidence != "verified" and confidence != "pendingRealDevice":
         errors.append(f"fixture {model}: bad confidence {confidence}")
     if go_table.get(model) != mode:
         errors.append(f"go {model}: {go_table.get(model)!r} != {mode!r}")
-    if swift_tables.get(model) != mode:
-        errors.append(f"swift {model}: {swift_tables.get(model)!r} != {mode!r}")
-for model in set(go_table) | set(swift_tables):
+for model in go_table:
     if not any(row["model"] == model for row in fixture["models"]):
         errors.append(f"{model}: present in source, missing from fixture")
 

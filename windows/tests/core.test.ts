@@ -15,10 +15,6 @@ import {
   CLOUD_REFRESH_VISIBLE_MS,
   cloudRefreshDue,
 } from "../src/core/pollingPolicy.js";
-import {
-  normalizeCameraStreamQuality,
-  normalizeCameraStreamQualityMap,
-} from "../src/core/cameraQuality.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -1165,7 +1161,12 @@ describe("MiotSynthesizer & MiotCommandMapper", () => {
     for (const [did, expectedKind] of Object.entries(corpus.expectedKinds)) {
       const dev = home.devices.find((d) => d.id === did);
       assert.ok(dev, `Missing synthesized device ${did}`);
-      assert.deepEqual(dev.kind, expectedKind, `DeviceKind mismatch on ${did}`);
+      const expObj = expectedKind && typeof expectedKind === "object" ? (expectedKind as Record<string, unknown>) : null;
+      const expected =
+        expObj?.["kind"] === "camera" && !("supportsLiveView" in expObj)
+          ? { ...expObj, supportsLiveView: false }
+          : expectedKind;
+      assert.deepEqual(dev.kind, expected, `DeviceKind mismatch on ${did}`);
     }
     for (const [did, name] of Object.entries(corpus.expectedNames ?? {})) {
       const dev = home.devices.find((d) => d.id === did);
@@ -1265,7 +1266,15 @@ describe("MiotSynthesizer & MiotCommandMapper", () => {
       );
       const fallbackDev = fallbackHome.devices.find((d) => d.id === entry.did);
       assert.ok(fallbackDev, `Missing fallback device ${entry.model}`);
-      assert.deepEqual(fallbackDev.kind, entry.expectedKind, `fallback kind mismatch on ${entry.model}`);
+      const fallbackExpObj =
+        entry.expectedKind && typeof entry.expectedKind === "object"
+          ? (entry.expectedKind as Record<string, unknown>)
+          : null;
+      const fallbackExpected =
+        fallbackExpObj?.["kind"] === "camera" && !("supportsLiveView" in fallbackExpObj)
+          ? { ...fallbackExpObj, supportsLiveView: false }
+          : entry.expectedKind;
+      assert.deepEqual(fallbackDev.kind, fallbackExpected, `fallback kind mismatch on ${entry.model}`);
       const rejected = (entry as { rejectedCommands?: Array<Parameters<typeof MiotCommandMapper.map>[0]> }).rejectedCommands ?? [];
       for (const command of rejected) {
         assert.throws(
@@ -1962,11 +1971,10 @@ function parseConfirmationDevice(raw: unknown, rowId: string): ConfirmationFixtu
   return { id, name, model, kind, targetTemperature: null, subtype: null, heats: null };
 }
 
-function parseConfirmationRows(raw: string): ConfirmationFixtureRow[] {
-  const parsed: unknown = JSON.parse(raw);
-  if (!isRecord(parsed) || !Array.isArray(parsed.rows)) throw new Error("confirmation rows");
-  return parsed.rows.map((entry, index) => {
-    if (!isRecord(entry) || typeof entry.id !== "string") throw new Error(`row ${index} id`);
+function parseConfirmationRowArray(entries: unknown, label: string): ConfirmationFixtureRow[] {
+  if (!Array.isArray(entries)) throw new Error(label);
+  return entries.map((entry, index) => {
+    if (!isRecord(entry) || typeof entry.id !== "string") throw new Error(`${label}[${index}] id`);
     const id = entry.id;
     if (entry.role !== "pin" && entry.role !== "new") throw new Error(`${id} role`);
     if (!Object.prototype.hasOwnProperty.call(entry, "device")) throw new Error(`${id} device`);
@@ -1982,6 +1990,18 @@ function parseConfirmationRows(raw: string): ConfirmationFixtureRow[] {
       markedAsLight: entry.markedAsLight === true,
     };
   });
+}
+
+function parseConfirmationRows(raw: string): ConfirmationFixtureRow[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) throw new Error("confirmation rows");
+  return parseConfirmationRowArray(parsed.rows, "confirmation rows");
+}
+
+function parseConfirmationManualRows(raw: string): ConfirmationFixtureRow[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) throw new Error("confirmation manualRows");
+  return parseConfirmationRowArray(parsed.manualRows, "confirmation manualRows");
 }
 
 function parseConfirmationDecisionRows(raw: string): ConfirmationFixtureDecisionRow[] {
@@ -2295,6 +2315,16 @@ it("matches the shared confirmation table in confirmation_golden.json", () => {
     const device = smartDeviceFromConfirmation(row.device);
     const facet = facetControlFromConfirmation(row.facet, device.id);
     assert.equal(ManualControlPolicy.facetRequiresConfirmation(facet, row.value, device), row.confirm, row.id);
+  }
+
+  const manualRows = parseConfirmationManualRows(raw);
+  assert.equal(manualRows.length, 4);
+  assert.equal(new Set(manualRows.map((row) => row.id)).size, manualRows.length);
+  for (const row of manualRows) {
+    if (row.device) assert.equal(row.device.id, row.id, row.id);
+    const devices = row.device ? [smartDeviceFromConfirmation(row.device)] : [];
+    const intent: DeviceIntent = { targetId: row.device?.id ?? "missing", operation: row.operation };
+    assert.equal(ManualControlPolicy.requiresConfirmation(intent, devices, new Set()), row.confirm, row.id);
   }
 });
 
@@ -3141,6 +3171,68 @@ describe("全关 leaves plugs and vacuums alone unless asked (#23)", () => {
       "only the light enters allOffTargets while covers are ignored",
     );
     assert.deepEqual(overrides, snapshot, "legacy overrides are ignored without mutating/deleting them");
+  });
+
+  it("never includes HA or MIoT camera devices in 全关 even when legacy allOffOverrides has true", () => {
+    const cameraDevices: SmartDevice[] = [
+      {
+        id: "camera.living",
+        name: "客厅摄像头",
+        roomId: "study",
+        roomName: "书房",
+        model: "chuangmi.camera.81ac1",
+        isOnline: true,
+        kind: {
+          kind: "camera",
+          entityId: "switch.camera_living_power",
+          isOn: true,
+          nightShot: null,
+          availableNightShots: [],
+          motionDetectionEntityId: null,
+          isMotionDetectionOn: null,
+          streamEntityId: "camera.living",
+          snapshotPath: "/api/camera_proxy/camera.living",
+          supportsLiveView: true,
+          powerWritable: true,
+        },
+      },
+      {
+        id: "mi_cam_entry",
+        name: "玄关摄像头",
+        roomId: "study",
+        roomName: "书房",
+        model: "chuangmi.camera.069a01",
+        isOnline: true,
+        kind: {
+          kind: "camera",
+          entityId: "miot:mi_cam_entry:2",
+          isOn: true,
+          nightShot: null,
+          availableNightShots: [],
+          motionDetectionEntityId: null,
+          isMotionDetectionOn: null,
+          streamEntityId: null,
+          supportsLiveView: false,
+          powerWritable: true,
+        },
+      },
+    ];
+
+    const overrides: Record<string, boolean> = Object.fromEntries(
+      cameraDevices.map((d) => [d.id, true]),
+    );
+    const snapshot = { ...overrides };
+
+    for (const camera of cameraDevices) {
+      assert.equal(joinsAllOffByDefault(camera), false);
+      assert.equal(joinsAllOff(camera, overrides), false, `${camera.id} must ignore legacy true override`);
+    }
+    assert.deepEqual(
+      allOffTargets([lamp, ...cameraDevices], overrides).map((d) => d.id),
+      ["lamp"],
+      "only the light enters allOffTargets while cameras are ignored",
+    );
+    assert.deepEqual(overrides, snapshot, "legacy camera overrides are ignored without mutating/deleting them");
   });
 });
 
@@ -4219,18 +4311,6 @@ describe("Partial undo sequence context preservation", () => {
     memory.unrecord(secondReceipt);
     assert.equal(memory.lastAction?.targetId, "dev_b");
     assert.equal(memory.lastAction?.operationKey, "power:on");
-  });
-});
-
-describe("Xiaomi camera quality (#97)", () => {
-  it("normalizes stored qualities and drops corrupt values", () => {
-    assert.equal(normalizeCameraStreamQuality("max"), "max");
-    assert.equal(normalizeCameraStreamQuality("4k"), "sd");
-    assert.equal(normalizeCameraStreamQuality(null), "sd");
-    assert.deepEqual(
-      normalizeCameraStreamQualityMap({ cam1: "max", cam2: "4k", cam3: 3 }),
-      { cam1: "max" },
-    );
   });
 });
 

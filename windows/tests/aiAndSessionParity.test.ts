@@ -713,16 +713,11 @@ describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {
     assert.equal(loaded.miSession?.expiresAt, expiringSession.expiresAt);
   });
 
-  it("renders 3-day expiry warning banner and clears memory, localStorage, CredentialVault, and hidden Xiaomi camera streams on Sign Out", async () => {
+  it("renders 3-day expiry warning banner and clears memory, localStorage, and CredentialVault on Sign Out", async () => {
     const deletedSecrets: string[] = [];
-    const bridgeStoppedDids: string[] = [];
-    const httpUrls: string[] = [];
     const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
       if (name === "secure_store_delete") deletedSecrets.push(String(args["name"] ?? ""));
-      if (name === "stop_xiaomi_camera_bridge") bridgeStoppedDids.push(String(args["did"] ?? ""));
       if (name === "native_http") {
-        const url = String(args["url"] ?? "");
-        httpUrls.push(url);
         return { status: 200, headers: {}, body: JSON.stringify({ code: 0, result: { list: [], homelist: [] } }) };
       }
       return null;
@@ -745,6 +740,7 @@ describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {
         motionDetectionEntityId: null,
         isMotionDetectionOn: null,
         streamEntityId: null,
+        supportsLiveView: false,
       },
     };
     const soonMs = Date.now() + 24 * 3600 * 1000;
@@ -757,27 +753,6 @@ describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {
       }),
     );
     const app = new MenuMijiaWindowsApp(element("#app"));
-    app.specResolver.resolve = async () => ({
-      type: "urn:miot-spec-v2:device:camera:0000A01C:chuangmi-ipc019:1",
-      description: "Camera",
-      services: [
-        {
-          iid: 3,
-          type: "urn:miot-spec-v2:service:stream-p2p:00007881:chuangmi-ipc019:1",
-          description: "P2P",
-          properties: [],
-          actions: [
-            {
-              iid: 2,
-              type: "urn:miot-spec-v2:action:stop-stream:00002822:chuangmi-ipc019:1",
-              description: "Stop Stream",
-              in: [],
-              out: [],
-            },
-          ],
-        },
-      ],
-    });
     app.settings.miSession = {
       userId: "98765432",
       cUserId: "",
@@ -788,12 +763,6 @@ describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {
       expiresAt: soonMs,
     };
     app.devices = [makeLight({ id: "cached-1" }), camDevice];
-    // Simulate a Xiaomi camera hidden in its 120-second keep-alive window when Sign Out happens.
-    const camAbort = new AbortController();
-    app.cameraLive.activeLiveCameraId = "cam-1";
-    app.cameraLive.liveCameraHidden = true;
-    app.cameraLive.liveCameraAbort = camAbort;
-    app.cameraLive.liveCameraKeepAliveTimer = window.setTimeout(() => {}, 120_000);
     app.lastManuallyUsedLightId = "cached-1";
     app.lastUndoAction = {
       summary: "已关灯",
@@ -804,12 +773,10 @@ describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {
 
     assert.ok(document.querySelector("[data-mi-expiry-warning]"), "3-day expiry banner should show");
 
-    httpUrls.length = 0;
     await click("#btn-settings");
     await click('[data-settings-tab="connection"]');
     assert.ok(document.querySelector("#btn-signout-mi"));
     await click("#btn-signout-mi");
-    await Promise.all([...app.cameraLive.pendingCameraReleases.values()]);
     await setImmediate();
 
     assert.equal(app.settings.miSession, null);
@@ -819,13 +786,6 @@ describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {
     assert.equal(app.lastManuallyUsedLightId, null);
     assert.equal(app.cameraLive.activeLiveCameraId, null);
     assert.equal(app.cameraLive.liveCameraHidden, false);
-    assert.equal(app.cameraLive.liveCameraKeepAliveTimer, null);
-    assert.equal(camAbort.signal.aborted, true);
-    assert.deepEqual(bridgeStoppedDids, ["cam-1"]);
-    assert.ok(
-      httpUrls.some((url) => url.includes("/miotspec/action")),
-      "authenticated P2P stop-stream action must fire with captured session before credentials clear",
-    );
     assert.ok(deletedSecrets.includes("mi_session"));
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, unknown>;
     assert.equal(stored["miSession"], undefined);

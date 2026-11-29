@@ -187,7 +187,7 @@ struct InteractiveNotificationTests {
             roomName: "玄关",
             model: "isa.camera.hlc7",
             isOnline: true,
-            kind: .camera(CameraSpec(entityId: "camera.doorbell", isOn: true))
+            kind: .camera(CameraSpec(entityId: "camera.doorbell", isOn: true, streamEntityId: "camera.doorbell"))
         )
         let provider = MockProvider(devices: [leakSensor, camera])
         let store = try await Self.makeStore(devices: [leakSensor, camera], provider: provider)

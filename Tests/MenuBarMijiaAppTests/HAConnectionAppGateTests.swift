@@ -211,7 +211,7 @@ struct HAConnectionAppGateTests {
             roomName: "玄关",
             model: "ha.camera",
             isOnline: true,
-            kind: .camera(CameraSpec(entityId: "camera.porch", isOn: true))
+            kind: .camera(CameraSpec(entityId: "camera.porch", isOn: true, streamEntityId: "camera.porch"))
         )
         let haLight = SmartDevice(
             id: "ha-light-1",
@@ -293,7 +293,7 @@ struct HAConnectionAppGateTests {
             roomName: "后院",
             model: "ha.camera",
             isOnline: true,
-            kind: .camera(CameraSpec(entityId: "camera.yard", isOn: true))
+            kind: .camera(CameraSpec(entityId: "camera.yard", isOn: true, streamEntityId: "camera.yard"))
         )
         var snapshot = SynthesizedHome(devices: [haCam])
         snapshot.isInitialLoadComplete = true

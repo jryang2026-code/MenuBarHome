@@ -1321,11 +1321,8 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
         availableNightShots: [],
         motionDetectionEntityId: "miot:cam_hub_1:5",
         isMotionDetectionOn: false,
-        streamEntityId: "miot:cam_hub_1:2",
-        subdid: "sub_child_88",
-        gatewayDid: "gw_hub_99",
-        gatewayModel: "xiaomi.gateway.hub1",
-        gatewayLocalIp: "192.168.31.88",
+        streamEntityId: null,
+        supportsLiveView: false,
       },
     };
 
@@ -1373,10 +1370,7 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
     assert.equal(updatedCam.kind.kind, "camera");
     if (updatedCam.kind.kind === "camera") {
       assert.equal(updatedCam.kind.isMotionDetectionOn, true);
-      assert.equal(updatedCam.kind.subdid, "sub_child_88");
-      assert.equal(updatedCam.kind.gatewayDid, "gw_hub_99");
-      assert.equal(updatedCam.kind.gatewayModel, "xiaomi.gateway.hub1");
-      assert.equal(updatedCam.kind.gatewayLocalIp, "192.168.31.88");
+      assert.equal(updatedCam.kind.supportsLiveView, false);
     }
   });
 

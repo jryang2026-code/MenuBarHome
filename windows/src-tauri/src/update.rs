@@ -510,7 +510,7 @@ pub(crate) async fn install_update(app: AppHandle, asset: InstallerAssetPayload)
     let app_for_exit = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(150));
-        shutdown_camera_daemons();
+        shutdown_ha_camera_proxy();
         app_for_exit.exit(0);
     });
     Ok(())

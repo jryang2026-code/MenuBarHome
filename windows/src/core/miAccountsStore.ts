@@ -846,7 +846,6 @@ function extractDeviceMiotCommandDids(device: SmartDevice,
       break;
     case "camera": addAddress(k.entityId);
       addAddress(k.motionDetectionEntityId);
-      if (k.gatewayDid) dids.add(k.gatewayDid);
       break;
     case "cover": addAddress(k.entityId);
       break;

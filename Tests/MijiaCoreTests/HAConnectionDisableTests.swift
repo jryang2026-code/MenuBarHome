@@ -118,11 +118,7 @@ struct HAConnectionDisableTests {
             return []
         }
 
-        func resolveCameraStream(
-            for device: SmartDevice,
-            quality: XiaomiCameraStreamQuality,
-            channel: Int
-        ) async throws -> CameraStreamSource {
+        func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
             cameraResolveCalls.append(device.id)
             return .hls(URL(string: "http://192.168.1.50:8123/api/hls/master.m3u8")!)
         }
@@ -367,7 +363,7 @@ struct HAConnectionDisableTests {
         await shutdownGate.waitUntilEntered()
         let haRefreshBefore = await haStub.refreshCalls
         let historyDuringShutdown = await dual.fetchSensorHistory(deviceId: "ha-sensor", window: .last24Hours, now: Date())
-        let streamDuringShutdown = try? await dual.resolveCameraStream(for: haCam, quality: .sd, channel: 0)
+        let streamDuringShutdown = try? await dual.resolveCameraStream(for: haCam)
         #expect(historyDuringShutdown.isEmpty && streamDuringShutdown == nil)
         #expect(await haStub.refreshCalls == haRefreshBefore)
         #expect(await haStub.sensorHistoryCalls.isEmpty)

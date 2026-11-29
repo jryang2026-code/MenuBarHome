@@ -132,12 +132,9 @@ struct MiCloudSyncResilienceTests {
             }
         }
 
-        // Camera stream actions return their URL without a `code`; that output is the answer.
-        let streamURL = "https://example.com/live.m3u8"
-        let outOnly = try await client(result: #"{"out":["\#(streamURL)"]}"#).callAction(call)
-        #expect(outOnly["out"]?.arrayValue?.first?.stringValue == streamURL)
-        let urlOnly = try await client(result: #"{"url":"\#(streamURL)"}"#).callAction(call)
-        #expect(urlOnly["url"]?.stringValue == streamURL)
+        // Actions with non-empty `out` carry real output without a `code`.
+        let outOnly = try await client(result: #"{"out":["ok"]}"#).callAction(call)
+        #expect(outOnly["out"]?.arrayValue?.first?.stringValue == "ok")
 
         // A negative per-item code is still the device's own verdict, not a parse failure.
         await #expect(throws: MiCloudError.deviceError(

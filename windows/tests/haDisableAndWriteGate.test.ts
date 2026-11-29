@@ -635,10 +635,8 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
 
     setHostDeviceSourcePin(app, pairedBefore.id, "homeAssistant");
     app.cameraLive.activeLiveCameraId = haCam.id;
-    app.cameraLive.liveCameraKeepAliveTimer = window.setInterval(() => {}, 15_000);
     await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
     assert.equal(app.cameraLive.activeLiveCameraId, null);
-    assert.equal(app.cameraLive.liveCameraKeepAliveTimer, null);
 
     await setHaConnectionEnabledOnHost(app, true);
     const miCamAfterReenable = app.devices.find((d) => d.name === "客厅摄像机")!;
