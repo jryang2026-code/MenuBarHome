@@ -109,7 +109,7 @@
 
 ## 四、Manifest 字段表与禁止字段
 
-每个进程外适配器随包提供只读 `adapter-manifest.json`，结构由 [`Shared/adapterManifest.schema.json`](../../Shared/adapterManifest.schema.json) 约束，**独立于内置清单 `Shared/capability-manifest.json`**。
+每个进程外适配器随包提供只读 `adapter-manifest.json`，结构由原 `Shared/adapterManifest.schema.json` 约束，**独立于内置清单 `Shared/capability-manifest.json`**。
 
 ### 4.1 允许字段表
 
@@ -226,9 +226,9 @@ JSON-RPC 2.0 协议层错误保留标准码（`-32700` ~ `-32603`），适配器
 
 ## 十、验证与门禁
 
-- Schema 契约：[`Shared/adapterManifest.schema.json`](../../Shared/adapterManifest.schema.json)
-- 黄金语料目录：[`Tests/Fixtures/adapter-protocol/`](../../Tests/Fixtures/adapter-protocol/)（覆盖合法/非法 manifest 及 `initialize`/`snapshot` JSON-RPC 2.0 请求响应对）
-- 静态校验脚本：[`scripts/check_adapter_protocol.py`](../../scripts/check_adapter_protocol.py)（纯 Python 标准库，纳入 `scripts/check.sh --script-tests` 与 `--changed` 门禁）
+- Schema 契约：`Shared/adapterManifest.schema.json`（已随 1.5.0 外设插件移除）
+- 黄金语料目录：`Tests/Fixtures/adapter-protocol/`（已随 1.5.0 外设插件移除；原覆盖合法/非法 manifest 及 `initialize`/`snapshot` JSON-RPC 2.0 请求响应对）
+- 静态校验脚本：`scripts/check_adapter_protocol.py`（已随 1.5.0 外设插件移除）
 
 ## 参考与依据
 

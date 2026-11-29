@@ -240,16 +240,9 @@
       "windows": "supported"
     },
     {
-      "id": "tv-media-bridge",
-      "en": "TVs, Now Playing & TV Bridge",
-      "zh": "电视、正在播放与多品牌电视桥",
-      "macos": "supported",
-      "windows": "supported"
-    },
-    {
-      "id": "external-display-ddc",
-      "en": "External Display Control (DDC/CI)",
-      "zh": "外接显示器控制（DDC/CI）",
+      "id": "tv-media",
+      "en": "TVs & Now Playing",
+      "zh": "电视与正在播放",
       "macos": "supported",
       "windows": "supported"
     },

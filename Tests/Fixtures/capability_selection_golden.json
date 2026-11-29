@@ -72,12 +72,6 @@
         "connection": "home-assistant", "sourceScope": "ha:http://home.local:8123",
         "isSourceAvailable": true, "upstreamHiddenOrDisabled": true, "participatesInAllOff": false,
         "safetySignals": ["leak"], "readKeys": ["binary_sensor.hidden_leak"], "safetyReadKeys": ["binary_sensor.hidden_leak"]
-      },
-      {
-        "id": "tv.lg_oled", "name": "客厅 LG 电视", "category": "tv",
-        "connection": null, "sourceScope": "lg:oled",
-        "isSourceAvailable": true, "upstreamHiddenOrDisabled": false, "participatesInAllOff": true,
-        "safetySignals": [], "readKeys": ["lg:oled:power"], "safetyReadKeys": []
       }
     ],
     "scenes": [
@@ -247,8 +241,8 @@
       "safetyPolicy": { "enabledSignals": ["leak"], "starredDeviceIds": [] },
       "references": {
         "timers": [
-          { "id": "timer.study_off", "name": "10分钟后关书房灯", "partition": "waiting", "targetIds": ["light.study_desk"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false },
-          { "id": "timer.group_missed", "name": "全屋灯组定时", "partition": "missed", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "allTargetsLGLan": false }
+          { "id": "timer.study_off", "name": "10分钟后关书房灯", "partition": "waiting", "targetIds": ["light.study_desk"], "sourceScopes": ["mi:acctA"] },
+          { "id": "timer.group_missed", "name": "全屋灯组定时", "partition": "missed", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"] }
         ],
         "automations": [
           { "id": "rule.night_lights", "name": "夜间关灯", "isEnabled": true, "action": { "kind": "quickAction", "quickAction": "lightsOff" }, "sourceScopes": ["mi:acctA"] },
@@ -291,10 +285,10 @@
       "expectedBlockingReasons": [],
       "expectedPreservedPreferenceDeviceIds": ["light.living_main", "light.study_desk"],
       "expectedPartition": {
-        "availableDeviceIds": ["plug.heater_outlet", "plug.ha_offline", "climate.bedroom_ac", "camera.entry_cam", "sensor.kitchen_leak", "sensor.study_th", "tv.lg_oled"],
+        "availableDeviceIds": ["plug.heater_outlet", "plug.ha_offline", "climate.bedroom_ac", "camera.entry_cam", "sensor.kitchen_leak", "sensor.study_th"],
         "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": ["plug.heater_outlet", "plug.ha_offline", "climate.bedroom_ac", "camera.entry_cam", "sensor.kitchen_leak", "sensor.study_th", "tv.lg_oled"],
-        "readPlanKeys": ["102.2.1", "102.3.1", "102.3.2", "103.2.1", "103.2.2", "103.3.1", "104.2.1", "105.2.1", "105.3.1", "106.2.1", "106.2.2", "lg:oled:power", "switch.balcony"],
+        "safetyEvaluationDeviceIds": ["plug.heater_outlet", "plug.ha_offline", "climate.bedroom_ac", "camera.entry_cam", "sensor.kitchen_leak", "sensor.study_th"],
+        "readPlanKeys": ["102.2.1", "102.3.1", "102.3.2", "103.2.1", "103.2.2", "103.3.1", "104.2.1", "105.2.1", "105.3.1", "106.2.1", "106.2.2", "switch.balcony"],
         "showsHiddenSafetyNotice": false
       },
       "expectLeakAlertWhenSensorTriggers": null
@@ -392,7 +386,7 @@
       "expectLeakAlertWhenSensorTriggers": false
     },
     {
-      "id": "disable_ha_connection_pauses_scene_automation_and_dynamic_all_off_but_keeps_lg_lan_timer",
+      "id": "disable_ha_connection_pauses_scene_automation_and_dynamic_all_off",
       "current": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
@@ -408,8 +402,7 @@
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
       "references": {
         "timers": [
-          { "id": "timer.foreign_ha", "name": "HA异源定时", "partition": "foreign", "targetIds": ["light.living_main"], "sourceScopes": ["ha:http://home.local:8123"], "allTargetsLGLan": false },
-          { "id": "timer.lg_sleep", "name": "电视睡眠关机", "partition": "waiting", "targetIds": ["tv.lg_oled"], "sourceScopes": ["ha:http://home.local:8123"], "allTargetsLGLan": true }
+          { "id": "timer.foreign_ha", "name": "HA异源定时", "partition": "foreign", "targetIds": ["light.living_main"], "sourceScopes": ["ha:http://home.local:8123"] }
         ],
         "automations": [
           { "id": "rule.movie_scene", "name": "连上家庭Wi-Fi开观影", "isEnabled": true, "action": { "kind": "scene", "sceneId": "scene.ha_movie" }, "sourceScopes": ["ha:http://home.local:8123"] },
@@ -444,10 +437,10 @@
       "expectedBlockingReasons": [],
       "expectedPreservedPreferenceDeviceIds": [],
       "expectedPartition": {
-        "availableDeviceIds": ["light.study_desk", "tv.lg_oled"],
+        "availableDeviceIds": ["light.study_desk"],
         "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": ["light.study_desk", "tv.lg_oled"],
-        "readPlanKeys": ["101.2.1", "101.2.2", "lg:oled:power"],
+        "safetyEvaluationDeviceIds": ["light.study_desk"],
+        "readPlanKeys": ["101.2.1", "101.2.2"],
         "showsHiddenSafetyNotice": false
       },
       "expectLeakAlertWhenSensorTriggers": null
@@ -469,8 +462,8 @@
       "safetyPolicy": { "enabledSignals": ["smoke"], "starredDeviceIds": [] },
       "references": {
         "timers": [
-          { "id": "timer.accta_desk", "name": "书房灯定时", "partition": "waiting", "targetIds": ["light.study_desk"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false },
-          { "id": "timer.acctb_check", "name": "父母家设备定时", "partition": "waiting", "targetIds": ["sensor.acctb_smoke"], "sourceScopes": ["mi:acctB"], "allTargetsLGLan": false }
+          { "id": "timer.accta_desk", "name": "书房灯定时", "partition": "waiting", "targetIds": ["light.study_desk"], "sourceScopes": ["mi:acctA"] },
+          { "id": "timer.acctb_check", "name": "父母家设备定时", "partition": "waiting", "targetIds": ["sensor.acctb_smoke"], "sourceScopes": ["mi:acctB"] }
         ],
         "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
         "preferences": {
@@ -515,7 +508,7 @@
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
       "references": {
         "timers": [
-          { "id": "timer.unindexed_target", "name": "未知归属定时", "partition": "waiting", "targetIds": ["light.unloaded_999"], "sourceScopes": ["mi:acctA", "mi:acctB"], "allTargetsLGLan": false }
+          { "id": "timer.unindexed_target", "name": "未知归属定时", "partition": "waiting", "targetIds": ["light.unloaded_999"], "sourceScopes": ["mi:acctA", "mi:acctB"] }
         ],
         "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
         "preferences": {
@@ -612,7 +605,7 @@
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
       "references": {
         "timers": [
-          { "id": "timer.unindexed_mi", "name": "未缓存米家定时", "partition": "waiting", "targetIds": ["light.unloaded_mi"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false }
+          { "id": "timer.unindexed_mi", "name": "未缓存米家定时", "partition": "waiting", "targetIds": ["light.unloaded_mi"], "sourceScopes": ["mi:acctA"] }
         ],
         "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
         "preferences": {
@@ -657,7 +650,7 @@
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
       "references": {
         "timers": [
-          { "id": "timer.unindexed_cross", "name": "跨平台未缓存定时", "partition": "waiting", "targetIds": ["light.unloaded_cross"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "allTargetsLGLan": false }
+          { "id": "timer.unindexed_cross", "name": "跨平台未缓存定时", "partition": "waiting", "targetIds": ["light.unloaded_cross"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"] }
         ],
         "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
         "preferences": {
@@ -675,94 +668,6 @@
       "expectedBlockingReasons": [
         { "kind": "unresolvedReferenceOwnership", "referenceId": "timer.unindexed_cross", "detail": "light.unloaded_cross" }
       ],
-      "expectedPreservedPreferenceDeviceIds": [],
-      "expectedPartition": {
-        "availableDeviceIds": ["light.study_desk"],
-        "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": ["light.study_desk"],
-        "readPlanKeys": ["101.2.1", "101.2.2"],
-        "showsHiddenSafetyNotice": false
-      },
-      "expectLeakAlertWhenSensorTriggers": null
-    },
-    {
-      "id": "preexisting_missing_lg_target_ignored_when_unrelated_capability_disabled",
-      "current": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": ["camera-live"],
-        "enabledCategories": ["camera", "tv"]
-      },
-      "proposed": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["camera", "tv"]
-      },
-      "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
-      "references": {
-        "timers": [
-          { "id": "timer.lg_stale", "name": "旧LG电视定时", "partition": "waiting", "targetIds": ["tv.lg_missing"], "sourceScopes": [], "allTargetsLGLan": true }
-        ],
-        "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
-        "preferences": {
-          "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
-          "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
-        },
-        "corruptedStoreReasons": [],
-        "expectedGeneration": 1,
-        "currentGeneration": 1
-      },
-      "expectedDisposition": "allowed",
-      "expectedCascadedCapabilities": ["camera-live"],
-      "expectedItemsToPause": [],
-      "expectedSoftNotices": [],
-      "expectedBlockingReasons": [],
-      "expectedPreservedPreferenceDeviceIds": [],
-      "expectedPartition": {
-        "availableDeviceIds": ["camera.entry_cam", "tv.lg_oled"],
-        "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": ["camera.entry_cam", "tv.lg_oled"],
-        "readPlanKeys": ["104.2.1", "lg:oled:power"],
-        "showsHiddenSafetyNotice": false
-      },
-      "expectLeakAlertWhenSensorTriggers": null
-    },
-    {
-      "id": "preexisting_missing_lg_target_paused_when_tv_category_disabled",
-      "current": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light", "tv"]
-      },
-      "proposed": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
-      "references": {
-        "timers": [
-          { "id": "timer.lg_stale", "name": "旧LG电视定时", "partition": "waiting", "targetIds": ["tv.lg_missing"], "sourceScopes": [], "allTargetsLGLan": true }
-        ],
-        "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
-        "preferences": {
-          "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
-          "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
-        },
-        "corruptedStoreReasons": [],
-        "expectedGeneration": 1,
-        "currentGeneration": 1
-      },
-      "expectedDisposition": "requiresPauseConfirmation",
-      "expectedCascadedCapabilities": ["tv"],
-      "expectedItemsToPause": [
-        { "kind": "waitingTimer", "id": "timer.lg_stale", "name": "旧LG电视定时", "connectionScopes": [], "affectedTargetIds": ["tv.lg_missing"], "affectedCapabilities": ["tv"] }
-      ],
-      "expectedSoftNotices": [],
-      "expectedBlockingReasons": [],
       "expectedPreservedPreferenceDeviceIds": [],
       "expectedPartition": {
         "availableDeviceIds": ["light.study_desk"],
@@ -1025,7 +930,7 @@
   "pausedTimerResumeCases": [
     {
       "id": "re_enabled_future_timer_arms_waiting",
-      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false },
+      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctA"],
@@ -1039,7 +944,7 @@
     },
     {
       "id": "re_enabled_expired_timer_moves_to_missed_for_confirmation",
-      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false },
+      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"] },
       "fireAtEpochSeconds": 1200,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctA"],
@@ -1053,7 +958,7 @@
     },
     {
       "id": "still_disabled_target_keeps_timer_paused",
-      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false },
+      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctA"],
@@ -1067,7 +972,7 @@
     },
     {
       "id": "changed_ha_server_scope_partitions_foreign",
-      "timer": { "id": "timer.ha_light", "name": "关客厅灯", "partition": "waiting", "targetIds": ["light.living_main"], "sourceScopes": ["ha:http://home.local:8123"], "allTargetsLGLan": false },
+      "timer": { "id": "timer.ha_light", "name": "关客厅灯", "partition": "waiting", "targetIds": ["light.living_main"], "sourceScopes": ["ha:http://home.local:8123"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["ha:http://other-ha.local:8123", "mi:acctA"],
@@ -1081,7 +986,7 @@
     },
     {
       "id": "re_enabled_group_timer_expands_device_group_and_arms_waiting",
-      "timer": { "id": "timer.group_lights", "name": "全屋关灯定时", "partition": "waiting", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "allTargetsLGLan": false, "pausedCapabilities": ["light"] },
+      "timer": { "id": "timer.group_lights", "name": "全屋关灯定时", "partition": "waiting", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "pausedCapabilities": ["light"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
@@ -1095,7 +1000,7 @@
     },
     {
       "id": "partially_disabled_cross_source_group_timer_stays_paused",
-      "timer": { "id": "timer.group_lights", "name": "全屋关灯定时", "partition": "waiting", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "allTargetsLGLan": false, "pausedCapabilities": ["home-assistant"] },
+      "timer": { "id": "timer.group_lights", "name": "全屋关灯定时", "partition": "waiting", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "pausedCapabilities": ["home-assistant"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
@@ -1109,7 +1014,7 @@
     },
     {
       "id": "missing_target_timer_stays_paused_while_category_still_disabled",
-      "timer": { "id": "timer.removed_ac", "name": "已删空调定时", "partition": "waiting", "targetIds": ["climate.removed_ac"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false, "pausedCapabilities": ["climate"] },
+      "timer": { "id": "timer.removed_ac", "name": "已删空调定时", "partition": "waiting", "targetIds": ["climate.removed_ac"], "sourceScopes": ["mi:acctA"], "pausedCapabilities": ["climate"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctA"],
@@ -1123,7 +1028,7 @@
     },
     {
       "id": "missing_target_timer_moves_to_missed_when_category_reenabled",
-      "timer": { "id": "timer.removed_ac", "name": "已删空调定时", "partition": "waiting", "targetIds": ["climate.removed_ac"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false, "pausedCapabilities": ["climate"] },
+      "timer": { "id": "timer.removed_ac", "name": "已删空调定时", "partition": "waiting", "targetIds": ["climate.removed_ac"], "sourceScopes": ["mi:acctA"], "pausedCapabilities": ["climate"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctA"],
@@ -1137,7 +1042,7 @@
     },
     {
       "id": "switched_mi_account_partitions_foreign_before_missing_target_check",
-      "timer": { "id": "timer.accta_missing", "name": "旧账号缺目标定时", "partition": "waiting", "targetIds": ["light.accta_only"], "sourceScopes": ["mi:acctA"], "allTargetsLGLan": false, "pausedCapabilities": ["light"] },
+      "timer": { "id": "timer.accta_missing", "name": "旧账号缺目标定时", "partition": "waiting", "targetIds": ["light.accta_only"], "sourceScopes": ["mi:acctA"], "pausedCapabilities": ["light"] },
       "fireAtEpochSeconds": 2000,
       "nowEpochSeconds": 1500,
       "activeConnectionScopes": ["mi:acctB"],

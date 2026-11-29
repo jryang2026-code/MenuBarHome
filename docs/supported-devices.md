@@ -4,7 +4,7 @@
 
 A quick lookup by device type. "Control" means the panel can switch or adjust it; "Read only" means it shows status but cannot be commanded from here. Every row names the capability it comes from in [`capabilities.json`](capabilities.json), and `scripts/check_supported_devices.py` fails the lint if this page and that file disagree.
 
-This page covers devices that reach the app through **Mi Home** (QR sign-in) or **Home Assistant**, plus optional local **read-only generic IP cameras**, **DDC/CI external monitors**, and the **LAN multi-brand TV bridge**. Other ecosystems such as **Google Home, Apple HomeKit (HomeKit Device), Tuya, and Matter/Zigbee** are supported by aggregating them in **Home Assistant** and connecting Home Assistant here.
+This page covers devices that reach the app through **Mi Home** (QR sign-in) or **Home Assistant**, plus optional local **read-only generic IP cameras**. Other ecosystems such as **Google Home, Apple HomeKit (HomeKit Device), Tuya, and Matter/Zigbee** are supported by aggregating them in **Home Assistant** and connecting Home Assistant here.
 
 ## By device type
 
@@ -24,8 +24,7 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 | Speakers | Control | Volume, mute, play state, Now Playing, and XiaoAI TTS / text directives on both platforms | `dehumidifiers-blankets-diffusers-speakers` |
 | Cameras and video doorbells | Control | Live view; dual-lens and pan-tilt on verified models; optional read-only generic RTSP/ONVIF/ISAPI/Dahua/Tapo cameras | `camera-live`, `generic-camera` |
 | Fish tanks, pet feeders | Control | Through the generic card; feeding asks for the portion | `fish-tanks-pet-feeders` |
-| Smart TVs & set-top boxes | Control | HA & Xiaomi TVs with Now Playing, draggable seek (when supported), and D-pad remote; macOS built-in LG webOS; plus optional LAN TV bridge (`mbh-tv-bridge`) focused on LG webOS, Xiaomi / Redmi, and Hisense (overseas VIDAA) | `tv-media-bridge` |
-| External monitors (DDC/CI) | Control | Optional on-demand brightness, input source (DP/HDMI/USB-C), and volume/mute on both platforms; power-off (`0xD6`) disabled for firmware safety | `external-display-ddc` |
+| Smart TVs & set-top boxes | Control | HA & Xiaomi TVs with Now Playing, draggable seek (when supported), and D-pad remote | `tv-media` |
 | Door locks | Read only | Battery and, when the model reports it, locked / unlocked. Xiaomi's spec offers no remote unlock | `locks-sensors` |
 | Motion, door/window, water-leak, light and air-quality sensors | Read only | Readings; temperature, humidity, PM2.5 and illuminance also get 24-hour and 7-day charts | `sensor-history` |
 | Gateways, routers, repeaters | Read only | On macOS, a generic card when the model exposes something usable; otherwise listed as skipped | `generic-device-cards` |

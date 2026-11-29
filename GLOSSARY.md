@@ -252,14 +252,6 @@ _Avoid_: Panel hotkey（主面板呼出热键）
 HA `media_player.*`、小米 MIoT 电视与音箱共享的四维播放态模型（`Sources/MijiaCore/MediaPlayback.swift`、`windows/src/core/mediaPlayback.ts`，配合 `MediaArtworkLoader.swift` / `ha_media_artwork` 同源鉴权封面代理与 2 秒防回跳 `MediaSeekGuard`）；仅当协议同时上报 `canSeek`、`duration` 与 `position` 时渲染可拖拽进度条，遥控键通过 `Tests/Fixtures/ha_remote_commands_golden.json` 按生态自适应映射。
 _Avoid_: Fake progress bar（伪进度条）、Player widget（播放器组件）
 
-**DDCCIDisplayController（外接显示器 DDC/CI 控制）**：
-默认关闭、按需探测的原生外接显示器控制模块（macOS `Sources/MijiaCore/DDC/DDCCIDisplayController.swift` / `Sources/MenuBarMijiaApp/ExternalDisplayStore.swift`；Windows `windows/src-tauri/src/ddc_ci.rs` / `windows/src/ui/ddcDisplaySection.ts`），仅开放可回读的亮度（`0x10`）、输入源（`0x60`）、音量（`0x62`）与静音（`0x8D`），严格禁用电源关屏码 `0xD6`（见 `Shared/tvProtocolCatalog.json` 与 ADR-0026）。
-_Avoid_: Monitor power switch（显示器电源开关）
-
-**TVBridge（进程外多品牌电视桥接插件，`mbh-tv-bridge`）**：
-遵循 ADR-0024 v1 与 ADR-0026 封闭命令动词表的可选独立 Go 单二进制进程（`adapters/mbh-tv-bridge/`，macOS `Sources/MijiaCore/TVBridge/TVBridgeClient.swift` / `Sources/MenuBarMijiaApp/TVBridgeStore.swift`，Windows `windows/src-tauri/src/tv_bridge.rs` / `windows/src/ui/tvBridgeSection.ts`），纯局域网运行且面板收起即停机；按 ID / MAC / 规范名执行非劫持去重，默认聚焦 `lg_webos_ssap`、`xiaomi_mitv_6095` 与 `hisense_vidaa_mqtt` 三大首发品牌。
-_Avoid_: Built-in TV backend（内置电视后端）、Third-party plugin loader（动态插件加载器）
-
 **DesktopAmbientContext（受控枚举桌面情境）**：
 遵循 ADR-0015 隐私边界的纯布尔/枚举桌面状态投影（`Sources/MijiaCore/DesktopAmbientContext.swift`、`windows/src/core/assistant/desktopContext.ts`），仅允许 `inMeeting`、`externalDisplayConnected`、`focusActive`、`lateNightWork`、`mediaPlaying` 5 个受控标签进入 AI 提示词与主动推荐排序，类型层面排除窗口标题、日历标题与 Wi-Fi SSID 等自由文本。
 _Avoid_: Raw OS telemetry（原始系统文本遥测）
