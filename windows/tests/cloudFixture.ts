@@ -33,7 +33,7 @@ const sensorSpec: MiotDeviceSpec = {
   }],
 };
 
-export function cloudFixture(intents: readonly DeviceIntent[]) {
+export function cloudFixture(_intents: readonly DeviceIntent[] = []) {
   const deviceRecords = [{ did: "fixture-light", name: "测试灯", model, isOnline: true, spec_type: spec.type }];
   const roomRecords: Array<{ id: string; name: string; dids: string[] }> = [];
   const groupMembers = new Map<string, Record<string, string>>();
@@ -158,7 +158,6 @@ export function cloudFixture(intents: readonly DeviceIntent[]) {
     habitLearningEnabled: false,
     miSession: { userId: "fixture-user", cUserId: "", ssecurity: security, serviceToken: "fixture-token", passToken: "", region: "cn" },
     cachedModelTypes: { [model]: spec.type, [sensorModel]: sensorSpec.type },
-    learnedShortcuts: [{ phrase: "部分失败", reply: "执行测试操作", intents, learnedAt: "2026-01-01T00:00:00Z" }],
   }));
   return {
     values,

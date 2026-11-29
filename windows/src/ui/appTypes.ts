@@ -2,7 +2,6 @@ import type { HabitEntry, HabitRecordingReceipt } from "../core/assistant.js";
 import type { LanguagePreference } from "../core/i18n.js";
 import type { MiSession } from "../core/miCloudClient.js";
 import type { DeviceCommand, DeviceIntent, SmartDevice, SynthesizedHome } from "../core/models.js";
-import type { HotkeyBinding } from "./hotkeyBindings.js";
 import type {
   AppAppearance,
   LayoutPrefs,
@@ -28,13 +27,6 @@ export type ConnectionMode = "demo" | "xiaomiCloud" | "homeAssistant";
  */
 export type QrLoginPhase = "idle" | "requesting" | "waiting" | "expired" | "failed";
 
-export interface LearnedShortcut {
-  readonly phrase: string;
-  readonly reply: string;
-  readonly intents: readonly DeviceIntent[];
-  readonly learnedAt: string;
-}
-
 export interface PersistedSettings {
   connectionMode: ConnectionMode;
   /** Prior real connection mode remembered when entering offline demo home so leaving demo restores it. */
@@ -50,8 +42,7 @@ export interface PersistedSettings {
   /** Per-device choice for 全关; missing means the default (plugs and vacuums stay out) (#23). */
   allOffOverrides: Record<string, boolean>;
   habitLearningEnabled: boolean;
-  learnedShortcuts: LearnedShortcut[];
-  /** Time-bucket habit entries learned from manual card actions and local commands (#113). */
+  /** Recently-used action counters learned from manual card actions and local commands. */
   habitEntries: HabitEntry[];
   hasCompletedOnboarding: boolean;
   isCompactGridMode: boolean;
@@ -85,18 +76,10 @@ export interface PersistedSettings {
   enableGlobalHotkey: boolean;
   /** Canonical global shortcut string (default `"Alt+M"`, #43). */
   globalHotkey: string;
-  /** Per-device / per-scene global hotkey bindings (P1-6, up to 8). */
-  customHotkeyBindings?: HotkeyBinding[];
   /** Registers `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MenuBarHome` when on. */
   launchAtLogin: boolean;
   /** Blocks manual & external URL device control while the Windows workstation is locked. */
   blockControlWhileLocked: boolean;
-  /**
-   * 主动建议 (P5b-W); missing means on, matching the manifest's `defaultOnFreshInstall` for
-   * `proactive-suggestions`. When off, nothing suggestion-specific is read, computed, prompted or
-   * counted.
-   */
-  proactiveSuggestionsEnabled?: boolean;
   /** Runs `menumijia://` links without the external-link confirmation prompt when on. */
   allowDirectURLControl: boolean;
   /** Per-camera custom stream URLs (e.g. Home Assistant / MJPEG), persisted across restarts. */

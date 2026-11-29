@@ -5,15 +5,8 @@ import type { Window } from "happy-dom";
 
 import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
 import { assertMissing } from "./dom.js";
-import {
-  UserHabitMemory,
-  forgetHabitItem,
-  listReadableHabits,
-  type HabitEntry,
-  type HabitSequenceEntry,
-} from "../src/core/assistant.js";
 import { setLanguage } from "../src/core/i18n.js";
-import type { HomeScene, SmartDevice } from "../src/core/models.js";
+import type { SmartDevice } from "../src/core/models.js";
 import {
   miSessionFingerprint,
   miSessionRejectedStorageKey,
@@ -390,135 +383,7 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
   });
 });
 
-describe("Wave 2 · Habit Memory Per-Item Viewing & Single-Item Deletion", () => {
-  const sampleDevices: readonly SmartDevice[] = [
-    {
-      id: "light.study_desk",
-      name: "书房台灯",
-      roomId: "study",
-      roomName: "书房",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.study_desk",
-        isOn: false,
-        brightnessPercent: 80,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    },
-    {
-      id: "climate.bedroom",
-      name: "主卧空调",
-      roomId: "bedroom",
-      roomName: "主卧",
-      model: "xiaomi.aircondition.mc5",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: "climate.bedroom",
-        isOn: false,
-        currentTemperature: 27,
-        targetTemperature: 25,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 1,
-        hvacMode: "cool",
-        availableModes: ["off", "cool", "heat"],
-        fanMode: null,
-        availableFanModes: [],
-      },
-    },
-  ];
-  const sampleScenes: readonly HomeScene[] = [];
-
-  it("formats readable habits across zh-Hans, zh-Hant, and en and forgets individual entries/phrases/sequences", () => {
-    const entries: HabitEntry[] = [
-      {
-        bucket: "夜晚",
-        dayType: "weekday",
-        targetId: "light.study_desk",
-        operationKey: "power:on",
-        count: 5,
-      },
-      {
-        bucket: "午间",
-        targetId: "climate.bedroom",
-        operationKey: "temp:26",
-        count: 2,
-      },
-    ];
-    const sequences: HabitSequenceEntry[] = [
-      {
-        afterKey: "light.study_desk|power:on",
-        targetId: "climate.bedroom",
-        operationKey: "power:on",
-        count: 3,
-      },
-    ];
-    const phrases = [{ phrase: "准备看书", summary: "打开书房台灯", count: 4 }];
-
-    const zhHansItems = listReadableHabits({
-      entries,
-      sequences,
-      phrases,
-      devices: sampleDevices,
-      scenes: sampleScenes,
-      lang: "zh-Hans",
-    });
-    assert.equal(zhHansItems.length, 4);
-    assert.match(zhHansItems[0]!.text, /夜晚常做（工作日）：.*书房台灯.*5 次/);
-    assert.match(zhHansItems[2]!.text, /口头禅「准备看书」/);
-    assert.match(zhHansItems[3]!.text, /之后常做：.*主卧空调.*3 次/);
-
-    const zhHantItems = listReadableHabits({
-      entries,
-      sequences,
-      phrases,
-      devices: sampleDevices,
-      scenes: sampleScenes,
-      lang: "zh-Hant",
-    });
-    assert.match(zhHantItems[1]!.text, /午間常做/);
-    assert.match(zhHantItems[2]!.text, /口頭禪/);
-
-    const enItems = listReadableHabits({
-      entries,
-      sequences,
-      phrases,
-      devices: sampleDevices,
-      scenes: sampleScenes,
-      lang: "en",
-    });
-    assert.match(enItems[0]!.text, /Evening \(Weekdays\): .*5x/);
-    assert.match(enItems[3]!.text, /After ".*": .*3x/);
-
-    const memory = new UserHabitMemory(entries, sequences);
-    assert.equal(memory.readableItems(sampleDevices, sampleScenes).length, 3);
-    assert.equal(memory.forget("e|夜晚|weekday|light.study_desk|power:on"), true);
-    assert.equal(memory.entries.length, 1);
-    assert.equal(memory.sequences.length, 1);
-
-    const afterSeqForget = forgetHabitItem(
-      { entries: memory.entries, sequences: memory.sequences, phrases },
-      "s|light.study_desk|power:on|climate.bedroom|power:on",
-    );
-    assert.equal(afterSeqForget.removed, true);
-    assert.equal(afterSeqForget.sequences.length, 0);
-    assert.equal(afterSeqForget.entries.length, 1);
-
-    const afterLegacyForget = forgetHabitItem(
-      afterSeqForget,
-      "e|午间|climate.bedroom|temp:26",
-    );
-    assert.equal(afterLegacyForget.removed, true);
-    assert.equal(afterLegacyForget.entries.length, 0);
-  });
-
+describe("Wave 2 · Settings All Off Checklist Safety", () => {
   it("omits cover devices from the Settings 'all off' checklist even with legacy true overrides", async () => {
     const app = startDemoApp({
       allOffOverrides: {

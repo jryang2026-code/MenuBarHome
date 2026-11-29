@@ -18,9 +18,7 @@ import type { HostMultiAccountState } from "./cloudRefresh.js";
 import {
   endpointAllowsSendingSecrets,
   partitionHabitReceipt,
-  type HabitLastAction,
   type HabitRecordingReceipt,
-  type HabitSequenceEntry,
 } from "../core/assistant.js";
 import {
   type HttpTransport,
@@ -117,11 +115,9 @@ import { scheduleUpgradeCleanup150 } from "../core/upgradeCleanup.js";
 import { applyGlobalHotkey, applyInterfaceLanguage, applyTemperatureSetting, bindGlobalKeys, bindLifecycleRecovery, checkForAppUpdate, disposeAppLifecycle, hasAnyConnectedOrSelectedDataSource, initializeCredentials, openSettingsSheet, openUpdatePage, restoreUpdateState, retryIdentityMigration, saveSettings, signOutXiaomiAccount, startTimerLoop, startUpdateInstall, submitServiceEndpoints, syncTimerLoopSchedule } from "./appLifecycle.js";
 import { handleNaturalCommand } from "./naturalCommand.js";
 import type { AssistantDiffPreview } from "../core/assistantDiffPreview.js";
-import type { PendingRoomGroupConfirm } from "./roomGroupActions.js";
 import { currentProactiveSuggestions } from "./proactive.js";
 import { SourceEpoch } from "./sourceEpoch.js";
 import { switchHome, switchSource } from "./sourceSwitch.js";
-import { bindPersistentUndoEvents, undoTrackerFor } from "./undoTracker.js";
 import { getHostApplyCommand, getUnsupportedLightEffects, markCloudValuesFresh, markCloudValuesStale, pruneUnsupportedLightEffectsOnHost, setCustomApplyCommand } from "./commandDispatch.js";
 import { getSpeakerDrawerItemState } from "./detailDrawers.js";
 import { disposeTvMediaEvents } from "./tvMediaDrawer.js";
@@ -130,7 +126,7 @@ import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCac
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
 import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin, writeMiAccountSelectionMutation } from "../core/miAccountControl.js";
 import { subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
-import { executeIntents, executeSingleCommand, getRunningBatch, getUndoActionBatch, habitSequences, lastHabitAction, unrecordHabits, type ExecuteIntentsOptions } from "./intentExecution.js";
+import { executeIntents, executeSingleCommand, getRunningBatch, getUndoActionBatch, unrecordHabits, type ExecuteIntentsOptions } from "./intentExecution.js";
 import { registerUndoActionBatch } from "../core/optimisticLock.js";
 import { tr3 } from "../core/safetyAndHealth.js";
 import {
@@ -167,19 +163,7 @@ import {
   type PanelPrioritySnapshot,
 } from "./panelSplitTiles.js";
 
-import { loadMoodSnapshots, MOOD_SNAPSHOTS_STORAGE_KEY, type MoodSnapshot } from "../core/moodSnapshot.js";
-import {
-  applyMoodForHost,
-  captureMoodForHost,
-  deleteMoodForHost,
-  dismissPendingMoodPrompts,
-  renderMoodPrompt,
-  type PendingMoodCapturePrompt,
-  type PendingMoodConfirmationPrompt,
-} from "./moods.js";
-import type { HotkeyExecutionOutcome } from "./hotkeyBindings.js";
-
-export { undoBannerMs, undoDeviceCount } from "./undoTracker.js";
+export { undoBannerMs, undoDeviceCount } from "./speechGuard.js";
 
 export type HaConnectionBlock = "plaintext" | "auth" | "stale" | "none";
 
@@ -384,27 +368,8 @@ export class MenuMijiaWindowsApp {
     return activeRoomOptions(this);
   }
 
-  public moodAvailableRooms(): RoomOption[] {
-    return this.roomOptions;
-  }
-
   public get activeRoomId(): string | null {
     return this.listCut.kind === "room" ? this.listCut.roomId : null;
-  }
-
-  public captureMood(
-    name: string,
-    roomId: string | null = this.listCut.kind === "room" ? this.listCut.roomId : null,
-  ): boolean {
-    return captureMoodForHost(this, name, roomId);
-  }
-
-  public deleteMood(id: string): void {
-    deleteMoodForHost(this, id);
-  }
-
-  public applyMood(id: string): Promise<HotkeyExecutionOutcome> {
-    return applyMoodForHost(this, id);
   }
 
   public selectRoom(roomId: string | null, roomName?: string): void {
@@ -472,8 +437,6 @@ export class MenuMijiaWindowsApp {
   public groupOwnerByMemberDid = new Map<string, string>();
   /** Inline omnibar diff preview awaiting Confirm/Cancel for multi-device or high-risk commands. */
   public pendingDiffPreview: AssistantDiffPreview | null = null;
-  /** Single-batch high-risk confirmation for room auto-group actions. */
-  public pendingRoomGroupConfirm: PendingRoomGroupConfirm | null = null;
   /** Disambiguation choices that wait for a tap instead of running by themselves (#21). */
   public pendingSuggestions: AssistantSuggestion[] = [];
   public panelGeometryUpdates: Promise<void> = Promise.resolve();
@@ -603,14 +566,11 @@ export class MenuMijiaWindowsApp {
     x: number;
     y: number;
     deviceId?: string;
-    groupId?: string;
     roomTarget?: { readonly roomId: string; readonly originalName: string };
     kindTarget?: DeviceKindTag;
     roomBar?: boolean;
   } | null = null;
   public prompt:
-    | { kind: "newGroup"; deviceId: string }
-    | { kind: "renameGroup"; groupId: string }
     | { kind: "renameDevice"; deviceId: string }
     | { kind: "roomOrderEditor" }
     | null = null;
@@ -621,15 +581,7 @@ export class MenuMijiaWindowsApp {
   public isRecordingHotkey = false;
   public hotkeyNeedsHint = false;
   public hotkeyRegistrationError: string | null = null;
-  public isRecordingCustomHotkeyId: string | null = null;
-  public customHotkeyConflictError: string | null = null;
-  public customHotkeyRegistrationErrors: Record<string, string> = {};
-  public isAddingCustomHotkey = false;
-  public newCustomHotkeyTargetKey = "";
-  public moods: MoodSnapshot[] = loadMoodSnapshots();
   public lastCoverPositions: Record<string, number> = {};
-  public pendingMoodCapture: PendingMoodCapturePrompt | null = null;
-  public pendingMoodConfirm: PendingMoodConfirmationPrompt | null = null;
   /** Retryable diagnostic when settings or credential vault reads failed during legacy migration. */
   public identityMigrationDiagnostic: string | null = null;
 
@@ -748,11 +700,6 @@ export class MenuMijiaWindowsApp {
     const onCrossWindowSettingsSync = (event?: Event) => {
       if (!this.root.isConnected) return;
       const storageKey = event && "key" in event ? (event as StorageEvent).key : null;
-      if (storageKey === MOOD_SNAPSHOTS_STORAGE_KEY) {
-        this.moods = loadMoodSnapshots();
-        this.render();
-        return;
-      }
       if (storageKey && storageKey !== STORAGE_KEY) {
         return;
       }
@@ -762,25 +709,17 @@ export class MenuMijiaWindowsApp {
       if (!this.root.isConnected || !this.isStandaloneSettingsWindow) return;
       this.requestCloseSettingsSheet();
     };
-    const onCrossWindowMoodsSync = () => {
-      if (!this.root.isConnected) return;
-      this.moods = loadMoodSnapshots();
-      this.render();
-    };
     window.addEventListener("menumijia:select-settings-tab", onSelectSettingsTab);
     window.addEventListener("menumijia:settings-sync", onCrossWindowSettingsSync);
-    window.addEventListener("menumijia:moods-sync", onCrossWindowMoodsSync);
     window.addEventListener("menumijia:request-close-settings", onRequestCloseSettings);
     window.addEventListener("storage", onCrossWindowSettingsSync);
     this.appDisposers.push(
       () => window.removeEventListener("blur", onBlurCancelAllOff),
       () => window.removeEventListener("menumijia:select-settings-tab", onSelectSettingsTab),
       () => window.removeEventListener("menumijia:settings-sync", onCrossWindowSettingsSync),
-      () => window.removeEventListener("menumijia:moods-sync", onCrossWindowMoodsSync),
       () => window.removeEventListener("menumijia:request-close-settings", onRequestCloseSettings),
       () => window.removeEventListener("storage", onCrossWindowSettingsSync),
       unsubscribeHaLifecycle,
-      () => undoTrackerFor(this).dispose(),
     );
     this.bindLayoutGestures();
     if (!this.isStandaloneSettingsWindow) {
@@ -890,7 +829,6 @@ export class MenuMijiaWindowsApp {
     }
     this.loadedSettings = reloaded;
     this.settings = reloaded.settings;
-    this.moods = loadMoodSnapshots();
     // `writeSettingsForStorage` strips credential secrets from localStorage, so keep live
     // in-memory credentials intact across cross-window sync (unless sign-out/revocation
     // cleared them) while re-hydrating authoritatively from CredentialVault below.
@@ -1013,7 +951,6 @@ export class MenuMijiaWindowsApp {
     this.pipeline.clearTransientState();
     this.pipeline.eventScope.abort();
     this.clearPendingHighRisk();
-    dismissPendingMoodPrompts(this);
     this.cancelAllOffHold();
     for (const stop of this.appDisposers.splice(0)) stop();
     if (this.cameraLive.activeLiveCameraId !== null) {
@@ -1040,9 +977,7 @@ export class MenuMijiaWindowsApp {
       this.isEditingLayout ||
       this.isHomeMenuOpen ||
       this.ctxMenu !== null ||
-      this.prompt !== null ||
-      this.pendingMoodCapture !== null ||
-      this.pendingMoodConfirm !== null
+      this.prompt !== null
     );
   }
 
@@ -1395,7 +1330,6 @@ export class MenuMijiaWindowsApp {
 
   public async handleNaturalCommand(rawInput: string, preferDiffPreview = false): Promise<void> {
     if (await rejectIfControlBlockedWhileLocked(this)) return;
-    if (this.pendingRoomGroupConfirm) this.pendingRoomGroupConfirm = null;
     return handleNaturalCommand(this, rawInput, preferDiffPreview);
   }
 
@@ -1468,14 +1402,6 @@ export class MenuMijiaWindowsApp {
     return executeSingleCommand(this, device, command, summary, intent, readBackPower, options);
   }
 
-
-  public habitSequences(): HabitSequenceEntry[] {
-    return habitSequences();
-  }
-
-  public lastHabitAction(): HabitLastAction | null {
-    return lastHabitAction();
-  }
 
   private unrecordHabits(receipt: HabitRecordingReceipt): void {
     unrecordHabits(this, receipt);
@@ -2082,7 +2008,7 @@ export class MenuMijiaWindowsApp {
         const header =
           section.title === null
             ? ""
-            : `<button class="cc-group-header ${collapsed ? "is-collapsed" : ""}" data-collapse="${this.escapeHtml(section.id)}" ${section.groupId ? `data-group-id="${this.escapeHtml(section.groupId)}"` : ""}>
+            : `<button class="cc-group-header ${collapsed ? "is-collapsed" : ""}" data-collapse="${this.escapeHtml(section.id)}">
                 <span class="cc-group-caret">${SF_ICONS.chevronDown}</span>
                 <span class="cc-group-title">${this.escapeHtml(section.title)}</span>
                 <span class="cc-group-count">${section.devices.length}</span>
@@ -2270,7 +2196,7 @@ export class MenuMijiaWindowsApp {
   }
 
   public renderPrompt(): string {
-    return renderUrlConfirmationPrompt(this) || renderMoodPrompt(this) || renderPrompt(this);
+    return renderUrlConfirmationPrompt(this) || renderPrompt(this);
   }
 
   public renderOnboardingModal(): string {
@@ -2283,7 +2209,6 @@ export class MenuMijiaWindowsApp {
 
   public bindEvents(): void {
     bindEventsImpl(this);
-    bindPersistentUndoEvents(this);
   }
 
   public startEditing(): void {
@@ -2318,19 +2243,9 @@ export class MenuMijiaWindowsApp {
     const name = raw.trim();
     const p = this.prompt;
     if (!p || p.kind === "roomOrderEditor") return;
-    if (p.kind === "newGroup") {
-      if (!name) return;
-      const id = `g${Date.now().toString(36)}`;
-      this.layout.groups.push({ id, name });
-      this.layout.groupMap[p.deviceId] = id;
-    } else if (p.kind === "renameGroup") {
-      if (!name) return;
-      this.layout.groups = this.layout.groups.map((g) => (g.id === p.groupId ? { id: g.id, name } : g));
-    } else {
-      const original = this.devices.find((d) => d.id === p.deviceId)?.name;
-      if (!name || name === original) delete this.layout.aliases[p.deviceId];
-      else this.layout.aliases[p.deviceId] = name;
-    }
+    const original = this.devices.find((d) => d.id === p.deviceId)?.name;
+    if (!name || name === original) delete this.layout.aliases[p.deviceId];
+    else this.layout.aliases[p.deviceId] = name;
     this.saveLayout();
     this.closePrompt();
   }
@@ -2344,13 +2259,6 @@ export class MenuMijiaWindowsApp {
     const r = el.getBoundingClientRect();
     const p = this.dragPointer;
     el.style.translate = `${p.x - p.grabX - r.left}px ${p.y - p.grabY - r.top}px`;
-  }
-
-  /** Section of a device on the current page: "pinned", a user group id, or "rest". */
-  private sectionOf(id: string): string {
-    if (this.selectedRoom === "全部" && isDevicePinned(id, this.layout)) return "pinned";
-    const g = this.layout.groupMap[id];
-    return g && this.layout.groups.some((x) => x.id === g) ? g : "rest";
   }
 
   /** Before/after the hovered card (top or left half = before); first when above every card. */
@@ -2378,11 +2286,6 @@ export class MenuMijiaWindowsApp {
     const slot = `${target}|${after}`;
     if (this.lastSwap?.slot === slot) return;
     this.lastSwap = { slot, at: now };
-    const to = this.sectionOf(target);
-    const from = this.sectionOf(dragged);
-    if (to !== from && to !== "pinned" && from !== "pinned") {
-      if (to === "rest") delete this.layout.groupMap[dragged]; else this.layout.groupMap[dragged] = to;
-    }
     this.layout.order = moveInOrder(this.layout.order, this.devices.map((d) => d.id), dragged, target, after);
     this.saveLayout();
     this.render();
@@ -2500,7 +2403,6 @@ export class MenuMijiaWindowsApp {
         this.isRoomBrowseMenuOpen ||
         this.expandedDeviceId !== null;
       this.clearPendingHighRisk({ syncPin: false });
-      dismissPendingMoodPrompts(this);
       resetPanelSplitTransientState(this);
       if (hadTransientSplit) {
         this.expandedDeviceId = null;

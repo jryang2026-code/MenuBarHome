@@ -10,10 +10,9 @@ import { setLanguage } from "../src/core/i18n.js";
 import { MiCloudChannelWriteBatcher } from "../src/core/miCloud/channelWriteBatcher.js";
 import { MiCloudClient, type MiotPropWrite } from "../src/core/miCloud/client.js";
 import type { MiotDeviceSpec } from "../src/core/miCloud/spec.js";
-import { claimDeviceWrite } from "../src/core/optimisticLock.js";
 import { miSessionFingerprint, storeCachedXiaomiTopology } from "../src/core/pollingPolicy.js";
 import { setChannelWriteBatcherForTesting, waitForSliderMailboxIdle } from "../src/ui/commandDispatch.js";
-import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
+import type { SmartDevice } from "../src/core/models.js";
 
 async function waitUntil(predicate: () => boolean, label: string, maxTicks = 300): Promise<void> {
   for (let i = 0; i < maxTicks; i += 1) {
@@ -23,14 +22,6 @@ async function waitUntil(predicate: () => boolean, label: string, maxTicks = 300
   assert.fail(`Timed out waiting for: ${label}`);
 }
 
-const mkLight = (id: string, brightness: number, colorTemp: number): SmartDevice => ({
-  id, name: id, roomId: "room", roomName: "Room", model: "ha.light", isOnline: true, sourceBackend: "homeAssistant",
-  kind: {
-    kind: "light", entityId: `light.${id}`, isOn: true, brightnessPercent: brightness, colorTempKelvin: colorTemp,
-    minKelvin: 2700, maxKelvin: 6500, currentEffect: null, availableEffects: [],
-  },
-});
-
 const mkCover = (id: string, pos: number, subtype: "window-opener" | "garage-door"): SmartDevice => ({
   id, name: id, roomId: "room", roomName: "Room", model: "ha.cover", isOnline: true, sourceBackend: "homeAssistant",
   kind: {
@@ -38,16 +29,6 @@ const mkCover = (id: string, pos: number, subtype: "window-opener" | "garage-doo
     openDescription: null, closeDescription: null, pauseDescription: null, batteryPercent: null, faultText: null,
   },
 });
-
-function mountMoodApp(devices: SmartDevice[]): MenuMijiaWindowsApp {
-  Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: { invoke: async () => false } });
-  const app = new MenuMijiaWindowsApp(document.querySelector<HTMLElement>("#app")!);
-  app.settings.connectionMode = "homeAssistant";
-  app.settings.haBaseURL = "http://homeassistant.local:8123";
-  app.refreshDevices = async () => {};
-  app.devices = structuredClone(devices);
-  return app;
-}
 
 let dom: Window;
 beforeEach(() => {
@@ -61,104 +42,7 @@ afterEach(async () => {
   await closeTestWindow(dom);
 });
 
-describe("Windows control write safety gates (H-01 / H-10 / H-03 / H-04)", () => {
-  it("H-01: a manual write to device A while slow B is still applying keeps A out of the mood undo", async () => {
-    const app = mountMoodApp([mkLight("a", 40, 3200), mkLight("b", 40, 3200)]);
-    assert.equal(app.captureMood("Read", "room"), true);
-    const moodId = app.moods[0]!.id;
-    app.devices = [mkLight("a", 90, 5000), mkLight("b", 90, 5000)];
-
-    const sent: DeviceCommand[] = [];
-    const held: Array<() => void> = [];
-    app.applyCommand = async (cmd) => {
-      sent.push(cmd);
-      if (cmd.entityId === "light.b") await new Promise<void>((r) => { held.push(r); });
-      return true;
-    };
-
-    const run = app.applyMood(moodId);
-    await waitUntil(() => held.length === 1, "slow B write in flight");
-    // The user takes A over mid-flight and publishes their own undo banner.
-    claimDeviceWrite(app, "a");
-    const manualUndo = { summary: "manual A", steps: [{ deviceId: "a", commands: [] }], expiresAtMs: Date.now() + 8_000 };
-    app.lastUndoAction = manualUndo;
-    while (held.length > 0) { held.shift()!(); await setImmediate(); }
-    assert.equal((await run).status, "executed");
-
-    assert.equal(app.lastUndoAction, manualUndo, "the mood must not overwrite the newer undo banner");
-  });
-
-  it("H-01: a device taken over after the mood finished receives no stale restore on Undo", async () => {
-    const app = mountMoodApp([mkLight("a", 40, 3200), mkLight("b", 40, 3200)]);
-    assert.equal(app.captureMood("Read", "room"), true);
-    const moodId = app.moods[0]!.id;
-    app.devices = [mkLight("a", 90, 5000), mkLight("b", 90, 5000)];
-
-    const sent: DeviceCommand[] = [];
-    const held: Array<() => void> = [];
-    app.applyCommand = async (cmd) => {
-      sent.push(cmd);
-      if (cmd.entityId === "light.b") await new Promise<void>((r) => { held.push(r); });
-      return true;
-    };
-    const run = app.applyMood(moodId);
-    await waitUntil(() => held.length === 1, "slow B write in flight");
-    claimDeviceWrite(app, "a"); // A taken over mid-flight, no new undo banner
-    while (held.length > 0) { held.shift()!(); await setImmediate(); }
-    assert.equal((await run).status, "executed");
-    assert.ok(app.lastUndoAction, "mood still publishes undo for B");
-    assert.deepEqual(app.lastUndoAction!.steps.map((s) => s.deviceId), ["b"]);
-
-    const before = sent.length;
-    app.applyCommand = async (cmd) => { sent.push(cmd); return true; };
-    await app.performUndo();
-    const undo = sent.slice(before);
-    assert.ok(undo.length > 0 && undo.every((c) => c.entityId === "light.b"), "only B is restored");
-
-    // Taking B over after publication also drops it from a later undo.
-    const app2 = mountMoodApp([mkLight("a", 40, 3200), mkLight("b", 40, 3200)]);
-    assert.equal(app2.captureMood("Read", "room"), true);
-    app2.devices = [mkLight("a", 90, 5000), mkLight("b", 90, 5000)];
-    const sent2: DeviceCommand[] = [];
-    app2.applyCommand = async (cmd) => { sent2.push(cmd); return true; };
-    assert.equal((await app2.applyMood(app2.moods[0]!.id)).status, "executed");
-    claimDeviceWrite(app2, "a");
-    const before2 = sent2.length;
-    await app2.performUndo();
-    const undo2 = sent2.slice(before2);
-    assert.ok(undo2.length > 0 && undo2.every((c) => c.entityId === "light.b"));
-    app.dispose();
-    app2.dispose();
-  });
-
-  it("H-10: undo restores the plan-time cover baseline, not a value refreshed behind the confirmation", async () => {
-    const app = mountMoodApp([mkCover("garage", 100, "garage-door")]);
-    app.lastCoverPositions["garage"] = 100;
-    assert.equal(app.captureMood("Open", "room"), true);
-    const moodId = app.moods[0]!.id;
-    app.devices = [mkCover("garage", 0, "garage-door")];
-    app.lastCoverPositions["garage"] = 0;
-
-    const sent: DeviceCommand[] = [];
-    app.applyCommand = async (cmd) => { sent.push(cmd); return true; };
-    app.manualControlConfirmationHandler = () => {
-      app.devices = [mkCover("garage", 80, "garage-door")];
-      app.lastCoverPositions["garage"] = 80;
-      return true;
-    };
-    assert.equal((await app.applyMood(moodId)).status, "executed");
-    assert.ok(sent.some((c) => c.kind === "setNumberValue" && c.value === 100));
-
-    app.manualControlConfirmationHandler = () => true;
-    const before = sent.length;
-    await app.performUndo();
-    await app.performUndo(); // second tap confirms the high-risk restore when armed
-    const restores = sent.slice(before).filter((c) => c.kind === "setNumberValue");
-    assert.equal(restores.length, 1);
-    assert.equal((restores[0] as { value: number }).value, 0);
-    app.dispose();
-  });
-
+describe("Windows control write safety gates (H-03 / H-04)", () => {
   it("H-03: screen locking after the entry check sends zero LAN and zero cloud channel writes", async () => {
     const did = "101";
     const spec: MiotDeviceSpec = {
@@ -393,35 +277,6 @@ describe("Windows control write safety gates (H-01 / H-10 / H-03 / H-04)", () =>
     assert.ok(lockChecks >= 2, "the provider re-checked the lock right before the send");
     assert.deepEqual(executed, [], "no unconfirmed opening write is sent");
     assert.match(app.replyBanner?.text ?? "", /会打开/);
-    app.dispose();
-  });
-
-  it("H-01: a light whose brightness lands but color temperature fails still undoes brightness", async () => {
-    const app = mountMoodApp([mkLight("a", 40, 3200)]);
-    assert.equal(app.captureMood("Read", "room"), true);
-    const moodId = app.moods[0]!.id;
-    app.devices = [mkLight("a", 90, 5000)];
-
-    const sent: DeviceCommand[] = [];
-    app.applyCommand = async (cmd) => {
-      sent.push(cmd);
-      return cmd.kind !== "setLightColorTemp"; // brightness lands, color temperature is rejected
-    };
-    await app.applyMood(moodId);
-    assert.ok(sent.some((c) => c.kind === "setLightColorTemp"), "color temperature was attempted");
-    const landed = sent.find((c) => c.kind === "setLightBrightness")!;
-    assert.ok(landed, "brightness was sent");
-
-    assert.ok(app.lastUndoAction, "the accepted sub-command keeps its undo");
-    assert.deepEqual(app.lastUndoAction!.steps.map((s) => s.deviceId), ["a"]);
-    const before = sent.length;
-    app.applyCommand = async (cmd) => { sent.push(cmd); return true; };
-    await app.performUndo();
-    const undo = sent.slice(before);
-    assert.ok(
-      undo.some((c) => c.kind === "setLightBrightness" && c.entityId === "light.a" && c.percent === 90),
-      "brightness is restored to its pre-mood value",
-    );
     app.dispose();
   });
 });

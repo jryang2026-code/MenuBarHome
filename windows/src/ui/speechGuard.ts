@@ -4,13 +4,13 @@ import {
   type BuiltInURLSceneId,
   type UrlDeviceFocusResult,
 } from "../core/appUrlCommand.js";
-import { allOffResultText, t } from "../core/i18n.js";
+import { allOffResultText, t, tr3 } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { cameraSupportsLiveView, hasDetailDrawer, isActiveDevice, type EnvironmentReading, type SmartDevice } from "../core/models.js";
 import { planQuickAction, quickActionTitle, type QuickActionId } from "../core/quickActions.js";
 import { formatTemperature } from "../core/temperature.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
-import { tr3, undoBannerMs, undoDeviceCount } from "./undoTracker.js";
+import { UNDO_BANNER_MULTI_DEVICE_THRESHOLD, UNDO_BANNER_SECONDS, UNDO_BANNER_SECONDS_MULTI } from "./appConstants.js";
 import type {
   PersistedSettings,
   UndoAction,
@@ -22,9 +22,16 @@ import { QUICK_ACTION_TARGET_CATEGORIES } from "../core/capabilityReferenceVerdi
 import { evaluateDeviceEntityWriteGate, evaluateQuickActionSourceWriteGate, planWritableAllOff } from "../core/miAccountControl.js";
 import { recordHabits } from "./intentExecution.js";
 import { filterByListCut } from "./listCut.js";
-import { bindMoodPromptEventsAfterRender } from "./moods.js";
 import { invokeTauriVoid, isWorkstationLockBlockingControl } from "./transport.js";
 import { executeNotificationActionToken } from "./activityStackView.js";
+
+export function undoBannerMs(deviceCount: number): number {
+  return (deviceCount >= UNDO_BANNER_MULTI_DEVICE_THRESHOLD ? UNDO_BANNER_SECONDS_MULTI : UNDO_BANNER_SECONDS) * 1000;
+}
+
+export function undoDeviceCount(steps: readonly { readonly deviceId: string }[]): number {
+  return new Set(steps.map((step) => step.deviceId)).size;
+}
 
 export interface UpdateDownloadProgress {
   readonly downloadedBytes: number;
@@ -120,8 +127,6 @@ export function shouldKeepPopoverPinned(host: MenuMijiaWindowsApp): boolean {
     isConnectionsAndDiagModalOpen(host) ||
     host.isEditingLayout ||
     host.prompt !== null ||
-    host.pendingMoodCapture !== null ||
-    host.pendingMoodConfirm !== null ||
     hasPendingUrlConfirmation(host) ||
     host.isHomeMenuOpen ||
     host.ctxMenu !== null ||
@@ -216,8 +221,13 @@ export function syncUndoBannerClock(host: MenuMijiaWindowsApp, now = Date.now())
   }
   state.undoBannerTimer = window.setTimeout(() => {
     state.undoBannerTimer = null;
+    if (host.lastUndoAction === action && action.expiresAtMs <= Date.now()) {
+      host.lastUndoAction = null;
+      state.trackedUndoAction = null;
+      host.undoBannerUntilMs = 0;
+    }
     // The button leaving must not rebuild the panel under a slider drag or an All Off hold.
-    if (state.trackedUndoAction === action) host.queueBackgroundRender();
+    if (state.trackedUndoAction === action || host.lastUndoAction === null) host.queueBackgroundRender();
   }, ms);
 }
 
@@ -276,7 +286,12 @@ export function resumeUndoHoverPause(host: MenuMijiaWindowsApp, now = Date.now()
     host.undoBannerUntilMs = now + paused.remainingBannerMs;
     state.undoBannerTimer = window.setTimeout(() => {
       state.undoBannerTimer = null;
-      if (state.trackedUndoAction === updatedAction) host.queueBackgroundRender();
+      if (host.lastUndoAction === updatedAction && updatedAction.expiresAtMs <= Date.now()) {
+        host.lastUndoAction = null;
+        state.trackedUndoAction = null;
+        host.undoBannerUntilMs = 0;
+      }
+      if (state.trackedUndoAction === updatedAction || host.lastUndoAction === null) host.queueBackgroundRender();
     }, paused.remainingBannerMs);
   } else {
     host.undoBannerUntilMs = 0;
@@ -289,7 +304,6 @@ export function reconcileUndoBannerHoverAfterRender(host: MenuMijiaWindowsApp): 
     resumeUndoHoverPause(host);
   }
   bindUrlConfirmationEventsAfterRender(host);
-  bindMoodPromptEventsAfterRender(host);
   if (!host.isStandaloneSettingsWindow) {
     syncDynamicTrayTooltip(host);
   }
@@ -531,7 +545,7 @@ export async function executeBuiltInQuickAction(
     const undoAction: UndoAction = {
       summary: tr3(`已执行「${planned.title}」`, `已執行「${planned.title}」`, `Executed "${planned.title}"`),
       steps,
-      expiresAtMs: Date.now() + 10 * 60 * 1000,
+      expiresAtMs: Date.now() + undoBannerMs(undoDeviceCount(steps)),
       habitReceipt: habitReceipt ?? undefined,
     };
     recordUndoKindSnapshots(undoAction, kindMap);

@@ -1159,7 +1159,7 @@ export function bindSensorHistoryEvents(host: MenuMijiaWindowsApp): void {
         if (
           closestHtmlTarget(
             target,
-            ".cc-resize-handle, .cc-pin-star, [data-sensor-history-drawer], [data-toggle-device], [data-expand-device]",
+            ".cc-pin-star, [data-sensor-history-drawer], [data-toggle-device], [data-expand-device]",
           )
         ) {
           return;

@@ -4,9 +4,8 @@ import { describe, it, type TestContext } from "node:test";
 import { buildDiffPreview } from "../src/core/assistantDiffPreview.js";
 import { setLanguage } from "../src/core/i18n.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
-import { buildRoomAutoGroups } from "../src/core/roomAutoGroup.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
-import { confirmPendingDiffPreview } from "../src/ui/roomGroupActions.js";
+import { confirmPendingDiffPreview } from "../src/ui/diffPreviewView.js";
 import { switchHome, switchSource } from "../src/ui/sourceSwitch.js";
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 
@@ -33,25 +32,6 @@ function light(id: string, name: string): SmartDevice {
   };
 }
 
-function plug(id: string, name: string): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: "living",
-    roomName: "客厅",
-    model: "chuangmi.plug.m3",
-    isOnline: true,
-    kind: {
-      kind: "plug",
-      switchEntityId: `switch.${id}`,
-      isOn: false,
-      powerWatts: null,
-      childLockEntityId: null,
-      isChildLocked: false,
-    },
-  };
-}
-
 function armAllPending(app: MenuMijiaWindowsApp): void {
   const device = light("l1", "客厅灯");
   app.pendingDiffPreview = buildDiffPreview({
@@ -66,14 +46,6 @@ function armAllPending(app: MenuMijiaWindowsApp): void {
     sourceRevision: app.sourceRevision,
     homeRevision: app.homeRevision,
   });
-  const group = buildRoomAutoGroups("living", "客厅", [plug("p1", "插座A"), plug("p2", "插座B")])[0]!;
-  app.pendingRoomGroupConfirm = {
-    group,
-    action: { kind: "toggle" },
-    riskyNames: ["插座A", "插座B"],
-    sourceRevision: app.sourceRevision,
-    homeRevision: app.homeRevision,
-  };
   app.pendingSuggestions = [{
     id: "confirm:local",
     title: "确认打开插座A",
@@ -113,18 +85,17 @@ describe("pending confirmations cannot survive a home/source switch (§13)", () 
   it("switchHome clears all pending confirmations", (test) => {
     const { app } = setup(test);
     armAllPending(app);
-    assert.ok(app.pendingDiffPreview && app.pendingRoomGroupConfirm && app.pendingSuggestions.length > 0);
+    assert.ok(app.pendingDiffPreview && app.pendingSuggestions.length > 0);
 
     const homeBefore = app.homeRevision;
     switchHome(app);
 
     assert.equal(app.pendingDiffPreview, null, "the diff preview must not survive the home switch");
-    assert.equal(app.pendingRoomGroupConfirm, null, "the room-group confirmation must not survive the home switch");
     assert.deepEqual(app.pendingSuggestions, [], "suggestions belong to the previous home's context");
     assert.ok(app.homeRevision > homeBefore, "switchHome advances the home level");
   });
 
-  it("switchSource clears pendingDiffPreview, pendingRoomGroupConfirm and pendingSuggestions", (test) => {
+  it("switchSource clears pendingDiffPreview and pendingSuggestions", (test) => {
     const { app } = setup(test);
     armAllPending(app);
 
@@ -132,7 +103,6 @@ describe("pending confirmations cannot survive a home/source switch (§13)", () 
     switchSource(app, "test-source-switch");
 
     assert.equal(app.pendingDiffPreview, null, "the diff preview must not survive the source switch");
-    assert.equal(app.pendingRoomGroupConfirm, null, "the room-group confirmation must not survive the source switch");
     assert.deepEqual(app.pendingSuggestions, [], "the source switch drops old suggestions");
     assert.ok(app.sourceRevision > sourceBefore, "switchSource advances the source level");
   });
@@ -154,23 +124,5 @@ describe("stale confirmations after a homeRevision advance refuse to write", () 
     assert.equal(confirmed, false, "confirming a stale diff preview must be refused");
     assert.deepEqual(writes, [], "no device writes may be issued for the previous home");
     assert.equal(app.pendingDiffPreview, null, "the stale card must be dismissed");
-  });
-
-  it("the room-group confirm button refuses a confirmation armed for an older home", (test) => {
-    const { app, writes } = setup(test);
-    armAllPending(app);
-    const pending = app.pendingRoomGroupConfirm!;
-    assert.equal(pending.sourceRevision, app.sourceRevision);
-    assert.equal(pending.homeRevision, app.homeRevision);
-
-    app.selectRoom("living", "客厅");
-    app.sourceEpoch.advance("home");
-    app.render();
-
-    const confirmButton = element<HTMLButtonElement>("#btn-room-group-confirm");
-    confirmButton.click();
-
-    assert.deepEqual(writes, [], "clicking a stale room-group confirmation must not write devices");
-    assert.equal(app.pendingRoomGroupConfirm, null, "the stale card must be dismissed");
   });
 });

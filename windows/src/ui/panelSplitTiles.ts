@@ -1,4 +1,4 @@
-import { decayedHabitWeight, type HabitEntry } from "../core/assistant.js";
+import { UserHabitMemory, type HabitEntry } from "../core/assistant.js";
 import {
   DEFAULT_OVERVIEW_SLOT_BUDGET,
   selectOverviewSlotBudget,
@@ -173,33 +173,10 @@ export function formatBrowseByRoomTitle(): string {
 
 export function computeHabitDeviceOrder(
   habitEntries: readonly HabitEntry[] | undefined,
-  nowMs = Date.now(),
+  _nowMs = Date.now(),
 ): string[] {
   if (!habitEntries || habitEntries.length === 0) return [];
-  const stats = new Map<string, { score: number; lastMs: number }>();
-  for (const entry of habitEntries) {
-    const id = entry.targetId?.trim();
-    if (!id) continue;
-    const weight = decayedHabitWeight(entry.count, entry.lastRecordedAtMs, nowMs);
-    const lastMs = entry.lastRecordedAtMs ?? Number.NEGATIVE_INFINITY;
-    const prev = stats.get(id);
-    if (prev) {
-      prev.score += weight;
-      if (lastMs > prev.lastMs) {
-        prev.lastMs = lastMs;
-      }
-    } else {
-      stats.set(id, { score: weight, lastMs });
-    }
-  }
-  return Array.from(stats.entries())
-    .sort((a, b) => {
-      if (Math.abs(b[1].score - a[1].score) > 1e-6) {
-        return b[1].score - a[1].score;
-      }
-      return b[1].lastMs - a[1].lastMs;
-    })
-    .map(([id]) => id);
+  return new UserHabitMemory(habitEntries).usageOrder();
 }
 
 export interface PanelPrioritySnapshot {

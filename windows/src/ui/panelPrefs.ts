@@ -75,37 +75,24 @@ export function parsePanelPlacement(value: unknown): PanelPlacement {
   return { anchor: known?.id ?? "auto" };
 }
 
-export type TileSize = "auto" | "small" | "half" | "hero" | "full" | "panel";
+export type TileSize = "auto" | "half" | "full";
 
 export function normalizeTileSize(raw: unknown): TileSize {
-  if (raw === "1x1" || raw === "small") return "small";
-  if (raw === "2x1" || raw === "half") return "half";
-  if (raw === "1x2" || raw === "full") return "full";
-  if (raw === "2x2" || raw === "hero") return "hero";
-  if (raw === "panel") return "panel";
+  if (raw === "1x1" || raw === "small" || raw === "2x1" || raw === "half") return "half";
+  if (raw === "1x2" || raw === "2x2" || raw === "hero" || raw === "full" || raw === "panel") return "full";
   return "auto";
 }
 
 export const TILE_SIZES: ReadonlyArray<{ readonly id: TileSize; readonly title: string }> = [
   { id: "auto", get title() { return t("自动"); } },
-  { id: "small", get title() { return tr3("1×1 磁贴", "1×1 磁貼", "1×1 Tile"); } },
   { id: "half", get title() { return t("半行"); } },
   { id: "full", get title() { return t("整行"); } },
-  { id: "hero", get title() { return tr3("2×2 大卡", "2×2 大卡", "2×2 Large"); } },
-  { id: "panel", get title() { return t("展开面板"); } },
 ];
-
-interface DeviceGroup {
-  readonly id: string;
-  readonly name: string;
-}
 
 export interface LayoutPrefs {
   /** Keys are `deviceId` (all pages) or `<page>|<deviceId>` (one page). */
   tileSizes: Record<string, TileSize>;
   order: string[];
-  groups: DeviceGroup[];
-  groupMap: Record<string, string>;
   /** `<page>|<sectionId>` of folded sections. */
   collapsed: string[];
   aliases: Record<string, string>;
@@ -121,8 +108,6 @@ export interface LayoutPrefs {
 export const emptyLayoutPrefs = (): LayoutPrefs => ({
   tileSizes: {},
   order: [],
-  groups: [],
-  groupMap: {},
   collapsed: [],
   aliases: {},
   pinnedDeviceIds: [],
@@ -430,77 +415,6 @@ export function resolvedSize(size: TileSize, device: SmartDevice, compactGrid: b
   return compactGrid ? "half" : "full";
 }
 
-export function nextSize(size: Exclude<TileSize, "auto">): Exclude<TileSize, "auto"> {
-  if (size === "small") return "half";
-  return size === "half" ? "full" : size === "full" ? "panel" : "half";
-}
-
-interface TileResizeTranslation {
-  readonly width: number;
-  readonly height: number;
-}
-
-/** Drag distance in px that advances one size step (half ↔ full ↔ panel). */
-const RESIZE_STEP_THRESHOLD = 30;
-
-const ORDERED_CONCRETE_TILE_SIZES: ReadonlyArray<Exclude<TileSize, "auto">> = ["half", "full", "panel"];
-
-function resizeAxisSteps(delta: number, stepThreshold: number): number {
-  if (delta > stepThreshold * 2) return 2;
-  if (delta > stepThreshold) return 1;
-  if (delta < -stepThreshold * 2) return -2;
-  if (delta < -stepThreshold) return -1;
-  return 0;
-}
-
-/**
- * Pure threshold resolver for the bottom-right corner arc resize gesture (#115).
- * Must stay semantically identical to `TileResizeGestureMath` in
- * `Sources/MenuBarMijiaApp/DeviceLayout.swift` — the two platforms mirror this contract
- * on purpose (same 30pt horizontal/vertical step thresholds, same half → full → panel order).
- */
-export function targetSize(
-  startSize: TileSize,
-  translation: TileResizeTranslation,
-  isCompactGrid = true,
-): Exclude<TileSize, "auto"> {
-  const normalizedStart = normalizeTileSize(startSize);
-  const resolvedStart: Exclude<TileSize, "auto"> = normalizedStart === "auto" ? (isCompactGrid ? "half" : "full") : normalizedStart;
-  // A 1×1 round button resizes from the capsule step; a 2×2 hero from the full-row step.
-  const gestureStart: Exclude<TileSize, "auto"> =
-    resolvedStart === "small" ? "half" : resolvedStart === "hero" ? "full" : resolvedStart;
-  const startIndex = ORDERED_CONCRETE_TILE_SIZES.indexOf(gestureStart);
-  const stepDelta =
-    resizeAxisSteps(translation.width, RESIZE_STEP_THRESHOLD) +
-    resizeAxisSteps(translation.height, RESIZE_STEP_THRESHOLD);
-  const targetIndex = Math.min(Math.max(startIndex + stepDelta, 0), ORDERED_CONCRETE_TILE_SIZES.length - 1);
-  return ORDERED_CONCRETE_TILE_SIZES[targetIndex] ?? resolvedStart;
-}
-
-interface TileResizeSample {
-  readonly x: number;
-  readonly y: number;
-  /** `performance.now()` milliseconds. */
-  readonly t: number;
-}
-
-/** Pointer velocity in px/s from the last 100 ms of samples; zero when the pointer rested. */
-export function releaseVelocity(samples: readonly TileResizeSample[], now: number): { x: number; y: number } {
-  const recent = samples.filter((sample) => now - sample.t <= 100);
-  if (recent.length < 2) return { x: 0, y: 0 };
-  const first = recent[0]!;
-  const last = recent.at(-1)!;
-  const elapsed = last.t - first.t;
-  if (elapsed < 8 || now - last.t > 60) return { x: 0, y: 0 };
-  return { x: (last.x - first.x) / (elapsed / 1000), y: (last.y - first.y) / (elapsed / 1000) };
-}
-
-/** Flick projection (rate 0.99, iOS deceleration): clamped to one threshold per axis. */
-export function projectedOffset(velocity: { x: number; y: number }, threshold = RESIZE_STEP_THRESHOLD): { width: number; height: number } {
-  const project = (v: number) => Math.max(-threshold, Math.min(threshold, v * 0.099));
-  return { width: project(velocity.x), height: project(velocity.y) };
-}
-
 /** Sorts by the saved order; devices not in it keep their incoming order after the known ones. */
 export function applyOrder<T extends { readonly id: string }>(order: readonly string[], devices: readonly T[]): T[] {
   if (order.length === 0) return [...devices];
@@ -523,7 +437,7 @@ export function moveInOrder(order: readonly string[], allIds: readonly string[],
   return without;
 }
 
-/** Column span out of 6: small/half = 3, hero/full/panel = 6. */
+/** Column span out of 6: half = 3, full = 6. */
 export function spans(
   devices: readonly SmartDevice[],
   sizeOf: (d: SmartDevice) => Exclude<TileSize, "auto">,
@@ -531,7 +445,7 @@ export function spans(
   const out = new Map<string, number>();
   for (const d of devices) {
     const size = sizeOf(d);
-    out.set(d.id, size === "small" || size === "half" ? 3 : 6);
+    out.set(d.id, size === "half" ? 3 : 6);
   }
   return out;
 }
@@ -540,18 +454,11 @@ export interface PageSection {
   readonly id: string;
   readonly title: string | null;
   readonly devices: SmartDevice[];
-  /** Set for user groups (rename / reorder / delete). */
-  readonly groupId: string | null;
 }
 
 export function pageSections(prefs: LayoutPrefs, devices: readonly SmartDevice[], isAllPage: boolean): PageSection[] {
   const pinnedOrder = isAllPage ? pinnedDeviceIds(prefs) : [];
   const pinnedSet = new Set(pinnedOrder);
-  const known = new Set(prefs.groups.map((g) => g.id));
-  const groupOf = (id: string): string | null => {
-    const g = prefs.groupMap[id];
-    return g && known.has(g) ? g : null;
-  };
   const sections: PageSection[] = [];
   if (pinnedSet.size > 0) {
     const pinnedMembers = applyOrder(
@@ -563,19 +470,13 @@ export function pageSections(prefs: LayoutPrefs, devices: readonly SmartDevice[]
         id: "pinned",
         title: tr3("常用", "常用", "Favorites"),
         devices: pinnedMembers,
-        groupId: null,
       });
     }
   }
-  const remaining = pinnedSet.size > 0 ? devices.filter((d) => !pinnedSet.has(d.id)) : devices;
-  for (const g of prefs.groups) {
-    const members = remaining.filter((d) => groupOf(d.id) === g.id);
-    if (members.length > 0) sections.push({ id: g.id, title: g.name, devices: members, groupId: g.id });
-  }
-  const rest = remaining.filter((d) => groupOf(d.id) === null);
+  const rest = pinnedSet.size > 0 ? devices.filter((d) => !pinnedSet.has(d.id)) : [...devices];
   if (rest.length > 0) {
     const title = sections.length === 0 ? null : isAllPage ? t("更多设备") : t("其他");
-    sections.push({ id: "rest", title, devices: rest, groupId: null });
+    sections.push({ id: "rest", title, devices: rest });
   }
   return sections;
 }
@@ -775,6 +676,37 @@ export function isValidGlobalShortcut(raw: unknown): boolean {
 
 export function normalizeGlobalShortcut(raw: unknown): string {
   return parseGlobalShortcut(raw) ?? DEFAULT_GLOBAL_SHORTCUT;
+}
+
+const KNOWN_WINDOWS_SYSTEM_SHORTCUTS: Readonly<Record<string, string>> = {
+  "Alt+F4": "Close Window (Alt+F4)",
+  "Alt+Tab": "Task Switcher (Alt+Tab)",
+  "Alt+Space": "Window Menu (Alt+Space)",
+  "Ctrl+Alt+Delete": "Windows Security (Ctrl+Alt+Delete)",
+  "Ctrl+Shift+Escape": "Task Manager (Ctrl+Shift+Esc)",
+  "Ctrl+Escape": "Start Menu (Ctrl+Esc)",
+  "Super+L": "Lock Screen (Win+L)",
+  "Super+D": "Show Desktop (Win+D)",
+  "Super+E": "File Explorer (Win+E)",
+  "Super+R": "Run Dialog (Win+R)",
+  "Super+Tab": "Task View (Win+Tab)",
+  "Super+Space": "Input Switcher (Win+Space)",
+  "Super+I": "Windows Settings (Win+I)",
+  "Super+S": "Windows Search (Win+S)",
+  "Ctrl+C": "Copy (Ctrl+C)",
+  "Ctrl+V": "Paste (Ctrl+V)",
+  "Ctrl+X": "Cut (Ctrl+X)",
+  "Ctrl+A": "Select All (Ctrl+A)",
+  "Ctrl+Z": "Undo (Ctrl+Z)",
+  "Ctrl+S": "Save (Ctrl+S)",
+  "Ctrl+W": "Close Tab (Ctrl+W)",
+  "Ctrl+Q": "Quit (Ctrl+Q)",
+};
+
+export function knownWindowsSystemShortcutName(shortcut: string): string | null {
+  const canonical = parseGlobalShortcut(shortcut);
+  if (!canonical) return null;
+  return KNOWN_WINDOWS_SYSTEM_SHORTCUTS[canonical] ?? null;
 }
 
 interface KeyEventLike {

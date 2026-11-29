@@ -146,13 +146,13 @@ describe("cross-source preference adoption (#24)", () => {
     const layout = emptyLayoutPrefs();
     layout.hiddenDeviceIds = [];
     layout.aliases = { "ha-light-b": "客厅主灯", "222000222": "旧名字" };
-    layout.tileSizes = { "客厅|ha-light-b": "hero", "客厅|222000222": "half" };
+    layout.tileSizes = { "客厅|ha-light-b": "full", "客厅|222000222": "half" };
 
     // Nothing is copied, but the pair is recorded as adopted, so the settings still need saving.
     const changed = adoptPairedDevicePreferences(layout, { "ha-light-b": "222000222" });
     assert.equal(changed, true);
     assert.equal(layout.aliases["ha-light-b"], "客厅主灯");
-    assert.equal(layout.tileSizes["客厅|ha-light-b"], "hero");
+    assert.equal(layout.tileSizes["客厅|ha-light-b"], "full");
     assert.deepEqual(layout.hiddenDeviceIds, []);
 
     // Clearing the canonical alias later is the user's call; the orphan's alias does not refill it.

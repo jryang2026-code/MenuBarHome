@@ -10,16 +10,13 @@ import {
   homeOptions,
   isValidGlobalShortcut,
   moveInOrder,
-  nextSize,
   normalizeGlobalShortcut,
   normalizePanelOpacity,
+  normalizeTileSize,
   pageSections,
   parseGlobalShortcut,
   parsePanelPlacement,
   recordShortcutFromKeyEvent,
-  targetSize,
-  releaseVelocity,
-  projectedOffset,
   resolvedSize,
   spans,
 } from "../src/ui/panelPrefs.js";
@@ -34,83 +31,22 @@ const climate = (id: string): SmartDevice => ({
 });
 
 describe("panel layout prefs", () => {
-  it("page-scoped size overrides the all-pages default", () => {
+  it("page-scoped size overrides the all-pages default and folds legacy sizes to half/full", () => {
     const prefs = emptyLayoutPrefs();
-    prefs.tileSizes = { a: "full", "客厅|a": "panel" };
-    assert.equal(chosenSize(prefs, "客厅", "a"), "panel");
+    prefs.tileSizes = { a: "full", "客厅|a": "half" };
+    assert.equal(chosenSize(prefs, "客厅", "a"), "half");
     assert.equal(chosenSize(prefs, "all", "a"), "full");
     assert.equal(chosenSize(prefs, "all", "b"), "auto");
+    assert.equal(normalizeTileSize("small"), "half");
+    assert.equal(normalizeTileSize("1x1"), "half");
+    assert.equal(normalizeTileSize("hero"), "full");
+    assert.equal(normalizeTileSize("panel"), "full");
   });
 
   it("auto resolves climate to a full row and others by grid mode", () => {
     assert.equal(resolvedSize("auto", climate("c"), true, true), "full");
     assert.equal(resolvedSize("auto", climate("c"), true, false), "half");
     assert.equal(resolvedSize("auto", plug("p"), false, true), "full");
-  });
-
-  it("targetSize steps half <-> full <-> panel across 30pt horizontal and vertical thresholds (#115)", () => {
-    // Sub-threshold movement (<= 30pt) stays at starting size
-    assert.equal(targetSize("half", { width: 30, height: 30 }, true), "half");
-    assert.equal(targetSize("full", { width: -30, height: -30 }, true), "full");
-
-    // Outward drag from half -> full -> panel (horizontal, vertical, or diagonal)
-    assert.equal(targetSize("half", { width: 31, height: 0 }, true), "full");
-    assert.equal(targetSize("half", { width: 0, height: 31 }, true), "full");
-    assert.equal(targetSize("half", { width: 60, height: 60 }, true), "panel");
-    assert.equal(targetSize("half", { width: 65, height: 0 }, true), "panel");
-    assert.equal(targetSize("half", { width: 0, height: 65 }, true), "panel");
-
-    // Inward drag from panel -> full -> half (horizontal, vertical, or diagonal)
-    assert.equal(targetSize("panel", { width: -31, height: 0 }, true), "full");
-    assert.equal(targetSize("panel", { width: 0, height: -31 }, true), "full");
-    assert.equal(targetSize("panel", { width: -60, height: -60 }, true), "half");
-    assert.equal(targetSize("panel", { width: -65, height: 0 }, true), "half");
-    assert.equal(targetSize("panel", { width: 0, height: -65 }, true), "half");
-
-    // Resolves "auto" based on isCompactGrid before applying step delta
-    assert.equal(targetSize("auto", { width: 50, height: 0 }, true), "full");
-    assert.equal(targetSize("auto", { width: 50, height: 0 }, false), "panel");
-    assert.equal(targetSize("auto", { width: -50, height: 0 }, false), "half");
-
-    // Small resizes from the capsule step, hero from the full-row step.
-    assert.equal(targetSize("small", { width: 31, height: 0 }, true), "full");
-    assert.equal(targetSize("hero", { width: 0, height: -31 }, true), "half");
-  });
-
-  it("keeps the Windows tap cycle on half -> full -> panel and folds the round button into it", () => {
-    assert.equal(nextSize("half"), "full");
-    assert.equal(nextSize("full"), "panel");
-    assert.equal(nextSize("panel"), "half");
-    assert.equal(nextSize("small"), "half");
-  });
-
-  it("computes release velocity from the last 100ms and projects a flick onto at most one step (#115)", () => {
-    const now = 10_000;
-    const fast = [
-      { x: 0, y: 0, t: now - 80 },
-      { x: 24, y: 16, t: now },
-    ];
-    assert.deepEqual(releaseVelocity(fast, now), { x: 300, y: 200 });
-
-    // A rested pointer yields no velocity, so a stationary release cannot fling.
-    const rested = [
-      { x: 20, y: 10, t: now - 500 },
-      { x: 20, y: 10, t: now - 400 },
-    ];
-    assert.deepEqual(releaseVelocity(rested, now), { x: 0, y: 0 });
-
-    // Projection clamps to the threshold per axis: a 300px/s flick adds ~one step.
-    const projection = projectedOffset({ x: 300, y: 200 });
-    assert.ok(Math.abs(projection.width - 29.7) < 1e-9);
-    assert.ok(Math.abs(projection.height - 19.8) < 1e-9);
-
-    // A short sub-threshold drag plus its flick crosses the step at release.
-    assert.equal(targetSize("half", { width: 20 + projection.width, height: 0 }, true), "full");
-
-    // A slow drag projects nothing extra.
-    const slow = projectedOffset({ x: 100, y: -100 });
-    assert.ok(Math.abs(slow.width - 9.9) < 1e-9);
-    assert.ok(Math.abs(slow.height + 9.9) < 1e-9);
   });
 
   it("moves before/after a target and keeps unknown devices in place", () => {
@@ -120,20 +56,19 @@ describe("panel layout prefs", () => {
     assert.deepEqual(applyOrder(["c", "a"], [plug("a"), plug("b"), plug("c")]).map((d) => d.id), ["c", "a", "b"]);
   });
 
-  it("small and half cards take three of six columns, hero and full cards take the row", () => {
-    const devs = ["a", "b", "c", "d"].map(plug);
-    const map = spans(devs, (d) => (d.id === "a" ? "small" : d.id === "b" ? "half" : d.id === "c" ? "hero" : "full"));
-    assert.deepEqual(devs.map((d) => map.get(d.id)), [3, 3, 6, 6]);
+  it("half cards take three of six columns and full cards take the row", () => {
+    const devs = ["a", "b"].map(plug);
+    const map = spans(devs, (d) => (d.id === "a" ? "half" : "full"));
+    assert.deepEqual(devs.map((d) => map.get(d.id)), [3, 6]);
   });
 
-  it("groups come first, the rest is titled only when groups exist", () => {
+  it("pinned devices come first on All page and rest is titled only when pinned exist", () => {
     const prefs = emptyLayoutPrefs();
     const devs = [plug("a"), plug("b")];
     assert.deepEqual(pageSections(prefs, devs, true).map((s) => s.title), [null]);
-    prefs.groups = [{ id: "g", name: "灯光" }];
-    prefs.groupMap = { b: "g" };
-    assert.deepEqual(pageSections(prefs, devs, true).map((s) => s.title), ["灯光", "更多设备"]);
-    assert.deepEqual(pageSections(prefs, devs, false).map((s) => s.title), ["灯光", "其他"]);
+    prefs.pinnedDeviceIds = ["b"];
+    assert.deepEqual(pageSections(prefs, devs, true).map((s) => s.title), ["常用", "更多设备"]);
+    assert.deepEqual(pageSections(prefs, devs, false).map((s) => s.title), [null]);
   });
 
   it("home options count unique devices per home", () => {

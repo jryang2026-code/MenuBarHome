@@ -101,17 +101,13 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     );
 
     const key = (id: string) => scopedKey(app!.pageKey, id);
-    app.layout.tileSizes[key("plug.entry_socket")] = "small";
+    app.layout.tileSizes[key("plug.entry_socket")] = "half";
     app.layout.tileSizes[key("light.living_ceiling")] = "half";
-    app.layout.tileSizes[key("light.study_desk")] = "hero";
+    app.layout.tileSizes[key("light.study_desk")] = "full";
     app.layout.tileSizes[key("tv.living_oled")] = "full";
     app.layout.tileSizes[key("humidifier.bedroom_mist")] = "full";
     app.isLongTailExpanded = true;
     app.render();
-
-    const smallTile = element('[data-tile-id="plug.entry_socket"]');
-    assert.equal(smallTile.classList.contains("is-size-small"), true);
-    assert.match(smallTile.getAttribute("style") ?? "", /grid-column:\s*span 3/);
 
     const halfTile = element('[data-tile-id="light.living_ceiling"]');
     assert.equal(halfTile.classList.contains("is-bento-card"), true);
@@ -126,11 +122,10 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
       "width:33%;--fill-scale:0.330",
     );
 
-    const heroTile = element('[data-tile-id="light.study_desk"]');
-    assert.equal(heroTile.classList.contains("is-bento-hero"), true);
-    assert.match(heroTile.getAttribute("style") ?? "", /grid-column:\s*span 6;\s*grid-row:\s*span 2/);
-    assert.ok(heroTile.querySelector(".cc-hero-room-pill"));
-    assert.ok(heroTile.querySelector(".cc-hero-primary-bar [data-inline-brightness]"));
+    const fullLightTile = element('[data-tile-id="light.study_desk"]');
+    assert.equal(fullLightTile.classList.contains("is-span-row"), true);
+    assert.match(fullLightTile.getAttribute("style") ?? "", /grid-column:\s*span 12/);
+    assert.ok(fullLightTile.querySelector('[data-inline-brightness="light.study_desk"]'));
 
     const fullTvTile = element('[data-tile-id="tv.living_oled"]');
     assert.equal(fullTvTile.classList.contains("is-span-row"), true);
@@ -226,7 +221,7 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     assert.equal(app.expandedDeviceId, null);
   });
 
-  it("preserves live #cc-camera-live-img DOM node across re-renders and cycles all 5 sizes on resize handle tap", async () => {
+  it("preserves live #cc-camera-live-img DOM node across re-renders and switches half/full size via context menu without arc resize handle", async () => {
     localStorage.setItem(
       "menumijia.windows.settings.v2",
       JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }),
@@ -248,15 +243,22 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     app.cameraLive.activeLiveCameraId = null;
     app.isEditingLayout = true;
     const sizeKey = scopedKey(app.pageKey, "light.living_ceiling");
-    app.layout.tileSizes[sizeKey] = "small";
+    app.layout.tileSizes[sizeKey] = "half";
     app.render();
+    assert.equal(document.querySelector(".cc-resize-handle"), null);
 
-    const expectedSequence = ["half", "hero", "full", "panel", "small"] as const;
-    for (const expected of expectedSequence) {
-      element<HTMLButtonElement>('[data-cycle-size="light.living_ceiling"]').click();
-      await setImmediate();
-      assert.equal(app.layout.tileSizes[sizeKey], expected);
-    }
+    app.isEditingLayout = false;
+    app.ctxMenu = { x: 10, y: 10, deviceId: "light.living_ceiling" };
+    app.render();
+    element<HTMLButtonElement>('[data-set-size="light.living_ceiling:full"]').click();
+    await setImmediate();
+    assert.equal(app.layout.tileSizes[sizeKey], "full");
+
+    app.ctxMenu = { x: 10, y: 10, deviceId: "light.living_ceiling" };
+    app.render();
+    element<HTMLButtonElement>('[data-set-size="light.living_ceiling:half"]').click();
+    await setImmediate();
+    assert.equal(app.layout.tileSizes[sizeKey], "half");
   });
 
   it("bounds and scrolls .cc-classic-upper-stack, overrides compact sensor span, and omits data-panel-theme rules", () => {

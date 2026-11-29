@@ -775,10 +775,6 @@ describe("A2: PollingPolicy cadence, 20-round topology split, 429 backoff, lock 
     assert.equal(app.devices.length, 0);
     assert.match(document.querySelector("#btn-connection-status")?.textContent ?? "", /登录已过期/);
 
-    const firstHabits = app.habitSequences();
-    const secondHabits = app.habitSequences();
-    assert.equal(firstHabits, secondHabits, "habitSequences memoizes parsed array while localStorage is unchanged");
-
     // Silent polls and wake refreshes stay quiet on the rejected credential.
     await app.refreshDevices(true);
     assert.equal(deviceListCalls, 1, "no background retry against the dead session");

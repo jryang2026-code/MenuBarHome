@@ -1,5 +1,5 @@
 import type { MenuMijiaWindowsApp } from "./app.js";
-import { t } from "../core/i18n.js";
+import { t, tr3 } from "../core/i18n.js";
 import { answerStateQuery, parseStateQuery } from "../core/assistant/stateQuery.js";
 import { parseQuickActionCommand } from "../core/quickActions.js";
 import {
@@ -8,14 +8,12 @@ import {
   LocalIntentParser,
   ManualControlPolicy,
   ModelActionPolicy,
-  UndoPhrase,
   UserHabitMemory,
   type LocalIntentParseOptions,
 } from "../core/assistant.js";
-import type { DeviceIntent, IntentPlan } from "../core/models.js";
+import type { IntentPlan } from "../core/models.js";
 import { withAliases } from "./panelPrefs.js";
 import { executeBuiltInQuickAction } from "./speechGuard.js";
-import { tr3 } from "./undoTracker.js";
 import { buildHostCapabilityContext, isDualSourceEnabled } from "./cloudRefresh.js";
 import { buildDiffPreview, requiresDiffPreview } from "../core/assistantDiffPreview.js";
 import {
@@ -29,11 +27,7 @@ function localParseOptions(host: MenuMijiaWindowsApp): LocalIntentParseOptions {
     panelRoom: cut.kind === "room"
       ? { id: cut.roomId, name: cut.roomName }
       : null,
-    usageOrder: new UserHabitMemory(
-      host.settings.habitEntries,
-      host.habitSequences(),
-      host.lastHabitAction(),
-    ).usageOrder(),
+    usageOrder: new UserHabitMemory(host.settings.habitEntries).usageOrder(),
   };
 }
 
@@ -62,21 +56,6 @@ export async function handleNaturalCommand(
     const quickActionId = parseQuickActionCommand(trimmed);
     if (quickActionId) {
       await executeBuiltInQuickAction(host, quickActionId);
-      if (homeRevision !== host.homeRevision) return;
-      return;
-    }
-
-    if (UndoPhrase.isUndo(trimmed)) {
-      await host.performUndo();
-      if (homeRevision !== host.homeRevision) return;
-      return;
-    }
-
-    const learnedMatch = host.settings.learnedShortcuts.find(
-      (s) => s.phrase.replace(/\s+/g, "") === trimmed.replace(/\s+/g, ""),
-    );
-    if (learnedMatch) {
-      await host.executeIntents(learnedMatch.intents, learnedMatch.reply, t("习惯记忆 0ms"), { recordHabits: true });
       if (homeRevision !== host.homeRevision) return;
       return;
     }
@@ -235,25 +214,4 @@ export async function handleNaturalCommand(
         host.render();
       }
     }
-  }
-
-export function learnShortcut(
-    host: MenuMijiaWindowsApp,
-    phrase: string,
-    reply: string,
-    intents: readonly DeviceIntent[],
-  ): void {
-    const clean = phrase.trim();
-    if (clean.length < 2 || clean.length > 18) return;
-    if (host.settings.learnedShortcuts.some((s) => s.phrase === clean)) return;
-    host.settings.learnedShortcuts.unshift({
-      phrase: clean,
-      reply,
-      intents,
-      learnedAt: new Date().toISOString(),
-    });
-    if (host.settings.learnedShortcuts.length > 25) {
-      host.settings.learnedShortcuts.length = 25;
-    }
-    host.saveSettings();
   }

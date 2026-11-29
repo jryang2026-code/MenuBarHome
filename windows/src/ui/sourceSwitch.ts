@@ -7,7 +7,6 @@ import { cancelPendingControlWrites } from "./commandDispatch.js";
 import type { SourceEpoch } from "./sourceEpoch.js";
 import { resetPanelSplitTransientState } from "./panelSplitTiles.js";
 import { clearUndoHoverPause } from "./speechGuard.js";
-import { dismissPendingMoodPrompts } from "./moods.js";
 
 /**
  * Structural slice of `MenuMijiaWindowsApp` that a connection-source switch
@@ -27,7 +26,6 @@ export interface SourceSwitchHost {
   lastUndoAction: UndoAction | null;
   lastManuallyUsedLightId: string | null;
   pendingDiffPreview: MenuMijiaWindowsApp["pendingDiffPreview"];
-  pendingRoomGroupConfirm: MenuMijiaWindowsApp["pendingRoomGroupConfirm"];
   pendingSuggestions: AssistantSuggestion[];
   applyPanelHeight(): void;
   clearPendingHighRisk(options?: { readonly syncPin?: boolean }): void;
@@ -39,7 +37,6 @@ export interface SwitchHomeHost {
   isResolvingIntent: boolean;
   isSyncingCloud: boolean;
   pendingDiffPreview: MenuMijiaWindowsApp["pendingDiffPreview"];
-  pendingRoomGroupConfirm: MenuMijiaWindowsApp["pendingRoomGroupConfirm"];
   pendingSuggestions: AssistantSuggestion[];
   clearPendingHighRisk(options?: { readonly syncPin?: boolean }): void;
 }
@@ -58,7 +55,6 @@ export function switchSource(host: SourceSwitchHost, reason: string): void {
   // The guard helpers are declared against the concrete app; every production host is
   // the real MenuMijiaWindowsApp, and SourceSwitchHost is its structural slice.
   const app = host as MenuMijiaWindowsApp;
-  dismissPendingMoodPrompts(app);
   // Advance the epoch before resolving any pending URL confirmation so the drain loop sees
   // queued links as belonging to the previous source and cancels them cleanly.
   host.sourceEpoch.advance("source");
@@ -78,7 +74,6 @@ export function switchSource(host: SourceSwitchHost, reason: string): void {
   host.clearPendingHighRisk();
   // Inline confirmation cards belong to the old source's device set (§13).
   host.pendingDiffPreview = null;
-  host.pendingRoomGroupConfirm = null;
   host.pendingSuggestions = [];
   host.lastManuallyUsedLightId = null;
   // The footer dialog lists the previous source's platform states, so it closes with the switch.
@@ -96,7 +91,6 @@ export function switchSource(host: SourceSwitchHost, reason: string): void {
 export function switchHome(host: SwitchHomeHost): void {
   // Invalidate any in-flight cloud refresh from the previous home so it cannot overwrite the new selection.
   host.sourceEpoch.advance("home");
-  dismissPendingMoodPrompts(host as MenuMijiaWindowsApp);
   cancelPendingControlWrites(host as MenuMijiaWindowsApp);
   // A confirmation armed for the previous home must not survive the switch: its confirm click
   // resolves the pending promise with `false` (and drops the inline buttons) instead of running
@@ -110,6 +104,5 @@ export function switchHome(host: SwitchHomeHost): void {
   // click resolves the pending promise with `false` instead of issuing device writes against a
   // device set that no longer exists in the newly selected home.
   host.pendingDiffPreview = null;
-  host.pendingRoomGroupConfirm = null;
   host.pendingSuggestions = [];
 }

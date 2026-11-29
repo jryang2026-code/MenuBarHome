@@ -7,7 +7,6 @@
  */
 
 import type { MenuMijiaWindowsApp } from "./app.js";
-import { isProactiveSuggestionsEnabled } from "../core/assistant/lifecycle.js";
 import { tr3 } from "../core/i18n.js";
 import { SF_ICONS } from "./appConstants.js";
 
@@ -54,25 +53,32 @@ export function togglePanelQuickDrawerExpanded(storage: StorageLike | null = def
 
 /** The Windows twin of macOS `PanelQuickDrawerPolicy.hasContent`. */
 export function panelQuickDrawerHasContent(
-  host: Pick<MenuMijiaWindowsApp, "settings" | "scenes" | "pendingSuggestions">,
+  host: Pick<MenuMijiaWindowsApp, "settings" | "scenes" | "pendingSuggestions"> & {
+    readonly currentProactiveSuggestions?: () => readonly unknown[];
+  },
 ): boolean {
+  const recentCount = typeof host.currentProactiveSuggestions === "function"
+    ? host.currentProactiveSuggestions().length
+    : 0;
   return (
     host.settings.showQuickActionsBar === true ||
     host.scenes.length > 0 ||
     host.pendingSuggestions.length > 0 ||
-    isProactiveSuggestionsEnabled(host.settings)
+    recentCount > 0
   );
 }
 
 export function renderPanelQuickDrawerToggle(
-  host: Pick<MenuMijiaWindowsApp, "settings" | "scenes" | "pendingSuggestions" | "escapeHtml">,
+  host: Pick<MenuMijiaWindowsApp, "settings" | "scenes" | "pendingSuggestions" | "escapeHtml"> & {
+    readonly currentProactiveSuggestions?: () => readonly unknown[];
+  },
   expanded: boolean,
 ): string {
   if (!panelQuickDrawerHasContent(host)) return "";
-  const label = tr3("快捷操作与为你推荐", "快捷操作與為你推薦", "Shortcuts & For You");
+  const label = tr3("快捷操作与最近常用", "快捷操作與最近常用", "Shortcuts & Recently Used");
   const hint = expanded
-    ? tr3("收起快捷场景与推荐（Ctrl+K）", "收起快捷場景與推薦（Ctrl+K）", "Collapse shortcuts and suggestions (Ctrl+K)")
-    : tr3("展开快捷场景与推荐（Ctrl+K）", "展開快捷場景與推薦（Ctrl+K）", "Expand shortcuts and suggestions (Ctrl+K)");
+    ? tr3("收起快捷场景与最近常用（Ctrl+K）", "收起快捷場景與最近常用（Ctrl+K）", "Collapse shortcuts and recently used (Ctrl+K)")
+    : tr3("展开快捷场景与最近常用（Ctrl+K）", "展開快捷場景與最近常用（Ctrl+K）", "Expand shortcuts and recently used (Ctrl+K)");
   return `<button
                 type="button"
                 id="btn-quick-drawer-toggle"

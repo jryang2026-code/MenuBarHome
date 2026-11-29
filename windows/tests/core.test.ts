@@ -23,9 +23,7 @@ import {
   LocalIntentParser,
   ManualControlPolicy,
   ModelActionPolicy,
-  UndoPhrase,
   UserHabitMemory,
-  type HabitDayType,
   assistantDeviceCategory,
   endpointAllowsSendingSecrets,
   isLocalNetworkEndpoint,
@@ -1490,7 +1488,7 @@ describe("MiotSynthesizer & MiotCommandMapper", () => {
   });
 });
 
-describe("LocalIntentParser, DelayPhrase, and UndoPhrase", () => {
+describe("LocalIntentParser and DelayPhrase", () => {
   it("keeps a category word a category command when devices are named room + word", () => {
     const climate = (id: string, name: string, roomName: string, isOn: boolean): SmartDevice => ({
       id,
@@ -1625,7 +1623,6 @@ describe("LocalIntentParser, DelayPhrase, and UndoPhrase", () => {
         expectedEntityId: string | null;
         expectedFanPercent?: number;
       }>;
-      undoCases: Array<{ utterance: string; isUndo: boolean }>;
     };
 
     const encodeOp = (intent: { targetId: string; operation: Record<string, unknown> }) => {
@@ -1714,10 +1711,6 @@ describe("LocalIntentParser, DelayPhrase, and UndoPhrase", () => {
       if (item.expectedFanPercent !== undefined) {
         assert.deepEqual(cmds, [{ kind: "setFanPercentage", entityId: item.expectedEntityId, percent: item.expectedFanPercent }], item.name);
       }
-    }
-
-    for (const item of corpus.undoCases) {
-      assert.equal(UndoPhrase.isUndo(item.utterance), item.isUndo, item.utterance);
     }
   });
 
@@ -3488,63 +3481,34 @@ describe("Windows update check (#39)", () => {
   });
 });
 
-describe("Cross-platform habit memory corpus (#113, ADR-0009)", () => {
+describe("Cross-platform recently-used corpus (pure frequency + recency)", () => {
   const raw = readFileSync(resolve(process.cwd(), "../Tests/Fixtures/habit_golden.json"), "utf8");
   const corpus = JSON.parse(raw) as {
     devices: SmartDevice[];
     scenes: Array<{ id: string; name: string; entityId: string }>;
     memoryCases: Array<{
       name: string;
-      date: string;
-      hour: number;
-      entriesBefore: Array<{ bucket: string; targetId: string; operationKey: string; count: number; dayType?: string; ageDays?: number }>;
-      recordIntents: Array<{ targetId: string; kind: string; value: unknown }>;
-      expectReceipt: Array<{
-        bucket: string;
-        targetId: string;
-        operationKey: string;
-        dayType: string | null;
-        previousCount: number | null;
-        previousDayType: string | null;
-        previousLastRecordedAtAgeDays?: number | null;
-      }> | null;
-      entriesAfterRecord: Array<{ bucket: string; targetId: string; operationKey: string; count: number; dayType?: string }>;
-      expectUnrecord: boolean;
-      entriesAfterUnrecord: Array<{ bucket: string; targetId: string; operationKey: string; count: number; dayType?: string }>;
-    }>;
-    sequenceCases: Array<{
-      name: string;
-      date: string;
-      hour: number;
+      seedEntries?: Array<{ targetId: string; operationKey: string; count: number; lastRecordedAtSec: number }>;
+      fillToCapacity?: number;
       steps: Array<{
-        gapMinutes: number | null;
-        intents: Array<{ targetId: string; kind: string; value: unknown }>;
-        unrecord?: boolean;
-        partialUnrecordFailedDeviceIds?: string[];
-        unrecordStepIndex?: number;
+        kind: "record" | "unrecordLast";
+        timestampSec?: number;
+        intents?: Array<{ targetId: string; kind: string; value: unknown }>;
       }>;
-      expectedSequences: Array<{ afterKey: string; targetId: string; operationKey: string; count: number }>;
-      expectedLastAction: { targetId: string; operationKey: string };
+      expectedEntries?: Array<{ targetId: string; operationKey: string; count: number; lastRecordedAtSec: number }>;
+      expectEntryCount?: number;
+      expectPresent?: string[];
+      expectEvicted?: string[];
     }>;
-    topSuggestionCases: Array<{
+    recentSuggestionCases: Array<{
       name: string;
-      date: string;
-      hour: number;
-      deviceIds: string[];
-      entriesBefore: Array<{ bucket: string; targetId: string; operationKey: string; count: number; dayType?: string; ageDays?: number }>;
-      favoriteIds: string[];
-      environment: Array<{ roomName: string; temperature: number; humidity: number }>;
-      limit: number;
-      lastAction: { targetId: string; operationKey: string; ageMinutes: number } | null;
-      sequencesBefore: Array<{ afterKey: string; targetId: string; operationKey: string; count: number }>;
-      expected: Array<Array<{ targetId: string; kind: string; value: unknown }>>;
+      entries: Array<{ targetId: string; operationKey: string; count: number; lastRecordedAtSec: number }>;
+      expectedIds: string[];
     }>;
     usageOrderCases: Array<{
       name: string;
-      date: string;
-      hour: number;
-      entries: Array<{ bucket: string; targetId: string; operationKey: string; count: number; dayType?: string; ageDays?: number }>;
-      expected: string[];
+      entries: Array<{ targetId: string; operationKey: string; count: number; lastRecordedAtSec: number }>;
+      expectedOrder: string[];
     }>;
   };
 
@@ -3565,212 +3529,92 @@ describe("Cross-platform habit memory corpus (#113, ADR-0009)", () => {
     }
   };
 
-  const encodeIntent = (intent: DeviceIntent) => {
-    const op = intent.operation;
-    const value =
-      (op as { isOn?: unknown }).isOn ??
-      (op as { percent?: unknown }).percent ??
-      (op as { kelvin?: unknown }).kelvin ??
-      (op as { effect?: unknown }).effect ??
-      (op as { mode?: unknown }).mode ??
-      (op as { celsius?: unknown }).celsius ??
-      (op as { speed?: unknown }).speed ??
-      (op as { enabled?: unknown }).enabled ??
-      (op as { delta?: unknown }).delta ??
-      true;
-    return { targetId: intent.targetId, kind: op.kind, value };
-  };
-
-  const caseDate = (date: string, hour: number): Date => {
-    const [year, month, day] = date.split("-").map(Number);
-    assert.ok(year && month && day);
-    return new Date(year, month - 1, day, hour, 30);
-  };
-
-  const memoryFrom = (
-    entries: Array<{ bucket: string; targetId: string; operationKey: string; count: number; dayType?: string; ageDays?: number }>,
-    now: Date,
-    sequences: Array<{ afterKey: string; targetId: string; operationKey: string; count: number }> = [],
-    lastAction: { targetId: string; operationKey: string; ageMinutes: number } | null = null,
-  ) =>
-    new UserHabitMemory(
-      entries.map((e) => ({
-        bucket: e.bucket,
+  it("matches record/unrecord and capacity-cap semantics shared with MijiaCore UserHabitMemory", () => {
+    for (const item of corpus.memoryCases) {
+      const seed = (item.seedEntries ?? []).map((e) => ({
         targetId: e.targetId,
         operationKey: e.operationKey,
         count: e.count,
-        dayType: e.dayType as HabitDayType | undefined,
-        lastRecordedAtMs: now.getTime() - (e.ageDays ?? 0) * 86_400_000,
-      })),
-      sequences.map((s) => ({ ...s })),
-      lastAction
-        ? {
-            targetId: lastAction.targetId,
-            operationKey: lastAction.operationKey,
-            recordedAtMs: now.getTime() - lastAction.ageMinutes * 60_000,
-          }
-        : null,
-    );
-
-  const projectEntries = (memory: UserHabitMemory) =>
-    memory.entries.map((e) => ({
-      bucket: e.bucket,
-      targetId: e.targetId,
-      operationKey: e.operationKey,
-      count: e.count,
-      dayType: e.dayType ?? null,
-    }));
-
-  it("matches record/unrecord semantics shared with MijiaCore UserHabitMemory", () => {
-    for (const item of corpus.memoryCases) {
-      const now = caseDate(item.date, item.hour);
-      const memory = memoryFrom(item.entriesBefore, now);
-      const intents = item.recordIntents.map(toIntent);
-      const receipt = memory.record(intents, corpus.devices, corpus.scenes, now);
-      const projectedReceipt = receipt
-        ? {
-            entries: receipt.entries.map((change) => ({
-              bucket: change.bucket,
-              targetId: change.targetId,
-              operationKey: change.operationKey,
-              dayType: change.dayType ?? null,
-              previousCount: change.previousCount,
-              previousDayType: change.previousDayType ?? null,
-              previousLastRecordedAtAgeDays:
-                change.previousLastRecordedAtMs === null || change.previousLastRecordedAtMs === undefined
-                  ? null
-                  : Math.round((now.getTime() - change.previousLastRecordedAtMs) / 86_400_000),
-            })),
-          }
-        : null;
-      assert.deepEqual(projectedReceipt?.entries ?? null, item.expectReceipt, item.name);
-      assert.deepEqual(projectEntries(memory), item.entriesAfterRecord, item.name);
-      if (item.expectUnrecord && receipt) {
-        memory.unrecord(receipt);
-        assert.deepEqual(projectEntries(memory), item.entriesAfterUnrecord, item.name);
-      }
-    }
-  });
-
-  it("matches sequence learning shared with MijiaCore UserHabitMemory (ADR-0009)", () => {
-    for (const item of corpus.sequenceCases) {
-      const start = caseDate(item.date, item.hour);
-      const memory = new UserHabitMemory();
-      let lastAt = start;
-      const stepReceipts: Array<ReturnType<UserHabitMemory["record"]>> = [];
-      for (const step of item.steps) {
-        const at = step.gapMinutes !== null ? new Date(lastAt.getTime() + step.gapMinutes * 60_000) : start;
-        lastAt = at;
-        const receipt = memory.record(step.intents.map(toIntent), corpus.devices, corpus.scenes, at);
-        stepReceipts.push(receipt);
-        if (step.unrecord && receipt) memory.unrecord(receipt);
-        if (step.partialUnrecordFailedDeviceIds && receipt) {
-          const { succeeded } = partitionHabitReceipt(receipt, new Set(step.partialUnrecordFailedDeviceIds));
-          if (succeeded) memory.unrecord(succeeded);
-        }
-        if (step.unrecordStepIndex !== undefined) {
-          const earlier = stepReceipts[step.unrecordStepIndex];
-          if (earlier) memory.unrecord(earlier);
-        }
-      }
-      assert.deepEqual(
-        memory.sequences.map((s) => ({ afterKey: s.afterKey, targetId: s.targetId, operationKey: s.operationKey, count: s.count })),
-        item.expectedSequences,
-        item.name,
-      );
-      assert.deepEqual(
-        memory.lastAction
-          ? { targetId: memory.lastAction.targetId, operationKey: memory.lastAction.operationKey }
-          : null,
-        item.expectedLastAction,
-        item.name,
-      );
-    }
-  });
-
-  it("matches the Top-4 proactive engine shared with MijiaCore", () => {
-    for (const item of corpus.topSuggestionCases) {
-      const now = caseDate(item.date, item.hour);
-      const memory = memoryFrom(item.entriesBefore, now, item.sequencesBefore ?? [], item.lastAction ?? null);
-      const devices = item.deviceIds.map((id) => {
-        const dev = corpus.devices.find((d) => d.id === id);
-        assert.ok(dev, `${item.name}: unknown device ${id}`);
-        return dev;
-      });
-      const readings = item.environment.map((r) => ({
-        id: r.roomName,
-        label: r.roomName,
-        roomName: r.roomName,
-        temperature: r.temperature,
-        humidity: r.humidity,
-        battery: null,
+        lastRecordedAtMs: e.lastRecordedAtSec * 1000,
       }));
-      const suggestions = memory.topSuggestions({
-        now,
-        devices,
-        scenes: corpus.scenes,
-        limit: item.limit,
-        favoriteIds: item.favoriteIds,
-        environmentReadings: readings,
-      });
-      assert.deepEqual(
-        suggestions.map((s) => s.intents.map(encodeIntent)),
-        item.expected,
-        item.name,
+      if (item.fillToCapacity) {
+        let i = 1;
+        while (seed.length < item.fillToCapacity) {
+          seed.push({
+            targetId: `fill_${i}`,
+            operationKey: "power:on",
+            count: 2,
+            lastRecordedAtMs: 500 * 1000 + i * 1000,
+          });
+          i += 1;
+        }
+      }
+      const memory = new UserHabitMemory(seed);
+      let lastReceipt: ReturnType<UserHabitMemory["record"]> = null;
+      for (const step of item.steps) {
+        if (step.kind === "record") {
+          lastReceipt = memory.record(
+            (step.intents ?? []).map(toIntent),
+            new Date((step.timestampSec ?? 0) * 1000),
+          );
+        } else if (step.kind === "unrecordLast" && lastReceipt) {
+          memory.unrecord(lastReceipt);
+          lastReceipt = null;
+        }
+      }
+      if (item.expectedEntries) {
+        assert.deepEqual(
+          memory.entries.map((e) => ({
+            targetId: e.targetId,
+            operationKey: e.operationKey,
+            count: e.count,
+            lastRecordedAtSec: Math.round((e.lastRecordedAtMs ?? 0) / 1000),
+          })),
+          item.expectedEntries,
+          item.name,
+        );
+      }
+      if (item.expectEntryCount !== undefined) {
+        assert.equal(memory.entries.length, item.expectEntryCount, item.name);
+      }
+      const keys = new Set(memory.entries.map((e) => `${e.targetId}|${e.operationKey}`));
+      for (const k of item.expectPresent ?? []) {
+        assert.equal(keys.has(k), true, `${item.name}: expected ${k}`);
+      }
+      for (const k of item.expectEvicted ?? []) {
+        assert.equal(keys.has(k), false, `${item.name}: expected evicted ${k}`);
+      }
+    }
+  });
+
+  it("matches recently-used Top-4 ranking and usageOrder shared with MijiaCore", () => {
+    for (const item of corpus.recentSuggestionCases) {
+      const memory = new UserHabitMemory(
+        item.entries.map((e) => ({
+          targetId: e.targetId,
+          operationKey: e.operationKey,
+          count: e.count,
+          lastRecordedAtMs: e.lastRecordedAtSec * 1000,
+        })),
       );
+      const suggestions = memory.topSuggestions({
+        devices: corpus.devices,
+        scenes: corpus.scenes,
+      });
+      assert.deepEqual(suggestions.map((s) => s.id), item.expectedIds, item.name);
     }
 
     for (const item of corpus.usageOrderCases) {
-      const now = caseDate(item.date, item.hour);
-      const memory = memoryFrom(item.entries, now);
-      assert.deepEqual(memory.usageOrder(now), item.expected, item.name);
+      const memory = new UserHabitMemory(
+        item.entries.map((e) => ({
+          targetId: e.targetId,
+          operationKey: e.operationKey,
+          count: e.count,
+          lastRecordedAtMs: e.lastRecordedAtSec * 1000,
+        })),
+      );
+      assert.deepEqual(memory.usageOrder(), item.expectedOrder, item.name);
     }
-  });
-});
-
-describe("Habit memory eviction (#17)", () => {
-  function lamp(id: string, name: string, room: string): SmartDevice {
-    return {
-      id,
-      name,
-      roomId: room,
-      roomName: room,
-      model: "test.light",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: `light.${id}`,
-        isOn: false,
-        brightnessPercent: null,
-        colorTempKelvin: null,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-  }
-
-  const ceiling = lamp("dev_ceiling", "客厅吸顶灯", "客厅");
-  const study = lamp("dev_study", "书房台灯", "书房");
-  const ac = lamp("dev_ac", "客厅空调", "客厅");
-  const devices = [ceiling, study, ac];
-  const now = new Date(2026, 9, 16, 21, 30);
-
-  it("evicts stale decayed sequences and phrases when slots are full (#17)", () => {
-    const staleMs = now.getTime() - 56 * 86_400_000;
-    const seedSequences = [
-      ...Array.from({ length: 39 }, (_, i) => ({ afterKey: "dev_ceiling|power:on", targetId: `seq_${i + 1}`, operationKey: "power:on", count: 2, lastRecordedAtMs: now.getTime() })),
-      { afterKey: "dev_ceiling|power:on", targetId: "seq_stale_40", operationKey: "power:on", count: 2, lastRecordedAtMs: staleMs },
-    ];
-    const seedPhrases = [
-      ...Array.from({ length: 14 }, (_, i) => ({ phrase: `口令${i + 1}`, bucket: "夜晚", summary: "打开书房台灯", count: 2, targets: [{ targetId: "dev_study", operationKey: "power:on" }], lastRecordedAtMs: now.getTime() })),
-      { phrase: "陈旧口令15", bucket: "夜晚", summary: "打开书房台灯", count: 2, targets: [{ targetId: "dev_study", operationKey: "power:on" }], lastRecordedAtMs: staleMs },
-    ];
-    const memory = new UserHabitMemory([], seedSequences, { targetId: "dev_ceiling", operationKey: "power:on", recordedAtMs: now.getTime() - 60_000 }, seedPhrases);
-    memory.record([{ targetId: "dev_study", operation: { kind: "power", isOn: true } }], devices, [], now, "新学口令");
-    assert.equal(memory.sequences.length === 40 && memory.sequences.some((s) => s.targetId === "dev_study" && s.count === 1) && !memory.sequences.some((s) => s.targetId === "seq_stale_40"), true);
-    assert.equal(memory.phrases.length === 15 && memory.phrases.some((p) => p.phrase === "新学口令" && p.count === 1) && !memory.phrases.some((p) => p.phrase === "陈旧口令15"), true);
   });
 });
 
@@ -4236,81 +4080,52 @@ describe("Home Assistant snapshot boundary", () => {
   });
 });
 
-describe("Partial undo sequence context preservation", () => {
-  it("preserves lastAction for failed devices or newer manual controls during partial undo", () => {
-    const devA: SmartDevice = {
-      id: "dev_a",
-      name: "吸顶灯",
-      roomId: "study",
-      roomName: "书房",
-      model: "yeelink.light.ceiling1",
-      isOnline: true,
-      kind: { kind: "light", entityId: "light.a", isOn: true, brightnessPercent: 80, colorTempKelvin: null, minKelvin: 2700, maxKelvin: 6500, availableEffects: [], currentEffect: null },
-    };
-    const devB: SmartDevice = {
-      id: "dev_b",
-      name: "台灯",
-      roomId: "study",
-      roomName: "书房",
-      model: "yeelink.light.lamp1",
-      isOnline: true,
-      kind: { kind: "light", entityId: "light.b", isOn: true, brightnessPercent: 60, colorTempKelvin: null, minKelvin: 2700, maxKelvin: 6500, availableEffects: [], currentEffect: null },
-    };
-    const devC: SmartDevice = {
-      id: "dev_c",
-      name: "走廊灯",
-      roomId: "hall",
-      roomName: "走廊",
-      model: "yeelink.light.strip1",
-      isOnline: true,
-      kind: { kind: "light", entityId: "light.c", isOn: false, brightnessPercent: null, colorTempKelvin: null, minKelvin: 2700, maxKelvin: 6500, availableEffects: [], currentEffect: null },
-    };
-
+describe("Partial undo habit receipt preservation", () => {
+  it("unrecords only succeeded devices during partial undo and keeps newer manual records", () => {
     const t0 = new Date("2026-10-16T21:00:00Z");
     const t1 = new Date("2026-10-16T21:05:00Z");
     const t2 = new Date("2026-10-16T21:06:00Z");
 
     const memory = new UserHabitMemory();
-    memory.record([{ targetId: "dev_c", operation: { kind: "power", isOn: true } }], [devA, devB, devC], [], t0);
+    memory.record([{ targetId: "dev_c", operation: { kind: "power", isOn: true } }], t0);
     const batchReceipt = memory.record(
       [
         { targetId: "dev_a", operation: { kind: "power", isOn: false } },
         { targetId: "dev_b", operation: { kind: "power", isOn: false } },
       ],
-      [devA, devB, devC],
-      [],
       t1,
     );
     assert.ok(batchReceipt);
 
-    // Partial undo: dev_b restores, dev_a fails. lastAction should fall back to dev_a (the failed device), not null.
+    // Partial undo: dev_b restores, dev_a fails. Only dev_b's habit entry is unrecorded.
     const { succeeded, remaining } = partitionHabitReceipt(batchReceipt, new Set(["dev_a"]));
     assert.ok(succeeded);
     assert.ok(remaining);
     memory.unrecord(succeeded);
-    assert.equal(memory.lastAction?.targetId, "dev_a");
-    assert.equal(memory.lastAction?.operationKey, "power:off");
-    assert.equal(memory.sequences.length, 1);
-    assert.equal(memory.sequences[0]?.targetId, "dev_a");
+    assert.deepEqual(
+      memory.entries.map((e) => `${e.targetId}|${e.operationKey}:${e.count}`),
+      ["dev_a|power:off:1", "dev_c|power:on:1"],
+    );
 
-    // Retrying the remaining receipt restores the original previousLastAction (dev_c).
+    // Retrying the remaining receipt unrecords dev_a and leaves only dev_c.
     memory.unrecord(remaining);
-    assert.equal(memory.lastAction?.targetId, "dev_c");
-    assert.equal(memory.lastAction?.operationKey, "power:on");
-    assert.equal(memory.sequences.length, 0);
+    assert.deepEqual(
+      memory.entries.map((e) => `${e.targetId}|${e.operationKey}:${e.count}`),
+      ["dev_c|power:on:1"],
+    );
 
-    // If a newer manual control happened while undo was pending, unrecord does not overwrite it.
+    // If a newer manual control happened while undo was pending, unrecord only removes its own receipt.
     const secondReceipt = memory.record(
       [{ targetId: "dev_a", operation: { kind: "power", isOn: false } }],
-      [devA, devB, devC],
-      [],
       t1,
     );
     assert.ok(secondReceipt);
-    memory.record([{ targetId: "dev_b", operation: { kind: "power", isOn: true } }], [devA, devB, devC], [], t2);
+    memory.record([{ targetId: "dev_b", operation: { kind: "power", isOn: true } }], t2);
     memory.unrecord(secondReceipt);
-    assert.equal(memory.lastAction?.targetId, "dev_b");
-    assert.equal(memory.lastAction?.operationKey, "power:on");
+    assert.deepEqual(
+      memory.entries.map((e) => `${e.targetId}|${e.operationKey}:${e.count}`),
+      ["dev_b|power:on:1", "dev_c|power:on:1"],
+    );
   });
 });
 

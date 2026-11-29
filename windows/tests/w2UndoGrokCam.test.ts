@@ -7,15 +7,6 @@ import { assertMissing } from "./dom.js";
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
-import { switchSource } from "../src/ui/sourceSwitch.js";
-import {
-  classifyProactiveSuggestionSource,
-} from "../src/ui/proactive.js";
-import {
-  UNDO_AVAILABILITY_WINDOW_MS,
-  UndoAvailabilityTracker,
-  computeUndoAvailability,
-} from "../src/ui/undoTracker.js";
 
 let dom: Window;
 
@@ -24,17 +15,7 @@ async function click(selector: string): Promise<void> {
   await setImmediate();
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = performance.now() + timeoutMs;
-  while (!predicate()) {
-    if (performance.now() >= deadline) {
-      assert.fail("Timed out waiting for expected UI state");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
-
-describe("Wave 2 — A11 Persistent 10-Minute Undo Pill", () => {
+describe("Wave 2 — Recently Used Suggestions (pure frequency + recency, <= 4)", () => {
   let app: MenuMijiaWindowsApp | null = null;
 
   beforeEach(() => {
@@ -56,226 +37,47 @@ describe("Wave 2 — A11 Persistent 10-Minute Undo Pill", () => {
     await closeTestWindow(dom);
   });
 
-  it("tracks the 10-minute undo window in UndoAvailabilityTracker and fires expiry cleanly", async () => {
-    assert.equal(UNDO_AVAILABILITY_WINDOW_MS, 600_000);
-    const tracker = new UndoAvailabilityTracker();
-    assert.equal(tracker.isAvailable, false);
-    assert.equal(tracker.remainingMs(1_000), 0);
-
-    let expiredCount = 0;
-    const baseNow = Date.now();
-    tracker.syncAction({ summary: "关闭 客厅主灯", expiresAtMs: baseNow + 40 }, baseNow, () => {
-      expiredCount += 1;
-    });
-    assert.equal(tracker.isAvailable, true);
-    assert.equal(tracker.summary, "关闭 客厅主灯");
-    assert.equal(tracker.remainingMs(baseNow + 15), 25);
-
-    await waitFor(() => expiredCount === 1);
-    assert.equal(tracker.isAvailable, false);
-    tracker.dispose();
-  });
-
-  it("surfaces #btn-header-undo after transient banner collapse, localizes tooltip, executes undo, and clears on source/home/expiry", async () => {
+  it("renders recently-used suggestions from habitEntries only and excludes hiddenDeviceIds", async () => {
     app = new MenuMijiaWindowsApp(element("#app"));
-    const light = app.devices.find((d) => d.kind.kind === "light" && d.isOnline);
-    assert.ok(light && light.kind.kind === "light", "expected an online demo light");
-    const initialIsOn = light.kind.isOn;
+    const onlineLights = app.devices.filter((d) => d.kind.kind === "light" && d.isOnline);
+    assert.ok(onlineLights.length >= 2, "expected at least two online demo lights");
+    const firstLight = onlineLights[0]!;
+    const secondLight = onlineLights[1]!;
 
-    await app.executeIntents(
-      [{ targetId: light.id, operation: { kind: "power", isOn: !initialIsOn } }],
-      "切换客厅灯",
-      "测试",
-    );
-    assert.ok(app.lastUndoAction, "undo action should be recorded with a 10-minute expiry");
-    assert.ok(
-      app.lastUndoAction.expiresAtMs - Date.now() > 500_000,
-      "undo action window should span ~10 minutes",
-    );
-
-    assert.ok(document.querySelector("#btn-undo"), "transient banner undo button is visible first");
-    assertMissing(document.querySelector("#btn-header-undo"));
-
-    app.undoBannerUntilMs = Date.now() - 1;
-    app.replyBanner = null;
+    app.settings.habitEntries = [];
     app.render();
+    assert.deepEqual(app.currentProactiveSuggestions(), []);
 
-    assertMissing(document.querySelector("#btn-undo"));
-    const headerPill = element<HTMLButtonElement>("#btn-header-undo");
-    assert.ok(headerPill.hasAttribute("data-persistent-undo"));
-    assert.match(headerPill.textContent ?? "", /↶\s*撤销/);
-    assert.match(headerPill.title, /撤销：.*剩余/);
-
-    setLanguage("zh-Hant");
-    app.render();
-    assert.match(element("#btn-header-undo").title, /撤銷：.*剩餘/);
-
-    setLanguage("en");
-    app.render();
-    assert.match(element("#btn-header-undo").textContent ?? "", /↶\s*Undo/);
-    assert.match(element("#btn-header-undo").title, /Undo: .*left/);
-
-    setLanguage("zh-Hans");
-    app.render();
-
-    await click("#btn-header-undo");
-    const restored = app.devices.find((d) => d.id === light.id);
-    assert.ok(restored && restored.kind.kind === "light");
-    assert.equal(restored.kind.isOn, initialIsOn, "clicking #btn-header-undo restores pre-action state");
-    assertMissing(document.querySelector("#btn-header-undo"));
-
-    app.lastUndoAction = {
-      summary: "关闭 书房台灯",
-      steps: [{ deviceId: light.id, commands: [{ kind: "setLightPower", entityId: light.id, isOn: initialIsOn }] }],
-      expiresAtMs: Date.now() + 350,
-    };
-    app.render();
-    app.undoBannerUntilMs = Date.now() - 1;
-    app.replyBanner = null;
-    app.render();
-    assert.ok(document.querySelector("#btn-header-undo"));
-
-    await waitFor(() => document.querySelector("#btn-header-undo") === null, 2500);
-    assert.equal(computeUndoAvailability(app).isAvailable, false);
-
-    app.lastUndoAction = {
-      summary: "关闭 餐厅灯",
-      steps: [{ deviceId: light.id, commands: [{ kind: "setLightPower", entityId: light.id, isOn: initialIsOn }] }],
-      expiresAtMs: Date.now() + 300_000,
-    };
-    app.render();
-    app.undoBannerUntilMs = Date.now() - 1;
-    app.replyBanner = null;
-    app.render();
-    assert.ok(document.querySelector("#btn-header-undo"));
-    app.selectHome("home-2");
-    assert.equal(app.lastUndoAction, null);
-    assertMissing(document.querySelector("#btn-header-undo"));
-
-    app.lastUndoAction = {
-      summary: "关闭 卧室吸顶灯",
-      steps: [{ deviceId: light.id, commands: [{ kind: "setLightPower", entityId: light.id, isOn: initialIsOn }] }],
-      expiresAtMs: Date.now() + 300_000,
-    };
-    app.render();
-    app.undoBannerUntilMs = Date.now() - 1;
-    app.replyBanner = null;
-    app.render();
-    assert.ok(document.querySelector("#btn-header-undo"));
-    switchSource(app, "test-source-switch");
-    app.render();
-    assertMissing(document.querySelector("#btn-header-undo"));
-  });
-});
-
-describe("Wave 2 — A12 Proactive Suggestion Source Icons, Confidence Badges & Layout Weighting", () => {
-  let app: MenuMijiaWindowsApp | null = null;
-
-  beforeEach(() => {
-    dom = mountTestWindow();
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({
-        connectionMode: "demo",
-        hasCompletedOnboarding: true,
-        panelTheme: "fluent",
-      }),
-    );
-  });
-
-  afterEach(async () => {
-    app?.dispose();
-    app = null;
-    setLanguage("zh-Hans");
-    await closeTestWindow(dom);
-  });
-
-  it("classifies proactive suggestion sources and renders local suggestions in Top Island notification bar", async () => {
-    app = new MenuMijiaWindowsApp(element("#app"));
-    const light = app.devices.find((d) => d.kind.kind === "light" && d.isOnline);
-    assert.ok(light && light.kind.kind === "light");
-    const lightIsOn = light.kind.isOn;
-    const climate = app.devices.find((d) => d.kind.kind === "climate" && d.isOnline) ?? light;
-
-    const habitItem = {
-      id: "habit:light-1",
-      title: "打开客厅主灯",
-      confidencePercent: 88,
-      intents: [{ targetId: light.id, operation: { kind: "power" as const, isOn: !lightIsOn } }],
-    };
-    const seqItem = {
-      id: "seq:follow-1",
-      title: "调暗氛围灯",
-      confidencePercent: 76,
-      intents: [{ targetId: light.id, operation: { kind: "brightness" as const, percent: 35 } }],
-    };
-    const envItem = {
-      id: "env:cool-1",
-      title: "开启制冷",
-      confidencePercent: 92,
-      intents: [
-        {
-          targetId: climate.id,
-          operation:
-            climate.kind.kind === "climate"
-              ? ({ kind: "hvacMode" as const, mode: "cool" } as const)
-              : ({ kind: "brightness" as const, percent: 60 } as const),
-        },
-      ],
-    };
-
-    assert.equal(classifyProactiveSuggestionSource(app, habitItem).kind, "habit");
-    assert.equal(classifyProactiveSuggestionSource(app, seqItem).kind, "sequence");
-    assert.equal(classifyProactiveSuggestionSource(app, envItem).kind, "ambient");
-
-    const { timeBucketLabel } = await import("../src/core/assistant.js");
+    const firstIsOn = firstLight.kind.kind === "light" && firstLight.kind.isOn;
+    const secondIsOn = secondLight.kind.kind === "light" && secondLight.kind.isOn;
     app.settings.habitEntries = [
       {
-        bucket: timeBucketLabel(new Date().getHours()),
-        targetId: light.id,
-        operationKey: lightIsOn ? "power:off" : "power:on",
+        targetId: firstLight.id,
+        operationKey: firstIsOn ? "power:off" : "power:on",
         count: 5,
+        lastRecordedAtMs: Date.UTC(2026, 10, 30, 1, 0, 0),
+      },
+      {
+        targetId: secondLight.id,
+        operationKey: secondIsOn ? "power:off" : "power:on",
+        count: 2,
+        lastRecordedAtMs: Date.UTC(2026, 10, 30, 2, 0, 0),
       },
     ];
     app.render();
 
     assertMissing(document.querySelector(".cc-grok-sidebar"));
-    assert.ok(document.querySelector('[data-proactive-bar] [data-grok-source="habit"]'));
-  });
+    assert.ok(document.querySelector('[data-proactive-bar] [data-proactive-id]'));
+    const ranked = app.currentProactiveSuggestions();
+    assert.equal(ranked.length, 2);
+    assert.equal(ranked[0]!.intents[0]?.targetId, firstLight.id);
 
-  it("boosts layout.pinnedDeviceIds and excludes layout.hiddenDeviceIds across proactive suggestions", async () => {
-    app = new MenuMijiaWindowsApp(element("#app"));
-    const onlineLights = app.devices.filter((d) => d.kind.kind === "light" && d.isOnline);
-    assert.ok(onlineLights.length >= 2, "expected at least two online demo lights");
-    const firstLight = onlineLights[0]!;
-    const pinnedLight = onlineLights[onlineLights.length - 1]!;
-    assert.notEqual(firstLight.id, pinnedLight.id);
-
-    app.settings.habitEntries = [];
-    app.scenes = [];
-
-    const extLayout = app.layout as typeof app.layout & {
-      pinnedDeviceIds?: string[];
-      hiddenDeviceIds?: string[];
-    };
-    extLayout.pinnedDeviceIds = [pinnedLight.id];
-    extLayout.hiddenDeviceIds = [];
-    app.render();
-
-    const boosted = app.currentProactiveSuggestions();
-    assert.ok(boosted.length >= 1);
-    assert.equal(
-      boosted[0]!.intents[0]?.targetId,
-      pinnedLight.id,
-      "pinnedDeviceIds promotes the pinned light to the top suggestion",
-    );
-
-    extLayout.hiddenDeviceIds = [pinnedLight.id];
+    app.layout.hiddenDeviceIds = [firstLight.id];
     app.render();
 
     const afterHide = app.currentProactiveSuggestions();
     assert.ok(
-      afterHide.every((item) => item.intents.every((i) => i.targetId !== pinnedLight.id)),
+      afterHide.every((item) => item.intents.every((i) => i.targetId !== firstLight.id)),
       "hiddenDeviceIds must never appear in currentProactiveSuggestions",
     );
   });

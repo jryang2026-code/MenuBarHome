@@ -9,7 +9,6 @@ import {
   IntentReply,
   IntentValidator,
   LocalIntentParser,
-  UndoPhrase,
 } from "../src/core/assistant.js";
 import { spokenChineseNumber } from "../src/core/assistant/chineseIntentTables.js";
 import {
@@ -1058,7 +1057,7 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
     { id: "scene-1", name: "回家模式", entityId: "scene.home" },
   ];
 
-  it("LocalIntentParser, UndoPhrase, IntentValidator & IntentReply never trap or emit NaN/Infinity (250 iterations)", () => {
+  it("LocalIntentParser, IntentValidator & IntentReply never trap or emit NaN/Infinity (250 iterations)", () => {
     const tokens = [
       "把",
       "书房灯",
@@ -1098,8 +1097,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
       );
 
       FuzzSupport.runIteration(seed, iteration, utterance, () => {
-        void UndoPhrase.isUndo(utterance);
-
         const plan = LocalIntentParser.parse(utterance, sampleDevices, sampleScenes);
         const enPlan = LocalIntentParser.parseEnglish(utterance, sampleDevices, sampleScenes);
         for (const p of [plan, enPlan]) {

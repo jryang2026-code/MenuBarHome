@@ -82,7 +82,7 @@ describe("Panel quick drawer fold (W2A-9b / P1-3)", () => {
 
     const toggle = element<HTMLButtonElement>("#btn-quick-drawer-toggle");
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
-    assert.match(toggle.getAttribute("aria-label") ?? "", /快捷操作与为你推荐/);
+    assert.match(toggle.getAttribute("aria-label") ?? "", /快捷操作与最近常用/);
     assert.match(toggle.getAttribute("title") ?? "", /Ctrl\+K/);
     assert.equal(element("#app").dataset.quickDrawer, "collapsed");
     assert.equal(document.querySelectorAll("#btn-quick-drawer-toggle").length, 1);

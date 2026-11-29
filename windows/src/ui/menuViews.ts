@@ -84,21 +84,6 @@ export function renderContextMenu(host: MenuMijiaWindowsApp): string {
     const m = host.ctxMenu;
     if (!m) return "";
     const pos = `left:${Math.max(8, Math.min(m.x, window.innerWidth - 246))}px; top:${Math.max(8, Math.min(m.y, window.innerHeight - 350))}px`;
-    if (m.groupId) {
-      const g = host.layout.groups.find((x) => x.id === m.groupId);
-      if (!g) return "";
-      const gid = host.escapeHtml(g.id);
-      return `
-        <div class="cc-menu-scrim" data-close-menus></div>
-        <div class="cc-menu" style="${pos}">
-          <div class="cc-menu-title">${host.escapeHtml(g.name)}</div>
-          <button class="cc-menu-item" data-group-action="rename:${gid}">${t("重命名")}</button>
-          <button class="cc-menu-item" data-group-action="up:${gid}">${t("上移分组")}</button>
-          <button class="cc-menu-item" data-group-action="down:${gid}">${t("下移分组")}</button>
-          <div class="cc-menu-sep"></div>
-          <button class="cc-menu-item is-danger" data-group-action="delete:${gid}">${t("删除分组")}</button>
-        </div>`;
-    }
     if (!m.deviceId) {
       if (m.roomTarget) {
         const rid = host.escapeHtml(m.roomTarget.roomId);
@@ -142,7 +127,6 @@ export function renderContextMenu(host: MenuMijiaWindowsApp): string {
     if (!dev) return "";
     const id = host.escapeHtml(dev.id);
     const size = chosenSize(host.layout, host.pageKey, dev.id);
-    const current = host.layout.groupMap[dev.id];
     const pinned = isDevicePinned(dev.id, host.layout);
     const pinnedList = pinnedDeviceIds(host.layout);
     const pinIdx = pinnedList.indexOf(dev.id);
@@ -214,12 +198,6 @@ export function renderContextMenu(host: MenuMijiaWindowsApp): string {
         <div class="cc-menu-chips">
           ${TILE_SIZES.map((sz) => `<button class="cc-menu-chip ${size === sz.id ? "is-active" : ""}" data-set-size="${id}:${sz.id}">${sz.title}</button>`).join("")}
         </div>
-        <div class="cc-menu-label">${t("移到分组")}</div>
-        <div class="cc-menu-chips">
-          ${host.layout.groups.map((g) => `<button class="cc-menu-chip ${current === g.id ? "is-active" : ""}" data-set-group="${id}:${host.escapeHtml(g.id)}">${host.escapeHtml(g.name)}</button>`).join("")}
-          ${current ? `<button class="cc-menu-chip" data-set-group="${id}:">${t("不分组")}</button>` : ""}
-          <button class="cc-menu-chip is-add" data-new-group="${id}">${t("＋ 新建")}</button>
-        </div>
         <div class="cc-menu-sep"></div>
         <button class="cc-menu-item ${pinned ? "is-checked" : ""}" data-toggle-pin="${id}">
           <span>${host.escapeHtml(pinned ? tr3("取消常用（置顶）", "取消常用（置頂）", "Remove from Favorites") : tr3("设为常用（置顶）", "設為常用（置頂）", "Pin to Favorites"))}</span>
@@ -254,26 +232,18 @@ export function renderPrompt(host: MenuMijiaWindowsApp): string {
       return renderConnectionsAndDiagModal(host);
     }
     const p = host.prompt;
-    if (!p) return "";
-    let title = t("新建分组");
-    let value = "";
-    let placeholder = t("例如：灯光、电器、环境");
-    if (p.kind === "renameGroup") {
-      title = t("重命名分组");
-      value = host.layout.groups.find((g) => g.id === p.groupId)?.name ?? "";
-    } else if (p.kind === "renameDevice") {
-      title = t("重命名设备");
-      const dev = host.devices.find((d) => d.id === p.deviceId);
-      placeholder = dev?.name ?? "";
-      value = host.layout.aliases[p.deviceId] ?? dev?.name ?? "";
-    }
-    const hasAlias = p.kind === "renameDevice" && Boolean(host.layout.aliases[p.deviceId]);
+    if (!p || p.kind !== "renameDevice") return "";
+    const dev = host.devices.find((d) => d.id === p.deviceId);
+    const title = t("重命名设备");
+    const placeholder = dev?.name ?? "";
+    const value = host.layout.aliases[p.deviceId] ?? dev?.name ?? "";
+    const hasAlias = Boolean(host.layout.aliases[p.deviceId]);
     return `
       <div class="cc-prompt-backdrop" data-prompt-cancel></div>
       <div class="cc-prompt">
         <strong>${title}</strong>
         <input id="prompt-input" class="cc-prompt-input" type="text" value="${host.escapeHtml(value)}" placeholder="${host.escapeHtml(placeholder)}" />
-        ${p.kind === "renameDevice" ? `<small>${t("只在本 App 显示，不会修改米家里的名字")}</small>` : ""}
+        <small>${t("只在本 App 显示，不会修改米家里的名字")}</small>
         <div class="cc-prompt-actions">
           ${hasAlias ? `<button class="cc-btn-secondary" id="btn-prompt-reset">${t("恢复原名")}</button>` : ""}
           <button class="cc-btn-secondary" data-prompt-cancel>${t("取消")}</button>
@@ -306,18 +276,12 @@ export function renderSettingsModal(host: MenuMijiaWindowsApp): string {
       settings: host.settings,
       devices: host.devices,
       scenes: host.scenes,
-      moods: host.moods,
       availableUpdate: host.availableUpdate,
       activeTab: host.settingsTab,
       hotkeyNeedsHint: host.hotkeyNeedsHint,
       hotkeyRegistrationError: host.hotkeyRegistrationError,
       isPollingQR: host.isPollingQR,
       isRecordingHotkey: host.isRecordingHotkey,
-      isRecordingCustomHotkeyId: host.isRecordingCustomHotkeyId,
-      customHotkeyConflictError: host.customHotkeyConflictError,
-      customHotkeyRegistrationErrors: host.customHotkeyRegistrationErrors,
-      isAddingCustomHotkey: host.isAddingCustomHotkey,
-      newCustomHotkeyTargetKey: host.newCustomHotkeyTargetKey,
       panelAnchor: host.panelAnchor,
       qrStatusText: host.qrStatusText,
       qrTicket: host.qrTicket,

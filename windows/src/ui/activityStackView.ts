@@ -40,12 +40,11 @@ import {
   isUndoHoverPaused,
   rejectIfControlBlockedWhileLocked,
 } from "./speechGuard.js";
-import { proactiveSignature, renderProactiveInlinePill } from "./proactive.js";
+import { renderProactiveInlinePill } from "./proactive.js";
 import {
   isWorkstationLocked,
   isWorkstationLockBlockingControl,
 } from "./transport.js";
-import { computeUndoAvailability, undoTrackerFor } from "./undoTracker.js";
 
 export const MAX_RECENT_SAFETY_ALERTS = 10;
 const MAX_PENDING_NOTIFICATION_ACTIONS = 32;
@@ -1679,24 +1678,18 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
     });
   }
 
-  const undoState = computeUndoAvailability(host, nowMs);
-  const tracker = undoTrackerFor(host);
-  if (!undoState.isAvailable || isUndoHoverPaused(host) || !host.lastUndoAction) {
-    tracker.syncAction(null, nowMs);
-  } else if (tracker.expiresAtMs !== undoState.expiresAtMs || tracker.summary !== undoState.summary) {
-    tracker.syncAction(host.lastUndoAction, nowMs, () => {
-      if (host.lastUndoAction && host.lastUndoAction.expiresAtMs <= Date.now()) host.lastUndoAction = null;
-      host.queueBackgroundRender();
-    });
-  }
+  const undoAction = host.lastUndoAction;
+  const undoPaused = isUndoHoverPaused(host);
+  const undoRemainingMs = undoAction ? Math.max(0, undoAction.expiresAtMs - nowMs) : 0;
+  const undoAvailable = Boolean(undoAction && (undoPaused || undoRemainingMs > 0));
 
-  const undoDismissKey = host.lastUndoAction ? `undo:${host.lastUndoAction.expiresAtMs}:${host.lastUndoAction.summary}` : "";
+  const undoDismissKey = undoAction ? `undo:${undoAction.expiresAtMs}:${undoAction.summary}` : "";
   let replyConsumedByUndo = false;
   let manualUndoRendered = false;
   if (
-    undoState.isAvailable &&
+    undoAvailable &&
     host.undoButtonVisible(nowMs) &&
-    host.lastUndoAction &&
+    undoAction &&
     !center.dismissedActivityIds.has(undoDismissKey)
   ) {
     const reply = host.replyBanner;
@@ -1704,7 +1697,7 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
     if (mergeReply) replyConsumedByUndo = true;
     manualUndoRendered = true;
     const badge = mergeReply && reply ? reply.source : t("撤销提示");
-    const text = mergeReply && reply ? reply.text : `${host.lastUndoAction.summary} ${t("· 剩余 {remaining}", { remaining: host.formatRemainingMs(Math.max(1000, undoState.remainingMs)) })}`;
+    const text = mergeReply && reply ? reply.text : `${undoAction.summary} ${t("· 剩余 {remaining}", { remaining: host.formatRemainingMs(Math.max(1000, undoRemainingMs)) })}`;
     const hint = mergeReply ? feedbackHint(host, reply) : "";
     factories.push(wrapCard("undo:manual", "undo", true, "cc-live-banner cc-feedback-card", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">${host.escapeHtml(badge)}</span><span class="cc-feedback-text">${host.escapeHtml(text)}</span><button class="cc-inline-pill" id="btn-undo">${t("撤销")}</button>${btns}</div>${hint}`));
   }
@@ -1732,9 +1725,9 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
   if (host.pendingSuggestions.length === 0) {
     const items = host.currentProactiveSuggestions();
     if (items.length > 0) {
-      const sig = `${proactiveSignature(host)}:${items.map((item) => item.id).join(",")}`;
+      const sig = items.map((item) => item.id).join(",");
       if (center.dismissedProactiveSignature !== sig) {
-        factories.push(wrapCard("proactive:suggestions", "proactive", true, "cc-feedback-card", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">${SF_ICONS.sparkles} ${t("猜你想控")}</span><div class="cc-suggestion-row" data-proactive-bar style="flex:1;">${items.map((item) => renderProactiveInlinePill(host, item)).join("")}</div>${btns}</div>`, ' data-quick-drawer-item data-notif-card="proactive"'));
+        factories.push(wrapCard("proactive:suggestions", "proactive", true, "cc-feedback-card", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">${SF_ICONS.sparkles} ${tr3("最近常用", "最近常用", "Recently Used")}</span><div class="cc-suggestion-row" data-proactive-bar style="flex:1;">${items.map((item) => renderProactiveInlinePill(host, item)).join("")}</div>${btns}</div>`, ' data-quick-drawer-item data-notif-card="proactive"'));
       }
     }
   }
@@ -1793,11 +1786,10 @@ export function dismissActivityById(host: MenuMijiaWindowsApp, activityId: strin
     if (host.lastUndoAction) center.dismissedActivityIds.add(`undo:${host.lastUndoAction.expiresAtMs}:${host.lastUndoAction.summary}`);
     host.lastUndoAction = null;
     host.undoBannerUntilMs = 0;
-    undoTrackerFor(host).syncAction(null);
     if (host.replyBanner && !host.replyBanner.isError && !bannerOwnedByPinnedCard) host.replyBanner = null;
   } else if (activityId === "proactive:suggestions") {
     const items = host.currentProactiveSuggestions();
-    center.dismissedProactiveSignature = items.length > 0 ? `${proactiveSignature(host)}:${items.map((i) => i.id).join(",")}` : proactiveSignature(host);
+    center.dismissedProactiveSignature = items.map((i) => i.id).join(",");
     center.dismissedActivityIds.add("proactive:suggestions");
   } else if (activityId === "reply:banner") {
     if (!bannerOwnedByPinnedCard) host.replyBanner = null;

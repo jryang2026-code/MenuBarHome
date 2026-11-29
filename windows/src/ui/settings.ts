@@ -1,4 +1,4 @@
-import type { HabitEntry } from "../core/assistant.js";
+import { normalizeHabitEntries } from "../core/assistant.js";
 import {
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,
   DUAL_SOURCE_ENABLED_STORAGE_KEY,
@@ -14,8 +14,6 @@ import {
 import { MI_ACCOUNT_CAPABILITY_STORAGE_KEY } from "../core/miAccountControl.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import type { SmartDevice } from "../core/models.js";
-import { MOOD_SNAPSHOTS_STORAGE_KEY } from "../core/moodSnapshot.js";
-import { normalizeCustomHotkeyBindings } from "./hotkeyBindings.js";
 import {
   DEFAULT_GLOBAL_SHORTCUT,
   PANEL_HEIGHTS,
@@ -77,7 +75,7 @@ const AUXILIARY_LOCAL_DATA_KEYS = [
   PINNED_DEVICE_SOURCES_STORAGE_KEY,
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,
   ROOM_IDENTITY_REGISTRY_STORAGE_KEY,
-  MOOD_SNAPSHOTS_STORAGE_KEY,
+  "menumijia.windows.moods.v1",
 ] as const;
 
 function hasCustomLayoutData(layout: unknown): boolean {
@@ -290,16 +288,7 @@ export function loadSettings(): LoadedSettings {
               )
             : {},
         habitLearningEnabled: parsed.habitLearningEnabled ?? true,
-        learnedShortcuts: parsed.learnedShortcuts ?? [],
-        habitEntries: Array.isArray(parsed.habitEntries)
-          ? parsed.habitEntries.filter(
-              (e): e is HabitEntry =>
-                typeof e?.bucket === "string" &&
-                typeof e?.targetId === "string" &&
-                typeof e?.operationKey === "string" &&
-                typeof e?.count === "number",
-            )
-          : [],
+        habitEntries: normalizeHabitEntries(parsed.habitEntries),
         hasCompletedOnboarding,
         isCompactGridMode: parsed.isCompactGridMode ?? true,
         hideOfflineDevices: typeof parsed.hideOfflineDevices === "boolean" ? parsed.hideOfflineDevices : false,
@@ -340,15 +329,9 @@ export function loadSettings(): LoadedSettings {
             : "system",
         enableGlobalHotkey: typeof parsed.enableGlobalHotkey === "boolean" ? parsed.enableGlobalHotkey : true,
         globalHotkey: normalizeGlobalShortcut(parsed.globalHotkey),
-        customHotkeyBindings: normalizeCustomHotkeyBindings(parsed.customHotkeyBindings),
         launchAtLogin: typeof parsed.launchAtLogin === "boolean" ? parsed.launchAtLogin : false,
         blockControlWhileLocked:
           typeof parsed.blockControlWhileLocked === "boolean" ? parsed.blockControlWhileLocked : true,
-        // 主动建议 (P5b-W): same explicit-`false` rule; undefined means "never chosen", which the
-        // manifest's `defaultOnFreshInstall` resolves at startup.
-        ...(typeof parsed.proactiveSuggestionsEnabled === "boolean"
-          ? { proactiveSuggestionsEnabled: parsed.proactiveSuggestionsEnabled }
-          : {}),
         allowDirectURLControl:
           typeof parsed.allowDirectURLControl === "boolean" ? parsed.allowDirectURLControl : false,
         cameraStreamURLs:
@@ -409,7 +392,6 @@ function buildDefaultSettings(): PersistedSettings {
     haToken: "",
     allOffOverrides: {},
     habitLearningEnabled: true,
-    learnedShortcuts: [],
     habitEntries: [],
     hasCompletedOnboarding: false,
     isCompactGridMode: true,
@@ -433,7 +415,6 @@ function buildDefaultSettings(): PersistedSettings {
     temperatureUnit: "system",
     enableGlobalHotkey: true,
     globalHotkey: DEFAULT_GLOBAL_SHORTCUT,
-    customHotkeyBindings: [],
     launchAtLogin: false,
     blockControlWhileLocked: true,
     allowDirectURLControl: false,

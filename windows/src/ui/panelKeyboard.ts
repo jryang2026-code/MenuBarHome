@@ -4,7 +4,7 @@ import { collapseActivityStackOnHide, classicStackForcedExpanded } from "./activ
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { closeConnectionsAndDiagModal, isConnectionsAndDiagModalOpen } from "./connectionsAndDiagView.js";
 import { handleSettingsSheetEscape } from "./settingsEvents.js";
-import { cancelPendingDiffPreview } from "./roomGroupActions.js";
+import { cancelPendingDiffPreview } from "./diffPreviewView.js";
 import {
   dismissPendingUrlConfirmation,
   hasPendingUrlConfirmation,
@@ -12,7 +12,6 @@ import {
   shouldKeepPopoverPinned,
 } from "./speechGuard.js";
 import { invokeTauriVoid } from "./transport.js";
-import { dismissPendingMoodPrompts } from "./moods.js";
 
 function tiles(host: MenuMijiaWindowsApp): HTMLElement[] {
   return [...host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])")];
@@ -259,12 +258,6 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
       dismissPendingUrlConfirmation(host, false);
       return true;
     }
-    if (host.pendingMoodConfirm !== null || host.pendingMoodCapture !== null) {
-      event.preventDefault();
-      dismissPendingMoodPrompts(host);
-      host.render();
-      return true;
-    }
     if (isConnectionsAndDiagModalOpen(host)) {
       event.preventDefault();
       closeConnectionsAndDiagModal(host);
@@ -308,12 +301,6 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
     if (host.pendingDiffPreview !== null) {
       event.preventDefault();
       cancelPendingDiffPreview(host);
-      return true;
-    }
-    if (host.pendingRoomGroupConfirm !== null) {
-      event.preventDefault();
-      host.pendingRoomGroupConfirm = null;
-      host.render();
       return true;
     }
     if (host.pendingHighRisk !== null) {

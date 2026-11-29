@@ -16,7 +16,7 @@ import {
 import { writeSettingsForStorage } from "./settings.js";
 import { hasPendingUrlConfirmation, rejectIfControlBlockedWhileLocked } from "./speechGuard.js";
 import { invokeTauriVoid } from "./transport.js";
-import { tr3 } from "./undoTracker.js";
+import { tr3 } from "../core/i18n.js";
 
 export type CameraRotationDeg = 0 | 90 | 180 | 270;
 

@@ -607,7 +607,7 @@ describe("Concurrent multi-device intent execution & vacuum undo (#2)", () => {
 });
 
 describe("Proactive favorites/aliases, collapsed assistant bar & missed timers (#2)", () => {
-  it("applies favoriteIds and custom aliases in proactive suggestions inside the top notification island", () => {
+  it("applies custom aliases in recently-used suggestions inside the top notification island", () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -622,13 +622,14 @@ describe("Proactive favorites/aliases, collapsed assistant bar & missed timers (
       makeLight({ id: "l2", name: "次要灯", isOn: false }),
     ];
     app.layout.aliases["l1"] = "老杨阅读灯";
-    app.layout.groups = [{ id: "g_fav", name: "常用置顶" }];
-    app.layout.groupMap["l1"] = "g_fav";
+    app.settings.habitEntries = [
+      { targetId: "l1", operationKey: "power:on", count: 3, lastRecordedAtMs: Date.now() },
+    ];
     app.render();
 
     const barChips = [...document.querySelectorAll<HTMLElement>(".cc-classic-upper-stack [data-proactive-bar] [data-proactive-id]")];
     assert.ok(barChips.length > 0);
-    assert.equal(barChips[0]?.dataset.proactiveId, "fav:l1:on");
+    assert.equal(barChips[0]?.dataset.proactiveId, "recent:l1:power:on");
     assert.match(barChips[0]?.textContent ?? "", /老杨阅读灯/);
     assertMissing(document.querySelector(".cc-grok-stage"));
     assertMissing(document.querySelector(".cc-grok-sidebar"));

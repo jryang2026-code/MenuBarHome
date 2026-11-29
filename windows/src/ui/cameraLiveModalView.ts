@@ -2,7 +2,7 @@ import { t } from "../core/i18n.js";
 import { cameraSupportsLiveView, localizeNightShot } from "../core/models.js";
 import { SF_ICONS } from "./appConstants.js";
 import type { CameraLiveController } from "./cameraLive.js";
-import { tr3 } from "./undoTracker.js";
+import { tr3 } from "../core/i18n.js";
 
 export function computeQuarterTurnScale(
   el: HTMLImageElement | HTMLVideoElement,

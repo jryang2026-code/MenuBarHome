@@ -1,9 +1,7 @@
 import {
   cancelPendingDiffPreview,
   confirmPendingDiffPreview,
-  executeRoomGroupAction,
-  visibleRoomAutoGroups,
-} from "./roomGroupActions.js";
+} from "./diffPreviewView.js";
 import {
   IntentReply,
   IntentValidator,
@@ -20,9 +18,8 @@ import {
   type PanelHeight, DEFAULT_GLOBAL_SHORTCUT, PANEL_ANCHORS, applyPanelOpacity, localizeFanMode,
   normalizePanelOpacity, normalizeTileSize, scopedKey, withAliases,
 } from "./panelPrefs.js";
-import { nextSizeForTheme } from "./panelTheme.js";
 import { togglePanelQuickDrawer } from "./panelQuickDrawer.js";
-import { t } from "../core/i18n.js";
+import { t, tr3 } from "../core/i18n.js";
 import { formatTemperature, stepCelsius, toCelsius } from "../core/temperature.js";
 import { finishMiSceneConfirmation } from "./sceneConfirmation.js";
 import { invokeTauriVoid } from "./transport.js";
@@ -37,7 +34,6 @@ import {
 import { syncSlidingTabIndicators } from "./reconciler.js";
 import { facetWriteEnabled, selectedPortionForControl } from "./facetViews.js";
 import { facetTitle, facetValue } from "../core/miotFacetText.js";
-import { applyMoodForHost, deleteMoodForHost, openMoodCapturePrompt } from "./moods.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { normalizeSearch } from "../core/panelSearch.js";
 import { markSwitchAsLight, unmarkSwitchAsLight } from "../core/switchLightMarks.js";
@@ -67,8 +63,7 @@ import {
   positionRoomBrowseMenu,
   resolveDeviceTileActionLayout,
 } from "./panelSplitTiles.js";
-import { applyCustomGlobalHotkeys, hasAnyConnectedOrSelectedDataSource } from "./appLifecycle.js";
-import { encodeHotkeyTargetKey, normalizeCustomHotkeyBindings } from "./hotkeyBindings.js";
+import { hasAnyConnectedOrSelectedDataSource } from "./appLifecycle.js";
 import { leaveDemoHome } from "./onboardingGuide.js";
 
 function dispatchLiveLanSlider(
@@ -310,14 +305,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         host.animateEntrance = !set.has(key);
         host.render();
       });
-      btn.addEventListener("contextmenu", (e) => {
-        const gid = btn.dataset.groupId;
-        if (!gid) return;
-        e.preventDefault();
-        host.ctxMenu = { x: e.clientX, y: e.clientY, groupId: gid };
-        invokeTauriVoid("set_pin_popover", { pin: shouldKeepPopoverPinned(host) });
-        host.render();
-      });
     });
 
     const matchDeviceColonAttr = (raw: string | undefined): { dev: SmartDevice; rest: string } | null => {
@@ -350,22 +337,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       });
     });
     bindRoomOrderEditorEvents(host);
-    host.root.querySelectorAll<HTMLElement>("[data-set-group]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const raw = btn.dataset.setGroup ?? "";
-        const i = raw.lastIndexOf(":");
-        const id = raw.slice(0, i);
-        const gid = raw.slice(i + 1);
-        if (gid) host.layout.groupMap[id] = gid; else delete host.layout.groupMap[id];
-        host.saveLayout();
-        host.ctxMenu = null;
-        invokeTauriVoid("set_pin_popover", { pin: shouldKeepPopoverPinned(host) });
-        host.render();
-      });
-    });
-    host.root.querySelectorAll<HTMLElement>("[data-new-group]").forEach((btn) => {
-      btn.addEventListener("click", () => host.openPrompt({ kind: "newGroup", deviceId: btn.dataset.newGroup ?? "" }));
-    });
     host.root.querySelectorAll<HTMLElement>("[data-rename-device]").forEach((btn) => {
       btn.addEventListener("click", () => host.openPrompt({ kind: "renameDevice", deviceId: btn.dataset.renameDevice ?? "" }));
     });
@@ -435,25 +406,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       host.ctxMenu = null;
       host.startEditing();
     });
-    host.root.querySelectorAll<HTMLElement>("[data-group-action]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const [action, gid] = (btn.dataset.groupAction ?? "").split(":");
-        if (!gid) return;
-        host.ctxMenu = null;
-        invokeTauriVoid("set_pin_popover", { pin: shouldKeepPopoverPinned(host) });
-        const groups = host.layout.groups;
-        const i = groups.findIndex((g) => g.id === gid);
-        if (action === "rename") { host.openPrompt({ kind: "renameGroup", groupId: gid }); return; }
-        if (action === "up" && i > 0) [groups[i - 1], groups[i]] = [groups[i]!, groups[i - 1]!];
-        if (action === "down" && i >= 0 && i < groups.length - 1) [groups[i + 1], groups[i]] = [groups[i]!, groups[i + 1]!];
-        if (action === "delete") {
-          host.layout.groups = groups.filter((g) => g.id !== gid);
-          for (const [d, g] of Object.entries(host.layout.groupMap)) if (g === gid) delete host.layout.groupMap[d];
-        }
-        host.saveLayout();
-        host.render();
-      });
-    });
 
     const promptInput = host.root.querySelector<HTMLInputElement>("#prompt-input");
     if (promptInput && document.activeElement !== promptInput) {
@@ -471,18 +423,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
     host.root.querySelector("#btn-prompt-save")?.addEventListener("click", () => host.savePrompt(promptInput?.value ?? ""));
     host.root.querySelector("#btn-prompt-reset")?.addEventListener("click", () => host.savePrompt(""));
     host.root.querySelectorAll<HTMLElement>("[data-prompt-cancel]").forEach((el) => el.addEventListener("click", () => host.closePrompt()));
-
-    host.root.querySelectorAll<HTMLElement>("[data-cycle-size]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const dev = host.devices.find((d) => d.id === btn.dataset.cycleSize);
-        if (!dev) return;
-        host.layout.tileSizes[scopedKey(host.pageKey, dev.id)] = nextSizeForTheme(
-          host.tileSize(dev),
-        );
-        host.saveLayout();
-        host.render();
-      });
-    });
 
     host.root.querySelectorAll<HTMLElement>("[data-acstep]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -717,69 +657,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       void host.applyGlobalHotkey();
     });
 
-    host.root.querySelector("#btn-add-custom-hotkey")?.addEventListener("click", () => {
-      const firstDevice = host.devices.find((d) => deviceCanTogglePower(d));
-      host.newCustomHotkeyTargetKey = firstDevice
-        ? encodeHotkeyTargetKey({ kind: "devicePower", deviceId: firstDevice.id })
-        : host.scenes[0]
-          ? encodeHotkeyTargetKey({ kind: "scene", sceneId: host.scenes[0].id })
-          : host.moods[0]
-            ? encodeHotkeyTargetKey({ kind: "mood", moodId: host.moods[0].id })
-            : encodeHotkeyTargetKey({ kind: "quickAction", actionId: "lightsOff" });
-      host.isAddingCustomHotkey = true;
-      host.isRecordingHotkey = false;
-      host.isRecordingCustomHotkeyId = null;
-      host.customHotkeyConflictError = null;
-      host.render();
-    });
-
-    host.root.querySelector<HTMLSelectElement>("#select-custom-hotkey-target")?.addEventListener("change", (e) => {
-      host.newCustomHotkeyTargetKey = (e.target as HTMLSelectElement).value;
-    });
-
-    host.root.querySelector("#btn-record-new-custom-hotkey")?.addEventListener("click", () => {
-      const sel = host.root.querySelector<HTMLSelectElement>("#select-custom-hotkey-target");
-      if (sel?.value) host.newCustomHotkeyTargetKey = sel.value;
-      host.isRecordingHotkey = false;
-      host.isRecordingCustomHotkeyId = host.isRecordingCustomHotkeyId === "__new__" ? null : "__new__";
-      host.customHotkeyConflictError = null;
-      host.render();
-    });
-
-    host.root.querySelector("#btn-cancel-new-custom-hotkey")?.addEventListener("click", () => {
-      host.isAddingCustomHotkey = false;
-      host.isRecordingCustomHotkeyId = null;
-      host.customHotkeyConflictError = null;
-      host.render();
-    });
-
-    host.root.querySelectorAll<HTMLElement>("[data-custom-hotkey-record]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.customHotkeyRecord;
-        if (!id) return;
-        host.isRecordingHotkey = false;
-        host.isRecordingCustomHotkeyId = host.isRecordingCustomHotkeyId === id ? null : id;
-        host.customHotkeyConflictError = null;
-        host.render();
-      });
-    });
-
-    host.root.querySelectorAll<HTMLElement>("[data-custom-hotkey-remove]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.customHotkeyRemove;
-        if (!id) return;
-        if (host.isRecordingCustomHotkeyId === id) host.isRecordingCustomHotkeyId = null;
-        host.settings.customHotkeyBindings = normalizeCustomHotkeyBindings(
-          host.settings.customHotkeyBindings,
-        ).filter((b) => b.id !== id);
-        host.customHotkeyConflictError = null;
-        syncSettingsSaveHint(host, "auto-saved");
-        host.saveSettings();
-        void applyCustomGlobalHotkeys(host);
-        host.render();
-      });
-    });
-
     host.root.querySelector("#btn-settings-quit")?.addEventListener("click", () => {
       invokeTauriVoid("quit_app");
     });
@@ -873,33 +750,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
     });
     host.root.querySelector("#btn-diff-cancel")?.addEventListener("click", () => {
       cancelPendingDiffPreview(host);
-    });
-    host.root.querySelector("#btn-room-group-confirm")?.addEventListener("click", () => {
-      const pending = host.pendingRoomGroupConfirm;
-      if (!pending || pending.sourceRevision !== host.sourceRevision || pending.homeRevision !== host.homeRevision) {
-        host.pendingRoomGroupConfirm = null;
-        host.render();
-        return;
-      }
-      void executeRoomGroupAction(host, pending.group, pending.action, true);
-    });
-    host.root.querySelector("#btn-room-group-cancel")?.addEventListener("click", () => {
-      host.pendingRoomGroupConfirm = null;
-      host.render();
-    });
-    host.root.querySelectorAll<HTMLElement>("[data-room-group-toggle]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const groupId = btn.dataset.roomGroupToggle;
-        const group = visibleRoomAutoGroups(host).find((g) => g.id === groupId);
-        if (group) void executeRoomGroupAction(host, group, { kind: "toggle" });
-      });
-    });
-    host.root.querySelectorAll<HTMLInputElement>("[data-room-group-brightness]").forEach((slider) => {
-      slider.addEventListener("change", () => {
-        const groupId = slider.dataset.roomGroupBrightness;
-        const group = visibleRoomAutoGroups(host).find((g) => g.id === groupId);
-        if (group) void executeRoomGroupAction(host, group, { kind: "brightness", percent: Number(slider.value) });
-      });
     });
 
     host.root.querySelector("#btn-empty-resync")?.addEventListener("click", () => {
@@ -1002,24 +852,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       });
     });
 
-    host.root.querySelector("#btn-mood-capture")?.addEventListener("click", () => {
-      openMoodCapturePrompt(host);
-    });
-
-    host.root.querySelectorAll<HTMLElement>("[data-mood-apply]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const moodId = btn.dataset.moodApply;
-        if (moodId) void applyMoodForHost(host, moodId);
-      });
-    });
-
-    host.root.querySelectorAll<HTMLElement>("[data-mood-delete]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const moodId = btn.dataset.moodDelete;
-        if (moodId) deleteMoodForHost(host, moodId);
-      });
-    });
-
     host.root.querySelectorAll<HTMLElement>("[data-ha-scene]").forEach((button) => {
       button.addEventListener("click", () => {
         const sceneId = button.dataset.haScene;
@@ -1066,7 +898,7 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         const aliasedDevices = withAliases(host.layout, host.devices);
         const intents = IntentValidator.sanitize(suggestion.intents, aliasedDevices, host.scenes);
         if (intents.length === 0) return;
-        void host.executeIntents(intents, IntentReply.describe(intents, aliasedDevices, host.scenes), t("猜你想控"), { recordHabits: true });
+        void host.executeIntents(intents, IntentReply.describe(intents, aliasedDevices, host.scenes), tr3("最近常用", "最近常用", "Recently Used"), { recordHabits: true });
       });
     });
 

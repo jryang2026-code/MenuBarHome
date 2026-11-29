@@ -9,7 +9,6 @@ import {
   PANEL_THEMES,
   PANEL_THEME_PROFILES,
   getPanelThemeProfile,
-  nextSizeForTheme,
   normalizePanelTheme,
   resolveTilePresentation,
 } from "../src/ui/panelTheme.js";
@@ -56,14 +55,10 @@ describe("Classic PanelTheme profile, legacy 'fluent' fallback, and 472px geomet
     assert.equal(classic.motionFamily, "appleSpring");
   });
 
-  it("resolves Bento tile presentations across small, half, hero, full, and panel", () => {
-    assert.deepEqual(resolveTilePresentation({ size: "small", isExpanded: false }), { mode: "smallOrb", cssColumnSpan: 3, cssRowSpan: 1, spansFullRow: false });
+  it("resolves Bento tile presentations across half and full", () => {
     assert.deepEqual(resolveTilePresentation({ size: "half", isExpanded: false }), { mode: "bentoCard", cssColumnSpan: 6, cssRowSpan: 1, spansFullRow: false });
-    assert.deepEqual(resolveTilePresentation({ size: "hero", isExpanded: false }), { mode: "bentoHero", cssColumnSpan: 6, cssRowSpan: 2, spansFullRow: false });
     assert.deepEqual(resolveTilePresentation({ size: "full", isExpanded: false }), { mode: "bentoFull", cssColumnSpan: 12, cssRowSpan: 1, spansFullRow: true });
-    assert.deepEqual(resolveTilePresentation({ size: "panel", isExpanded: false }), { mode: "bentoFull", cssColumnSpan: 12, cssRowSpan: 1, spansFullRow: true });
     assert.deepEqual(resolveTilePresentation({ size: "half", isExpanded: true }), { mode: "bentoFull", cssColumnSpan: 12, cssRowSpan: 1, spansFullRow: true });
-    assert.deepEqual(["small", "half", "hero", "full", "panel"].map((s) => nextSizeForTheme(s as "small")), ["half", "hero", "full", "panel", "small"]);
   });
 
   it("loads legacy stored panelTheme:'fluent' as 'classic' without errors and omits data-panel-theme in DOM", () => {

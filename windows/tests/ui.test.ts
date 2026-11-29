@@ -315,22 +315,25 @@ describe("Windows device control and undo", () => {
     assert.equal(host.activeDeviceCount, 1);
   });
 
-  it("clears a submitted command after undo instead of restoring it into the input", async () => {
+  it("clears a submitted command and keeps it empty after banner undo", async () => {
     startDemo();
-    await click('[data-toggle-device="light.living_ceiling"]');
     const input = element("#command-input") as HTMLInputElement;
-    input.value = "撤销";
+    input.value = "关闭客厅吸顶灯";
     input.focus();
 
     await click("#btn-send");
 
-    assert.match(tile("light.living_ceiling"), /已开启/);
+    assert.match(tile("light.living_ceiling"), /已关闭/);
     assert.equal(input.value, "");
     assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "");
     assert.ok(
       document.activeElement === document.querySelector("#command-input"),
       "command input lost keyboard focus after submission",
     );
+
+    await click("#btn-undo");
+    assert.match(tile("light.living_ceiling"), /已开启/);
+    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "");
   });
 
   it("restores an originally off light without turning it on through brightness", async () => {
@@ -409,14 +412,15 @@ describe("Windows device control and undo", () => {
   });
 
   it("undoes only acknowledged attributes when another command on the same device fails", async () => {
-    const cloud = cloudFixture([
-      { targetId: "fixture-light", operation: { kind: "brightness", percent: 80 } },
-      { targetId: "fixture-light", operation: { kind: "colorTemperature", kelvin: 5500 } },
-    ]);
-    new MenuMijiaWindowsApp(element("#app"));
+    const intents = [
+      { targetId: "fixture-light", operation: { kind: "brightness" as const, percent: 80 } },
+      { targetId: "fixture-light", operation: { kind: "colorTemperature" as const, kelvin: 5500 } },
+    ];
+    const cloud = cloudFixture(intents);
+    const app = new MenuMijiaWindowsApp(element("#app"));
     await setImmediate();
     assert.match(tile("fixture-light"), /50% · 4100K/);
-    await command("部分失败");
+    await app.executeIntents(intents, "执行测试操作", "测试");
     assert.match(document.body.textContent ?? "", /1 项失败/);
     assert.match(tile("fixture-light"), /50% · 5500K/);
     cloud.values.set(2, 90);
@@ -430,14 +434,15 @@ describe("Windows device control and undo", () => {
   });
 
   it("reverses multiple acknowledged changes to the same attribute in execution order", async () => {
-    const cloud = cloudFixture([
-      { targetId: "fixture-light", operation: { kind: "brightness", percent: 80 } },
-      { targetId: "fixture-light", operation: { kind: "brightness", percent: 60 } },
-    ]);
+    const intents = [
+      { targetId: "fixture-light", operation: { kind: "brightness" as const, percent: 80 } },
+      { targetId: "fixture-light", operation: { kind: "brightness" as const, percent: 60 } },
+    ];
+    const cloud = cloudFixture(intents);
     cloud.allowBrightness();
-    new MenuMijiaWindowsApp(element("#app"));
+    const app = new MenuMijiaWindowsApp(element("#app"));
     await setImmediate();
-    await command("部分失败");
+    await app.executeIntents(intents, "执行测试操作", "测试");
     assert.match(tile("fixture-light"), /60%/);
     await click("#btn-undo");
     assert.match(tile("fixture-light"), /50%/);
@@ -621,7 +626,7 @@ describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
     assert.ok(document.querySelector('[data-kind="light"]'));
   });
 
-  it("shows a collapsed group again when its only device comes online", async () => {
+  it("shows a collapsed pinned section again when its only device comes online", async () => {
     const { cloud, triggerRefresh, advanceToTopologyPoll } = await readyCloudApp((fixture) => {
       const sensor = fixture.sensorRecord("sensor-bedroom", "主卧温湿度计");
       sensor.isOnline = false;
@@ -632,13 +637,12 @@ describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
         ...JSON.parse(stored),
         hideOfflineDevices: true,
         layout: {
-          groups: [{ id: "g-sensors", name: "传感器" }],
-          groupMap: { "sensor-bedroom": "g-sensors" },
-          collapsed: ["all|g-sensors"],
+          pinnedDeviceIds: ["sensor-bedroom"],
+          collapsed: ["all|pinned"],
         },
       }));
     });
-    assertMissing(document.querySelector('[data-collapse="g-sensors"]'));
+    assertMissing(document.querySelector('[data-collapse="pinned"]'));
     assert.ok(document.querySelector('[data-tile-id="fixture-light"]'));
     const sensor = cloud.deviceRecords.find((record) => record.did === "sensor-bedroom");
     assert.ok(sensor);
@@ -649,12 +653,12 @@ describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
     await withTimeout(held.started, "Polling did not request properties");
     held.release();
     await withTimeout(held.finished, "Polling did not finish");
-    await waitFor(() => document.querySelector('[data-collapse="g-sensors"]') !== null);
-    const header = element('[data-collapse="g-sensors"]');
-    assert.match(header.textContent ?? "", /传感器/);
+    await waitFor(() => document.querySelector('[data-collapse="pinned"]') !== null);
+    const header = element('[data-collapse="pinned"]');
+    assert.match(header.textContent ?? "", /常用/);
     assert.equal(header.querySelector(".cc-group-count")?.textContent, "1");
     assertMissing(document.querySelector('[data-tile-id="sensor-bedroom"]'));
-    await click('[data-collapse="g-sensors"]');
+    await click('[data-collapse="pinned"]');
     assert.ok(document.querySelector('[data-tile-id="sensor-bedroom"]'));
   });
 
@@ -2700,18 +2704,17 @@ describe("Air purifier support (#98)", () => {
     assert.equal(saved["appearance"], "dark");
   });
 
-  it("renders bottom-right corner arc resize handles in layout edit mode and supports drag resizing and tap cycling without reordering (#115)", async () => {
+  it("omits arc resize handles in layout edit mode and switches half/full size via context menu", async () => {
     startDemo();
     const lightSelector = '[data-tile-id="light.living_ceiling"]';
     element(lightSelector).dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 80 }));
     await click("[data-start-editing]");
 
     assert.equal(element(".cc-popover").classList.contains("is-editing"), true);
-    assert.equal(document.querySelectorAll(".cc-size-badge").length, 0, "Old top-right badge must be removed");
+    assert.equal(document.querySelectorAll(".cc-size-badge").length, 0);
+    assert.equal(document.querySelectorAll(".cc-resize-handle").length, 0);
 
-    const handleSelector = '.cc-resize-handle[data-cycle-size="light.living_ceiling"]';
-    assert.equal(Boolean(element(handleSelector).querySelector("svg.cc-resize-arc path")), true, "Corner arc SVG path must be rendered inside .cc-resize-handle");
-    assert.equal(element(handleSelector).getAttribute("data-tile-size"), "half");
+    await click("#btn-done-editing");
 
     const readSavedSizes = (): Record<string, string> => {
       const raw = JSON.parse(localStorage.getItem("menumijia.windows.settings.v2") ?? "{}") as {
@@ -2719,68 +2722,26 @@ describe("Air purifier support (#98)", () => {
       };
       return raw.layout?.tileSizes ?? {};
     };
-    const readSavedOrder = (): string[] => {
-      const raw = JSON.parse(localStorage.getItem("menumijia.windows.settings.v2") ?? "{}") as {
-        layout?: { order?: string[] };
-      };
-      return raw.layout?.order ?? [];
-    };
 
-    // 1. Outward drag on .cc-resize-handle: half -> full -> panel without starting card reorder.
-    element(handleSelector).dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 160, clientY: 160 }));
-    window.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, clientX: 220, clientY: 160 }));
-    await setImmediate();
-    assert.equal(readSavedSizes()["all|light.living_ceiling"], "full");
-    assert.equal(element(lightSelector).classList.contains("is-dragging"), false, "Handle drag must not start card reorder drag");
-
-    window.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, clientX: 220, clientY: 220 }));
-    await setImmediate();
-    assert.equal(readSavedSizes()["all|light.living_ceiling"], "panel");
-    assert.equal(element(lightSelector).classList.contains("is-dragging"), false);
-
-    window.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true, clientX: 220, clientY: 220 }));
-    await setImmediate();
-    assert.deepEqual(readSavedOrder(), []);
-    assert.equal(element(lightSelector).classList.contains("is-resizing"), false, "jiggle pause class must be cleaned up on release");
-    assert.equal(element(handleSelector).classList.contains("is-active"), false, "handle emphasis must be cleaned up on release");
-
-    // 2. Inward drag on .cc-resize-handle: panel -> full -> half without starting card reorder.
-    element(handleSelector).dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 300, clientY: 260 }));
-    window.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, clientX: 240, clientY: 260 }));
-    await setImmediate();
+    element(lightSelector).dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 80 }));
+    await click('[data-set-size="light.living_ceiling:full"]');
     assert.equal(readSavedSizes()["all|light.living_ceiling"], "full");
 
-    window.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, clientX: 240, clientY: 200 }));
-    await setImmediate();
-    assert.equal(readSavedSizes()["all|light.living_ceiling"], "half");
-
-    window.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true, clientX: 240, clientY: 200 }));
-    await setImmediate();
-    assert.deepEqual(readSavedOrder(), []);
-
-    // 3. Light tap/click on .cc-resize-handle cycles half -> hero -> full -> panel -> small -> half.
-    await click(handleSelector);
-    assert.equal(readSavedSizes()["all|light.living_ceiling"], "hero");
-    await click(handleSelector);
-    assert.equal(readSavedSizes()["all|light.living_ceiling"], "full");
-    await click(handleSelector);
-    assert.equal(readSavedSizes()["all|light.living_ceiling"], "panel");
-    await click(handleSelector);
-    assert.equal(readSavedSizes()["all|light.living_ceiling"], "small");
-    await click(handleSelector);
+    element(lightSelector).dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 80 }));
+    await click('[data-set-size="light.living_ceiling:half"]');
     assert.equal(readSavedSizes()["all|light.living_ceiling"], "half");
   });
 });
 
-describe("Manual habit learning and proactive Top-4 (#113)", () => {
+describe("Manual recently-used ranking (pure frequency + recency, <= 4)", () => {
   const settingsKey = "menumijia.windows.settings.v2";
 
-  function habitEntries(): Array<{ bucket: string; targetId: string; operationKey: string; count: number }> {
-    const parsed = JSON.parse(localStorage.getItem(settingsKey) ?? "{}") as { habitEntries?: Array<{ bucket: string; targetId: string; operationKey: string; count: number }> };
+  function habitEntries(): Array<{ targetId: string; operationKey: string; count: number; lastRecordedAtMs?: number }> {
+    const parsed = JSON.parse(localStorage.getItem(settingsKey) ?? "{}") as { habitEntries?: Array<{ targetId: string; operationKey: string; count: number; lastRecordedAtMs?: number }> };
     return parsed.habitEntries ?? [];
   }
 
-  it("records a time-bucket habit for a manual card toggle and rolls it back on undo", async () => {
+  it("records a recent entry for a manual card toggle and rolls it back on undo", async () => {
     startDemo();
     await click('[data-toggle-device="light.living_ceiling"]');
 
@@ -2789,45 +2750,61 @@ describe("Manual habit learning and proactive Top-4 (#113)", () => {
     assert.equal(entries[0]?.targetId, "light.living_ceiling");
     assert.equal(entries[0]?.operationKey, "power:off");
     assert.equal(entries[0]?.count, 1);
-    assert.match(entries[0]?.bucket ?? "", /^(清晨|午间|下午|夜晚|深夜)$/);
+    assert.equal(typeof entries[0]?.lastRecordedAtMs, "number");
 
     await click("#btn-undo");
     assert.equal(habitEntries().length, 0);
   });
 
-  it("records every committed slider gesture with its final value", async () => {
+  it("records every committed slider gesture with its final value ordered by recency", async () => {
     startDemo();
     await click('[data-expand-device="light.living_ceiling"]');
     await setRange('[data-brightness="light.living_ceiling"]', "30");
     await setRange('[data-brightness="light.living_ceiling"]', "42");
 
-    // Each `change` event is one committed gesture on Windows, so each trains one habit.
-    assert.deepEqual(habitEntries().map((e) => e.operationKey), ["brightness:30", "brightness:42"]);
+    // Equal counts rank by recency descending (most recent first).
+    assert.deepEqual(habitEntries().map((e) => e.operationKey), ["brightness:42", "brightness:30"]);
   });
 
-  it("shows four zero-delay proactive suggestions in the classic upper stack", () => {
+  it("shows empty recently-used bar with no history and caps at four ranked items once recorded", () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
     }));
-    new MenuMijiaWindowsApp(element("#app"));
-    // Demo home: two lights on (全屋关灯), then running AC, plug, and camera power-offs.
+    const app = new MenuMijiaWindowsApp(element("#app"));
+    assert.equal(
+      document.querySelectorAll(".cc-classic-upper-stack [data-proactive-bar] [data-proactive-id]").length,
+      0,
+    );
+
+    const nowMs = Date.now();
+    app.settings.habitEntries = [
+      { targetId: "light.living_ceiling", operationKey: "power:off", count: 5, lastRecordedAtMs: nowMs - 5_000 },
+      { targetId: "light.study_desk", operationKey: "power:off", count: 4, lastRecordedAtMs: nowMs - 4_000 },
+      { targetId: "climate.living_ac", operationKey: "power:off", count: 3, lastRecordedAtMs: nowMs - 3_000 },
+      { targetId: "plug.entry_socket", operationKey: "power:off", count: 2, lastRecordedAtMs: nowMs - 2_000 },
+      { targetId: "fan.bedroom_standing", operationKey: "power:on", count: 1, lastRecordedAtMs: nowMs - 1_000 },
+    ];
+    app.render();
+
     const pills = [...document.querySelectorAll<HTMLElement>(".cc-classic-upper-stack [data-proactive-bar] [data-proactive-id]")];
     assert.equal(pills.length, 4);
-    assert.match(pills[0]?.textContent ?? "", /全屋关灯/);
+    assert.equal(pills[0]?.dataset.proactiveId, "recent:light.living_ceiling:power:off");
   });
 
-  it("executes a proactive suggestion and records it as a habit", async () => {
+  it("executes a recently-used suggestion and increments its count", async () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
+      habitEntries: [
+        { targetId: "light.living_ceiling", operationKey: "power:off", count: 2, lastRecordedAtMs: Date.now() },
+      ],
     }));
     new MenuMijiaWindowsApp(element("#app"));
-    await click('[data-proactive-id^="builtin:lightsOff"]');
-    await waitFor(() => habitEntries().length > 0);
-    assert.ok(habitEntries().every((e) => e.operationKey === "power:off"));
-    // Completed action is filtered out immediately because the lights are now off.
-    assertMissing(document.querySelector('[data-proactive-id^="builtin:lightsOff"]'));
+    await click('[data-proactive-id="recent:light.living_ceiling:power:off"]');
+    await waitFor(() => habitEntries().some((e) => e.targetId === "light.living_ceiling" && e.count === 3));
+    // Completed action is filtered out immediately because the light is now off.
+    assertMissing(document.querySelector('[data-proactive-id="recent:light.living_ceiling:power:off"]'));
   });
 
   it("records a scene quick action through the natural command flow", async () => {
@@ -3315,20 +3292,17 @@ describe("Home Assistant source", () => {
       connectionMode: "homeAssistant",
       haBaseURL: "http://localhost:8123",
       hasCompletedOnboarding: true,
-      learnedShortcuts: [
-        {
-          phrase: "开启办公",
-          reply: "已唤醒电脑并关闭书房灯",
-          intents: [
-            { targetId: "wol-pc", operation: { kind: "power", isOn: true } },
-            { targetId: "study-light", operation: { kind: "power", isOn: false } },
-          ],
-        },
-      ],
     }));
-    new MenuMijiaWindowsApp(element("#app"));
+    const app = new MenuMijiaWindowsApp(element("#app"));
     await waitFor(() => !!document.querySelector('[data-body-device="study-light"]'));
-    await command("开启办公");
+    await app.executeIntents(
+      [
+        { targetId: "wol-pc", operation: { kind: "power", isOn: true } },
+        { targetId: "study-light", operation: { kind: "power", isOn: false } },
+      ],
+      "已唤醒电脑并关闭书房灯",
+      "测试",
+    );
     assert.equal(executed.length, 2);
     assert.ok(document.querySelector("#btn-undo"), "batch with button.* and light should keep undo for the light");
     await click("#btn-undo");
@@ -3659,7 +3633,7 @@ describe("light-group folding (#214)", () => {
     assert.equal(element("label[for='settings-hide-grouped-lights']").textContent, "灯组内的单灯不重复显示");
     await click("#btn-close-settings");
 
-    await command("部分失败");
+    await command("关闭客厅主灯");
     await waitFor(() => cloud.writes.some((write) => write.did === memberA && write.piid === 1 && write.value === false));
   });
 

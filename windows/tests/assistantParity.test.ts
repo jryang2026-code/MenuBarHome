@@ -5,7 +5,6 @@ import type { Window } from "happy-dom";
 import {
   IntentValidator,
   LocalIntentParser,
-  UndoPhrase,
 } from "../src/core/assistant.js";
 import type { SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
@@ -35,14 +34,7 @@ function makeLight(overrides: Partial<SmartDevice> & { isOn?: boolean } = {}): S
   };
 }
 
-describe("Assistant cross-platform parity & hardening (F16, F18, F19, F20, F30h, F39, F40, F41)", () => {
-  it("F16: timer cancel phrases stay excluded from UndoPhrase", () => {
-    assert.equal(UndoPhrase.isUndo("撤销定时"), false);
-    assert.equal(UndoPhrase.isUndo("取消刚才的定时"), false);
-    assert.equal(UndoPhrase.isUndo("undo timer"), false);
-    assert.equal(UndoPhrase.isUndo("撤销"), true);
-  });
-
+describe("Assistant cross-platform parity & hardening (F18, F19, F20, F30h, F39, F40, F41)", () => {
   it("F18: LocalIntentParser separates same-named rooms from distinct roomIds", () => {
     const cn1 = makeLight({ id: "cn_l1", name: "吸顶灯", roomId: "account-cn/ke_ting", roomName: "客厅", isOn: true });
     const de1 = makeLight({ id: "de_l1", name: "吸顶灯", roomId: "account-de/ke_ting", roomName: "客厅", isOn: true });
@@ -138,7 +130,7 @@ describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
     await closeTestWindow(dom);
   });
 
-  it("answers from the snapshot before shortcuts, write gates or timers", async () => {
+  it("answers from the snapshot before write gates or timers", async () => {
     const root = document.querySelector<HTMLElement>("#app");
     assert.ok(root);
     const app = new MenuMijiaWindowsApp(root);
@@ -147,12 +139,6 @@ describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
     app.devices = [light];
     app.layout.aliases[light.id] = "阅读灯";
     const utterance = "ydd开着吗";
-    app.settings.learnedShortcuts.push({
-      phrase: utterance,
-      reply: "intent should never execute",
-      intents: [{ targetId: light.id, operation: { kind: "power", isOn: false } }],
-      learnedAt: new Date().toISOString(),
-    });
     let executions = 0;
     app.executeIntents = async () => { executions += 1; return true; };
 
@@ -162,7 +148,7 @@ describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
     assert.equal(executions, 0);
   });
 
-  it("undoes the last device command on 撤销", async () => {
+  it("undoes the last single-device natural command via the unified undo banner", async () => {
     const root = document.querySelector<HTMLElement>("#app");
     assert.ok(root);
     const instance = new MenuMijiaWindowsApp(root);
@@ -172,7 +158,7 @@ describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
     assert.equal(deskAfterClose?.kind.kind === "light" ? deskAfterClose.kind.isOn : null, false);
     assert.ok(instance.lastUndoAction);
 
-    await instance.handleNaturalCommand("撤销");
+    await instance.performUndo();
     const deskAfterUndo = instance.devices.find((d) => d.id === "light.study_desk");
     assert.equal(deskAfterUndo?.kind.kind === "light" ? deskAfterUndo.kind.isOn : null, true);
   });

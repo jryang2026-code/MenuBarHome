@@ -71,7 +71,6 @@ import type {
   SmartDevice,
 } from "../core/models.js";
 import { applyCommandToDevices } from "../core/commandEffects.js";
-import { GROUP_COVER_IGNORE_WINDOW_MS } from "../core/roomAutoGroup.js";
 import {
   applyHAExtendedCommandEffect,
   claimDeviceWrite,
@@ -101,7 +100,7 @@ export const ECHO_READ_BACK_DELAY_MS = 2_200;
 export const SLIDER_LAN_MIN_INTERVAL_MS = 100;
 export const SLIDER_HIGH_RISK_DEBOUNCE_MS = 180;
 
-const UNDO_EXPIRY_MS = 10 * 60 * 1000;
+const UNDO_EXPIRY_MS = 10 * 1000;
 
 export interface SliderWriteRequest {
   readonly slotKey: string;
@@ -360,7 +359,6 @@ export function submitSliderWrite(host: MenuMijiaWindowsApp, request: SliderWrit
 }
 
 interface ApplyCommandOptions {
-  readonly roomGroupCover?: boolean;
   /** Set only for a scheduled timer fired by its own tick; every other write stays lock-guarded at send time. */
   readonly allowWhileLocked?: boolean;
   /** Re-checked synchronously right before the request leaves; a message refuses the write. */
@@ -1073,7 +1071,6 @@ export function effectiveCommandBackend(
 function beginCoverOptimisticWrite(
   host: MenuMijiaWindowsApp,
   command: DeviceCommand,
-  roomGroupCover: boolean,
 ): CoverOptimisticWrite | null {
   const device = coverDeviceForCommand(host, command);
   if (!device) return null;
@@ -1089,8 +1086,7 @@ function beginCoverOptimisticWrite(
     facets,
   );
   host.sourceEpoch.advance("localWrite");
-  lockOptimistic(host, device.id, roomGroupCover ? GROUP_COVER_IGNORE_WINDOW_MS : COVER_OPTIMISTIC_LOCK_DURATION_MS, {
-    ignoreCoverMovement: roomGroupCover || undefined,
+  lockOptimistic(host, device.id, COVER_OPTIMISTIC_LOCK_DURATION_MS, {
     writeEpoch: host.sourceEpoch.capture().pollCapturedEpoch,
     coverOriginPosition: originPosition,
     baselineDevice: priorDevice,
@@ -1217,8 +1213,7 @@ export async function applyCommand(
     return false;
   }
   const claim = targetDeviceId !== null ? claimDeviceWrite(host, targetDeviceId) : null;
-  const roomGroupCover = options?.roomGroupCover === true;
-  const coverWrite = beginCoverOptimisticWrite(host, command, roomGroupCover);
+  const coverWrite = beginCoverOptimisticWrite(host, command);
   const effectiveMode = effectiveCommandBackend(host, command);
 
   try {
@@ -1391,9 +1386,7 @@ export async function applyCommand(
     const after = JSON.stringify([dev.kind, facets[dev.id] ?? null]);
     if (prior && after !== prior.snapshot) {
       modifiedIds.add(dev.id);
-      const isGroupCover = roomGroupCover && coverWrite?.deviceId === dev.id;
-      const duration = isGroupCover ? GROUP_COVER_IGNORE_WINDOW_MS
-        : dev.kind.kind === "cover" ? COVER_OPTIMISTIC_LOCK_DURATION_MS : OPTIMISTIC_LOCK_DURATION_MS;
+      const duration = dev.kind.kind === "cover" ? COVER_OPTIMISTIC_LOCK_DURATION_MS : OPTIMISTIC_LOCK_DURATION_MS;
       lockOptimistic(
         host,
         dev.id,
@@ -1401,7 +1394,6 @@ export async function applyCommand(
         {
           writeEpoch,
           coverOriginPosition: prior.coverOrigin,
-          ignoreCoverMovement: isGroupCover || undefined,
           baselineDevice: prior.baselineDevice,
           baselineFacets: prior.baselineFacets,
         },

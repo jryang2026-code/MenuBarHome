@@ -43,28 +43,9 @@ import { deviceCategory, isAssistantControllable, type IntentCategory } from "./
 
 import { answerStateQuery, isPoliteActionQuestion, parseStateQuery, removingPoliteWrappers } from "./stateQuery.js";
 
-// MARK: - Undo Phrases
-
 export function normalizeSceneName(raw: string): string {
   return raw.replace(/\s+/g, " ").trim();
 }
-
-const CN_UNDO_KEYWORDS = ["撤销", "撤回", "还原", "恢复原样", "恢复原状", "恢复刚才", "取消刚才", "刚才不算"];
-const EN_UNDO_SET = new Set(["undo", "revert", "undo that", "revert that", "cancel that"]);
-const CN_TIMER_EXCLUDE = ["定时", "倒计时"];
-const EN_TIMER_EXCLUDE_REGEX = /\b(timers?|countdowns?)\b/i;
-
-export const UndoPhrase = {
-  isUndo(utterance: string): boolean {
-    const lower = utterance.toLowerCase().replace(/^[，。！？、,.!?\s]+|[，。！？、,.!?\s]+$/g, "");
-    if (EN_TIMER_EXCLUDE_REGEX.test(lower)) return false;
-    if (EN_UNDO_SET.has(lower)) return true;
-    const compact = toSimplifiedChinese(utterance).replace(/[\s，。！？、,.!?]/g, "");
-    if (compact.length > 10) return false;
-    if (CN_TIMER_EXCLUDE.some((w) => compact.includes(w))) return false;
-    return CN_UNDO_KEYWORDS.some((w) => compact.includes(w));
-  },
-};
 
 // MARK: - Intent Validation & Normalization
 

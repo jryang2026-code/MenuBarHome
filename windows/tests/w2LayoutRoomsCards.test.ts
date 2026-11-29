@@ -20,7 +20,6 @@ import {
   isDeviceHidden,
   isDevicePinned,
   movePinnedDevice,
-  nextSize,
   normalizeTileSize,
   pageSections,
   pinDevice,
@@ -28,7 +27,6 @@ import {
   roomDisplayName,
   setRoomAlias,
   spans,
-  targetSize,
   togglePinnedDevice,
   tr3,
   unhideAllDevices,
@@ -209,43 +207,30 @@ describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & 
       assert.deepEqual(orderedKinds, ["cover", "fan", "light", "climate"]);
     });
 
-    it("preserves existing nextSize/targetSize/spans contracts and normalizes 4-step aliases", () => {
-      assert.equal(normalizeTileSize("1x1"), "small");
+    it("normalizes legacy tile size aliases into half/full and computes spans", () => {
+      assert.equal(normalizeTileSize("1x1"), "half");
+      assert.equal(normalizeTileSize("small"), "half");
       assert.equal(normalizeTileSize("2x1"), "half");
       assert.equal(normalizeTileSize("1x2"), "full");
-      assert.equal(normalizeTileSize("2x2"), "hero");
-      assert.equal(normalizeTileSize("panel"), "panel");
+      assert.equal(normalizeTileSize("2x2"), "full");
+      assert.equal(normalizeTileSize("hero"), "full");
+      assert.equal(normalizeTileSize("panel"), "full");
       assert.equal(normalizeTileSize("unknown"), "auto");
-
-      assert.equal(nextSize("half"), "full");
-      assert.equal(nextSize("full"), "panel");
-      assert.equal(nextSize("panel"), "half");
-      assert.equal(nextSize("small"), "half");
-      assert.equal(nextSize("hero"), "half");
-
-      assert.equal(targetSize("small", { width: 35, height: 0 }, true), "full");
-      assert.equal(targetSize("hero", { width: -35, height: 0 }, true), "half");
 
       const devices = [
         makeLight("d1", "灯1", "r1", "客厅"),
         makeLight("d2", "灯2", "r1", "客厅"),
-        makeLight("d3", "灯3", "r1", "客厅"),
-        makeLight("d4", "灯4", "r1", "客厅"),
       ];
-      const sizeLookup: Record<string, "small" | "half" | "full" | "hero"> = {
-        d1: "small",
-        d2: "half",
-        d3: "full",
-        d4: "hero",
+      const sizeLookup: Record<string, "half" | "full"> = {
+        d1: "half",
+        d2: "full",
       };
       const spanMap = spans(devices, (d) => sizeLookup[d.id] ?? "half");
       assert.equal(spanMap.get("d1"), 3);
-      assert.equal(spanMap.get("d2"), 3);
-      assert.equal(spanMap.get("d3"), 6);
-      assert.equal(spanMap.get("d4"), 6);
+      assert.equal(spanMap.get("d2"), 6);
       assert.deepEqual(
         TILE_SIZES.map((s) => s.id),
-        ["auto", "small", "half", "full", "hero", "panel"],
+        ["auto", "half", "full"],
       );
     });
 
@@ -377,7 +362,7 @@ describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & 
       assert.equal(app.layout.roomAliases?.r_living, undefined);
 
       app.selectRoom("r_living", "客厅");
-      app.layout.tileSizes["客厅|light_living"] = "hero";
+      app.layout.tileSizes["客厅|light_living"] = "full";
       app.layout.collapsed = ["客厅|rest"];
       app.render();
 
@@ -396,10 +381,10 @@ describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & 
       saveRoomOrderEditor(app);
       assert.equal(isRoomOrderEditorOpen(app), false);
       assert.equal(app.pageKey, "阳光客厅");
-      assert.equal(app.layout.tileSizes["阳光客厅|light_living"], "hero");
+      assert.equal(app.layout.tileSizes["阳光客厅|light_living"], "full");
       assert.equal(app.layout.tileSizes["客厅|light_living"], undefined);
       assert.deepEqual(app.layout.collapsed, ["阳光客厅|rest"]);
-      assert.equal(app.tileSize(app.devices[0]!), "hero");
+      assert.equal(app.tileSize(app.devices[0]!), "full");
       app.selectRoom(null);
       app.render();
 
@@ -438,7 +423,7 @@ describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & 
       clearInput.dispatchEvent(new window.Event("input", { bubbles: true }));
       el<HTMLButtonElement>("#btn-room-editor-save").click();
       assert.deepEqual(roomPillIds(), ["r_study:书房", "r_living:客厅", "r_bed:主卧"]);
-      assert.equal(app.layout.tileSizes["客厅|light_living"], "hero");
+      assert.equal(app.layout.tileSizes["客厅|light_living"], "full");
       assert.deepEqual(app.layout.collapsed, ["客厅|rest"]);
     });
 
@@ -523,34 +508,18 @@ describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & 
         el<HTMLButtonElement>(`[data-set-size="${deviceId}:${sizeId}"]`).click();
       };
 
-      pickSize("light_living", "small");
-      const smallTile = el('[data-tile-id="light_living"]');
-      assert.equal(smallTile.dataset.tileSize, "small");
-      assert.equal(smallTile.classList.contains("is-size-small"), true);
-      assert.match(smallTile.getAttribute("style") ?? "", /grid-column:\s*span 3/);
-      assertMissing(smallTile.querySelector(".cc-tile-name"));
-      const smallBtn = el<HTMLButtonElement>('[data-tile-id="light_living"] .cc-small-tile-btn');
-      assert.match(smallBtn.title, /客厅吸顶灯/);
-      smallBtn.click();
-      await setImmediate();
-      assert.equal(commands.length, 1);
-
-      pickSize("light_living", "hero");
-      const heroLight = el('[data-tile-id="light_living"]');
-      assert.equal(heroLight.dataset.tileSize, "hero");
-      assert.equal(heroLight.classList.contains("is-size-hero"), true);
-      assert.match(heroLight.getAttribute("style") ?? "", /grid-column:\s*span 6/);
-      assert.equal(heroLight.querySelector(".cc-hero-room-pill")?.textContent?.trim(), "客厅");
-      assert.ok(heroLight.querySelector('[data-inline-brightness="light_living"]'));
-
-      pickSize("vac_bed", "hero");
-      const heroVac = el('[data-tile-id="vac_bed"]');
-      assert.ok(heroVac.querySelector(".cc-hero-primary-bar [data-vacuumaction]"));
-
       pickSize("light_living", "half");
+      const halfTile = el('[data-tile-id="light_living"]');
+      assert.equal(halfTile.dataset.tileSize, "half");
+      assert.match(halfTile.getAttribute("style") ?? "", /grid-column:\s*span 6/);
       assertMissing(document.querySelector('[data-inline-brightness="light_living"]'));
+
       pickSize("light_living", "full");
+      const fullTile = el('[data-tile-id="light_living"]');
+      assert.equal(fullTile.dataset.tileSize, "full");
+      assert.match(fullTile.getAttribute("style") ?? "", /grid-column:\s*span 12/);
       assert.ok(document.querySelector('[data-inline-brightness="light_living"]'));
+      assert.equal(commands.length, 0);
     });
 
     it("drives collapsed inline quick sliders on `full`/`hero` lights & curtains with §16 gesture render deferral and no accidental drawer expansion", async () => {
@@ -632,9 +601,6 @@ describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & 
       const app = new MenuMijiaWindowsApp(el("#app"));
       await setImmediate();
 
-      app.layout.groups = [{ id: "g_clean", name: "清洁区" }];
-      app.layout.groupMap.vac_bed = "g_clean";
-      app.saveLayout();
       app.render();
 
       for (const id of ["light_living", "vac_bed"]) {
@@ -666,8 +632,6 @@ describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & 
       app.stopEditing();
 
       assert.deepEqual(pinnedDeviceIds(app.layout), ["vac_bed", "light_living"]);
-      assert.equal(app.layout.groupMap.vac_bed, "g_clean");
-      assert.equal(app.layout.groupMap.light_living, undefined);
 
       setLanguage("en");
       app.render();

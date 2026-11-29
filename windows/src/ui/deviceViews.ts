@@ -10,7 +10,7 @@ import {
   localizeAirQuality, localizeApplianceMode, localizeFanPreset, localizeFridgeMode, localizeNightShot,
   type FacetControl, type SmartDevice,
 } from "../core/models.js";
-import { TILE_SIZES, comfort, localizeEffect, localizeFanMode, tr3, type TileSize } from "./panelPrefs.js";
+import { comfort, localizeEffect, localizeFanMode, tr3, type TileSize } from "./panelPrefs.js";
 import { formatTemperature, formatTemperatureValue, getTemperatureUnit, displayStep, temperatureSymbol } from "../core/temperature.js";
 import { SF_ICONS } from "./appConstants.js";
 import type { PendingHighRiskConfirmation } from "./appTypes.js";
@@ -1133,7 +1133,7 @@ function renderCollapsedInlineSlider(options: {
   readonly escape: (value: string) => string;
 }): string {
   const { dev, size, isExpanded, isOn, readout, dim, isEditingLayout, escape } = options;
-  if ((size !== "full" && size !== "hero") || isExpanded || !dev.isOnline || readout === "possiblyStale") {
+  if (size !== "full" || isExpanded || !dev.isOnline || readout === "possiblyStale") {
     return "";
   }
   const id = escape(dev.id);
@@ -1216,90 +1216,14 @@ function renderCollapsedInlineSlider(options: {
       disabledAttr,
     });
   }
-  if (size === "hero" && k.kind === "vacuum" && k.actionsWritable !== false) {
-    const status = k.status.toLowerCase();
-    return `<div class="cc-hero-primary-bar"><div class="cc-segmented-pills">
-        <button class="cc-seg-pill ${status === "cleaning" ? "is-active" : ""}" data-vacuumaction="${id}|start"${disabledAttr}>${t("开始清扫")}</button>
-        <button class="cc-seg-pill ${status === "paused" ? "is-active" : ""}" data-vacuumaction="${id}|pause"${disabledAttr}>${t("暂停")}</button>
-        <button class="cc-seg-pill ${status === "returning" ? "is-active" : ""}" data-vacuumaction="${id}|returnToBase"${disabledAttr}>${t("回充")}</button>
-      </div></div>`;
-  }
   return "";
-}
-
-function renderSmallDeviceTile(options: {
-  readonly dev: SmartDevice;
-  readonly state: DeviceTileViewState;
-  readonly attrs: string;
-  readonly motion: string;
-  readonly badge: string;
-  readonly pinned: boolean;
-  readonly readout: string;
-  readonly isOn: boolean;
-  readonly palette: string;
-  readonly svg: string;
-  readonly actionLayout: DeviceTileActionLayout;
-  readonly shownSubtitle: string;
-}): string {
-  const { dev, state, attrs, motion, badge, pinned, readout, isOn, palette, svg, actionLayout, shownSubtitle } = options;
-  const escape = state.escapeHtml;
-  const id = escape(dev.id);
-  const kind = dev.kind.kind;
-  const actionHint =
-    actionLayout.kind === "split" || actionLayout.kind === "primaryOnly"
-      ? actionLayout.primary === "openCamera"
-        ? t("点击放大打开摄像机实时画面")
-        : t("点击直接切换开关")
-      : actionLayout.kind === "adjustOnly"
-        ? t("点击展开精细调节")
-        : dev.isOnline
-          ? t("只读")
-          : t("离线");
-  const tooltip = `${dev.name} · ${shownSubtitle}（${actionHint}）`;
-  const ariaLabel = `${dev.name}，${shownSubtitle}`;
-  const staleClass = readout === "possiblyStale" ? "is-stale" : "";
-  const actionAttr =
-    actionLayout.kind === "split" || actionLayout.kind === "primaryOnly"
-      ? actionLayout.primary === "openCamera"
-        ? `data-open-camera="${id}"`
-        : `data-toggle-device="${id}"`
-      : actionLayout.kind === "adjustOnly" && kind !== "sensor"
-        ? `data-expand-device="${id}"`
-        : "";
-
-  const isWaiting = state.waitingDeviceIds.has(dev.id);
-  const hasActiveHighRisk =
-    state.pendingHighRisk !== null &&
-    state.pendingHighRisk.deviceId === dev.id &&
-    state.pendingHighRisk.expiresAtMs > Date.now();
-  const canExpandSmallSensor =
-    dev.isOnline &&
-    kind === "sensor" &&
-    readout !== "possiblyStale" &&
-    hasPlottableSensorMetrics(dev, state.deviceFacets[dev.id] ?? []);
-  const smallBtnA11y =
-    actionLayout.kind === "adjustOnly"
-      ? 'aria-expanded="false"'
-      : (actionLayout.kind === "split" || actionLayout.kind === "primaryOnly") &&
-          actionLayout.primary === "openCamera"
-        ? ""
-        : `aria-pressed="${isOn}"`;
-  const inner = actionAttr
-    ? `<button type="button" class="cc-small-tile-btn" ${actionAttr} title="${escape(tooltip)}" aria-label="${escape(ariaLabel)}" ${smallBtnA11y}><span class="cc-tile-orb">${svg}</span><span class="cc-small-tile-dot" aria-hidden="true"></span></button>`
-    : canExpandSmallSensor
-      ? `<span class="cc-small-tile-btn" aria-hidden="true"><span class="cc-tile-orb">${svg}</span></span>`
-      : `<span class="cc-small-tile-btn is-readonly" role="img" title="${escape(tooltip)}" aria-label="${escape(ariaLabel)}"><span class="cc-tile-orb">${svg}</span></span>`;
-  const smallSensorAttrs = canExpandSmallSensor
-    ? `data-sensor-card="${id}" tabindex="0" role="button" aria-expanded="false" aria-label="${escape(ariaLabel)}" title="${escape(tooltip)}"`
-    : "";
-  return `<div class="cc-tile is-size-small is-action-${actionLayout.kind} ${palette} ${isOn ? "is-active" : ""} ${isWaiting ? "is-waiting" : ""} ${hasActiveHighRisk ? "is-caution-armed" : ""} ${dev.isOnline ? "" : "is-offline"} ${staleClass} ${kind === "light" ? "is-light" : ""} ${motion}" data-tile-size="small" data-action-layout="${actionLayout.kind}" ${smallSensorAttrs} ${attrs}>${renderPinStarBadge(pinned, escape)}${badge}${inner}</div>`;
 }
 
 export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): string {
   const size = state.size;
   const escape = state.escapeHtml;
   const id = escape(dev.id);
-  const isExpanded = dev.isOnline && (state.expandedDeviceId === dev.id || size === "panel");
+  const isExpanded = dev.isOnline && state.expandedDeviceId === dev.id;
   const pinned = state.isPinned ?? false;
   const isWaiting = state.waitingDeviceIds.has(dev.id);
   const readout = deviceReadout(isWaiting, state.valuesAreStale);
@@ -1337,14 +1261,10 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
     isCompactGridMode: state.isCompactGridMode ?? true,
   });
   const effectiveSpan = presentation.cssColumnSpan;
-  const rowSpanStyle = presentation.cssRowSpan === 2 ? " grid-row: span 2;" : "";
-  const attrs = `data-tile-id="${id}" style="grid-column: span ${effectiveSpan};${rowSpanStyle} --i: ${Math.min(state.index, 12)}; --jd: -${Math.round((performance.now() + (state.index * 137) % 560) % 560)}ms"`;
+  const attrs = `data-tile-id="${id}" style="grid-column: span ${effectiveSpan}; --i: ${Math.min(state.index, 12)}; --jd: -${Math.round((performance.now() + (state.index * 137) % 560) % 560)}ms"`;
   const sizeClass = `is-size-${size}`;
   const motion = `${sizeClass} ${state.animateEntrance ? "is-entering" : ""} ${state.poppedDeviceId === dev.id ? "is-popped" : ""} ${state.draggingId === dev.id ? "is-dragging" : ""}`;
-  const sizeTitle = TILE_SIZES.find((item) => item.id === size)?.title ?? "";
-  const badge = state.isEditingLayout
-    ? `<button class="cc-resize-handle" data-resize-handle="${id}" data-cycle-size="${id}" data-tile-size="${size}" title="${t("切换卡片大小")}：${sizeTitle}" aria-label="${t("切换卡片大小")}，${sizeTitle}"><svg class="cc-resize-arc" viewBox="0 0 28 28" aria-hidden="true"><path d="M 22 10 A 12 12 0 0 1 10 22" /></svg></button>`
-    : "";
+  const badge = "";
   const hasActiveHighRisk =
     state.pendingHighRisk !== null &&
     state.pendingHighRisk.deviceId === dev.id &&
@@ -1369,35 +1289,15 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
           ? trText("再点一次确认", "Tap again to confirm")
           : subtitle;
 
-  if (presentation.mode === "smallOrb") {
-    return renderSmallDeviceTile({
-      dev,
-      state,
-      attrs,
-      motion: `${state.animateEntrance ? "is-entering" : ""} ${state.poppedDeviceId === dev.id ? "is-popped" : ""} ${state.draggingId === dev.id ? "is-dragging" : ""}`,
-      badge,
-      pinned,
-      readout,
-      isOn,
-      palette,
-      svg,
-      actionLayout,
-      shownSubtitle,
-    });
-  }
-
   if (dev.kind.kind === "sensor" && (dev.kind.temperature !== null || dev.kind.humidity !== null)) {
-    return renderSensorCard(dev, dev.kind, !presentation.spansFullRow && presentation.mode !== "bentoHero", `data-tile-size="${size}" ${attrs}`, motion, `${renderPinStarBadge(pinned, escape)}${badge}`, state.selectedRoom, state.valuesAreStale, escape, isExpanded, facets, state.sensorHistoryUi, presentation.spansFullRow);
+    return renderSensorCard(dev, dev.kind, !presentation.spansFullRow, `data-tile-size="${size}" ${attrs}`, motion, `${renderPinStarBadge(pinned, escape)}${badge}`, state.selectedRoom, state.valuesAreStale, escape, isExpanded, facets, state.sensorHistoryUi, presentation.spansFullRow);
   }
-  if (dev.kind.kind === "climate" && size !== "half" && presentation.mode !== "bentoHero") {
-    return renderClimateStrip(dev, dev.kind, size === "panel", `data-tile-size="${size}" ${attrs}`, motion, `${renderPinStarBadge(pinned, escape)}${badge}`, state.expandedDeviceId, state.selectedRoom, state.valuesAreStale, state.waitingDeviceIds, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk);
+  if (dev.kind.kind === "climate" && size !== "half") {
+    return renderClimateStrip(dev, dev.kind, false, `data-tile-size="${size}" ${attrs}`, motion, `${renderPinStarBadge(pinned, escape)}${badge}`, state.expandedDeviceId, state.selectedRoom, state.valuesAreStale, state.waitingDeviceIds, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk);
   }
 
   const staleClass = readout === "possiblyStale" ? "is-stale" : "";
-  const roomHeroPill =
-    size === "hero" && dev.roomName
-      ? `<span class="cc-hero-room-pill">${escape(dev.roomName)}</span>`
-      : "";
+  const roomHeroPill = "";
   const readOnlyBadge =
     dev.kind.kind === "generic" && dev.kind.isReadOnly
       ? `<span class="cc-readonly-badge">${t("只读")}</span>`
@@ -1449,7 +1349,7 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
       ? ""
       : `aria-pressed="${isOn}"`;
 
-  const rawInlineSlider = renderCollapsedInlineSlider({
+  const inlineSlider = renderCollapsedInlineSlider({
     dev,
     size,
     isExpanded,
@@ -1459,10 +1359,6 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
     isEditingLayout: state.isEditingLayout,
     escape,
   });
-  const inlineSlider =
-    presentation.mode === "bentoHero" && rawInlineSlider && !rawInlineSlider.includes("cc-hero-primary-bar")
-      ? `<div class="cc-hero-primary-bar">${rawInlineSlider}</div>`
-      : rawInlineSlider;
 
   const classicOrbHtml =
     actionLayout.kind === "split" || actionLayout.kind === "primaryOnly"
@@ -1499,7 +1395,7 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
         </button>`;
 
   const classicChevronHtml =
-    (actionLayout.kind === "split" || actionLayout.kind === "adjustOnly") && hasDrawer && size !== "panel"
+    (actionLayout.kind === "split" || actionLayout.kind === "adjustOnly") && hasDrawer
       ? `<button
           type="button"
           class="cc-tile-chevron ${isExpanded ? "is-open" : ""}"
@@ -1513,7 +1409,7 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
       : "";
 
   return `
-      <div class="cc-tile is-action-${actionLayout.kind} ${presentation.spansFullRow ? "is-span-row" : ""} ${presentation.mode === "bentoCard" ? "is-bento-card" : ""} ${presentation.mode === "bentoHero" ? "is-bento-hero" : ""} ${palette} ${isOn ? "is-active" : ""} ${isWaiting ? "is-waiting" : ""} ${hasActiveHighRisk ? "is-caution-armed" : ""} ${dim !== null ? "is-dimming" : ""} ${isExpanded ? "is-expanded" : ""} ${dev.isOnline ? "" : "is-offline"} ${staleClass} ${kind === "light" ? "is-light" : ""} ${inlineSlider ? "has-inline-slider" : ""} ${motion}" data-tile-size="${size}" data-action-layout="${actionLayout.kind}" ${canPlotSensor ? `data-sensor-card="${id}" aria-expanded="${isExpanded}"` : ""} ${attrs}>
+      <div class="cc-tile is-action-${actionLayout.kind} ${presentation.spansFullRow ? "is-span-row" : ""} ${presentation.mode === "bentoCard" ? "is-bento-card" : ""} ${palette} ${isOn ? "is-active" : ""} ${isWaiting ? "is-waiting" : ""} ${hasActiveHighRisk ? "is-caution-armed" : ""} ${dim !== null ? "is-dimming" : ""} ${isExpanded ? "is-expanded" : ""} ${dev.isOnline ? "" : "is-offline"} ${staleClass} ${kind === "light" ? "is-light" : ""} ${inlineSlider ? "has-inline-slider" : ""} ${motion}" data-tile-size="${size}" data-action-layout="${actionLayout.kind}" ${canPlotSensor ? `data-sensor-card="${id}" aria-expanded="${isExpanded}"` : ""} ${attrs}>
         ${fill > 0 ? `<span class="cc-tile-fill" style="width:${fill}%;--fill-scale:${(fill / 100).toFixed(3)}"></span>` : ""}
         ${renderPinStarBadge(pinned, escape)}
         ${badge}

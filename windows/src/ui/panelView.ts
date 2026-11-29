@@ -1,5 +1,5 @@
 import type { MenuMijiaWindowsApp } from "./app.js";
-import { t } from "../core/i18n.js";
+import { t, tr3 } from "../core/i18n.js";
 import { normalizeSearch } from "../core/panelSearch.js";
 import { availableQuickActions, trText, type QuickActionId } from "../core/quickActions.js";
 import {
@@ -21,9 +21,7 @@ import { quickActionScopeDevices, reconcileUndoBannerHoverAfterRender } from "./
 import { renderEditLayoutToolbar, renderHiddenDevicesTray } from "./roomOrderEditor.js";
 import { effectivePanelHomeTitle } from "./connectionsAndDiagView.js";
 import { syncSensorHistoryHost } from "./sensorHistoryView.js";
-import { renderMoodActionsRow } from "./moods.js";
-import { renderPersistentUndoPill, tr3 } from "./undoTracker.js";
-import { renderDiffPreviewCard, renderRoomAutoGroupBar } from "./roomGroupActions.js";
+import { renderDiffPreviewCard } from "./diffPreviewView.js";
 
 /** A full-width status row costs two footer lines; footer actions need more headroom than a bare label. */
 const FULL_WIDTH_STATUS_COLUMNS = 20;
@@ -94,12 +92,11 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
                   </button>
                   ${isDemo ? `<span class="cc-mode-pill is-demo">${t("演示预览")}</span>` : ""}
                 </div>
-                <div class="cc-subtitle">${host.escapeHtml(host.isEditingLayout ? t("拖动卡片排序 · 点右下角圆弧手柄改大小") : host.classicStatusSummaryText)}</div>
+                <div class="cc-subtitle">${host.escapeHtml(host.isEditingLayout ? tr3("拖动卡片调整顺序，右键卡片可改大小", "拖曳卡片調整順序，右鍵卡片可改大小", "Drag to reorder, right-click a card to resize") : host.classicStatusSummaryText)}</div>
               </div>
             </div>
 
             <div class="cc-header-controls">
-              ${renderPersistentUndoPill(host)}
               ${
                 host.isEditingLayout
                   ? `<button type="button" class="cc-edit-done-chip" data-done-editing="true">${host.escapeHtml(trText("完成", "Done"))}</button>`
@@ -166,7 +163,6 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
           </div>
 
           ${quickStrip(host)}
-          ${renderMoodActionsRow(host)}
 
           <div class="cc-room-bar">
             <div class="cc-room-track">
@@ -197,7 +193,6 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
             </div>
           </div>
           ${kindBarHtml ? `<div class="cc-kind-bar" role="toolbar" aria-label="${host.escapeHtml(tr3("设备类型筛选", "設備類型篩選", "Filter by device type"))}"><div class="cc-room-scroll cc-kind-scroll"><span class="cc-tab-indicator" aria-hidden="true"></span>${kindBarHtml}</div></div>` : ""}
-          ${renderRoomAutoGroupBar(host)}
           ${renderHomeSummaryRow(host)}`;
   const scrollAreaHtml = `
         <main class="cc-scroll-area" aria-label="${t("设备列表")}">

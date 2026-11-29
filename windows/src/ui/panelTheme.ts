@@ -50,16 +50,12 @@ export function getPanelThemeProfile(_theme?: PanelTheme): PanelThemeProfile {
   return PANEL_THEME_PROFILES.classic;
 }
 
-export type TileRenderMode =
-  | "smallOrb"
-  | "bentoCard"
-  | "bentoHero"
-  | "bentoFull";
+export type TileRenderMode = "bentoCard" | "bentoFull";
 
 export interface ResolvedTilePresentation {
   readonly mode: TileRenderMode;
-  readonly cssColumnSpan: 3 | 6 | 12;
-  readonly cssRowSpan: 1 | 2;
+  readonly cssColumnSpan: 6 | 12;
+  readonly cssRowSpan: 1;
   readonly spansFullRow: boolean;
 }
 
@@ -69,26 +65,8 @@ export function resolveTilePresentation(input: {
   readonly isCompactGridMode?: boolean;
 }): ResolvedTilePresentation {
   const isCompactGridMode = input.isCompactGridMode ?? true;
-  if (!input.isExpanded && input.size === "small") {
-    return { mode: "smallOrb", cssColumnSpan: 3, cssRowSpan: 1, spansFullRow: false };
-  }
-  if (input.isExpanded || !isCompactGridMode || input.size === "full" || input.size === "panel") {
+  if (input.isExpanded || !isCompactGridMode || input.size === "full") {
     return { mode: "bentoFull", cssColumnSpan: 12, cssRowSpan: 1, spansFullRow: true };
   }
-  if (input.size === "hero") {
-    return { mode: "bentoHero", cssColumnSpan: 6, cssRowSpan: 2, spansFullRow: false };
-  }
   return { mode: "bentoCard", cssColumnSpan: 6, cssRowSpan: 1, spansFullRow: false };
-}
-
-export function nextSizeForTheme(
-  current: Exclude<TileSize, "auto">,
-): Exclude<TileSize, "auto"> {
-  switch (current) {
-    case "small": return "half";
-    case "half": return "hero";
-    case "hero": return "full";
-    case "full": return "panel";
-    case "panel": return "small";
-  }
 }

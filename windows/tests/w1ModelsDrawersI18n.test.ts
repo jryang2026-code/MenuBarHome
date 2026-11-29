@@ -769,35 +769,18 @@ describe("A7 Traditional Chinese (zh-Hant) + zero English/Chinese leaks", () => 
     assert.equal(currentLanguage(), "zh-Hant");
 
     reloaded.devices = [dev];
-    reloaded.layout.groups = [{ id: "g1", name: "照明" }];
-    reloaded.layout.groupMap[dev.id] = "g1";
-    reloaded.ctxMenu = { x: 20, y: 20, groupId: "g1" };
-    reloaded.render();
-    let menuText = element(".cc-menu").textContent ?? "";
-    assert.match(menuText, /重新命名/);
-    assert.match(menuText, /上移分組/);
-    assert.match(menuText, /下移分組/);
-    assert.match(menuText, /刪除分組/);
-
     reloaded.ctxMenu = { x: 20, y: 20, deviceId: dev.id };
     reloaded.render();
-    menuText = element(".cc-menu").textContent ?? "";
-    assert.match(menuText, /不分組/);
-    assert.match(menuText, /＋ 新增/);
+    let menuText = element(".cc-menu").textContent ?? "";
+    assert.match(menuText, /半行/);
+    assert.match(menuText, /整行/);
     assert.match(menuText, /重新命名…/);
 
     setLanguage("en");
-    reloaded.ctxMenu = { x: 20, y: 20, groupId: "g1" };
-    reloaded.render();
-    menuText = element(".cc-menu").textContent ?? "";
-    for (const label of ["Rename", "Move group up", "Move group down", "Delete group"]) {
-      assert.ok(menuText.includes(label), `Missing English group menu item: ${label}`);
-    }
-
     reloaded.ctxMenu = { x: 20, y: 20, deviceId: dev.id };
     reloaded.render();
     menuText = element(".cc-menu").textContent ?? "";
-    for (const label of ["No group", "＋ New", "Rename…"]) {
+    for (const label of ["Half", "Full", "Rename…"]) {
       assert.ok(menuText.includes(label), `Missing English device menu item: ${label}`);
     }
   });

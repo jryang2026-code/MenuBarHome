@@ -1,11 +1,9 @@
 import type { MenuMijiaWindowsApp } from "./app.js";
-import { t } from "../core/i18n.js";
+import { t, tr3 } from "../core/i18n.js";
 import {
   IntentValidator,
   UserHabitMemory,
-  type HabitLastAction,
   type HabitRecordingReceipt,
-  type HabitSequenceEntry,
 } from "../core/assistant.js";
 import {
   MIOT_DEVICE_OFFLINE_CODE,
@@ -36,8 +34,7 @@ import {
   type OptimisticLockHost,
   type UndoActionBatch,
 } from "../core/optimisticLock.js";
-import { recordUndoKindSnapshots } from "./speechGuard.js";
-import { tr3 } from "./undoTracker.js";
+import { recordUndoKindSnapshots, undoBannerMs, undoDeviceCount } from "./speechGuard.js";
 import { buildHostCapabilityContext, isDualSourceEnabled } from "./cloudRefresh.js";
 import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate } from "../core/miAccountControl.js";
 import { parseMiotAddress } from "../core/miCloud/spec.js";
@@ -243,7 +240,7 @@ export class RunningBatch implements UndoActionBatch {
       this.trackedUndoAction = {
         summary: this.summary,
         steps: this.liveSteps,
-        expiresAtMs: Date.now() + 10 * 60 * 1000,
+        expiresAtMs: Date.now() + undoBannerMs(undoDeviceCount(this.liveSteps)),
       };
       registerUndoActionBatch(this.trackedUndoAction, this);
     }
@@ -764,7 +761,7 @@ export async function executeIntents(
             ? {
                 summary: replyText,
                 steps: finalSteps,
-                expiresAtMs: Date.now() + 10 * 60 * 1000,
+                expiresAtMs: Date.now() + undoBannerMs(undoDeviceCount(finalSteps)),
               }
             : null;
         if (stoppedUndo) registerUndoActionBatch(stoppedUndo, runningBatch);
@@ -792,7 +789,7 @@ export async function executeIntents(
           ? {
               summary: replyText,
               steps: finalSteps,
-              expiresAtMs: Date.now() + 10 * 60 * 1000,
+              expiresAtMs: Date.now() + undoBannerMs(undoDeviceCount(finalSteps)),
               habitReceipt: habitReceipt ?? undefined,
             }
           : null;
@@ -962,7 +959,7 @@ export async function executeSingleCommand(
     nextUndo = {
       summary,
       steps: [{ deviceId: device.id, commands: inverses }],
-      expiresAtMs: Date.now() + 10 * 60 * 1000,
+      expiresAtMs: Date.now() + undoBannerMs(1),
       habitReceipt: habitReceipt ?? undefined,
     };
     recordUndoKindSnapshots(nextUndo, new Map([[device.id, preKind]]));
@@ -990,89 +987,25 @@ export function readBackMatches(
   return current !== undefined && isDeviceActiveOn(current) === intent.operation.isOn;
 }
 
-/** Records manual card actions into the habit memory for the current time bucket (#113). */
+/** Records manual card actions and local commands into frequency + recency memory. */
 export function recordHabits(
   host: MenuMijiaWindowsApp,
   intents: readonly DeviceIntent[],
 ): HabitRecordingReceipt | null {
   if (!host.settings.habitLearningEnabled || intents.length === 0) return null;
-  const memory = new UserHabitMemory(
-    host.settings.habitEntries,
-    host.habitSequences(),
-    host.lastHabitAction(),
-  );
-  const receipt = memory.record(intents, host.devices, host.scenes, new Date());
+  const memory = new UserHabitMemory(host.settings.habitEntries);
+  const receipt = memory.record(intents, new Date());
   if (receipt) saveHabitMemory(host, memory);
   return receipt;
-}
-
-const HABIT_SEQUENCE_STORAGE_KEY = "menumijia.windows.habit.sequences.v1";
-
-let cachedHabitSequences: {
-  storageRef: Storage | null;
-  raw: string | null;
-  sequences: HabitSequenceEntry[];
-  lastAction: HabitLastAction | null;
-} | null = null;
-
-function readCachedHabitSequencePayload() {
-  const storageRef = typeof localStorage !== "undefined" ? localStorage : null;
-  const raw = storageRef ? storageRef.getItem(HABIT_SEQUENCE_STORAGE_KEY) : null;
-  if (cachedHabitSequences && cachedHabitSequences.storageRef === storageRef && cachedHabitSequences.raw === raw) {
-    return cachedHabitSequences;
-  }
-  if (!raw) {
-    cachedHabitSequences = { storageRef, raw: null, sequences: [], lastAction: null };
-    return cachedHabitSequences;
-  }
-  try {
-    const parsed = JSON.parse(raw) as { sequences?: HabitSequenceEntry[]; lastAction?: HabitLastAction | null };
-    cachedHabitSequences = {
-      storageRef,
-      raw,
-      sequences: Array.isArray(parsed.sequences) ? parsed.sequences : [],
-      lastAction: parsed.lastAction ?? null,
-    };
-  } catch {
-    cachedHabitSequences = { storageRef, raw, sequences: [], lastAction: null };
-  }
-  return cachedHabitSequences;
-}
-
-/** Sequence entries and lastAction persist alongside the entries (ADR-0009). */
-export function habitSequences(): HabitSequenceEntry[] {
-  return readCachedHabitSequencePayload().sequences;
-}
-
-export function lastHabitAction(): HabitLastAction | null {
-  return readCachedHabitSequencePayload().lastAction;
 }
 
 export function saveHabitMemory(host: MenuMijiaWindowsApp, memory: UserHabitMemory): void {
   host.settings.habitEntries = [...memory.entries];
   host.saveSettings();
-  try {
-    const sequences = [...memory.sequences];
-    const lastAction = memory.lastAction ?? null;
-    const raw = JSON.stringify({ sequences, lastAction });
-    localStorage.setItem(HABIT_SEQUENCE_STORAGE_KEY, raw);
-    cachedHabitSequences = {
-      storageRef: typeof localStorage !== "undefined" ? localStorage : null,
-      raw,
-      sequences,
-      lastAction,
-    };
-  } catch {
-    // Quota errors only cost the sequence context, never the entries.
-  }
 }
 
 export function unrecordHabits(host: MenuMijiaWindowsApp, receipt: HabitRecordingReceipt): void {
-  const memory = new UserHabitMemory(
-    host.settings.habitEntries,
-    host.habitSequences(),
-    host.lastHabitAction(),
-  );
+  const memory = new UserHabitMemory(host.settings.habitEntries);
   memory.unrecord(receipt);
   saveHabitMemory(host, memory);
 }

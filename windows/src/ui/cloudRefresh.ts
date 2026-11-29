@@ -1485,7 +1485,6 @@ function knownPreferenceIdsForHost(host: MenuMijiaWindowsApp): Set<string> {
   for (const id of layout.hiddenDeviceIds ?? []) ids.add(id);
   for (const id of layout.order) ids.add(id);
   for (const id of Object.keys(layout.aliases)) ids.add(id);
-  for (const id of Object.keys(layout.groupMap)) ids.add(id);
   for (const key of Object.keys(layout.tileSizes)) {
     const bar = key.indexOf("|");
     ids.add(bar >= 0 ? key.slice(bar + 1) : key);
