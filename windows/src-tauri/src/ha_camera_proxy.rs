@@ -44,41 +44,60 @@ impl Drop for HaCameraProxy { fn drop(&mut self) { self.cancel.cancel(); } }
 
 #[derive(Default)]
 struct ProxyRegistry {
-    latest_generation: u64,
+    shutdown_epoch: u64,
+    highest_generation: u64,
+    cancelled_through: u64,
     active: Option<HaCameraProxy>,
 }
 
 static ACTIVE_CAMERA_PROXY: LazyLock<Mutex<ProxyRegistry>> =
     LazyLock::new(|| Mutex::new(ProxyRegistry::default()));
 
-fn bump_generation(reg: &mut ProxyRegistry) -> u64 {
-    reg.latest_generation = reg.latest_generation.wrapping_add(1);
-    if reg.latest_generation == 0 {
-        reg.latest_generation = 1;
-    }
-    reg.latest_generation
-}
-
-fn reserve_proxy_generation() -> Result<u64, String> {
+fn reserve_proxy_generation(client_generation: Option<u64>) -> Result<(u64, u64), String> {
     let mut reg = ACTIVE_CAMERA_PROXY
         .lock()
         .map_err(|_| "Home Assistant 摄像机代理状态不可用".to_string())?;
-    Ok(bump_generation(&mut reg))
+    let generation = match client_generation {
+        Some(0) => return Err("摄像机实时画面会话代次无效".into()),
+        Some(requested) => {
+            if requested <= reg.highest_generation || requested <= reg.cancelled_through {
+                return Err("摄像机实时画面会话已过期".into());
+            }
+            reg.highest_generation = requested;
+            requested
+        }
+        None => {
+            let mut next = reg.highest_generation.max(reg.cancelled_through).wrapping_add(1);
+            if next == 0 {
+                next = 1;
+            }
+            reg.highest_generation = next;
+            next
+        }
+    };
+    Ok((reg.shutdown_epoch, generation))
 }
 
-fn is_current_generation(generation: u64) -> bool {
+fn is_current_generation(epoch: u64, generation: u64) -> bool {
     ACTIVE_CAMERA_PROXY
         .lock()
-        .map(|reg| reg.latest_generation == generation)
+        .map(|reg| {
+            reg.shutdown_epoch == epoch
+                && reg.highest_generation == generation
+                && generation > reg.cancelled_through
+        })
         .unwrap_or(false)
 }
 
-fn commit_proxy(generation: u64, proxy: HaCameraProxy) -> Result<(), String> {
+fn commit_proxy(epoch: u64, generation: u64, proxy: HaCameraProxy) -> Result<(), String> {
     let previous = {
         let mut reg = ACTIVE_CAMERA_PROXY
             .lock()
             .map_err(|_| "Home Assistant 摄像机代理状态不可用".to_string())?;
-        if reg.latest_generation != generation {
+        if reg.shutdown_epoch != epoch
+            || reg.highest_generation != generation
+            || generation <= reg.cancelled_through
+        {
             drop(reg);
             drop(proxy);
             return Err("摄像机实时画面会话已过期".into());
@@ -99,7 +118,8 @@ pub(crate) fn is_camera_proxy_port(port: u16) -> bool {
 
 pub(crate) fn shutdown_ha_camera_proxy() {
     let previous = ACTIVE_CAMERA_PROXY.lock().ok().and_then(|mut reg| {
-        bump_generation(&mut reg);
+        reg.shutdown_epoch = reg.shutdown_epoch.wrapping_add(1);
+        reg.cancelled_through = reg.cancelled_through.max(reg.highest_generation);
         reg.active.take()
     });
     drop(previous);
@@ -110,10 +130,8 @@ fn stop_ha_camera_proxy_generation(generation: Option<u64>) {
         None => shutdown_ha_camera_proxy(),
         Some(target) => {
             let previous = ACTIVE_CAMERA_PROXY.lock().ok().and_then(|mut reg| {
-                if reg.latest_generation == target {
-                    bump_generation(&mut reg);
-                }
-                if reg.active.as_ref().is_some_and(|p| p.generation == target) {
+                reg.cancelled_through = reg.cancelled_through.max(target);
+                if reg.active.as_ref().is_some_and(|p| p.generation <= target) {
                     reg.active.take()
                 } else {
                     None
@@ -122,6 +140,17 @@ fn stop_ha_camera_proxy_generation(generation: Option<u64>) {
             drop(previous);
         }
     }
+}
+
+#[cfg(test)]
+fn reset_proxy_registry_for_test() {
+    let previous = ACTIVE_CAMERA_PROXY.lock().ok().and_then(|mut reg| {
+        reg.shutdown_epoch = 0;
+        reg.highest_generation = 0;
+        reg.cancelled_through = 0;
+        reg.active.take()
+    });
+    drop(previous);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,6 +333,7 @@ pub(crate) async fn start_ha_camera_proxy(
     base_url: String,
     path: String,
     token: Option<String>,
+    generation: Option<u64>,
 ) -> Result<HaCameraProxySession, String> {
     let targets = parse_ha_camera_targets(&base_url, &path)?;
     if !allowed_origins_snapshot()?.contains(&targets.origin) {
@@ -312,16 +342,16 @@ pub(crate) async fn start_ha_camera_proxy(
     let auth_header = build_bearer_header(token.as_deref())?;
     let host = normalize_host(targets.stream_url.host_str().ok_or("Home Assistant camera URL is missing host")?);
     let port = targets.stream_url.port_or_known_default().ok_or("Home Assistant camera URL is missing port")?;
-    let generation = reserve_proxy_generation()?;
+    let (epoch, generation) = reserve_proxy_generation(generation)?;
     let resolved = timeout(DNS_TIMEOUT, tokio::net::lookup_host((host.as_str(), port)))
         .await
         .map_err(|_| "解析 Home Assistant 摄像机地址超时".to_string())?
         .map_err(|_| "无法解析 Home Assistant 摄像机地址".to_string())?;
-    if !is_current_generation(generation) {
+    if !is_current_generation(epoch, generation) {
         return Err("摄像机实时画面会话已过期".into());
     }
     let (proxy, session) = start_pinned_proxy(generation, targets, auth_header, resolved.collect()).await?;
-    commit_proxy(generation, proxy)?;
+    commit_proxy(epoch, generation, proxy)?;
     Ok(session)
 }
 
@@ -456,6 +486,7 @@ mod tests {
     #[test]
     fn proxy_injects_bearer_server_side_rejects_bad_token_redirect_and_html_and_tears_down() {
         let _lock = crate::ORIGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_proxy_registry_for_test();
         tauri::async_runtime::block_on(async {
             let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let origin = format!("http://127.0.0.1:{}", upstream.local_addr().unwrap().port());
@@ -477,8 +508,8 @@ mod tests {
                 }
             });
 
-            let session = start_ha_camera_proxy(origin.clone(), "/api/camera_proxy/camera.front".into(), Some("secret-ha-token".into())).await.unwrap();
-            assert!(session.generation > 0);
+            let session = start_ha_camera_proxy(origin.clone(), "/api/camera_proxy/camera.front".into(), Some("secret-ha-token".into()), Some(1)).await.unwrap();
+            assert_eq!(session.generation, 1);
             assert!(session.stream_url.starts_with("http://127.0.0.1:") && session.snapshot_url.starts_with("http://127.0.0.1:"));
             assert!(!session.stream_url.contains("secret-ha-token") && !session.snapshot_url.contains("secret-ha-token"));
 
@@ -507,8 +538,8 @@ mod tests {
             assert_eq!(html.status(), reqwest::StatusCode::BAD_GATEWAY);
             server.await.unwrap();
 
-            let session2 = start_ha_camera_proxy(origin, "/api/camera_proxy/camera.front".into(), Some("secret-ha-token".into())).await.unwrap();
-            assert!(session2.generation > session.generation);
+            let session2 = start_ha_camera_proxy(origin, "/api/camera_proxy/camera.front".into(), Some("secret-ha-token".into()), Some(2)).await.unwrap();
+            assert_eq!(session2.generation, 2);
             assert_ne!(session2.stream_url, session.stream_url);
             assert!(!is_camera_proxy_port(proxy_port));
             let port2 = Url::parse(&session2.stream_url).unwrap().port().unwrap();
@@ -522,14 +553,15 @@ mod tests {
     }
 
     #[test]
-    fn stale_start_cannot_replace_or_stop_newer_proxy_session() {
+    fn stale_start_and_delayed_stop_respect_host_generation_order() {
         let _lock = crate::ORIGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_proxy_registry_for_test();
         tauri::async_runtime::block_on(async {
             let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let upstream_addr = upstream.local_addr().unwrap();
             let origin = format!("http://127.0.0.1:{}", upstream_addr.port());
             let server = tokio::spawn(async move {
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let (mut peer, _) = upstream.accept().await.unwrap();
                     let head = read_upstream_head(&mut peer).await;
                     assert!(head.starts_with("GET /api/camera_proxy/camera.b HTTP/1.1\r\n"), "unexpected upstream head: {head:?}");
@@ -537,47 +569,53 @@ mod tests {
                 }
             });
 
-            // Camera A reserves generation first, then camera B reserves and finishes first.
-            let gen_a = reserve_proxy_generation().unwrap();
-            let gen_b = reserve_proxy_generation().unwrap();
-            assert!(gen_b > gen_a);
+            // 1. Out-of-order IPC entry: B (gen 2) enters Rust first, then older A (gen 1) arrives.
+            let (epoch_b, gen_b) = reserve_proxy_generation(Some(2)).unwrap();
+            assert_eq!(gen_b, 2);
+            assert!(reserve_proxy_generation(Some(1)).is_err());
+
+            // 2. While B (gen 2) is reserved and still starting, A's delayed stop(Some(1)) arrives:
+            //    B must stay valid and commit cleanly.
+            stop_ha_camera_proxy(Some(1));
+            assert!(is_current_generation(epoch_b, gen_b));
 
             let targets_b = parse_ha_camera_targets(&origin, "/api/camera_proxy/camera.b").unwrap();
             let (proxy_b, session_b) = start_pinned_proxy(gen_b, targets_b, None, vec![upstream_addr]).await.unwrap();
             let port_b = proxy_b.port;
-            commit_proxy(gen_b, proxy_b).unwrap();
-            assert!(is_camera_proxy_port(port_b));
-
-            // Stale camera A finishes late: commit must reject and keep B active.
-            let targets_a = parse_ha_camera_targets(&origin, "/api/camera_proxy/camera.a").unwrap();
-            let (proxy_a, _session_a) = start_pinned_proxy(gen_a, targets_a, None, vec![upstream_addr]).await.unwrap();
-            let port_a = proxy_a.port;
-            assert!(commit_proxy(gen_a, proxy_a).is_err());
-            assert!(!is_camera_proxy_port(port_a));
+            commit_proxy(epoch_b, gen_b, proxy_b).unwrap();
             assert!(is_camera_proxy_port(port_b));
 
             let client = Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-            let resp1 = client.get(&session_b.snapshot_url).send().await.unwrap();
-            assert_eq!(resp1.status(), reqwest::StatusCode::OK);
+            assert_eq!(client.get(&session_b.snapshot_url).send().await.unwrap().status(), reqwest::StatusCode::OK);
 
-            // Stopping stale generation A must not tear down active session B.
-            stop_ha_camera_proxy(Some(gen_a));
+            // 3. Stale commit from an earlier A (gen 1) must be rejected and leave B serving.
+            let targets_a = parse_ha_camera_targets(&origin, "/api/camera_proxy/camera.a").unwrap();
+            let (proxy_a, _) = start_pinned_proxy(1, targets_a, None, vec![upstream_addr]).await.unwrap();
+            let port_a = proxy_a.port;
+            assert!(commit_proxy(epoch_b, 1, proxy_a).is_err());
+            assert!(!is_camera_proxy_port(port_a));
             assert!(is_camera_proxy_port(port_b));
-            let resp2 = client.get(&session_b.snapshot_url).send().await.unwrap();
-            assert_eq!(resp2.status(), reqwest::StatusCode::OK);
-            server.await.unwrap();
+            assert_eq!(client.get(&session_b.snapshot_url).send().await.unwrap().status(), reqwest::StatusCode::OK);
 
-            // Stopping B's generation tears it down cleanly.
+            // 4. Another delayed stop(Some(1)) still leaves B untouched; stop(Some(2)) tears B down.
+            stop_ha_camera_proxy(Some(1));
+            assert_eq!(client.get(&session_b.snapshot_url).send().await.unwrap().status(), reqwest::StatusCode::OK);
+            server.await.unwrap();
             stop_ha_camera_proxy(Some(gen_b));
             assert!(!is_camera_proxy_port(port_b));
 
-            // Global shutdown invalidates an in-flight reserved start.
-            let gen_c = reserve_proxy_generation().unwrap();
+            // 5. stop(Some(3)) arriving before start(Some(3)) blocks gen 3 immediately.
+            stop_ha_camera_proxy(Some(3));
+            assert!(reserve_proxy_generation(Some(3)).is_err());
+
+            // 6. Global shutdown invalidates an in-flight reserved start (gen 4).
+            let (epoch_c, gen_c) = reserve_proxy_generation(Some(4)).unwrap();
             shutdown_ha_camera_proxy();
+            assert!(!is_current_generation(epoch_c, gen_c));
             let targets_c = parse_ha_camera_targets(&origin, "/api/camera_proxy/camera.c").unwrap();
             let (proxy_c, _) = start_pinned_proxy(gen_c, targets_c, None, vec![upstream_addr]).await.unwrap();
             let port_c = proxy_c.port;
-            assert!(commit_proxy(gen_c, proxy_c).is_err());
+            assert!(commit_proxy(epoch_c, gen_c, proxy_c).is_err());
             assert!(!is_camera_proxy_port(port_c));
         });
     }

@@ -70,6 +70,7 @@ export class CameraLiveController {
   private categoryEnabled = true;
   private activeLiveCameraSnapshot: SmartDevice | null = null;
   private proxyActive = false;
+  private proxyGenerationCounter = 0;
   private activeProxyGeneration: number | null = null;
   private triedSnapshotFallback = false;
   private escapeKeyDisposer: (() => void) | null = null;
@@ -339,23 +340,22 @@ export class CameraLiveController {
       if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId || !this.categoryEnabled) {
         return false;
       }
+      const generation = ++this.proxyGenerationCounter;
       this.proxyActive = true;
-      this.activeProxyGeneration = null;
+      this.activeProxyGeneration = generation;
       const session = await invoke<HaCameraProxySession>("start_ha_camera_proxy", {
         baseUrl: this.host.settings.haBaseURL,
         path: pathOrUrl,
         token: this.host.settings.haToken || null,
+        generation,
       });
       if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId || !this.categoryEnabled) {
-        if (typeof session?.generation === "number") {
-          invokeTauriVoid("stop_ha_camera_proxy", { generation: session.generation });
-        } else if (!this.proxyActive && this.activeLiveCameraId === null) {
-          invokeTauriVoid("stop_ha_camera_proxy");
-        }
+        const staleGeneration = typeof session?.generation === "number" ? session.generation : generation;
+        invokeTauriVoid("stop_ha_camera_proxy", { generation: staleGeneration });
         return false;
       }
       if (session && typeof session.streamUrl === "string" && session.streamUrl) {
-        this.activeProxyGeneration = typeof session.generation === "number" ? session.generation : null;
+        this.activeProxyGeneration = typeof session.generation === "number" ? session.generation : generation;
         this.liveCameraStreamURL = session.streamUrl;
         this.liveCameraSnapshotURL = typeof session.snapshotUrl === "string" && session.snapshotUrl
           ? session.snapshotUrl
@@ -368,9 +368,9 @@ export class CameraLiveController {
       }
       this.proxyActive = false;
       this.activeProxyGeneration = null;
-      if (typeof session?.generation === "number") {
-        invokeTauriVoid("stop_ha_camera_proxy", { generation: session.generation });
-      }
+      invokeTauriVoid("stop_ha_camera_proxy", {
+        generation: typeof session?.generation === "number" ? session.generation : generation,
+      });
       this.liveCameraError = t("实时画面连接失败，请点右上角重新连接");
       this.liveCameraLoading = false;
       this.host.render();

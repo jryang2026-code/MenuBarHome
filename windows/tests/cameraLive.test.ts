@@ -47,9 +47,10 @@ async function mountHaCameraApp(options: {
       proxyStarts.push(args);
       if (options.startResult) return options.startResult(args);
       seq += 1;
+      const generation = typeof args["generation"] === "number" ? args["generation"] : seq;
       const tok = String(seq).padStart(32, "a");
       return {
-        generation: seq,
+        generation,
         streamUrl: `http://127.0.0.1:${45000 + seq}/${tok}/stream`,
         snapshotUrl: `http://127.0.0.1:${45000 + seq}/${tok}/snapshot`,
       };
@@ -264,7 +265,7 @@ describe("CameraLiveController HA loopback proxy, rotation, HUD & B3 degrade", (
     assert.doesNotMatch(copied, /192\.168\.1\.50|0123456789abcdef/);
   });
 
-  it("keeps camera B live when an earlier camera A proxy start resolves late", async () => {
+  it("keeps camera B live when switching or reconnecting while camera A start is still pending", async () => {
     let resolveA!: (value: unknown) => void;
     const promiseA = new Promise((resolve) => {
       resolveA = resolve;
@@ -278,9 +279,10 @@ describe("CameraLiveController HA loopback proxy, rotation, HUD & B3 degrade", (
       ],
       startResult: (args) => {
         const path = String(args["path"] ?? "");
+        const generation = Number(args["generation"]);
         if (path.includes("camera.entry")) return promiseA;
         return {
-          generation: 2,
+          generation,
           streamUrl: `http://127.0.0.1:45002/${tokB}/stream`,
           snapshotUrl: `http://127.0.0.1:45002/${tokB}/snapshot`,
         };
@@ -289,13 +291,17 @@ describe("CameraLiveController HA loopback proxy, rotation, HUD & B3 degrade", (
 
     await click('[data-open-camera="cam-a"]');
     await waitFor(() => ctx.proxyStarts.length === 1);
+    assert.equal(ctx.proxyStarts[0]?.["generation"], 1);
 
-    // Switch to camera B before camera A's proxy finishes starting.
+    // Switch to camera B before camera A's proxy finishes starting:
+    // stop_ha_camera_proxy must be scoped to generation 1 (never unconditional).
     await click('[data-cameraswitch="cam-b"]');
     await waitFor(() => ctx.proxyStarts.length === 2 && document.querySelector("#cc-camera-live-img") !== null);
+    assert.equal(ctx.proxyStarts[1]?.["generation"], 2);
+    assert.equal(ctx.proxyStopCalls.length, 1);
+    assert.deepEqual(ctx.proxyStopCalls[0], { generation: 1 });
     assert.equal(ctx.app.cameraLive.activeLiveCameraId, "cam-b");
     assert.equal(ctx.app.cameraLive.liveCameraStreamURL, `http://127.0.0.1:45002/${tokB}/stream`);
-    const stopsBeforeLateA = ctx.proxyStopCalls.length;
 
     // Camera A resolves late: must only stop generation 1, never tear down camera B.
     resolveA({
@@ -308,9 +314,15 @@ describe("CameraLiveController HA loopback proxy, rotation, HUD & B3 degrade", (
 
     assert.equal(ctx.app.cameraLive.activeLiveCameraId, "cam-b");
     assert.equal(ctx.app.cameraLive.liveCameraStreamURL, `http://127.0.0.1:45002/${tokB}/stream`);
-    assert.equal(ctx.proxyStopCalls.length, stopsBeforeLateA + 1);
-    assert.deepEqual(ctx.proxyStopCalls.at(-1), { generation: 1 });
+    assert.equal(ctx.proxyStopCalls.length, 2);
+    assert.deepEqual(ctx.proxyStopCalls[1], { generation: 1 });
     assert.equal(element<HTMLImageElement>("#cc-camera-live-img").getAttribute("src"), `http://127.0.0.1:45002/${tokB}/stream`);
+
+    // Reconnecting while a start is pending also scopes its stop to the superseded generation.
+    ctx.app.cameraLive.reconnectCameraLiveView();
+    await waitFor(() => ctx.proxyStarts.length === 3);
+    assert.equal(ctx.proxyStarts[2]?.["generation"], 3);
+    assert.deepEqual(ctx.proxyStopCalls.at(-1), { generation: 2 });
   });
 
   it("switches to the error screen with copy diagnostics after both stream and snapshot fail", async () => {
