@@ -1463,7 +1463,7 @@ export function MenuBarPopover({
               aria-expanded={cameraOpen}
               onClick={() => {
                 if (cameraOpen) closeCamera();
-                else openCamera('doorbell');
+                else openCamera();
                 playTactileSound('click', soundEnabled);
               }}
               className={`${tileClasses(true, focusedId === 'camera' || cameraOpen)} btn-tactile group flex w-full items-center justify-between gap-2.5 p-2 text-left`}

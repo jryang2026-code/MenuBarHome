@@ -94,7 +94,7 @@ export function SmokedGlassHud({ copy, locale, onFocusSearch }: SmokedGlassHudPr
           type="button"
           aria-label={nativeCopy.mobileCameraTrigger}
           onClick={() => {
-            openCamera('doorbell');
+            openCamera();
             playTactileSound('click', soundEnabled);
           }}
           className="btn-tactile inline-flex size-7 items-center justify-center rounded-full bg-[#009eff]/15 text-[#007aff] hover:bg-[#009eff]/25 md:hidden"

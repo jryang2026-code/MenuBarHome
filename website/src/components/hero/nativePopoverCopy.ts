@@ -1,5 +1,5 @@
 import type { Locale } from '../../content/siteCopy';
-import type { CameraFeedId, RoomFilter } from '../../store/homeStore';
+import type { RoomFilter } from '../../store/homeStore';
 
 export interface NativePopoverStrings {
   menuBarHome: string;
@@ -76,14 +76,12 @@ export interface NativePopoverStrings {
     nightAuto: string;
     nightOn: string;
     nightOff: string;
-    feeds: Record<
-      CameraFeedId,
-      {
-        name: string;
-        room: string;
-        status: string;
-      }
-    >;
+    camera: {
+      name: string;
+      room: string;
+      status: string;
+      winStatus: string;
+    };
   };
   appearanceLight: string;
   appearanceDark: string;
@@ -104,7 +102,6 @@ export interface NativePopoverStrings {
     sceneGroup: string;
     rotateVideo: string;
     togglePinWindow: string;
-    cameraSwitcher: string;
   };
 }
 
@@ -191,17 +188,11 @@ export const NATIVE_POPOVER_COPY: Record<Locale, NativePopoverStrings> = {
       nightAuto: 'Night: Auto',
       nightOn: 'Night: On',
       nightOff: 'Night: Off',
-      feeds: {
-        doorbell: {
-          name: 'Front Entry Camera',
-          room: 'Entry · HA Live',
-          status: 'HLS / MJPEG',
-        },
-        study: {
-          name: 'Study Camera',
-          room: 'Study · HA Live',
-          status: 'HLS / MJPEG',
-        },
+      camera: {
+        name: 'Front Entry Camera',
+        room: 'Entry · HA Live',
+        status: 'HLS / MJPEG',
+        winStatus: 'MJPEG / Snapshot',
       },
     },
     appearanceLight: 'Switch to Dark appearance',
@@ -223,7 +214,6 @@ export const NATIVE_POPOVER_COPY: Record<Locale, NativePopoverStrings> = {
       sceneGroup: 'Room lighting presets',
       rotateVideo: 'Rotate camera picture 90 degrees',
       togglePinWindow: 'Toggle pin window on top',
-      cameraSwitcher: 'Switch Home Assistant camera',
     },
   },
   zh: {
@@ -308,17 +298,11 @@ export const NATIVE_POPOVER_COPY: Record<Locale, NativePopoverStrings> = {
       nightAuto: '夜视：自动',
       nightOn: '夜视：开',
       nightOff: '夜视：关',
-      feeds: {
-        doorbell: {
-          name: '前门摄像机',
-          room: '玄关 · HA 实时流',
-          status: 'HLS / MJPEG',
-        },
-        study: {
-          name: '书房摄像机',
-          room: '书房 · HA 实时流',
-          status: 'HLS / MJPEG',
-        },
+      camera: {
+        name: '前门摄像机',
+        room: '玄关 · HA 实时流',
+        status: 'HLS / MJPEG',
+        winStatus: 'MJPEG / 抓拍',
       },
     },
     appearanceLight: '切换到深色外观',
@@ -340,7 +324,6 @@ export const NATIVE_POPOVER_COPY: Record<Locale, NativePopoverStrings> = {
       sceneGroup: '书房场景切换',
       rotateVideo: '顺时针旋转摄像机画面 90 度',
       togglePinWindow: '切换置顶小窗',
-      cameraSwitcher: '切换 Home Assistant 摄像机',
     },
   },
 };

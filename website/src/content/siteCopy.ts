@@ -53,8 +53,10 @@ export interface CameraSpotlightCopy {
   winBody: string;
   ctaOpen: string;
   specs: string[];
+  winSpecs: string[];
   modalTitle: string;
   modalSubtitle: string;
+  winModalSubtitle: string;
   liveBadge: string;
   loopbackBadge: string;
   videoOnlyBadge: string;
@@ -71,17 +73,19 @@ export interface CameraSpotlightCopy {
   nightOff: string;
   audioTitle: string;
   audioNote: string;
+  winAudioTitle: string;
+  winAudioNote: string;
   platformTitle: string;
   platformMac: string;
   platformWin: string;
   platformMiNote: string;
   closeLabel: string;
-  cameras: Array<{
-    id: 'entry' | 'study';
+  camera: {
     name: string;
     room: string;
     streamLabel: string;
-  }>;
+    winStreamLabel: string;
+  };
 }
 
 export interface GitHubStatsCopy {
@@ -346,12 +350,14 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       cameraSpotlight: {
         eyebrow: 'Home Assistant live view',
         title: 'Live HA cameras, routed over loopback',
-        body: 'Click a Home Assistant camera card for a pinned floating window on macOS (HLS loopback relay + MJPEG/snapshot fallback) or an in-panel live modal on Windows, muted by default.',
-        winBody: 'Click a Home Assistant camera card for an in-panel live modal backed by a pure-Rust 127.0.0.1 loopback proxy (per-session 128-bit path token, DNS pinning, MJPEG & snapshot fallback).',
+        body: 'Click a Home Assistant camera card for a pinned floating window on macOS (127.0.0.1 HLS loopback relay + MJPEG/snapshot fallback; audio-capable HLS starts muted by default).',
+        winBody: 'Click a Home Assistant camera card for an in-panel live modal backed by a pure-Rust 127.0.0.1 loopback proxy (per-session 128-bit path token, DNS pinning, MJPEG & snapshot fallback, video only).',
         ctaOpen: 'Preview live view',
         specs: ['127.0.0.1 Loopback', 'HLS · MJPEG · Snapshot', '90° Rotate · Muted'],
+        winSpecs: ['127.0.0.1 Loopback', 'MJPEG · Snapshot', '90° Rotate · Video only'],
         modalTitle: 'Home Assistant Live Camera',
-        modalSubtitle: '127.0.0.1 loopback · Listen-only audio muted by default',
+        modalSubtitle: '127.0.0.1 loopback · Listen-only HLS audio muted by default',
+        winModalSubtitle: '127.0.0.1 Rust loopback proxy · MJPEG & snapshot (video only)',
         liveBadge: 'LIVE',
         loopbackBadge: 'HA · 127.0.0.1',
         videoOnlyBadge: 'Video only',
@@ -367,16 +373,20 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
         nightOn: 'On',
         nightOff: 'Off',
         audioTitle: 'Listen-only audio',
-        audioNote: 'Starts muted when an audio track exists; MJPEG, snapshot, and no-audio streams stay labeled Video only.',
+        audioNote: 'On macOS, HLS streams with an audio track start muted (mic stays off); MJPEG, snapshot, and no-audio streams stay labeled Video only.',
+        winAudioTitle: 'Video only on Windows',
+        winAudioNote: 'Home Assistant live view on Windows proxies MJPEG and snapshots over 127.0.0.1 (no HLS or audio track) and stays labeled Video only.',
         platformTitle: 'Platform notes',
-        platformMac: 'macOS: pinned floating window (HLS loopback relay + MJPEG/snapshot fallback).',
-        platformWin: 'Windows: in-panel live modal (pure-Rust 127.0.0.1 proxy + MJPEG/snapshot fallback).',
+        platformMac: 'macOS: pinned floating window (127.0.0.1 HLS loopback relay + MJPEG/snapshot fallback; listen-only HLS audio starts muted).',
+        platformWin: 'Windows: in-panel live modal (pure-Rust 127.0.0.1 proxy, MJPEG/snapshot fallback, video only).',
         platformMiNote: 'Xiaomi Cloud cameras keep power (confirmed), night vision, and motion controls without live video.',
         closeLabel: 'Close camera preview',
-        cameras: [
-          { id: 'entry', name: 'Front Entry Camera', room: 'Entry', streamLabel: 'HLS / MJPEG' },
-          { id: 'study', name: 'Study Camera', room: 'Study', streamLabel: 'HLS / MJPEG' },
-        ],
+        camera: {
+          name: 'Front Entry Camera',
+          room: 'Entry',
+          streamLabel: 'HLS / MJPEG',
+          winStreamLabel: 'MJPEG / Snapshot',
+        },
       },
       items: [
         {
@@ -560,12 +570,14 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
       cameraSpotlight: {
         eyebrow: 'Home Assistant 实时画面',
         title: 'HA 摄像机实时画面，本地回环直看',
-        body: '点击 Home Assistant 摄像机卡片即可观看实时画面：macOS 为置顶悬浮小窗（HLS 回环中继 + MJPEG/抓拍兜底），Windows 为面板内实时弹窗，默认静音。',
-        winBody: '点击 Home Assistant 摄像机卡片在面板内打开实时弹窗，走纯 Rust 127.0.0.1 回环代理（单次会话 128 位路径令牌、DNS 钉扎），支持 MJPEG 与抓拍兜底。',
+        body: '点击 Home Assistant 摄像机卡片即可在 macOS 打开置顶悬浮小窗（127.0.0.1 HLS 回环中继 + MJPEG/抓拍兜底，带音轨的 HLS 默认静音）。',
+        winBody: '点击 Home Assistant 摄像机卡片在面板内打开实时弹窗，走纯 Rust 127.0.0.1 回环代理（单次会话 128 位路径令牌、DNS 钉扎），支持 MJPEG 与抓拍兜底（仅画面）。',
         ctaOpen: '体验实时画面',
         specs: ['127.0.0.1 本地回环', 'HLS · MJPEG · 抓拍', '90° 旋转 · 默认静音'],
+        winSpecs: ['127.0.0.1 本地回环', 'MJPEG · 抓拍', '90° 旋转 · 仅画面'],
         modalTitle: 'Home Assistant 实时摄像机',
-        modalSubtitle: '127.0.0.1 本地回环 · 仅收听声音默认静音',
+        modalSubtitle: '127.0.0.1 本地回环 · HLS 仅收听声音默认静音',
+        winModalSubtitle: '127.0.0.1 纯 Rust 回环代理 · MJPEG 与抓拍（仅画面）',
         liveBadge: '实时',
         loopbackBadge: 'HA · 127.0.0.1',
         videoOnlyBadge: '仅画面',
@@ -581,16 +593,20 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
         nightOn: '开',
         nightOff: '关',
         audioTitle: '仅收听声音',
-        audioNote: '检测到音轨时默认静音，可按需开启声音；MJPEG、抓拍与无音轨流标注「仅画面」。',
+        audioNote: 'macOS 下检测到音轨的 HLS 默认静音，可按需开启仅收听声音；MJPEG、抓拍与无音轨流标注「仅画面」。',
+        winAudioTitle: 'Windows 仅画面',
+        winAudioNote: 'Windows 端 Home Assistant 实时画面走纯 Rust 127.0.0.1 代理，仅支持 MJPEG 与抓拍（无 HLS 与音轨），标注「仅画面」。',
         platformTitle: '双端说明',
-        platformMac: 'macOS：置顶悬浮小窗（HLS 回环中继 + MJPEG/抓拍兜底）。',
-        platformWin: 'Windows：面板内实时弹窗（纯 Rust 127.0.0.1 代理 + MJPEG/抓拍兜底）。',
+        platformMac: 'macOS：置顶悬浮小窗（127.0.0.1 HLS 回环中继 + MJPEG/抓拍兜底，带音轨 HLS 默认静音）。',
+        platformWin: 'Windows：面板内实时弹窗（纯 Rust 127.0.0.1 代理 + MJPEG/抓拍兜底，仅画面）。',
         platformMiNote: '米家云端摄像机保留电源（二次确认）、夜视与移动侦测控制，不提供实时视频画面。',
         closeLabel: '关闭画面预览',
-        cameras: [
-          { id: 'entry', name: '前门摄像机', room: '玄关', streamLabel: 'HLS / MJPEG' },
-          { id: 'study', name: '书房摄像机', room: '书房', streamLabel: 'HLS / MJPEG' },
-        ],
+        camera: {
+          name: '前门摄像机',
+          room: '玄关',
+          streamLabel: 'HLS / MJPEG',
+          winStreamLabel: 'MJPEG / 抓拍',
+        },
       },
       items: [
         {

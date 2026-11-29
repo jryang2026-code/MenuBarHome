@@ -5,7 +5,6 @@ export type CameraFocus = 'overview' | 'imac';
 export type LightControlTab = 'desk' | 'ceiling';
 export type PanelAppearance = 'light' | 'dark';
 export type RoomFilter = 'all' | 'study' | 'living' | 'entry';
-export type CameraFeedId = 'doorbell' | 'study';
 export type CameraRotationDeg = 0 | 90 | 180 | 270;
 export type CameraNightMode = 'auto' | 'on' | 'off';
 export type ExpandableDeviceId = 'lamp' | 'ceiling' | 'curtains' | null;
@@ -65,7 +64,6 @@ export interface HomeState {
   expandedDevice: ExpandableDeviceId;
   quickDrawerOpen: boolean;
   cameraOpen: boolean;
-  cameraFeed: CameraFeedId;
   cameraRotation: CameraRotationDeg;
   cameraPinnedOnTop: boolean;
   cameraLensOn: boolean;
@@ -119,9 +117,8 @@ export interface HomeState {
   setExpandedDevice: (id: ExpandableDeviceId) => void;
   toggleQuickDrawer: () => void;
   setQuickDrawerOpen: (open: boolean) => void;
-  openCamera: (feed?: CameraFeedId) => void;
+  openCamera: () => void;
   closeCamera: () => void;
-  setCameraFeed: (feed: CameraFeedId) => void;
   rotateCamera: () => void;
   toggleCameraPinnedOnTop: () => void;
   toggleCameraLens: () => void;
@@ -181,7 +178,6 @@ export const useHomeStore = create<HomeState>((set, get) => ({
   expandedDevice: null,
   quickDrawerOpen: false,
   cameraOpen: false,
-  cameraFeed: 'doorbell',
   cameraRotation: 0,
   cameraPinnedOnTop: true,
   cameraLensOn: true,
@@ -496,14 +492,12 @@ export const useHomeStore = create<HomeState>((set, get) => ({
   setExpandedDevice: (expandedDevice) => set({ expandedDevice }),
   toggleQuickDrawer: () => set((s) => ({ quickDrawerOpen: !s.quickDrawerOpen })),
   setQuickDrawerOpen: (quickDrawerOpen) => set({ quickDrawerOpen }),
-  openCamera: (feed) =>
-    set((s) => ({
+  openCamera: () =>
+    set({
       cameraOpen: true,
-      cameraFeed: feed ?? s.cameraFeed,
       cameraFocus: 'imac',
-    })),
+    }),
   closeCamera: () => set({ cameraOpen: false }),
-  setCameraFeed: (cameraFeed) => set({ cameraFeed, cameraRotation: 0 }),
   rotateCamera: () =>
     set((s) => ({
       cameraRotation: (((s.cameraRotation + 90) % 360) as CameraRotationDeg),

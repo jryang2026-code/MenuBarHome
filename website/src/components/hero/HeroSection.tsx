@@ -531,7 +531,7 @@ export function HeroSection({
             {/* Floating Interactive Live Camera Window (opens when clicking the Camera/Doorbell card!) */}
             {cameraOpen && (
               <div className="pointer-events-auto w-full max-w-[404px]">
-                <CameraLiveDrawer nativeCopy={nativeCopy} reducedMotion={reducedMotion} />
+                <CameraLiveDrawer nativeCopy={nativeCopy} os={os} reducedMotion={reducedMotion} />
               </div>
             )}
 
@@ -566,7 +566,7 @@ export function HeroSection({
                 </button>
               </div>
               {cameraOpen ? (
-                <CameraLiveDrawer nativeCopy={nativeCopy} reducedMotion={reducedMotion} />
+                <CameraLiveDrawer nativeCopy={nativeCopy} os={os} reducedMotion={reducedMotion} />
               ) : (
                 <MenuBarPopover
                   copy={copy.hero.popover}

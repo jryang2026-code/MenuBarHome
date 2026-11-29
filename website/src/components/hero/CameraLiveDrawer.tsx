@@ -9,120 +9,29 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import {
-  kelvinToHex,
-  useHomeStore,
-  type CameraFeedId,
-} from '../../store/homeStore';
+import { kelvinToHex, useHomeStore } from '../../store/homeStore';
 import { playTactileSound } from '../../utils/tactileSound';
 import { useUkClock } from '../../hooks/useUkClock';
+import type { PlatformOS } from '../../content/siteCopy';
 import type { NativePopoverStrings } from './nativePopoverCopy';
 
 interface CameraLiveDrawerProps {
   nativeCopy: NativePopoverStrings;
+  os: PlatformOS;
   reducedMotion: boolean;
 }
 
-const FEED_LIST: CameraFeedId[] = ['doorbell', 'study'];
-
-/** Architectural golden-hour live camera SVG scene that reacts to real room device state */
+/** Architectural golden-hour Front Entry live camera SVG scene that reacts to porch sconce lighting */
 function LiveFeedArtwork({
-  feed,
   lampOn,
-  lampBrightness,
   lampKelvin,
-  lightBarOn,
-  curtainOpen,
   nightTint = false,
-  compact = false,
 }: {
-  feed: CameraFeedId;
   lampOn: boolean;
-  lampBrightness: number;
   lampKelvin: number;
-  lightBarOn: boolean;
-  curtainOpen: number;
   nightTint?: boolean;
-  compact?: boolean;
 }) {
   const lampHex = kelvinToHex(lampKelvin);
-  const lampOpacity = lampOn ? 0.25 + (lampBrightness / 100) * 0.65 : 0;
-
-  if (feed === 'study') {
-    const sunRatio = curtainOpen / 100;
-    return (
-      <svg
-        viewBox="0 0 420 248"
-        className="h-full w-full object-cover"
-        style={nightTint ? { filter: 'saturate(0.35) hue-rotate(85deg) brightness(0.88)' } : undefined}
-        aria-hidden="true"
-        preserveAspectRatio="xMidYMid slice"
-      >
-        <defs>
-          <linearGradient id="camStudyWall" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#322b25" />
-            <stop offset="55%" stopColor="#463b32" />
-            <stop offset="100%" stopColor="#26201c" />
-          </linearGradient>
-          <linearGradient id="camStudySun" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#56698e" />
-            <stop offset="48%" stopColor="#d98157" />
-            <stop offset="100%" stopColor="#f5bc6f" />
-          </linearGradient>
-          <radialGradient id="camLampGlow" cx="27%" cy="56%" r="44%">
-            <stop offset="0%" stopColor={lampHex} stopOpacity={lampOpacity} />
-            <stop offset="100%" stopColor={lampHex} stopOpacity="0" />
-          </radialGradient>
-        </defs>
-        <rect width="420" height="248" fill="url(#camStudyWall)" />
-        {/* Acoustic oak slats on left wall */}
-        {[18, 28, 38, 48, 58, 68, 78].map((x) => (
-          <rect key={x} x={x} y="16" width="5" height="170" rx="1" fill="#8b6b49" opacity="0.45" />
-        ))}
-        {/* Right sunset window reacting to curtainOpen */}
-        <rect x="316" y="24" width="84" height="156" rx="2" fill="url(#camStudySun)" opacity={0.42 + sunRatio * 0.58} />
-        <rect
-          x="316"
-          y="24"
-          width={Math.max(8, (1 - sunRatio) * 76)}
-          height="156"
-          fill="#6e6357"
-          opacity="0.92"
-        />
-        {/* Golden sun patch across oak desk */}
-        <polygon
-          points="316,136 168,205 245,212 375,172"
-          fill="#f5a642"
-          opacity={sunRatio * 0.24}
-        />
-        {/* European White Oak desk */}
-        <rect x="38" y="176" width="344" height="16" rx="3" fill="#c7a378" />
-        <rect x="52" y="192" width="14" height="56" fill="#9a7852" />
-        <rect x="354" y="192" width="14" height="56" fill="#9a7852" />
-        {/* Blue M4 iMac */}
-        <rect x="150" y="96" width="114" height="68" rx="4" fill="#eef1f5" />
-        <rect x="154" y="100" width="106" height="52" rx="2" fill="#232c3d" />
-        <rect x="150" y="154" width="114" height="10" rx="1.5" fill="#9ab7d4" />
-        <rect x="197" y="164" width="20" height="12" fill="#85a6c6" />
-        {/* Monitor light bar glow */}
-        {lightBarOn && (
-          <>
-            <rect x="180" y="92" width="54" height="3.5" rx="1.5" fill="#fff3dc" />
-            <polygon points="182,96 232,96 270,176 144,176" fill="#ffe7be" opacity="0.22" />
-          </>
-        )}
-        {/* Mi Desk Lamp */}
-        <rect x="92" y="171" width="32" height="5" rx="2" fill="#e8e5de" />
-        <line x1="108" y1="171" x2="108" y2="112" stroke="#ebe8e2" strokeWidth="3.2" />
-        <line x1="108" y1="112" x2="138" y2="122" stroke="#ebe8e2" strokeWidth="3.2" />
-        <circle cx="108" cy="112" r="2.6" fill="#e85d26" />
-        <rect width="420" height="248" fill="url(#camLampGlow)" />
-        {!compact && (
-          <rect x="160" y="106" width="22" height="32" rx="3" fill="#ff9500" opacity="0.28" />
-        )}
-      </svg>
-    );
-  }
 
   // Front Entry camera (Warm architectural sunset porch + doorstep parcel + live-synced porch sconce)
   return (
@@ -195,26 +104,21 @@ function LiveFeedArtwork({
 /**
  * Native Floating Home Assistant Live Camera Window (MenuBarHome v1.5.0)
  * Mirrors CameraLivePanelController.swift: pinned floating window on macOS,
- * HA 127.0.0.1 loopback relay, 90° rotation, Video-only / muted audio badge,
- * camera switcher, and lens / motion / night-vision controls.
+ * HA 127.0.0.1 loopback relay, 90° rotation, Video-only badge,
+ * and lens / motion / night-vision controls.
  */
-export function CameraLiveDrawer({ nativeCopy, reducedMotion }: CameraLiveDrawerProps) {
+export function CameraLiveDrawer({ nativeCopy, os, reducedMotion }: CameraLiveDrawerProps) {
   const camCopy = nativeCopy.cameraWindow;
-  const cameraFeed = useHomeStore((s) => s.cameraFeed);
   const cameraRotation = useHomeStore((s) => s.cameraRotation);
   const cameraPinnedOnTop = useHomeStore((s) => s.cameraPinnedOnTop);
   const cameraLensOn = useHomeStore((s) => s.cameraLensOn);
   const cameraMotionOn = useHomeStore((s) => s.cameraMotionOn);
   const cameraNightMode = useHomeStore((s) => s.cameraNightMode);
   const lampOn = useHomeStore((s) => s.lampOn);
-  const lampBrightness = useHomeStore((s) => s.lampBrightness);
   const lampKelvin = useHomeStore((s) => s.lampKelvin);
-  const lightBarOn = useHomeStore((s) => s.lightBarOn);
-  const curtainOpen = useHomeStore((s) => s.curtainOpen);
   const soundEnabled = useHomeStore((s) => s.soundEnabled);
 
   const closeCamera = useHomeStore((s) => s.closeCamera);
-  const setCameraFeed = useHomeStore((s) => s.setCameraFeed);
   const rotateCamera = useHomeStore((s) => s.rotateCamera);
   const toggleCameraPinnedOnTop = useHomeStore((s) => s.toggleCameraPinnedOnTop);
   const toggleCameraLens = useHomeStore((s) => s.toggleCameraLens);
@@ -222,7 +126,8 @@ export function CameraLiveDrawer({ nativeCopy, reducedMotion }: CameraLiveDrawer
   const cycleCameraNightMode = useHomeStore((s) => s.cycleCameraNightMode);
 
   const clock = useUkClock();
-  const currentFeedInfo = camCopy.feeds[cameraFeed];
+  const cameraInfo = camCopy.camera;
+  const streamStatus = os === 'windows' ? cameraInfo.winStatus : cameraInfo.status;
   const isQuarterTurn = cameraRotation === 90 || cameraRotation === 270;
   const nightLabel =
     cameraNightMode === 'auto'
@@ -259,10 +164,10 @@ export function CameraLiveDrawer({ nativeCopy, reducedMotion }: CameraLiveDrawer
           </span>
           <div className="min-w-0 leading-tight">
             <div className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[#fbf9f5]">
-              {currentFeedInfo.name}
+              {cameraInfo.name}
             </div>
             <div className="truncate text-[10px] text-[#b5ada2] tabular-nums">
-              {currentFeedInfo.room} · {currentFeedInfo.status}
+              {cameraInfo.room} · {streamStatus}
             </div>
           </div>
         </div>
@@ -319,46 +224,8 @@ export function CameraLiveDrawer({ nativeCopy, reducedMotion }: CameraLiveDrawer
         </div>
       </div>
 
-      {/* Camera Switcher Pills */}
-      <div
-        role="group"
-        aria-label={nativeCopy.a11y.cameraSwitcher}
-        className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-2"
-      >
-        <div className="flex items-center gap-1.5">
-          {FEED_LIST.map((id) => {
-            const active = cameraFeed === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setCameraFeed(id);
-                  playTactileSound('tick', soundEnabled);
-                }}
-                className={`btn-tactile inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-medium ${
-                  active
-                    ? 'bg-white/[0.18] text-white shadow-xs'
-                    : 'bg-white/[0.06] text-[#b8b0a5] hover:bg-white/[0.12] hover:text-white'
-                }`}
-              >
-                <span className="size-1.5 rounded-full bg-[#30d158]" aria-hidden="true" />
-                <span>{camCopy.feeds[id].name}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {cameraRotation !== 0 && (
-          <span className="font-mono text-[10px] text-[#9ed6ff] tabular-nums">
-            {cameraRotation}°
-          </span>
-        )}
-      </div>
-
       {/* Main Live Viewport Area */}
-      <div className="space-y-2.5 px-3 pb-3">
+      <div className="space-y-2.5 p-3">
         <div className="relative aspect-[16/10] w-full overflow-hidden rounded-[15px] bg-[#100e0c] ring-1 ring-white/12">
           {cameraLensOn ? (
             <>
@@ -372,12 +239,8 @@ export function CameraLiveDrawer({ nativeCopy, reducedMotion }: CameraLiveDrawer
                 }}
               >
                 <LiveFeedArtwork
-                  feed={cameraFeed}
                   lampOn={lampOn}
-                  lampBrightness={lampBrightness}
                   lampKelvin={lampKelvin}
-                  lightBarOn={lightBarOn}
-                  curtainOpen={curtainOpen}
                   nightTint={cameraNightMode === 'on'}
                 />
               </div>
@@ -392,16 +255,23 @@ export function CameraLiveDrawer({ nativeCopy, reducedMotion }: CameraLiveDrawer
                 }}
               />
 
-              {/* Top-left HA loopback pill */}
-              <div className="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full bg-black/62 px-2 py-0.5 text-[10px] font-medium text-[#f6f2eb] backdrop-blur-md">
-                <span
-                  className={`size-1.5 rounded-full bg-[#30d158] ${reducedMotion ? '' : 'animate-pulse'}`}
-                  aria-hidden="true"
-                />
-                <span className="font-mono">{camCopy.loopbackBadge}</span>
+              {/* Top-left HA loopback pill (+ rotation angle when rotated) */}
+              <div className="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/62 px-2 py-0.5 text-[10px] font-medium text-[#f6f2eb] backdrop-blur-md">
+                  <span
+                    className={`size-1.5 rounded-full bg-[#30d158] ${reducedMotion ? '' : 'animate-pulse'}`}
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono">{camCopy.loopbackBadge}</span>
+                </span>
+                {cameraRotation !== 0 && (
+                  <span className="rounded-full bg-black/62 px-2 py-0.5 font-mono text-[10px] text-[#9ed6ff] tabular-nums backdrop-blur-md">
+                    {cameraRotation}°
+                  </span>
+                )}
               </div>
 
-              {/* Top-right Video-Only muted-by-default badge + clock */}
+              {/* Top-right Video-only badge + clock */}
               <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 rounded-full bg-black/62 px-2 py-0.5 text-[10px] font-medium text-[#e5ddd2] backdrop-blur-md">
                   <VolumeX className="size-2.5 text-[#f59e0b]" aria-hidden="true" />
@@ -502,15 +372,7 @@ export function CameraCardMiniPreview({
 }) {
   return (
     <div className="relative h-9 w-14 shrink-0 overflow-hidden rounded-[9px] bg-[#1a1612] ring-1 ring-black/15">
-      <LiveFeedArtwork
-        feed="doorbell"
-        lampOn={lampOn}
-        lampBrightness={72}
-        lampKelvin={lampKelvin}
-        lightBarOn={false}
-        curtainOpen={76}
-        compact
-      />
+      <LiveFeedArtwork lampOn={lampOn} lampKelvin={lampKelvin} />
       <span className="absolute top-1 left-1 flex items-center gap-0.5 rounded-full bg-black/68 px-1 py-[1px] text-[7.5px] font-bold tracking-wider text-white">
         <span className="size-1 rounded-full bg-[#30d158]" />
         LIVE

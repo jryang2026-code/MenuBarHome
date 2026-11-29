@@ -27,7 +27,6 @@ import type {
 } from '../../content/siteCopy';
 import type { CameraNightMode, CameraRotationDeg } from '../../store/homeStore';
 import { useUkClock } from '../../hooks/useUkClock';
-import { handleTablistKeyDown } from '../../utils/tablist';
 
 interface FeaturesSectionProps {
   copy: SiteDictionary['features'];
@@ -36,76 +35,10 @@ interface FeaturesSectionProps {
   reducedMotion: boolean;
 }
 
-type ModalCameraId = 'entry' | 'study';
-const MODAL_CAMERAS: readonly ModalCameraId[] = ['entry', 'study'];
 const NIGHT_OPTIONS: readonly CameraNightMode[] = ['auto', 'on', 'off'];
 
-/** Architectural entryway or study camera feed rendered with clean geometry */
-function CameraSceneFeed({
-  cameraId,
-  nightTint = false,
-}: {
-  cameraId: ModalCameraId;
-  nightTint?: boolean;
-}) {
-  if (cameraId === 'study') {
-    return (
-      <div
-        className="relative h-full w-full overflow-hidden bg-[#1a1612]"
-        style={
-          nightTint
-            ? { filter: 'saturate(0.32) hue-rotate(85deg) brightness(0.88)' }
-            : undefined
-        }
-      >
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'linear-gradient(155deg, rgba(58, 49, 41, 0.96) 0%, rgba(35, 29, 24, 0.98) 100%)',
-          }}
-        />
-        {/* Oak acoustic slat wall on left */}
-        <div className="absolute top-[8%] bottom-[24%] left-[6%] flex gap-1.5 opacity-45">
-          {Array.from({ length: 7 }).map((_, idx) => (
-            <span key={idx} className="h-full w-1.5 rounded-[1px] bg-[#9c7852]" />
-          ))}
-        </div>
-        {/* Warm golden sunset window on right */}
-        <div
-          className="absolute top-[10%] right-[6%] h-[58%] w-[24%] rounded-[2px] border border-white/12"
-          style={{
-            background:
-              'linear-gradient(180deg, rgba(84, 104, 142, 0.65) 0%, rgba(217, 130, 74, 0.72) 55%, rgba(246, 191, 114, 0.85) 100%)',
-          }}
-        />
-        {/* Desk slab */}
-        <div className="absolute right-[10%] bottom-[16%] left-[10%] h-[8%] rounded-[3px] bg-[#c29d72]/88 shadow-md" />
-        {/* iMac silhouette */}
-        <div className="absolute bottom-[25%] left-1/2 h-[32%] w-[28%] -translate-x-1/2 rounded-[4px] border border-white/25 bg-[#232c3d]">
-          <div className="absolute inset-x-0 bottom-0 h-[16%] bg-[#9ab7d4]" />
-        </div>
-        {/* Desk lamp warm pool */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              'radial-gradient(48% 54% at 32% 58%, rgba(255, 198, 116, 0.28) 0%, transparent 72%)',
-          }}
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              'radial-gradient(90% 85% at 50% 48%, transparent 55%, rgba(10, 8, 6, 0.56) 100%)',
-          }}
-        />
-      </div>
-    );
-  }
-
+/** Architectural Front Entry camera feed rendered with clean geometry */
+function CameraSceneFeed({ nightTint = false }: { nightTint?: boolean }) {
   return (
     <div
       className="relative h-full w-full overflow-hidden bg-[#141210]"
@@ -215,15 +148,16 @@ function CameraSceneFeed({
 function LiveCameraModal({
   copy,
   locale,
+  os,
   reducedMotion,
   onClose,
 }: {
   copy: CameraSpotlightCopy;
   locale: Locale;
+  os: PlatformOS;
   reducedMotion: boolean;
   onClose: () => void;
 }) {
-  const [activeCamera, setActiveCamera] = useState<ModalCameraId>('entry');
   const [rotation, setRotation] = useState<CameraRotationDeg>(0);
   const [lensOn, setLensOn] = useState(true);
   const [motionOn, setMotionOn] = useState(true);
@@ -243,8 +177,11 @@ function LiveCameraModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const currentCam = copy.cameras.find((c) => c.id === activeCamera) ?? copy.cameras[0];
   const isQuarterTurn = rotation === 90 || rotation === 270;
+  const modalSubtitle = os === 'windows' ? copy.winModalSubtitle : copy.modalSubtitle;
+  const streamLabel = os === 'windows' ? copy.camera.winStreamLabel : copy.camera.streamLabel;
+  const audioTitle = os === 'windows' ? copy.winAudioTitle : copy.audioTitle;
+  const audioNote = os === 'windows' ? copy.winAudioNote : copy.audioNote;
 
   const nightOptionLabel = (mode: CameraNightMode) =>
     mode === 'auto' ? copy.nightAuto : mode === 'on' ? copy.nightOn : copy.nightOff;
@@ -262,7 +199,7 @@ function LiveCameraModal({
     >
       <div className="max-h-[92svh] w-full max-w-[900px] overflow-y-auto rounded-[24px] bg-[#fbf9f5] p-4 text-[#1e1a16] shadow-[0_32px_80px_-20px_rgba(20,14,8,0.6),inset_0_0_0_1px_rgba(38,30,22,0.12)] sm:p-6">
         {/* Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1e1a16]/10 pb-4 md:flex-nowrap">
+        <div className="flex items-center justify-between gap-3 border-b border-[#1e1a16]/10 pb-4">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#009eff] text-white shadow-[0_6px_16px_-4px_rgba(0,158,255,0.5)]">
               <Video className="size-5" aria-hidden="true" />
@@ -275,45 +212,9 @@ function LiveCameraModal({
                 {copy.modalTitle}
               </h3>
               <p className="mt-0.5 truncate font-mono text-[12px] text-[#5b5349]">
-                {copy.modalSubtitle}
+                {modalSubtitle}
               </p>
             </div>
-          </div>
-
-          {/* Camera Switcher Tabs */}
-          <div
-            role="tablist"
-            aria-label={locale === 'zh' ? '切换摄像机' : 'Switch camera'}
-            onKeyDown={(e) =>
-              handleTablistKeyDown(e, MODAL_CAMERAS, activeCamera, (next) => {
-                setActiveCamera(next);
-                setRotation(0);
-              })
-            }
-            className="order-3 inline-flex w-full justify-between overflow-x-auto rounded-full bg-[#eee7dc] p-1 shadow-[inset_0_0_0_1px_rgba(38,30,22,0.08)] md:order-2 md:w-auto md:shrink-0 md:justify-start"
-          >
-            {copy.cameras.map((cam) => (
-              <button
-                key={cam.id}
-                type="button"
-                role="tab"
-                id={`camera-switch-tab-${cam.id}`}
-                aria-controls="camera-live-stage"
-                aria-selected={activeCamera === cam.id}
-                tabIndex={activeCamera === cam.id ? 0 : -1}
-                onClick={() => {
-                  setActiveCamera(cam.id);
-                  setRotation(0);
-                }}
-                className={`btn-tactile flex-1 shrink-0 rounded-full px-3 py-1 text-[12px] font-medium whitespace-nowrap md:flex-none ${
-                  activeCamera === cam.id
-                    ? 'bg-[#1e1a16] text-[#fbf9f5]'
-                    : 'text-[#4a433b] hover:text-[#1e1a16]'
-                }`}
-              >
-                {cam.name}
-              </button>
-            ))}
           </div>
 
           <button
@@ -321,7 +222,7 @@ function LiveCameraModal({
             type="button"
             onClick={onClose}
             aria-label={copy.closeLabel}
-            className="btn-tactile order-2 inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[#eee7dc] text-[#1e1a16] hover:bg-[#e2d8c9] md:order-3"
+            className="btn-tactile inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[#eee7dc] text-[#1e1a16] hover:bg-[#e2d8c9]"
           >
             <X className="size-4" aria-hidden="true" />
           </button>
@@ -330,12 +231,7 @@ function LiveCameraModal({
         {/* Main Preview Grid */}
         <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Live Feed Viewport */}
-          <div
-            id="camera-live-stage"
-            role="tabpanel"
-            aria-labelledby={`camera-switch-tab-${activeCamera}`}
-            className="lg:col-span-8"
-          >
+          <div className="lg:col-span-8">
             <div className="relative aspect-[16/10] w-full overflow-hidden rounded-[18px] border border-[#1e1a16]/15 bg-[#141210] select-none">
               {lensOn ? (
                 <>
@@ -348,7 +244,7 @@ function LiveCameraModal({
                         : 'transform 240ms cubic-bezier(0.23, 1, 0.32, 1)',
                     }}
                   >
-                    <CameraSceneFeed cameraId={activeCamera} nightTint={nightMode === 'on'} />
+                    <CameraSceneFeed nightTint={nightMode === 'on'} />
                   </div>
 
                   {/* Top Telemetry Badges */}
@@ -388,7 +284,7 @@ function LiveCameraModal({
 
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#5b5349]">
               <span className="font-mono tabular-nums">
-                {currentCam.room} · {currentCam.streamLabel}
+                {copy.camera.name} · {copy.camera.room} · {streamLabel}
               </span>
               <button
                 type="button"
@@ -489,8 +385,8 @@ function LiveCameraModal({
             </div>
 
             <div className="rounded-[16px] bg-[#eee7dc]/80 p-3.5 shadow-[inset_0_0_0_1px_rgba(38,30,22,0.08)]">
-              <div className="text-[12px] font-semibold text-[#1e1a16]">{copy.audioTitle}</div>
-              <p className="mt-1 text-[11.5px] leading-relaxed text-[#4a433b]">{copy.audioNote}</p>
+              <div className="text-[12px] font-semibold text-[#1e1a16]">{audioTitle}</div>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-[#4a433b]">{audioNote}</p>
             </div>
 
             <div className="rounded-[16px] bg-[#eee7dc]/80 p-3.5 shadow-[inset_0_0_0_1px_rgba(38,30,22,0.08)]">
@@ -870,7 +766,7 @@ export function FeaturesSection({ copy, locale, os, reducedMotion }: FeaturesSec
           </p>
 
           <div data-ui="true" className="mt-4 flex flex-wrap gap-1.5">
-            {cam.specs.map((spec, idx) => (
+            {(os === 'windows' ? cam.winSpecs : cam.specs).map((spec, idx) => (
               <span
                 key={spec}
                 className={idx === 0 ? 'metric-mono metric-mono-accent' : 'metric-mono'}
@@ -899,7 +795,7 @@ export function FeaturesSection({ copy, locale, os, reducedMotion }: FeaturesSec
             aria-label={`${cam.ctaOpen} — ${cam.modalTitle}`}
             className="editorial-card-hover group relative block aspect-[16/10] w-full overflow-hidden rounded-2xl border border-[#1e1a16]/14 bg-[#141210] text-left shadow-[0_18px_40px_-24px_rgba(30,22,14,0.45)]"
           >
-            <CameraSceneFeed cameraId="entry" />
+            <CameraSceneFeed />
 
             <div className="pointer-events-none absolute top-2.5 right-2.5 left-2.5 flex items-center justify-between gap-2 sm:top-3 sm:right-3 sm:left-3">
               <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-black/68 px-2.5 py-1 font-mono text-[11px] whitespace-nowrap text-[#f6f2eb] backdrop-blur-xs">
@@ -949,6 +845,7 @@ export function FeaturesSection({ copy, locale, os, reducedMotion }: FeaturesSec
         <LiveCameraModal
           copy={cam}
           locale={locale}
+          os={os}
           reducedMotion={reducedMotion}
           onClose={() => setCameraModalOpen(false)}
         />
