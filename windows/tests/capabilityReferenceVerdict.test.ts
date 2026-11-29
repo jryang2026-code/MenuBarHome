@@ -10,12 +10,12 @@ import {
 import {
   capabilitySoftNoticeMessage, controlTargetRejectionMessage, evaluateCapabilityDeactivation,
   evaluateControlTargetGate, evaluatePlanTargetsGate, parseCapabilityIndexedDevice, partitionCapabilityDevices,
-  revalidatePausedTimer, resolveCapabilityInstallSelection,
+  resolveCapabilityInstallSelection,
   type AffectedReferenceItem, type CapabilityBlockingReason, type CapabilityIndexedDevice,
   type CapabilityInstallEvidence, type CapabilityInstallResolutionMode, type CapabilityReferenceGraph,
   type CapabilitySelection, type CapabilitySoftNotice, type ControlTargetKind, type ControlTargetRejectionCode,
   type DeactivationDisposition, type DeviceGroupReference, type DeviceSetPartition,
-  type PausedTimerResumeDisposition, type SafetyRetentionPolicy, type SceneReference, type TimerReference,
+  type SafetyRetentionPolicy, type SceneReference,
 } from "../src/core/capabilityReferenceVerdict.js";
 import type { SmartDevice } from "../src/core/models.js";
 import { evaluateSensorAlerts } from "../src/core/safetyAndHealth.js";
@@ -59,11 +59,6 @@ interface GoldenCorpus {
     readonly id: string; readonly targets: readonly { readonly kind: ControlTargetKind; readonly id: string }[];
     readonly selection: CapabilitySelection; readonly expectedAllowed: boolean; readonly expectedWriteCount: number;
     readonly expectedRejectedTargetId: string | null; readonly expectedRejectionCode: ControlTargetRejectionCode | null;
-  }[];
-  readonly pausedTimerResumeCases: readonly {
-    readonly id: string; readonly timer: TimerReference; readonly fireAtEpochSeconds: number; readonly nowEpochSeconds: number;
-    readonly activeConnectionScopes: readonly string[]; readonly selection: CapabilitySelection;
-    readonly expectedDisposition: PausedTimerResumeDisposition;
   }[];
 }
 
@@ -170,15 +165,6 @@ describe("Shared capability selection and reference verdicts (P1b)", () => {
       assert.equal(v.writeCount, c.expectedWriteCount, c.id);
       assert.equal(v.rejectedTargetId, c.expectedRejectedTargetId, c.id);
       assert.equal(v.rejectionReason?.code ?? null, c.expectedRejectionCode, c.id);
-    }
-
-    for (const c of corpus.pausedTimerResumeCases) {
-      const d = revalidatePausedTimer({
-        timer: c.timer, fireAtEpochSeconds: c.fireAtEpochSeconds, nowEpochSeconds: c.nowEpochSeconds,
-        activeConnectionScopes: c.activeConnectionScopes, selection: c.selection,
-        devices: corpus.catalog.devices, scenes: corpus.catalog.scenes, deviceGroups: corpus.catalog.deviceGroups,
-      });
-      assert.equal(d, c.expectedDisposition, c.id);
     }
   });
 });

@@ -3,17 +3,14 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { AutomationRuleStore, createAutomationRule } from "../src/core/automationEngine.js";
 import { setLanguage } from "../src/core/i18n.js";
 import type { SmartDevice } from "../src/core/models.js";
-import { ScheduledCommandStore } from "../src/core/scheduledCommands.js";
 import { serializeMiSession } from "../src/core/secureStore.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { openSettingsSheet, saveSettings } from "../src/ui/appLifecycle.js";
 import { patchCloudPresentation } from "../src/ui/cloudRefresh.js";
 import { DEFAULT_PANEL_THEME, PANEL_THEMES, normalizePanelTheme } from "../src/ui/panelTheme.js";
-import { scheduledCommandIdentity } from "../src/ui/scheduledCommands.js";
 import { loadSettings, writeSettingsForStorage } from "../src/ui/settings.js";
 import { getSettingsTabSpec, normalizeSettingsTab, resolveSettingsAnchorTab } from "../src/ui/settingsViews.js";
 import { assertMissing } from "./dom.js";
@@ -388,118 +385,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     // Discarding closes the native window cleanly.
     element("#btn-discard-settings").click();
     assert.equal(invoked.includes("close_settings_window"), true);
-  });
-
-  it("synchronizes eventAutomationEnabled lifecycle on main window when toggled from standalone settings", async () => {
-    const ruleStore = new AutomationRuleStore();
-    ruleStore.save([
-      createAutomationRule({
-        id: "r-sleep-parity",
-        trigger: "systemSleep",
-        action: { kind: "devices", deviceIds: ["light.living_ceiling"], isOn: false },
-      }),
-    ]);
-
-    seedSettings({ eventAutomationEnabled: false });
-    app = new MenuMijiaWindowsApp(element("#app"));
-    const livingBefore = app.devices.find((d) => d.id === "light.living_ceiling");
-    assert.equal(livingBefore?.kind.kind === "light" && livingBefore.kind.isOn, true);
-
-    // While automation is disabled, system-sleep must not execute the rule.
-    window.dispatchEvent(new window.CustomEvent("menumijia:system-sleep"));
-    await setImmediate();
-    await setImmediate();
-    const livingWhileDisabled = app.devices.find((d) => d.id === "light.living_ceiling");
-    assert.equal(livingWhileDisabled?.kind.kind === "light" && livingWhileDisabled.kind.isOn, true);
-
-    // Simulate standalone Settings turning eventAutomationEnabled on and notifying main.
-    writeSettingsForStorage({ ...app.settings, eventAutomationEnabled: true });
-    window.dispatchEvent(new window.CustomEvent("menumijia:settings-sync"));
-    await setImmediate();
-
-    window.dispatchEvent(new window.CustomEvent("menumijia:system-sleep"));
-    await setImmediate();
-    await setImmediate();
-    const livingAfterEnable = app.devices.find((d) => d.id === "light.living_ceiling");
-    assert.equal(livingAfterEnable?.kind.kind === "light" && livingAfterEnable.kind.isOn, false);
-  });
-
-  it("preserves main-window timers and rules when standalone settings toggles automation or schedules", () => {
-    const win = window as unknown as Record<string, unknown>;
-    const sharedStorage = localStorage;
-
-    // Seed a stored enabled automation rule under a live source while standalone Settings has no timerSnapshot.
-    const ruleStore = new AutomationRuleStore();
-    ruleStore.save([
-      createAutomationRule({
-        id: "r-live-keep",
-        trigger: "systemSleep",
-        action: { kind: "devices", deviceIds: ["light.living_ceiling"], isOn: false },
-      }),
-    ]);
-
-    const mainContainer = document.createElement("div");
-    mainContainer.id = "main-host";
-    document.body.appendChild(mainContainer);
-    seedSettings({
-      connectionMode: "homeAssistant",
-      haBaseURL: "https://ha.local:8123",
-      haToken: "ha-tok",
-      eventAutomationEnabled: false,
-      scheduledCommandsEnabled: true,
-    });
-    const mainApp = new MenuMijiaWindowsApp(mainContainer);
-    app = mainApp;
-
-    win.__MENUMIJIA_WINDOW_MODE__ = "settings";
-    const settingsContainer = document.createElement("div");
-    settingsContainer.id = "settings-host";
-    document.body.appendChild(settingsContainer);
-    const settingsApp = new MenuMijiaWindowsApp(settingsContainer);
-
-    try {
-      // Main adds a timer after Settings is already open (Settings in-memory store stays stale).
-      const futureMs = Date.now() + 60_000;
-      const demoIdentity = scheduledCommandIdentity({ ...mainApp.settings, connectionMode: "demo" });
-      const liveIdentity = scheduledCommandIdentity(mainApp.settings);
-      assert.ok(liveIdentity);
-      mainApp.scheduledCommands.push({
-        id: "timer-added-on-main",
-        command: "关闭客厅灯",
-        reply: "1分钟后关闭客厅灯",
-        delaySeconds: 60,
-        fireTimestampMs: futureMs,
-        intents: [{ targetId: "light.living_ceiling", operation: { kind: "power", isOn: false } }],
-      });
-      mainApp.scheduledCommandStore.persist();
-
-      // Switch standalone Settings to safety tab and toggle automation on + schedules off.
-      settingsContainer.querySelector<HTMLElement>('[data-settings-tab="safety"]')?.click();
-      const autoToggle = settingsContainer.querySelector<HTMLInputElement>("#settings-event-automation-enabled")!;
-      const timerToggle = settingsContainer.querySelector<HTMLInputElement>("#settings-scheduled-commands-enabled")!;
-      autoToggle.checked = true;
-      autoToggle.dispatchEvent(new window.Event("change"));
-      timerToggle.checked = false;
-      timerToggle.dispatchEvent(new window.Event("change"));
-
-      // Enabling automation in standalone Settings without a live snapshot must not wipe enabled rules.
-      const storedRulesAfter = new AutomationRuleStore().load();
-      assert.equal(storedRulesAfter.find((r) => r.id === "r-live-keep")?.isEnabled, true);
-
-      // Disabling schedules in standalone Settings must not overwrite timers added on main.
-      window.dispatchEvent(new window.CustomEvent("menumijia:settings-sync"));
-      const verifyStore = new ScheduledCommandStore(sharedStorage);
-      assert.ok(demoIdentity !== liveIdentity);
-      const pausedEntries = verifyStore.entries().find(([id]) => id === liveIdentity)?.[1].pausedScheduledCommands ?? [];
-      assert.deepEqual(
-        pausedEntries.map((entry) => entry.command.id),
-        ["timer-added-on-main"],
-      );
-    } finally {
-      settingsApp.dispose();
-      settingsContainer.remove();
-      mainContainer.remove();
-    }
   });
 
   it("invalidates main source-bound state when standalone settings changes source identity", () => {

@@ -47,10 +47,6 @@ export type BatchStopReason = "undo" | "preempted" | "sourceChanged" | "cancelle
 export interface ExecuteIntentsOptions {
   readonly recordHabits?: boolean;
   readonly userInitiated?: boolean;
-  /**
-   * Only a scheduled timer fired by its own tick sets this: its steps keep running while Windows is
-   * locked. The flag travels down to the send-time lock re-checks, which run after awaits.
-   */
   readonly allowWhileLocked?: boolean;
   /**
    * Maximum number of per-device batches in flight simultaneously within a phase.
@@ -59,11 +55,6 @@ export interface ExecuteIntentsOptions {
    */
   readonly concurrency?: number;
   readonly batch?: RunningBatch;
-  /**
-   * Re-checked before every dispatched command (P5d-TW). Returning false stops the batch the way a
-   * mid-batch Undo does: remaining steps are never written, and the steps that already succeeded keep
-   * their receipt and undo entry.
-   */
   readonly canContinue?: () => boolean;
 }
 
@@ -79,7 +70,6 @@ export class RunningBatch implements UndoActionBatch {
   public readonly id: string;
   public readonly summary: string;
   public readonly sourceRevision: number;
-  public readonly isScheduled: boolean;
   private stopped = false;
   private finished = false;
   private stopReasonValue: BatchStopReason | null = null;
@@ -99,12 +89,10 @@ export class RunningBatch implements UndoActionBatch {
     readonly summary: string;
     readonly sourceRevision: number;
     readonly id?: string;
-    readonly isScheduled?: boolean;
   }) {
     this.id = args.id ?? `batch_${nextBatchSeq++}`;
     this.summary = args.summary;
     this.sourceRevision = args.sourceRevision;
-    this.isScheduled = Boolean(args.isScheduled);
     this.finishedPromise = new Promise<void>((resolve) => {
       this.resolveFinished = resolve;
     });
@@ -473,22 +461,16 @@ export async function executeIntents(
     }
   }
 
-  const isScheduledSource =
-    sourceLabel === t("定时任务") || sourceLabel === "定时任务" || sourceLabel === "Scheduled";
-  if (!isScheduledSource) {
-    const activeSet = activeBatchesByHost.get(host);
-    if (activeSet) {
-      for (const prev of activeSet) {
-        if (prev !== options.batch && !prev.isFinished && !prev.isScheduled) {
-          prev.stop("preempted");
-        }
+  const activeSetPrev = activeBatchesByHost.get(host);
+  if (activeSetPrev) {
+    for (const prev of activeSetPrev) {
+      if (prev !== options.batch && !prev.isFinished) {
+        prev.stop("preempted");
       }
     }
   }
 
-  const runningBatch =
-    options.batch ??
-    new RunningBatch({ summary: replyText, sourceRevision, isScheduled: isScheduledSource });
+  const runningBatch = options.batch ?? new RunningBatch({ summary: replyText, sourceRevision });
   let activeSet = activeBatchesByHost.get(host);
   if (!activeSet) {
     activeSet = new Set();

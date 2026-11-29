@@ -170,15 +170,6 @@ describe("Unified Collapsible Upper Stack with 3-Card Peek & Swipe-to-Dismiss", 
     dismissUpperStackCard(app, "undo:manual");
     app.render();
 
-    app.scheduledCommands = [{ id: "sched-active-1", command: "10 分钟后关主灯", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, reply: "已设置", intents: [{ targetId: "light.living_ceiling", operation: { kind: "power", isOn: false } }] }];
-    app.missedScheduledCommands = [{ id: "sched-missed-1", command: "昨晚关空调", delaySeconds: 300, fireTimestampMs: nowMs - 60_000, reply: "已设置", intents: [{ targetId: "climate.living_ac", operation: { kind: "power", isOn: false } }] }];
-    dismissUpperStackCard(app, "timers:active");
-    assert.equal(app.scheduledCommands.length, 0);
-    assert.equal(app.missedScheduledCommands.length, 1);
-    assert.equal(app.missedScheduledCommands[0]?.id, "sched-missed-1");
-    dismissUpperStackCard(app, "missed:timers");
-    assert.equal(app.missedScheduledCommands.length, 0);
-
     app.haConnectionError = "Home Assistant 令牌无效";
     app.render();
     const haErrorCard = element<HTMLElement>('[data-upper-card-id="ha:error"]');
@@ -190,21 +181,6 @@ describe("Unified Collapsible Upper Stack with 3-Card Peek & Swipe-to-Dismiss", 
     assert.equal(haErrorCard.style.transform, "translate3d(0px, 0px, 0px)");
 
     const center = getHostActivityCenter(app);
-    center.isExpanded = false;
-    center.pendingHighRiskUndoRunId = "run-heater-1";
-    center.recentAutomationRuns = [{ id: "run-heater-1", ruleId: "rule-1", trigger: "away", triggerTitle: "离开", summary: "已关闭取暖器", scope: center.scopeKey, firedAtMs: nowMs, expiresAtMs: nowMs + 600_000, steps: [], kindSnapshots: new Map() }];
-    app.replyBanner = { source: "状态感知自动化", text: "撤销将重新开启高风险设备，请再次点击确认撤销", isError: false };
-    app.render();
-    const collapsedCards = collectUpperStackCards(app, nowMs);
-    assert.equal(collapsedCards[0]?.id, "auto:run-heater-1");
-    assert.equal(collapsedCards[0]?.isDismissible, false);
-    assert.equal(collapsedCards.some((c) => c.id === "reply:banner"), false);
-    const armedTopEl = element<HTMLElement>('[data-upper-card-id="auto:run-heater-1"]');
-    assert.equal(armedTopEl.textContent?.includes("确认撤销"), true);
-    assert.equal(armedTopEl.textContent?.includes("撤销将重新开启高风险设备"), true);
-
-    center.pendingHighRiskUndoRunId = null;
-    center.recentAutomationRuns = [];
     app.haConnectionError = null;
     app.lastUndoAction = { summary: "已关闭书房台灯", expiresAtMs: nowMs + 600_000, steps: [{ deviceId: "light.study_desk", commands: [{ kind: "setSwitch", entityId: "light.study_desk", isOn: true }] }] };
     app.undoBannerUntilMs = nowMs + 600_000;

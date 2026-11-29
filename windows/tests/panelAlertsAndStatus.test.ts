@@ -133,16 +133,6 @@ describe("WP5b-1 · activity alert tiering", () => {
       assert.ok(document.querySelector(`[data-activity-card="safety:${sensor(kind).id}"]`));
     }
   });
-  it("keeps missed scheduled commands outside the capsule with run and dismiss actions", () => {
-    const host = startDemo();
-    host.missedScheduledCommands = [{ id: "missed-1", command: "关闭空调", delaySeconds: 300, fireTimestampMs: Date.now() - 60_000, reply: "已设置", intents: [] }];
-    recordSafetyAlerts(host, [battery]);
-    host.render();
-    assert.ok(document.querySelector('[data-run-missed="missed-1"]'));
-    assert.ok(document.querySelector('[data-dismiss-missed="missed-1"]'));
-    assert.equal(document.querySelector("[data-ordinary-alerts]")?.contains(document.querySelector("[data-run-missed]")), false);
-    assert.match(host.root.textContent ?? "", /已错过定时/);
-  });
   it("names a single ordinary reminder by its title and counts only the extras", () => {
     const host = startDemo();
     recordSafetyAlerts(host, [offline(1)]);
@@ -469,14 +459,6 @@ const miSession = (userId: string, expiresAt?: number) => ({
   region: "cn",
   ...(expiresAt === undefined ? {} : { expiresAt }),
 });
-const missedCommand = (id: string) => ({
-  id,
-  command: "关闭空调",
-  delaySeconds: 300,
-  fireTimestampMs: Date.now() - 60_000,
-  reply: "已设置",
-  intents: [],
-});
 
 describe("WP5b-1 · silent refresh keeps the honest footer", () => {
   it("never writes the legacy account summary back over the plain-language status", () => {
@@ -528,41 +510,35 @@ describe("WP5b-1 · silent refresh keeps the honest footer", () => {
 });
 
 describe("WP5b-1 · urgent card order and reachability", () => {
-  it("orders pinned alerts, missed timers and the ordinary capsule in both themes", () => {
+  it("orders pinned alerts ahead of the ordinary capsule in both themes", () => {
     const host = startDemo();
     host.settings.panelTheme = "classic";
-    recordSafetyAlerts(host, [offline(1)]);
-    host.missedScheduledCommands = [missedCommand("missed-1")];
+    recordSafetyAlerts(host, [offline(1), smoke]);
     host.render();
     const classicIds = collectUpperStackCards(host).map((card) => card.id);
-    assert.ok(classicIds.indexOf("missed:timers") >= 0);
+    assert.ok(classicIds.indexOf(`safety:${smoke.id}`) >= 0);
     assert.ok(
-      classicIds.indexOf("missed:timers") < classicIds.indexOf("ordinary:alerts"),
-      "a missed timer never sits behind the foldable capsule",
+      classicIds.indexOf(`safety:${smoke.id}`) < classicIds.indexOf("ordinary:alerts"),
+      "a pinned alert never sits behind the foldable capsule",
     );
     // One urgent card still collapses, and the visible top card carries the +N path to the capsule behind it.
     assert.equal(el("[data-upper-stack]").classList.contains("is-collapsed"), true);
-    assert.ok(document.querySelector('[data-upper-card-id="missed:timers"]'));
+    assert.ok(document.querySelector(`[data-upper-card-id="safety:${smoke.id}"]`));
     assert.equal(document.querySelector('[data-upper-card-id="ordinary:alerts"]'), null);
-    assert.ok(el('[data-upper-card-id="missed:timers"]').querySelector("[data-activity-toggle-expand]"));
-    click("[data-upper-card-id='missed:timers'] [data-activity-toggle-expand]");
+    assert.ok(el(`[data-upper-card-id="safety:${smoke.id}"]`).querySelector("[data-activity-toggle-expand]"));
+    click(`[data-upper-card-id="safety:${smoke.id}"] [data-activity-toggle-expand]`);
     assert.equal(el("[data-upper-stack]").classList.contains("is-expanded"), true);
     const mounted = [...document.querySelectorAll<HTMLElement>("[data-upper-stack] [data-upper-card-id]")].map(
       (card) => card.dataset.upperCardId,
     );
-    assert.ok(mounted.indexOf("missed:timers") < mounted.indexOf("ordinary:alerts"));
+    assert.ok(mounted.indexOf(`safety:${smoke.id}`) < mounted.indexOf("ordinary:alerts"));
 
-    // Liquid Glass interleaves the same order inside its notification stack.
+    // Liquid Glass keeps the same order inside its notification stack.
     host.settings.panelTheme = "fluent";
-    recordSafetyAlerts(host, [smoke]);
     host.render();
     const stackChildren = [...el("[data-activity-stack]").children];
-    assert.ok(stackChildren.indexOf(el("[data-missed-timers]")) > 0);
-    assert.ok(
-      stackChildren.indexOf(el("[data-missed-timers]")) < stackChildren.indexOf(el("[data-ordinary-alerts]")),
-      "missed timers render between the pinned alerts and the ordinary capsule",
-    );
     assert.ok(stackChildren[0]?.querySelector(`[data-activity-card="safety:${smoke.id}"]`));
+    assert.ok(stackChildren.indexOf(el("[data-ordinary-alerts]")) > 0);
   });
 
   it("never folds a pinned safety card behind the HA error or a second urgent card", () => {
@@ -577,7 +553,6 @@ describe("WP5b-1 · urgent card order and reachability", () => {
     assert.equal(document.querySelector("[data-activity-toggle-expand]"), null, "a forced-open stack offers no collapse pill");
 
     host.haConnectionError = null;
-    host.missedScheduledCommands = [missedCommand("missed-2")];
     recordSafetyAlerts(host, [smoke]);
     host.render();
     assert.equal(classicStackForcedExpanded(host), true);
@@ -585,7 +560,7 @@ describe("WP5b-1 · urgent card order and reachability", () => {
       (card) => card.dataset.upperCardId,
     );
     assert.ok(ids.includes(`safety:${smoke.id}`));
-    assert.ok(ids.indexOf(`safety:${smoke.id}`) < ids.indexOf("missed:timers"), "pinned -> missed timers");
+    assert.ok(ids.includes(`safety:${sensor("leak").id}`));
   });
 
   it("gives the ordinary capsule its own +N control when it leads a collapsed stack", () => {

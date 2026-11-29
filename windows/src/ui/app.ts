@@ -7,7 +7,6 @@ import {
   type MiAccountSessionState,
 } from "../core/emptyPanelDiagnosis.js";
 import { normalizeDeviceCategorySelection } from "../core/deviceTypeSelection.js";
-import { isEventAutomationEnabled } from "../core/freshInstallDefaults.js";
 import { type HAInvoke } from "../core/homeAssistant.js";
 import { DualSourceCoordinator } from "../core/dualSourceProvider.js";
 import type { CapabilityIndexedDevice, SafetySignalKind } from "../core/capabilityReferenceVerdict.js";
@@ -48,7 +47,6 @@ import {
   type EnvironmentReading,
   type FacetControl,
   type HomeScene,
-  type ScheduledCommand,
   type SmartDevice,
   computeTotalPowerWatts,
   deviceEnvironmentReading,
@@ -104,13 +102,12 @@ import { bindDeckEvents, bindEvents as bindEventsImpl, toggleDeviceForHost } fro
 import {
   partitionUndoStepsByHighRiskConfirmation,
   releaseActivityWindowLifecycle,
-  setEventAutomationRunning,
   type HostActivityCenter,
 } from "./activityStackView.js";
 import {
   createDefaultHostAutoSafetySession,
   type HostAutoSafetySession,
-} from "./automationSettingsView.js";
+} from "./safetySettingsView.js";
 import {
   createDefaultHostConnDiagSession,
   isConnectionsAndDiagModalOpen,
@@ -129,8 +126,8 @@ import {
   syncSensorHistoryHost,
   type SensorHistoryUiState,
 } from "./sensorHistoryView.js";
-import { applyGlobalHotkey, applyInterfaceLanguage, applyTemperatureSetting, bindGlobalKeys, bindLifecycleRecovery, checkForAppUpdate, disposeAppLifecycle, hasAnyConnectedOrSelectedDataSource, initializeCredentials, openSettingsSheet, openUpdatePage, restoreUpdateState, retryIdentityMigration, saveSettings, signOutXiaomiAccount, startTimerLoop, startUpdateInstall, submitServiceEndpoints, syncAutomationLifecycle, syncTimerLoopSchedule } from "./appLifecycle.js";
-import { handleNaturalCommand, runScheduledCommand } from "./naturalCommand.js";
+import { applyGlobalHotkey, applyInterfaceLanguage, applyTemperatureSetting, bindGlobalKeys, bindLifecycleRecovery, checkForAppUpdate, disposeAppLifecycle, hasAnyConnectedOrSelectedDataSource, initializeCredentials, openSettingsSheet, openUpdatePage, restoreUpdateState, retryIdentityMigration, saveSettings, signOutXiaomiAccount, startTimerLoop, startUpdateInstall, submitServiceEndpoints, syncTimerLoopSchedule } from "./appLifecycle.js";
+import { handleNaturalCommand } from "./naturalCommand.js";
 import type { AssistantDiffPreview } from "../core/assistantDiffPreview.js";
 import type { PendingRoomGroupConfirm } from "./roomGroupActions.js";
 import { currentProactiveSuggestions } from "./proactive.js";
@@ -143,10 +140,9 @@ import { disposeTvMediaEvents } from "./tvMediaDrawer.js";
 import { activeRoomOptions } from "./roomOrderEditor.js";
 import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveHostMiSelectionState } from "./cloudRefresh.js";
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
-import { evaluateAutomationRuleWriteGate, evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin, writeMiAccountSelectionMutation } from "../core/miAccountControl.js";
+import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin, writeMiAccountSelectionMutation } from "../core/miAccountControl.js";
 import { subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
 import { executeIntents, executeSingleCommand, getRunningBatch, getUndoActionBatch, habitSequences, lastHabitAction, unrecordHabits, type ExecuteIntentsOptions } from "./intentExecution.js";
-import { getAutomationUndoRunId, type AutomationRule } from "../core/automationEngine.js";
 import { registerUndoActionBatch } from "../core/optimisticLock.js";
 import { tr3 } from "../core/safetyAndHealth.js";
 import {
@@ -167,8 +163,8 @@ import {
   type SettingsTab,
 } from "./settingsViews.js";
 import {
-  bindUndoBannerHoverGuard, clearUndoHoverPause, copyUndoKindSnapshots, hasPendingMiVaultDeletion, isInsideScheduledTimerTick, isUndoHoverPaused,
-  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, runScheduledCommandWithLockGuard, shouldKeepPopoverPinned, syncUndoBannerClock, undoButtonVisible,
+  bindUndoBannerHoverGuard, clearUndoHoverPause, copyUndoKindSnapshots, hasPendingMiVaultDeletion, isUndoHoverPaused,
+  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, shouldKeepPopoverPinned, syncUndoBannerClock, undoButtonVisible,
 } from "./speechGuard.js";
 import { createPanelSearchState, normalizeSearch, PanelSearchIndex } from "../core/panelSearch.js";
 import { focusPanelOnActivate } from "./panelKeyboard.js";
@@ -183,8 +179,6 @@ import {
   type PanelPrioritySnapshot,
 } from "./panelSplitTiles.js";
 
-import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore, isScheduledCommandsEnabled } from "../core/scheduledCommands.js";
-import { scheduledCommandIdentity, setScheduledCommandsRunning } from "./scheduledCommands.js";
 import { loadMoodSnapshots, MOOD_SNAPSHOTS_STORAGE_KEY, type MoodSnapshot } from "../core/moodSnapshot.js";
 import {
   applyMoodForHost,
@@ -566,23 +560,9 @@ export class MenuMijiaWindowsApp {
   public pendingCloudRender = false;
   public endpointSubmission: Promise<unknown> = Promise.resolve();
   public pointerIsDown = false;
-  public readonly scheduledCommandStore = new ScheduledCommandStore(localStorage);
   public readonly initialCredentialsReady: Promise<void>;
   public timerCredentialsReady = false;
   public timerSnapshot: { identity: string; sourceRevision: number } | null = null;
-  public get scheduledCommands(): ScheduledCommand[] {
-    return this.scheduledCommandStore.queue(scheduledCommandIdentity(this.settings)).scheduledCommands;
-  }
-  public set scheduledCommands(items: ScheduledCommand[]) {
-    this.scheduledCommandStore.queue(scheduledCommandIdentity(this.settings)).scheduledCommands = items;
-    syncTimerLoopSchedule(this);
-  }
-  public get missedScheduledCommands(): ScheduledCommand[] {
-    return this.scheduledCommandStore.queue(scheduledCommandIdentity(this.settings)).missedScheduledCommands;
-  }
-  public set missedScheduledCommands(items: ScheduledCommand[]) {
-    this.scheduledCommandStore.queue(scheduledCommandIdentity(this.settings)).missedScheduledCommands = items;
-  }
   private _lastUndoAction: UndoAction | null = null;
   public get lastUndoAction(): UndoAction | null {
     return this._lastUndoAction;
@@ -794,11 +774,6 @@ export class MenuMijiaWindowsApp {
     const onCrossWindowSettingsSync = (event?: Event) => {
       if (!this.root.isConnected) return;
       const storageKey = event && "key" in event ? (event as StorageEvent).key : null;
-      if (storageKey === SCHEDULED_COMMANDS_STORAGE_KEY) {
-        this.scheduledCommandStore.reloadFromStorage();
-        this.render();
-        return;
-      }
       if (storageKey === MOOD_SNAPSHOTS_STORAGE_KEY) {
         this.moods = loadMoodSnapshots();
         this.render();
@@ -928,8 +903,6 @@ export class MenuMijiaWindowsApp {
     const prevMiRegion = this.settings.miCloudRegion;
     const prevSelectedHomeId = this.settings.selectedHomeId;
     const prevHaToken = this.settings.haToken;
-    const prevEventAutomation = isEventAutomationEnabled(this.settings);
-    const prevScheduledCommands = isScheduledCommandsEnabled(this.settings);
     const sourceIdentityChanged =
       prevMode !== reloaded.settings.connectionMode ||
       prevHaBaseURL.trim() !== reloaded.settings.haBaseURL.trim() ||
@@ -994,22 +967,6 @@ export class MenuMijiaWindowsApp {
       }
       this.syncPanelPlacement();
       void this.applyGlobalHotkey();
-      const nextEventAutomation = isEventAutomationEnabled(this.settings);
-      if (nextEventAutomation !== prevEventAutomation) {
-        this.settings.eventAutomationEnabled = prevEventAutomation;
-        if (!setEventAutomationRunning(this, nextEventAutomation)) {
-          this.saveSettings();
-        }
-      }
-      const nextScheduledCommands = isScheduledCommandsEnabled(this.settings);
-      if (nextScheduledCommands !== prevScheduledCommands) {
-        this.scheduledCommandStore.reloadFromStorage();
-        this.settings.scheduledCommandsEnabled = prevScheduledCommands;
-        if (!setScheduledCommandsRunning(this, nextScheduledCommands)) {
-          this.saveSettings();
-        }
-      }
-      syncAutomationLifecycle(this);
       if (hasAnyConnectedOrSelectedDataSource(this) || this.settings.hasCompletedOnboarding) {
         this.submitServiceEndpoints(true);
       }
@@ -1478,15 +1435,10 @@ export class MenuMijiaWindowsApp {
     );
   }
 
-  public async handleNaturalCommand(rawInput: string, fromScheduled = false, preferDiffPreview = false): Promise<void> {
-    if (!isInsideScheduledTimerTick() && (await rejectIfControlBlockedWhileLocked(this))) return;
+  public async handleNaturalCommand(rawInput: string, preferDiffPreview = false): Promise<void> {
+    if (await rejectIfControlBlockedWhileLocked(this)) return;
     if (this.pendingRoomGroupConfirm) this.pendingRoomGroupConfirm = null;
-    return handleNaturalCommand(this, rawInput, fromScheduled, preferDiffPreview);
-  }
-
-  public async runScheduledCommand(item: ScheduledCommand, userInitiated = false): Promise<void> {
-    return runScheduledCommandWithLockGuard(this, item, (allowWhileLocked) =>
-      runScheduledCommand(this, item, userInitiated, allowWhileLocked));
+    return handleNaturalCommand(this, rawInput, preferDiffPreview);
   }
 
   public async executeIntents(
@@ -1581,15 +1533,6 @@ export class MenuMijiaWindowsApp {
 
   public shouldKeepPopoverPinned(): boolean {
     return shouldKeepPopoverPinned(this);
-  }
-
-  public evaluateAutomationRuleWriteGate(rule: AutomationRule): string | null {
-    return evaluateAutomationRuleWriteGate({
-      rule,
-      context: buildHostCapabilityContext(this),
-      lastManuallyUsedLightId: this.lastManuallyUsedLightId,
-      languagePreference: this.settings.interfaceLanguage,
-    });
   }
 
   public async performUndo(): Promise<void> {
@@ -1689,7 +1632,6 @@ export class MenuMijiaWindowsApp {
         }
       }
     }
-    const autoRunId = getAutomationUndoRunId(action);
     // Every undo goes through the hazard gate, a one-device restore included: a facet or MIoT
     // restore can turn a heater's auxiliary switch back on exactly like a batch step can.
     const confirmation = partitionUndoStepsByHighRiskConfirmation(this, eligibleSteps, {
@@ -1779,12 +1721,6 @@ export class MenuMijiaWindowsApp {
     }
     const armedRest = this.pendingHighRiskUndoAction === action ? confirmation.skippedHighRiskSteps : [];
     const pendingSteps = [...failedSteps, ...armedRest];
-    const center = (this as { activityCenter?: { recentAutomationRuns?: Array<{ id: string; steps: readonly UndoStep[] }> } | null }).activityCenter;
-    if (autoRunId && center?.recentAutomationRuns) {
-      center.recentAutomationRuns = pendingSteps.length > 0
-        ? center.recentAutomationRuns.map((r) => (r.id === autoRunId ? { ...r, steps: pendingSteps } : r))
-        : center.recentAutomationRuns.filter((r) => r.id !== autoRunId);
-    }
     if (pendingSteps.length > 0 && this.lastUndoAction === null) {
       const retryAction: UndoAction = { ...action, steps: pendingSteps, habitReceipt: remainingReceipt };
       copyUndoKindSnapshots(action, retryAction);
@@ -1893,9 +1829,7 @@ export class MenuMijiaWindowsApp {
       if (miStore && miStore.getAccounts().some((acc) => acc.id === scannedAccountId)) {
         await miStore.upsertAccount(cleanScanned);
       }
-      queueMiAccountReenableFromLogin(scannedAccountId, {
-        scheduledCommandStore: this.scheduledCommandStore,
-      });
+      queueMiAccountReenableFromLogin(scannedAccountId);
       this.settings.miSession = cleanScanned;
       this.miSessionExpired = false;
       this.settings.miCloudRegion = normalizeMiCloudRegion(session.region);

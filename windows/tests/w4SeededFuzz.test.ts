@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 
 import { AppURLParser, BuiltInURLScene, URLDirectControl } from "../src/core/appUrlCommand.js";
 import {
-  DelayPhrase,
   IntentReply,
   IntentValidator,
   LocalIntentParser,
@@ -1060,7 +1059,7 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
     { id: "scene-1", name: "回家模式", entityId: "scene.home" },
   ];
 
-  it("LocalIntentParser, DelayPhrase, UndoPhrase, IntentValidator & IntentReply never trap or emit NaN/Infinity (250 iterations)", () => {
+  it("LocalIntentParser, UndoPhrase, IntentValidator & IntentReply never trap or emit NaN/Infinity (250 iterations)", () => {
     const tokens = [
       "把",
       "书房灯",
@@ -1101,12 +1100,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
 
       FuzzSupport.runIteration(seed, iteration, utterance, () => {
         void UndoPhrase.isUndo(utterance);
-        void DelayPhrase.isCancel(utterance);
-        const delay = DelayPhrase.extract(utterance);
-        if (delay) {
-          assert.ok(Number.isSafeInteger(delay.seconds) && delay.seconds > 0 && delay.seconds <= 86400);
-          void DelayPhrase.formatDelay(delay.seconds);
-        }
 
         const plan = LocalIntentParser.parse(utterance, sampleDevices, sampleScenes);
         const enPlan = LocalIntentParser.parseEnglish(utterance, sampleDevices, sampleScenes);
@@ -1143,7 +1136,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
     }
 
     assert.equal(spokenChineseNumber("9".repeat(310)), null);
-    assert.equal(DelayPhrase.extract(`过${"9".repeat(310)}秒关灯`), null);
     const markerPlan = LocalIntentParser.parse("打开\u001f书房吸顶灯", sampleDevices, sampleScenes);
     assertNoNonFiniteNumbers(markerPlan);
 

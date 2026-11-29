@@ -9,7 +9,6 @@ import {
   primaryPowerSwitchLightMarkDevice,
   renderActivityStack,
   renderClassicUnifiedUpperStack,
-  renderMissedScheduledCards,
 } from "./activityStackView.js";
 import { SF_ICONS } from "./appConstants.js";
 import { renderConnectionStatus, resolveConnectionStatus, type ConnectionStatusPresentation } from "./connectionStatus.js";
@@ -349,9 +348,7 @@ function renderNotificationStack(host: MenuMijiaWindowsApp, includeCameraDeck = 
     );
   }
 
-  // Pinned alerts -> missed timers -> ordinary capsule: the missed list keeps its place between the safety
-  // cards and the foldable capsule instead of trailing every reminder (#280 review).
-  const activityStack = renderActivityStack(host, Date.now(), renderMissedScheduledCards(host));
+  const activityStack = renderActivityStack(host, Date.now());
   if (activityStack) cards.push(activityStack);
 
   if (host.pendingSuggestions.length > 0) {
@@ -387,25 +384,6 @@ function renderNotificationStack(host: MenuMijiaWindowsApp, includeCameraDeck = 
           </details>`,
         );
       }
-    }
-
-    if (host.scheduledCommands.length > 0) {
-      const openAttr = host.collapsedNotifCards.has("timers") ? "" : "open";
-      cards.push(
-        `<details class="win-notif-card cc-feedback-card" data-notif-card="timers" ${openAttr}>
-          <summary class="win-notif-summary">
-            <span class="win-notif-icon">${SF_ICONS.clock}</span>
-            <span class="win-notif-app">${t("定时指令")}</span>
-            <span class="win-notif-count">${host.scheduledCommands.length}</span>
-            <span class="win-notif-chevron">${SF_ICONS.chevronDown}</span>
-          </summary>
-          <div class="cc-timers-stack">${host.scheduledCommands
-            .map(
-              (item) => `<div class="cc-timer-row"><span>${host.escapeHtml(item.command)} ${t("· 剩余 {remaining}", { remaining: host.formatRemainingMs(item.fireTimestampMs - Date.now()) })}</span><button class="cc-inline-pill" data-cancel-timer="${host.escapeHtml(item.id)}">${t("取消")}</button></div>`,
-            )
-            .join("")}</div>
-        </details>`,
-      );
     }
 
     if (includeCameraDeck && (host.cameraLive.activeLiveCameraId === null || host.cameraLive.liveCameraHidden)) {

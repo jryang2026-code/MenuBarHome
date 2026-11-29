@@ -10,7 +10,7 @@ import {
   cloudRefreshIntervalMs,
 } from "../src/core/pollingPolicy.js";
 import { SENSOR_ALERT_KINDS, saveSensorAlertPolicy, type SensorAlertKind } from "../src/core/safetyAndHealth.js";
-import { saveSafetyGuardPrefs } from "../src/ui/automationSettingsView.js";
+import { saveSafetyGuardPrefs } from "../src/ui/safetySettingsView.js";
 import {
   notePanelInteraction,
   pollingDecayInputs,

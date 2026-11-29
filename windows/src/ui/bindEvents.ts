@@ -1,19 +1,14 @@
-import { cancelScheduledCommands, confirmMissedScheduledCommand } from "./scheduledCommands.js";
 import {
   cancelPendingDiffPreview,
   confirmPendingDiffPreview,
   executeRoomGroupAction,
   visibleRoomAutoGroups,
 } from "./roomGroupActions.js";
-import { confirmDelayedSuggestion } from "./naturalCommand.js";
 import {
   IntentReply,
   IntentValidator,
   ManualControlPolicy,
   ModelActionPolicy,
-  getSuggestionDelaySpec,
-  suggestionBaseId,
-  withSuggestionDelay,
 } from "../core/assistant.js";
 import {
   type DeviceCommand, type DeviceIntent, type FacetControl, type SmartDevice,
@@ -1027,15 +1022,12 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         }
         const aliasedDevices = withAliases(host.layout, host.devices);
         const intents = IntentValidator.sanitize(suggestion.intents, aliasedDevices, host.scenes);
-        const baseId = suggestionBaseId(suggestion.id);
-        const delaySpec = getSuggestionDelaySpec(suggestion);
         // Picking a bare-category open candidate is still a manual control on a high-risk device (#274).
         if (
-          baseId.startsWith("bare:on:") &&
+          suggestion.id.startsWith("bare:on:") &&
           intents.some((intent) => ManualControlPolicy.requiresConfirmation(intent, aliasedDevices))
         ) {
-          const chips = ModelActionPolicy.chips(intents, null, "confirm:bare", aliasedDevices, host.scenes, true);
-          host.pendingSuggestions = delaySpec ? chips.map((chip) => withSuggestionDelay(chip, delaySpec)) : chips;
+          host.pendingSuggestions = ModelActionPolicy.chips(intents, null, "confirm:bare", aliasedDevices, host.scenes, true);
           const hint = ManualControlPolicy.wallSwitchLightHintForIntents(intents, aliasedDevices);
           host.replyBanner = {
             text: t("「{action}」属于高风险设备，再点一次确认执行", {
@@ -1047,34 +1039,7 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
           host.render();
           return;
         }
-        if (delaySpec) {
-          confirmDelayedSuggestion(host, suggestion, delaySpec);
-          return;
-        }
         void host.executeIntents(intents, IntentReply.describe(intents, aliasedDevices, host.scenes), t("已确认"), { recordHabits: true });
-      });
-    });
-
-    host.root.querySelectorAll<HTMLElement>("[data-run-missed]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const item = host.missedScheduledCommands.find((c) => c.id === btn.dataset.runMissed);
-        if (!item) return;
-        void confirmMissedScheduledCommand(host, item.id);
-      });
-    });
-
-    host.root.querySelectorAll<HTMLElement>("[data-dismiss-missed]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        cancelScheduledCommands(host, btn.dataset.dismissMissed);
-        host.render();
-      });
-    });
-
-    host.root.querySelectorAll<HTMLElement>("[data-cancel-timer]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.cancelTimer;
-        cancelScheduledCommands(host, id);
-        host.render();
       });
     });
 

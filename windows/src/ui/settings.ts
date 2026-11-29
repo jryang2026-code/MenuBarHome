@@ -1,5 +1,4 @@
 import type { HabitEntry } from "../core/assistant.js";
-import { AutomationRuleStore } from "../core/automationEngine.js";
 import { normalizeCameraStreamQualityMap } from "../core/cameraQuality.js";
 import {
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,
@@ -17,7 +16,6 @@ import { MI_ACCOUNT_CAPABILITY_STORAGE_KEY } from "../core/miAccountControl.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import type { SmartDevice } from "../core/models.js";
 import { MOOD_SNAPSHOTS_STORAGE_KEY } from "../core/moodSnapshot.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY } from "../core/scheduledCommands.js";
 import { normalizeCustomHotkeyBindings } from "./hotkeyBindings.js";
 import {
   DEFAULT_GLOBAL_SHORTCUT,
@@ -79,9 +77,7 @@ const AUXILIARY_LOCAL_DATA_KEYS = [
   PINNED_DEVICE_SOURCES_STORAGE_KEY,
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,
   ROOM_IDENTITY_REGISTRY_STORAGE_KEY,
-  SCHEDULED_COMMANDS_STORAGE_KEY,
   MOOD_SNAPSHOTS_STORAGE_KEY,
-  AutomationRuleStore.storageKey,
 ] as const;
 
 function hasCustomLayoutData(layout: unknown): boolean {
@@ -350,16 +346,8 @@ export function loadSettings(): LoadedSettings {
           typeof parsed.blockControlWhileLocked === "boolean" ? parsed.blockControlWhileLocked : true,
         // 主动建议 (P5b-W): same explicit-`false` rule; undefined means "never chosen", which the
         // manifest's `defaultOnFreshInstall` resolves at startup.
-        ...(typeof parsed.eventAutomationEnabled === "boolean"
-          ? { eventAutomationEnabled: parsed.eventAutomationEnabled }
-          : {}),
         ...(typeof parsed.proactiveSuggestionsEnabled === "boolean"
           ? { proactiveSuggestionsEnabled: parsed.proactiveSuggestionsEnabled }
-          : {}),
-        // 定时任务 (P5d-TW): same explicit-`false` rule. A missing key is every existing install and a
-        // brand-new one alike — the manifest declares no timer feature, so both keep timers on.
-        ...(typeof parsed.scheduledCommandsEnabled === "boolean"
-          ? { scheduledCommandsEnabled: parsed.scheduledCommandsEnabled }
           : {}),
         allowDirectURLControl:
           typeof parsed.allowDirectURLControl === "boolean" ? parsed.allowDirectURLControl : false,

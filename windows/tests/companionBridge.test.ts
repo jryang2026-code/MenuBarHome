@@ -15,7 +15,6 @@ import {
   onOpenURL,
   retiredTokenMessage,
 } from "../src/core/appUrlCommand.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY } from "../src/core/scheduledCommands.js";
 import {
   isSwitchMarkedAsLight,
   setSwitchLightMarkStorage,
@@ -25,10 +24,8 @@ import {
   clearUndoHoverPause,
   enqueueIncomingOpenUrl,
   formatDynamicTraySummary,
-  runWithScheduledTimerTickExemption,
 } from "../src/ui/speechGuard.js";
 import { renderReleaseNotesMarkdown } from "../src/ui/settingsViews.js";
-import { confirmMissedScheduledCommand, processScheduledCommands } from "../src/ui/scheduledCommands.js";
 
 interface TauriCall {
   readonly cmd: string;
@@ -654,45 +651,6 @@ describe("Desktop shell polish: Lock-screen guard, Launch at Login, Tray tooltip
       "URL command blocked while locked",
     );
     assert.equal(app.replyBanner?.isError, true);
-
-    // 3) Clicking "Run Now" on a missed timer is blocked while locked and retains the missed entry.
-    const missedItem = {
-      id: "missed_1",
-      command: `关闭${light.name}`,
-      delaySeconds: 60,
-      fireTimestampMs: Date.now() - 120_000,
-      reply: "已错过",
-      intents: [{ targetId: light.id, operation: { kind: "power" as const, isOn: !initialOn } }],
-    };
-    app.missedScheduledCommands = [missedItem];
-    confirmMissedScheduledCommand(app, "missed_1");
-    await flushAsync();
-    assert.equal(
-      (app.devices.find((d) => d.id === light.id)!.kind as { isOn: boolean }).isOn,
-      initialOn,
-      "missed timer Run Now blocked while locked",
-    );
-    assert.equal(app.missedScheduledCommands.length, 1, "missed timer kept in queue while locked");
-
-    // 4) Due timer firing on schedule in startTimerLoop stays exempt while workstation is locked!
-    const nowMs = Date.now();
-    app.scheduledCommands = [
-      {
-        id: "due_1",
-        command: `切换${light.name}`,
-        delaySeconds: 10,
-        fireTimestampMs: nowMs - 500,
-        reply: "定时触发",
-        intents: [{ targetId: light.id, operation: { kind: "power" as const, isOn: !initialOn } }],
-      },
-    ];
-    runWithScheduledTimerTickExemption(() => processScheduledCommands(app, nowMs));
-    await flushAsync();
-    assert.equal(
-      (app.devices.find((d) => d.id === light.id)!.kind as { isOn: boolean }).isOn,
-      !initialOn,
-      "scheduled timer tick executes even while workstation is locked",
-    );
   });
 
   it("toggles Launch at Login via Tauri immediately and rolls back on failure, updates dynamic tray tooltip", async () => {
@@ -870,77 +828,6 @@ describe("Queued external URLs: data-source switch, hidden panel & lock probes",
       (app.devices.find((d) => d.id === light.id)!.kind as { isOn: boolean }).isOn,
       initialOn,
       "the late link did not control a device behind an invisible prompt",
-    );
-  });
-
-  it("keeps a missed timer on screen and on disk while the lock probe is in flight or locked", async () => {
-    const app = startDemoApp({
-      blockControlWhileLocked: true,
-    });
-    await flushAsync();
-    const light = app.devices.find((d) => d.kind.kind === "light" && d.isOnline)!;
-    const initialOn = light.kind.kind === "light" ? light.kind.isOn : false;
-
-    app.missedScheduledCommands = [
-      {
-        id: "missed_gate",
-        command: `关闭${light.name}`,
-        delaySeconds: 60,
-        fireTimestampMs: Date.now() - 120_000,
-        reply: "已错过",
-        intents: [{ targetId: light.id, operation: { kind: "power" as const, isOn: !initialOn } }],
-      },
-    ];
-    assert.equal(app.scheduledCommandStore.persist(), true);
-    const persistedBefore = localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY);
-    assert.ok(persistedBefore?.includes("missed_gate"), "the timer starts persisted");
-
-    // 1) The lock probe never answers: nothing may be removed while it is still in flight.
-    let releaseLockProbe: () => void = () => {};
-    lockProbeGate = new Promise<void>((resolve) => {
-      releaseLockProbe = resolve;
-    });
-    const pendingConfirm = confirmMissedScheduledCommand(app, "missed_gate");
-    await flushAsync();
-    assert.equal(app.missedScheduledCommands.length, 1, "still listed while the probe hangs");
-    assert.equal(
-      localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY),
-      persistedBefore,
-      "still on disk while the probe hangs",
-    );
-
-    // 2) The probe answers "locked": the run is refused and the entry survives for a retry.
-    workstationLocked = true;
-    releaseLockProbe();
-    lockProbeGate = null;
-    await pendingConfirm;
-    await flushAsync();
-    assert.equal(app.missedScheduledCommands.map((c) => c.id).join(), "missed_gate");
-    assert.equal(
-      localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY),
-      persistedBefore,
-      "a locked refusal does not rewrite the stored timer away",
-    );
-    assert.equal(
-      (app.devices.find((d) => d.id === light.id)!.kind as { isOn: boolean }).isOn,
-      initialOn,
-      "a locked refusal never actuates the device",
-    );
-
-    // 3) Unlocked, the very same entry runs and leaves both the list and the disk.
-    workstationLocked = false;
-    await confirmMissedScheduledCommand(app, "missed_gate");
-    await flushAsync();
-    assert.equal(app.missedScheduledCommands.length, 0, "the confirmed timer is consumed");
-    assert.equal(
-      (app.devices.find((d) => d.id === light.id)!.kind as { isOn: boolean }).isOn,
-      !initialOn,
-      "confirming after unlock runs the timer",
-    );
-    assert.equal(
-      localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY)?.includes("missed_gate") ?? false,
-      false,
-      "the consumed timer is gone from disk too",
     );
   });
 

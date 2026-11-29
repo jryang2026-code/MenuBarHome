@@ -24,7 +24,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import {
-  DelayPhrase,
   LocalIntentParser,
   ManualControlPolicy,
   ModelActionPolicy,
@@ -80,10 +79,8 @@ import {
   allOffTargets,
   joinsAllOff,
   joinsAllOffByDefault,
-  partitionDueTimers,
   type DeviceCommand,
   type DeviceIntent,
-  type ScheduledCommand,
   deviceReadout,
   hasDetailDrawer,
   isActiveDevice,
@@ -1619,8 +1616,6 @@ describe("LocalIntentParser, DelayPhrase, and UndoPhrase", () => {
         expectedEntityId: string | null;
         expectedFanPercent?: number;
       }>;
-      delayCases: Array<{ utterance: string; seconds: number | null; remainder: string | null }>;
-      cancelCases: Array<{ utterance: string; isCancel: boolean }>;
       undoCases: Array<{ utterance: string; isUndo: boolean }>;
     };
 
@@ -1710,19 +1705,6 @@ describe("LocalIntentParser, DelayPhrase, and UndoPhrase", () => {
       if (item.expectedFanPercent !== undefined) {
         assert.deepEqual(cmds, [{ kind: "setFanPercentage", entityId: item.expectedEntityId, percent: item.expectedFanPercent }], item.name);
       }
-    }
-
-    for (const item of corpus.delayCases) {
-      const got = DelayPhrase.extract(item.utterance);
-      if (item.seconds === null || item.remainder === null) {
-        assert.equal(got, null, item.utterance);
-      } else {
-        assert.deepEqual(got, { seconds: item.seconds, remainder: item.remainder }, item.utterance);
-      }
-    }
-
-    for (const item of corpus.cancelCases) {
-      assert.equal(DelayPhrase.isCancel(item.utterance), item.isCancel, item.utterance);
     }
 
     for (const item of corpus.undoCases) {
@@ -3077,27 +3059,6 @@ describe("Risky actions wait for a tap (#21)", () => {
     const lightOn = decisionFor("dev_light", true);
     assert.deepEqual(lightOn.intents.map((intent) => intent.targetId), ["dev_light"]);
     assert.deepEqual(lightOn.suggestions, []);
-  });
-});
-
-describe("Timers the PC slept through wait for the user (#22)", () => {
-  const timer = (id: string, fireTimestampMs: number): ScheduledCommand => ({
-    id,
-    command: "关闭书房灯",
-    delaySeconds: 600,
-    fireTimestampMs,
-    reply: "10 分钟后：关闭书房灯",
-  });
-
-  it("runs on-time timers, holds ones more than a minute late, keeps future ones", () => {
-    const now = 10_000_000;
-    const result = partitionDueTimers(
-      [timer("on-time", now - 1_000), timer("slept", now - 3 * 3600 * 1000), timer("future", now + 5_000)],
-      now
-    );
-    assert.deepEqual(result.run.map((t) => t.id), ["on-time"]);
-    assert.deepEqual(result.missed.map((t) => t.id), ["slept"]);
-    assert.deepEqual(result.remaining.map((t) => t.id), ["future"]);
   });
 });
 

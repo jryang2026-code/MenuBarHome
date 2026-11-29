@@ -170,7 +170,6 @@ function extractControlIdentityKey(el: Element): ControlIdentityKey | null {
   if (el.hasAttribute("data-mi-expiry-warning")) return "notif:mi-expiry";
   if (el.classList.contains("win-notif-card")) {
     if (el.querySelector(".cc-suggestion-row")) return "notif:pending-suggestions";
-    if (el.querySelector(".cc-timers-stack")) return "notif:missed-timers";
   }
 
   if (hasStableControlId(el.id)) return `id:${el.id}`;

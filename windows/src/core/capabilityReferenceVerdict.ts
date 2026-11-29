@@ -41,26 +41,11 @@ export interface DeviceSetPartition {
   readonly safetyEvaluationDeviceIds: readonly string[]; readonly readPlanKeys: readonly string[]; readonly showsHiddenSafetyNotice: boolean;
 }
 
-export type TimerPartition = "waiting" | "missed" | "foreign";
 export type QuickActionReferenceKind = "lightsOff" | "softNightLight" | "climateSleepOff" | "deviceGroup";
 export const QUICK_ACTION_TARGET_CATEGORIES = {
   lightsOff: ["light"], softNightLight: ["light"], climateSleepOff: ["climate", "fan"], deviceGroup: [],
 } as const satisfies Record<QuickActionReferenceKind, readonly DeviceCategoryID[]>;
 
-export interface TimerReference {
-  readonly id: string; readonly name: string; readonly partition: TimerPartition;
-  readonly targetIds: readonly string[]; readonly sourceScopes: readonly string[];
-  readonly pausedCapabilities?: readonly CapabilityID[];
-}
-export type AutomationReferenceAction =
-  | { readonly kind: "devices"; readonly targetIds: readonly string[] }
-  | { readonly kind: "quickAction"; readonly quickAction: QuickActionReferenceKind }
-  | { readonly kind: "dynamicAllOff" }
-  | { readonly kind: "scene"; readonly sceneId: string };
-export interface AutomationReference {
-  readonly id: string; readonly name: string; readonly isEnabled: boolean;
-  readonly action: AutomationReferenceAction; readonly sourceScopes?: readonly string[];
-}
 export interface QuickActionReference {
   readonly id: string; readonly name: string; readonly kind: QuickActionReferenceKind;
   readonly targetIds?: readonly string[]; readonly isEnabled?: boolean;
@@ -76,14 +61,13 @@ export interface PreferenceReferenceSet {
   readonly pinnedSourceDeviceIds?: readonly string[]; readonly cameraPreferenceDeviceIds?: readonly string[];
 }
 export interface CapabilityReferenceGraph {
-  readonly timers?: readonly TimerReference[]; readonly automations?: readonly AutomationReference[];
   readonly quickActions?: readonly QuickActionReference[]; readonly scenes?: readonly SceneReference[];
   readonly deviceGroups?: readonly DeviceGroupReference[]; readonly preferences?: PreferenceReferenceSet;
   readonly corruptedStoreReasons?: readonly string[]; readonly expectedGeneration?: number | string | null; readonly currentGeneration?: number | string | null;
 }
 
 export type DeactivationDisposition = "allowed" | "requiresPauseConfirmation" | "blocked";
-export type AffectedReferenceKind = "waitingTimer" | "missedTimer" | "foreignTimer" | "automationRule" | "quickAction";
+export type AffectedReferenceKind = "quickAction";
 export type CapabilitySoftNoticeKind =
   | "manualScenesMayControlHiddenDevices" | "preferencesPreserved" | "safetyReadsRetained" | "dependentCapabilitiesCascaded";
 export type CapabilityBlockingReasonKind = "unresolvedReferenceOwnership" | "corruptedReferenceStore" | "stalePreviewGeneration";
@@ -116,7 +100,6 @@ export interface PlanTargetGateVerdict {
   readonly allowed: boolean; readonly writeCount: number;
   readonly rejectedTargetId: string | null; readonly rejectionReason: ControlTargetRejectionReason | null;
 }
-export type PausedTimerResumeDisposition = "armWaiting" | "moveToMissed" | "keepPaused" | "partitionForeign";
 
 const sortedUnique = <T extends string>(items: Iterable<T>): T[] => [...new Set(items)].sort() as T[];
 const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
@@ -142,12 +125,6 @@ export function parseCapabilityIndexedDevice(raw: unknown): CapabilityIndexedDev
 
 const connectionCapabilityForScope = (scope: string): ConnectionCapabilityID | null =>
   scope.startsWith("mi:") ? "xiaomi-cloud" : scope.startsWith("ha:") ? "home-assistant" : null;
-
-function timerScopesMatch(stampedScopes: readonly string[], activeConnectionScopes: ReadonlySet<string>): boolean {
-  if (!stampedScopes.some((s) => activeConnectionScopes.has(s))) return false;
-  const stamped = new Set(stampedScopes);
-  return ![...activeConnectionScopes].some((s) => s.startsWith("ha:") && !stamped.has(s));
-}
 
 export function capabilitySoftNoticeMessage(kind: CapabilitySoftNoticeKind, preference?: LanguagePreference): string {
   switch (kind) {
@@ -264,9 +241,8 @@ export function evaluateCapabilityDeactivation(
 ): CapabilityDeactivationVerdict {
   const before = normalizeCapabilitySelection(current, manifest), after = normalizeCapabilitySelection(proposed, manifest);
   const beforePart = partitionCapabilityDevices(devices, before, safetyPolicy), afterPart = partitionCapabilityDevices(devices, after, safetyPolicy);
-  const beforeAvail = new Set(beforePart.availableDeviceIds), afterAvail = new Set(afterPart.availableDeviceIds);
+  const afterAvail = new Set(afterPart.availableDeviceIds);
   const disabledCats = new Set(before.enabledCategories.filter((c) => !after.enabledCategories.includes(c)));
-  const disabledFeats = new Set(before.enabledFeatures.filter((f) => !after.enabledFeatures.includes(f)));
   const cascaded = reverseDependencyOrder(manifest).filter((id) => selectionContains(before, id) && !selectionContains(after, id));
   const autoChildren = cascaded.filter((id) => selectionContains(proposed, id) && !selectionContains(after, id));
 
@@ -333,28 +309,6 @@ export function evaluateCapabilityDeactivation(
     return { scopes: hs, targets: ht, caps: hc, blocked: false };
   };
 
-  for (const t of references.timers ?? []) {
-    const kind: AffectedReferenceKind = t.partition === "waiting" ? "waitingTimer" : t.partition === "missed" ? "missedTimer" : "foreignTimer";
-    const r = inspect(t.id, t.targetIds, t.sourceScopes);
-    if (!r.blocked && r.targets.length > 0) addItem(kind, t.id, t.name, r.scopes.length > 0 ? r.scopes : t.sourceScopes, r.targets, r.caps);
-  }
-  for (const r of references.automations ?? []) {
-    if (!r.isEnabled) continue;
-    const rScopes = r.sourceScopes ?? [];
-    if (disabledFeats.has("event-automation")) { addItem("automationRule", r.id, r.name, rScopes, [], ["event-automation"]); continue; }
-    if (r.action.kind === "devices" || r.action.kind === "scene") {
-      const res = inspect(r.id, r.action.kind === "devices" ? r.action.targetIds : [r.action.sceneId], rScopes);
-      if (!res.blocked && res.targets.length > 0) addItem("automationRule", r.id, r.name, res.scopes, res.targets, res.caps);
-    } else if (r.action.kind === "quickAction") {
-      const cats = new Set<DeviceCategoryID>(QUICK_ACTION_TARGET_CATEGORIES[r.action.quickAction]);
-      const lost = [...beforeAvail].filter((id) => !afterAvail.has(id) && devById.has(id) && cats.has(devById.get(id)!.category));
-      const catOff = [...cats].filter((c) => disabledCats.has(c));
-      if (lost.length > 0 || catOff.length > 0) addItem("automationRule", r.id, r.name, lost.map((id) => devById.get(id)!.sourceScope), lost, [...lostCaps(lost), ...catOff]);
-    } else {
-      const lost = [...beforeAvail].filter((id) => !afterAvail.has(id) && devById.get(id)?.participatesInAllOff === true);
-      if (lost.length > 0) addItem("automationRule", r.id, r.name, lost.map((id) => devById.get(id)!.sourceScope), lost, lostCaps(lost));
-    }
-  }
   for (const qa of references.quickActions ?? []) {
     if (qa.isEnabled === false) continue;
     if (qa.targetIds && qa.targetIds.length > 0) {
@@ -423,48 +377,4 @@ export function evaluatePlanTargetsGate(options: {
     if (!v.allowed) return { allowed: false, writeCount: 0, rejectedTargetId: t.id, rejectionReason: v.rejectionReason };
   }
   return { allowed: true, writeCount: options.targets.length, rejectedTargetId: null, rejectionReason: null };
-}
-
-export function revalidatePausedTimer(options: {
-  readonly timer: TimerReference; readonly fireAtEpochSeconds: number; readonly nowEpochSeconds: number;
-  readonly activeConnectionScopes: readonly string[]; readonly selection: CapabilitySelection;
-  readonly devices: readonly CapabilityIndexedDevice[]; readonly scenes?: readonly SceneReference[];
-  readonly deviceGroups?: readonly DeviceGroupReference[];
-}): PausedTimerResumeDisposition {
-  const active = new Set(options.activeConnectionScopes);
-  if (!timerScopesMatch(options.timer.sourceScopes, active)) return "partitionForeign";
-  const activeStamped = options.timer.sourceScopes.filter((s) => active.has(s));
-  if (!activeStamped.some((s) => isSourceEnabled(options.selection, null, s))) return "keepPaused";
-  for (const cap of options.timer.pausedCapabilities ?? []) {
-    if (CAPABILITY_EXPECTED_KIND[cap] === "connection") {
-      const conn = cap as ConnectionCapabilityID;
-      if (!options.selection.enabledConnections.includes(conn) && activeStamped.some((s) => connectionCapabilityForScope(s) === conn)) return "keepPaused";
-    } else if (!selectionContains(options.selection, cap)) {
-      return "keepPaused";
-    }
-  }
-  const groupById = new Map((options.deviceGroups ?? []).map((g) => [g.id, g] as const));
-  const scenes = options.scenes ?? [], sceneIds = new Set(scenes.map((s) => s.id));
-  const expandedIds: string[] = [];
-  let hasMissingTarget = false;
-  for (const rawId of options.timer.targetIds) {
-    const g = groupById.get(rawId);
-    if (g) {
-      if (g.memberDeviceIds.length === 0) hasMissingTarget = true;
-      else expandedIds.push(...g.memberDeviceIds);
-    } else expandedIds.push(rawId);
-  }
-  for (const tid of expandedIds) {
-    const kind: ControlTargetKind = sceneIds.has(tid) ? "scene" : "device";
-    const v = evaluateControlTargetGate({ targetKind: kind, targetId: tid, selection: options.selection, devices: options.devices, scenes });
-    if (!v.allowed) {
-      if (v.rejectionReason?.code === "deviceNotFound" || v.rejectionReason?.code === "sceneNotFound") hasMissingTarget = true;
-      else return "keepPaused";
-    }
-  }
-  if (hasMissingTarget) {
-    if (activeStamped.some((s) => !isSourceEnabled(options.selection, null, s))) return "keepPaused";
-    return "moveToMissed";
-  }
-  return options.fireAtEpochSeconds <= options.nowEpochSeconds ? "moveToMissed" : "armWaiting";
 }

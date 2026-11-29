@@ -35,9 +35,7 @@ import {
 } from "../src/core/appUrlCommand.js";
 import {
   enqueueIncomingOpenUrl,
-  runWithScheduledTimerTickExemption,
 } from "../src/ui/speechGuard.js";
-import { processScheduledCommands } from "../src/ui/scheduledCommands.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
 
 function deferred<T = void>(): {
@@ -688,46 +686,6 @@ describe("A11 RunningBatch mid-flight undo & preemption (#2)", () => {
     const undoAfterPartial = app.lastUndoAction as MenuMijiaWindowsApp["lastUndoAction"];
     assert.equal(undoAfterPartial?.steps.length, 1);
     assert.equal(undoAfterPartial?.steps[0]?.deviceId, "l_ok");
-
-    const holdTimer1 = deferred<boolean>();
-    const timerSent: string[] = [];
-    const lightExtra = makeLight("l_extra", "阳台灯", { isOn: true });
-    app.devices = [lightOk, noUndoLight, lightExtra];
-    app.applyCommand = async (cmd) => {
-      timerSent.push(`${cmd.kind}:${cmd.entityId}`);
-      if (cmd.entityId === "light.l_ok") return holdTimer1.promise;
-      return true;
-    };
-    const nowMs = Date.now();
-    app.scheduledCommands = [
-      {
-        id: "t_due_1",
-        command: "关闭客厅灯和阳台灯",
-        delaySeconds: 10,
-        fireTimestampMs: nowMs - 200,
-        reply: "关闭客厅灯和阳台灯",
-        intents: [
-          { targetId: "l_ok", operation: { kind: "power", isOn: false } },
-          { targetId: "l_extra", operation: { kind: "power", isOn: false } },
-        ],
-      },
-      {
-        id: "t_due_2",
-        command: "打开走廊灯",
-        delaySeconds: 10,
-        fireTimestampMs: nowMs - 100,
-        reply: "打开走廊灯",
-        intents: [{ targetId: "l_noundo", operation: { kind: "power", isOn: true } }],
-      },
-    ];
-    runWithScheduledTimerTickExemption(() => processScheduledCommands(app, nowMs));
-    await setImmediate();
-    assert.equal(timerSent.includes("setLightPower:light.l_ok"), true);
-    assert.equal(timerSent.includes("setLightPower:light.l_noundo"), true);
-    holdTimer1.resolve(true);
-    await setImmediate();
-    await setImmediate();
-    assert.equal(timerSent.includes("setLightPower:light.l_extra"), true);
 
     const sceneGate = deferred<boolean>();
     const sceneLight = makeLight("l_scene", "卧室灯", { isOn: true });

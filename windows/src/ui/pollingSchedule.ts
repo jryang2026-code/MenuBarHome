@@ -1,7 +1,7 @@
 import type { PollingDecayInputs } from "../core/pollingPolicy.js";
 import { loadSensorAlertPolicy } from "../core/safetyAndHealth.js";
 import { safetySignalsForPrefs } from "../core/safetySignalPolicy.js";
-import { loadSafetyGuardPrefs } from "./automationSettingsView.js";
+import { loadSafetyGuardPrefs } from "./safetySettingsView.js";
 
 /**
  * The panel-interaction clock and the two decay gates, read from the host the timer loop and the

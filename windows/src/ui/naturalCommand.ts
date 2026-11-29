@@ -1,11 +1,8 @@
-import { cancelScheduledCommands, enqueueScheduledCommand, scheduledCommandsGeneration } from "./scheduledCommands.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { t } from "../core/i18n.js";
 import { answerStateQuery, parseStateQuery } from "../core/assistant/stateQuery.js";
 import { parseQuickActionCommand } from "../core/quickActions.js";
-import { missingScheduledCommandTargets, isScheduledCommandsEnabled } from "../core/scheduledCommands.js";
 import {
-  DelayPhrase,
   IntentReply,
   IntentValidator,
   LocalIntentParser,
@@ -13,12 +10,9 @@ import {
   ModelActionPolicy,
   UndoPhrase,
   UserHabitMemory,
-  suggestionBaseId,
-  withSuggestionDelay,
   type LocalIntentParseOptions,
-  type SuggestionDelaySpec,
 } from "../core/assistant.js";
-import type { AssistantSuggestion, DeviceIntent, IntentPlan, ScheduledCommand } from "../core/models.js";
+import type { DeviceIntent, IntentPlan } from "../core/models.js";
 import { withAliases } from "./panelPrefs.js";
 import { executeBuiltInQuickAction } from "./speechGuard.js";
 import { tr3 } from "./undoTracker.js";
@@ -27,7 +21,6 @@ import { buildDiffPreview, requiresDiffPreview } from "../core/assistantDiffPrev
 import {
   evaluateDisabledUtteranceGate,
   evaluateIntentsWriteGate,
-  evaluateIntentsWriteGateVerdict,
 } from "../core/miAccountControl.js";
 
 function localParseOptions(host: MenuMijiaWindowsApp): LocalIntentParseOptions {
@@ -47,24 +40,17 @@ function localParseOptions(host: MenuMijiaWindowsApp): LocalIntentParseOptions {
 export async function handleNaturalCommand(
   host: MenuMijiaWindowsApp,
   rawInput: string,
-  fromScheduled = false,
   preferDiffPreview = false,
 ): Promise<void> {
-    let trimmed = rawInput.trim();
+    const trimmed = rawInput.trim();
     if (!trimmed) return;
     const sourceRevision = host.sourceRevision;
     const homeRevision = host.homeRevision;
     host.pendingDiffPreview = null;
     host.pendingSuggestions = [];
 
-    const delaySpec = !fromScheduled ? DelayPhrase.extract(trimmed) : null;
-    const query = parseStateQuery(delaySpec?.remainder ?? trimmed);
+    const query = parseStateQuery(trimmed);
     if (query) {
-      if (delaySpec) {
-        host.replyBanner = { text: t("定时查询仅支持查看当前状态"), source: t("本地直达"), isError: true };
-        host.render();
-        return;
-      }
       const plan = answerStateQuery(query, withAliases(host.layout, host.devices));
       host.replyBanner = plan
         ? { text: plan.reply, source: t("本地直达") }
@@ -86,128 +72,11 @@ export async function handleNaturalCommand(
       return;
     }
 
-    if (DelayPhrase.isCancel(trimmed)) {
-      const count = cancelScheduledCommands(host);
-      if (count < 0) return;
-      host.replyBanner = {
-        text: count > 0 ? t("已取消 {count} 项定时指令", { count: count }) : t("当前没有待执行的定时指令"),
-        source: t("本地直达"),
-      };
-      host.render();
-      return;
-    }
-
-    if (!fromScheduled) {
-      if (delaySpec) {
-        // A learned phrase wins over the generic parser, exactly as it does without a delay.
-        const learned = host.settings.learnedShortcuts.find(
-          (shortcut) => shortcut.phrase.replace(/\s+/g, "") === delaySpec.remainder.replace(/\s+/g, ""),
-        );
-        if (learned) {
-          queueScheduledCommand(host, delaySpec, learned.intents);
-          return;
-        }
-        const aliasedDevices = withAliases(host.layout, host.devices);
-        const resolved = LocalIntentParser.parse(
-          delaySpec.remainder,
-          aliasedDevices,
-          host.scenes,
-          localParseOptions(host),
-        );
-        if (!resolved || resolved.intents.length === 0) {
-          if (
-            resolved &&
-            resolved.suggestions.length > 0 &&
-            !resolved.suggestions.every((s) => suggestionBaseId(s.id).startsWith("bare:"))
-          ) {
-            const spec: SuggestionDelaySpec = {
-              seconds: delaySpec.seconds,
-              label: `${DelayPhrase.formatDelay(delaySpec.seconds)}后`,
-              command: delaySpec.remainder,
-            };
-            host.pendingSuggestions = resolved.suggestions.map((chip) => withSuggestionDelay(chip, spec));
-            host.replyBanner = {
-              text: resolved.reply || ModelActionPolicy.confirmationReply(null),
-              source: t("需要确认"),
-            };
-            host.render();
-            return;
-          }
-          if (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)) {
-            const disabledMsg = evaluateDisabledUtteranceGate({
-              utterance: delaySpec.remainder,
-              context: buildHostCapabilityContext(host),
-              aliases: host.layout.aliases,
-              languagePreference: host.settings.interfaceLanguage,
-            });
-            if (disabledMsg !== null) {
-              host.pendingSuggestions = [];
-              host.replyBanner = { text: disabledMsg, source: t("控制失败"), isError: true };
-              host.render();
-              return;
-            }
-          }
-          if (resolved) {
-            host.pendingSuggestions = [];
-            host.replyBanner = {
-              text: resolved.reply || t("无法找到指令对应的设备"),
-              source: t("本地直达"),
-            };
-            host.render();
-            return;
-          }
-        }
-        if (resolved && resolved.intents.length > 0 && (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host))) {
-          const gateMsg = evaluateIntentsWriteGate({
-            intents: resolved.intents,
-            context: buildHostCapabilityContext(host),
-            languagePreference: host.settings.interfaceLanguage,
-          });
-          if (gateMsg !== null) {
-            host.pendingSuggestions = [];
-            host.replyBanner = { text: gateMsg, source: t("控制失败"), isError: true };
-            host.render();
-            return;
-          }
-        }
-        if (
-          resolved &&
-          resolved.intents.some((intent) => ManualControlPolicy.requiresConfirmation(intent, aliasedDevices))
-        ) {
-          const spec: SuggestionDelaySpec = {
-            seconds: delaySpec.seconds,
-            label: `${DelayPhrase.formatDelay(delaySpec.seconds)}后`,
-            command: delaySpec.remainder,
-          };
-          host.pendingSuggestions = ModelActionPolicy.chips(
-            resolved.intents,
-            null,
-            "confirm:local",
-            aliasedDevices,
-            host.scenes,
-            true,
-          ).map((chip) => withSuggestionDelay(chip, spec));
-          host.replyBanner = {
-            text: t("高风险设备需要先确认，未设定定时"),
-            source: t("需要确认"),
-          };
-          host.render();
-          return;
-        }
-        if (resolved) {
-          queueScheduledCommand(host, delaySpec, resolved.intents);
-          return;
-        }
-        trimmed = delaySpec.remainder;
-      }
-    }
-
     const learnedMatch = host.settings.learnedShortcuts.find(
       (s) => s.phrase.replace(/\s+/g, "") === trimmed.replace(/\s+/g, ""),
     );
     if (learnedMatch) {
-      // A timer firing a learned phrase is not a user action, so it never trains habits (#34/#113).
-      await host.executeIntents(learnedMatch.intents, learnedMatch.reply, t("习惯记忆 0ms"), { recordHabits: !fromScheduled });
+      await host.executeIntents(learnedMatch.intents, learnedMatch.reply, t("习惯记忆 0ms"), { recordHabits: true });
       if (homeRevision !== host.homeRevision) return;
       return;
     }
@@ -293,42 +162,6 @@ export async function handleNaturalCommand(
       const hazardous = sanitized.filter((intent) =>
         ManualControlPolicy.requiresConfirmation(intent, aliasedDevices),
       );
-      if (delaySpec) {
-        const spec: SuggestionDelaySpec = {
-          seconds: delaySpec.seconds,
-          label: `${DelayPhrase.formatDelay(delaySpec.seconds)}后`,
-          command: delaySpec.remainder,
-        };
-        if (hazardous.length > 0) {
-          host.pendingSuggestions = ModelActionPolicy.chips(
-            sanitized,
-            null,
-            "confirm:local",
-            aliasedDevices,
-            host.scenes,
-            true,
-          ).map((chip) => withSuggestionDelay(chip, spec));
-          host.replyBanner = { text: t("高风险设备需要先确认，未设定定时"), source: t("需要确认") };
-        } else if (sanitized.length === 0 && plan.suggestions.length > 0) {
-          host.pendingSuggestions = plan.suggestions.map((chip) => withSuggestionDelay(chip, spec));
-          host.replyBanner = {
-            text: plan.reply || ModelActionPolicy.confirmationReply(null),
-            source: t("需要确认"),
-          };
-        } else if (sanitized.length === 0) {
-          host.pendingSuggestions = [];
-          host.replyBanner = { text: t("定时指令需要明确的设备和操作，未设定定时"), source: t("需要确认") };
-        } else {
-          host.pendingSuggestions =
-            plan.suggestions.length > 0
-              ? plan.suggestions.map((chip) => withSuggestionDelay(chip, spec))
-              : [];
-          queueScheduledCommand(host, delaySpec, sanitized);
-          return;
-        }
-        host.render();
-        return;
-      }
       if (preferDiffPreview && sanitized.length > 0 && requiresDiffPreview(sanitized, aliasedDevices)) {
         const replyText = plan.reply || IntentReply.describe(sanitized, aliasedDevices, host.scenes);
         host.pendingDiffPreview = buildDiffPreview({
@@ -338,7 +171,7 @@ export async function handleNaturalCommand(
           replyText,
           sourceLabel,
           utterance: trimmed,
-          recordHabits: plan.source === "local" && !fromScheduled,
+          recordHabits: plan.source === "local",
           learnAfterRun: false,
           sourceRevision,
           homeRevision,
@@ -385,7 +218,7 @@ export async function handleNaturalCommand(
       const replyText =
         plan.reply || IntentReply.describe(sanitized, aliasedDevices, host.scenes);
       await host.executeIntents(sanitized, replyText, sourceLabel, {
-        recordHabits: plan.source === "local" && !fromScheduled,
+        recordHabits: plan.source === "local",
       });
       if (sourceRevision !== host.sourceRevision || homeRevision !== host.homeRevision) return;
     } catch (err) {
@@ -403,167 +236,6 @@ export async function handleNaturalCommand(
       }
     }
   }
-
-function queueScheduledCommand(
-  host: MenuMijiaWindowsApp,
-  delaySpec: NonNullable<ReturnType<typeof DelayPhrase.extract>>,
-  intents: readonly DeviceIntent[],
-  options: { readonly allowConfirmedHazardous?: boolean } = {},
-): void {
-  if (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)) {
-    const gateMsg = evaluateIntentsWriteGate({
-      intents,
-      context: buildHostCapabilityContext(host),
-      languagePreference: host.settings.interfaceLanguage,
-    });
-    if (gateMsg !== null) {
-      host.replyBanner = { text: gateMsg, source: t("控制失败"), isError: true };
-      host.render();
-      return;
-    }
-  }
-  const devices = withAliases(host.layout, host.devices);
-  const sanitized = IntentValidator.sanitize(intents, devices, host.scenes);
-  if (sanitized.length === 0) {
-    host.replyBanner = { text: t("无法找到指令对应的设备"), source: t("定时任务"), isError: true };
-    host.render();
-    return;
-  }
-  if (
-    !options.allowConfirmedHazardous &&
-    sanitized.some((intent) => ManualControlPolicy.requiresConfirmation(intent, devices))
-  ) {
-    host.replyBanner = { text: t("高风险设备需要先确认，未设定定时"), source: t("需要确认") };
-    host.render();
-    return;
-  }
-  const scheduled: ScheduledCommand = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    command: delaySpec.remainder,
-    delaySeconds: delaySpec.seconds,
-    fireTimestampMs: Date.now() + delaySpec.seconds * 1000,
-    reply: t("{delay}后：{command}", { delay: DelayPhrase.formatDelay(delaySpec.seconds), command: delaySpec.remainder }),
-    intents: sanitized,
-  };
-  if (!enqueueScheduledCommand(host, scheduled)) return;
-  host.replyBanner = {
-    text: t("已设定 {delay}后执行「{command}」", { delay: DelayPhrase.formatDelay(delaySpec.seconds), command: delaySpec.remainder }),
-    source: t("定时任务"),
-  };
-  host.render();
-}
-
-export function confirmDelayedSuggestion(
-  host: MenuMijiaWindowsApp,
-  suggestion: AssistantSuggestion,
-  delaySpec: SuggestionDelaySpec,
-): void {
-  const aliasedDevices = withAliases(host.layout, host.devices);
-  const fallbackCommand = IntentReply.describe(suggestion.intents, aliasedDevices, host.scenes).replace(/^已/, "");
-  const remainder = delaySpec.command?.trim() || fallbackCommand;
-  queueScheduledCommand(
-    host,
-    { seconds: delaySpec.seconds, remainder },
-    suggestion.intents,
-    { allowConfirmedHazardous: true },
-  );
-}
-
-export async function runScheduledCommand(
-  host: MenuMijiaWindowsApp,
-  item: ScheduledCommand,
-  userInitiated = false,
-  allowWhileLocked = false,
-): Promise<void> {
-  if (item.intents && item.intents.length > 0) {
-    const gateFailure =
-      host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)
-        ? evaluateIntentsWriteGateVerdict({
-            intents: item.intents,
-            context: buildHostCapabilityContext(host),
-            languagePreference: host.settings.interfaceLanguage,
-          })
-        : null;
-    const gateMsg = gateFailure?.message ?? null;
-    const missingTargets = missingScheduledCommandTargets(item, host.devices, host.scenes);
-    if (gateMsg !== null && missingTargets.length === 0) {
-      host.replyBanner = { text: gateMsg, source: t("控制失败"), isError: true };
-      host.render();
-      return;
-    }
-    if (missingTargets.length > 0) {
-      const isNotFoundOnly =
-        gateFailure === null ||
-        gateFailure.reason.code === "deviceNotFound" ||
-        gateFailure.reason.code === "sceneNotFound";
-      if (!isNotFoundOnly && gateMsg !== null) {
-        host.replyBanner = { text: gateMsg, source: t("控制失败"), isError: true };
-        host.render();
-        return;
-      }
-      // Selecting another home under the same account swaps the device/scene list while keeping
-      // the connection identity (ADR-0019 / HomeStore+Assistant.swift:628-633): park the timer in
-      // missedScheduledCommands instead of failing or acting on the wrong home.
-      if (!host.missedScheduledCommands.some((entry) => entry.id === item.id)) {
-        const previous = host.missedScheduledCommands;
-        host.missedScheduledCommands = [...previous, item];
-        if (!host.scheduledCommandStore.persist()) {
-          host.missedScheduledCommands = previous;
-          host.replyBanner = {
-            text: t("定时指令无法保存，请重试"),
-            source: t("定时任务"),
-            isError: true,
-          };
-          host.render();
-          return;
-        }
-      }
-      if (gateMsg !== null) {
-        host.replyBanner = { text: gateMsg, source: t("控制失败"), isError: true };
-      }
-      host.isShowingAssistantBar = true;
-      host.queueBackgroundRender();
-      return;
-    }
-    const aliasedDevices = withAliases(host.layout, host.devices);
-    const intents = IntentValidator.sanitize(item.intents, aliasedDevices, host.scenes);
-    // A timer run is a multi-step write. Turning the timer switch off (or any later flip) must stop
-    // the remaining steps before their next command; the ones already accepted keep their undo.
-    const generation = scheduledCommandsGeneration(host);
-    const completed = await host.executeIntents(
-      intents,
-      IntentReply.describe(intents, aliasedDevices, host.scenes),
-      t("定时任务"),
-      {
-        recordHabits: false,
-        userInitiated,
-        allowWhileLocked,
-        canContinue: () => isScheduledCommandsEnabled(host.settings) && scheduledCommandsGeneration(host) === generation,
-      },
-    );
-    if (!completed && scheduledCommandsGeneration(host) !== generation) {
-      host.replyBanner = { text: t("定时任务开关已改变，已停止剩余步骤"), source: t("定时任务"), isError: true };
-      host.render();
-    }
-    return;
-  }
-  if (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)) {
-    const disabledMsg = evaluateDisabledUtteranceGate({
-      utterance: item.command,
-      context: buildHostCapabilityContext(host),
-      aliases: host.layout.aliases,
-      languagePreference: host.settings.interfaceLanguage,
-    });
-    if (disabledMsg !== null) {
-      host.replyBanner = { text: disabledMsg, source: t("控制失败"), isError: true };
-      host.render();
-      return;
-    }
-  }
-  // An unresolved legacy timer must never be reinterpreted against a different home or AI response.
-  host.replyBanner = { text: t("无法找到指令对应的设备"), source: t("定时任务"), isError: true };
-  host.render();
-}
 
 export function learnShortcut(
     host: MenuMijiaWindowsApp,

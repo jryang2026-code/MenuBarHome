@@ -21,16 +21,12 @@ import { type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
 import { normalizePanelTheme } from "./panelTheme.js";
 import type { ConnectionMode, PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
 import { demoDevices, demoScenes } from "./demo.js";
-import { isFullPanelHost, setEventAutomationRunning } from "./activityStackView.js";
-import { clearHostSessionAndDualSourceState, submitServiceEndpoints, syncAutomationLifecycle } from "./appLifecycle.js";
+import { clearHostSessionAndDualSourceState, submitServiceEndpoints } from "./appLifecycle.js";
 import type { CapabilityIndexedDevice } from "../core/capabilityReferenceVerdict.js";
 import { applyHaTypePruneSnapshot, applyMiotTypePruneSnapshot, buildHostCapabilityContext, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled } from "./cloudRefresh.js";
 import { haConnectionScope, removeDisconnectedHaFromSelection, revalidateAfterMiAccountReenable } from "../core/miAccountControl.js";
 import { clearConnectionRemovals, pendingConnectionRemovalScopes } from "../core/connectionRemoval.js";
 import { clearHaScopeLifecycle } from "../core/haTransportGate.js";
-import { AutomationRuleStore } from "../core/automationEngine.js";
-import { ScheduledCommandStore } from "../core/scheduledCommands.js";
-import { scheduledCommandIdentity, setScheduledCommandsRunning } from "./scheduledCommands.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import {
   mountOnboardingGuide,
@@ -40,7 +36,7 @@ import { writeSettingsForStorage } from "./settings.js";
 import { setPendingMiVaultDeletion } from "./speechGuard.js";
 import { switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
 import { invokeTauriVoid } from "./transport.js";
-import { bindAutomationSettingsEvents } from "./automationSettingsView.js";
+import { bindSafetySettingsEvents } from "./safetySettingsView.js";
 import { bindConnectionsAndDiagEvents, reportProblemOnHost, type ConnectionsAndDiagHost } from "./connectionsAndDiagView.js";
 import { bindEnergySettingsEvents } from "./energySettingsView.js";
 import { bindDeviceTypeSelectionEvents, clearDeviceTypeSelectionSession } from "./deviceTypeSelectionView.js";
@@ -103,7 +99,7 @@ export interface SettingsEventsHost extends SourceSwitchHost {
   replyBanner: ReplyBannerState | null;
   selectRoom(roomId: string | null, roomName?: string): void;
   checkForAppUpdate(manual: boolean): Promise<void>;
-  handleNaturalCommand(raw: string, fromScheduled?: boolean): Promise<void>;
+  handleNaturalCommand(raw: string): Promise<void>;
   openSettingsSheet(tab?: SettingsTab, anchor?: SettingsAnchor): void;
   openUpdatePage(): void;
   refreshDevices(silent?: boolean): Promise<void>;
@@ -466,15 +462,8 @@ function commitSettingsSave(host: SettingsEventsHost): void {
       maybeConnSession.pendingHaDisablePreview = null;
       maybeConnSession.haDisableError = null;
     }
-    const fallbackStorage = typeof localStorage !== "undefined" ? localStorage : { getItem: () => null, setItem: () => {} };
-    const scheduledCommandStore =
-      (appHost as { readonly scheduledCommandStore?: ScheduledCommandStore }).scheduledCommandStore ??
-      new ScheduledCommandStore(fallbackStorage);
     revalidateAfterMiAccountReenable({
       context: buildHostCapabilityContext(appHost),
-      scheduledCommandStore,
-      activeTimerIdentity: scheduledCommandIdentity(host.settings) ?? null,
-      ruleStore: new AutomationRuleStore(),
     });
   }
 
@@ -541,7 +530,7 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
   if (host.activeSheet === "none") clearDeviceTypeSelectionSession(host);
 
   if (host.activeSheet === "onboarding") {
-    bindAutomationSettingsEvents(host);
+    bindSafetySettingsEvents(host);
     return;
   }
 
@@ -833,61 +822,8 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     });
   }
 
-  host.root.querySelector<HTMLInputElement>("#settings-event-automation-enabled")?.addEventListener("change", (event) => {
-    if (!isFullPanelHost(host)) return;
-    const toggle = event.target as HTMLInputElement;
-    if (host.isStandaloneSettingsWindow) {
-      host.settings.eventAutomationEnabled = toggle.checked;
-      host.saveSettings();
-      syncSettingsSaveHint(host, "auto-saved");
-      host.render();
-      return;
-    }
-    if (!setEventAutomationRunning(host, toggle.checked)) {
-      toggle.checked = false;
-      host.replyBanner = {
-        text: tr3("无法保存暂停的规则，自动化仍处于关闭状态", "無法儲存暫停的規則，自動化仍處於關閉狀態", "Could not save paused rules. Automation is still off."),
-        source: t("控制失败"),
-        isError: true,
-      };
-      host.render();
-      return;
-    }
-    syncAutomationLifecycle(host);
-    host.saveSettings();
-    syncSettingsSaveHint(host, "auto-saved");
-    host.render();
-  });
-
-  host.root.querySelector<HTMLInputElement>("#settings-scheduled-commands-enabled")?.addEventListener("change", (event) => {
-    if (!isFullPanelHost(host)) return;
-    const toggle = event.target as HTMLInputElement;
-    if (host.isStandaloneSettingsWindow) {
-      host.settings.scheduledCommandsEnabled = toggle.checked;
-      host.saveSettings();
-      syncSettingsSaveHint(host, "auto-saved");
-      host.render();
-      return;
-    }
-    if (!setScheduledCommandsRunning(host, toggle.checked)) {
-      // The paused entries could not be written, so the switch stays on: a timer that is still
-      // waiting must not look parked while it can fire.
-      toggle.checked = true;
-      host.replyBanner = {
-        text: t("无法保存暂停的定时，定时任务仍处于开启状态"),
-        source: t("控制失败"),
-        isError: true,
-      };
-      host.render();
-      return;
-    }
-    host.saveSettings();
-    syncSettingsSaveHint(host, "auto-saved");
-    host.render();
-  });
-
   bindEnergySettingsEvents(host);
-  bindAutomationSettingsEvents(host);
+  bindSafetySettingsEvents(host);
   bindConnectionsAndDiagEvents(host);
   bindDeviceTypeSelectionEvents(host);
 

@@ -1,13 +1,12 @@
 import { LocalIntentParser, normalizeSceneName } from "./assistant.js";
-import { AutomationRuleStore, automationTriggerTitle, summarizeAutomationAction, type AutomationRule } from "./automationEngine.js";
-import { DEVICE_CATEGORY_IDS, FEATURE_IDS, deviceCategoryForDevice, loadSharedCapabilityManifest, type CapabilityID, type ConnectionCapabilityID, type DeviceCategoryID } from "./capabilityManifest.js";
+import { DEVICE_CATEGORY_IDS, FEATURE_IDS, deviceCategoryForDevice, loadSharedCapabilityManifest, type DeviceCategoryID } from "./capabilityManifest.js";
 import {
   QUICK_ACTION_TARGET_CATEGORIES, SAFETY_SIGNAL_KINDS, controlTargetRejectionMessage, evaluateCapabilityDeactivation, evaluateControlTargetGate, evaluatePlanTargetsGate,
-  isValidCapabilityIndexedDevice, partitionCapabilityDevices, resolveCapabilityInstallSelection, revalidatePausedTimer, type AutomationReference,
+  isValidCapabilityIndexedDevice, partitionCapabilityDevices, resolveCapabilityInstallSelection,
   type CapabilityDeactivationVerdict, type CapabilityIndexedDevice, type CapabilityInstallResolutionMode,
   type CapabilityReferenceGraph, type CapabilitySelection, type ControlTargetKind, type ControlTargetRejectionReason,
   type QuickActionReference, type QuickActionReferenceKind, type SafetyRetentionPolicy, type SafetySignalKind,
-  type SceneReference, type TimerReference,
+  type SceneReference,
 } from "./capabilityReferenceVerdict.js";
 import { normalizeDeviceCategorySelection } from "./deviceTypeSelection.js";
 import type { DeviceMergeRoute } from "./dualSourceProvider.js";
@@ -17,10 +16,9 @@ import { haCardSafetySignals } from "./haTypePruning.js";
 import { CAPABILITY_SELECTION_STORAGE_KEY, haConnectionScope } from "./haTransportGate.js";
 import type { LanguagePreference } from "./i18n.js";
 import { MiAccountScope, makeMiAccount, miAccountId, type MiAccount } from "./miAccountsStore.js";
-import { normalizeMiCloudRegion, type MiSession } from "./miCloudClient.js";
-import { allOffTargets, joinsAllOff, type DeviceIntent, type DeviceKind, type FacetControl, type HomeScene, type SmartDevice, type ScheduledCommand } from "./models.js";
+import type { MiSession } from "./miCloudClient.js";
+import { allOffTargets, joinsAllOff, type DeviceIntent, type DeviceKind, type FacetControl, type HomeScene, type SmartDevice } from "./models.js";
 import { planQuickAction, quickActionTitle, type QuickActionId } from "./quickActions.js";
-import type { PausedScheduledCommand, ScheduledCommandStore } from "./scheduledCommands.js";
 
 export { haConnectionScope };
 export const MI_ACCOUNT_CAPABILITY_STORAGE_KEY = CAPABILITY_SELECTION_STORAGE_KEY;
@@ -349,18 +347,9 @@ export function queueMiAccountReenableFromLogin(
   accountId: string,
   options: {
     readonly storage?: StorageLike | null;
-    readonly scheduledCommandStore?: ScheduledCommandStore | null;
-    readonly ruleStore?: AutomationRuleStore | null;
   } = {},
 ): void {
   const targetScope = miAccountScope(accountId);
-  const hasPausedTimers = options.scheduledCommandStore
-    ? [...options.scheduledCommandStore.entries()].some(([, q]) => (q.pausedScheduledCommands?.length ?? 0) > 0)
-    : false;
-  const effectiveRuleStore = options.ruleStore === undefined ? new AutomationRuleStore() : options.ruleStore;
-  const hasPausedRules = effectiveRuleStore
-    ? effectiveRuleStore.load().some((r) => Boolean(r.pausedByCapabilities?.length))
-    : false;
   writeMiAccountSelectionMutation({
     storage: options.storage,
     mutate: (prev) => {
@@ -369,9 +358,7 @@ export function queueMiAccountReenableFromLogin(
         prev.pendingRevalidationAccountIds.some((id) => miAccountScope(id) === targetScope) ||
         prev.knownDisabledDevices.some((d) => miAccountScope(d.accountId) === targetScope) ||
         prev.knownDisabledScenes.some((s) => miAccountScope(s.accountId) === targetScope) ||
-        prev.pausedQuickActionIds.length > 0 ||
-        hasPausedTimers ||
-        hasPausedRules;
+        prev.pausedQuickActionIds.length > 0;
       return {
         ...prev,
         disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
@@ -501,34 +488,6 @@ export function resolveDeviceMiAccountOwner(options: {
   }
   return device.sourceBackend === "homeAssistant" ? null : (accounts[0]?.id ?? null);
 }
-
-export function parseTimerIdentityScope(identity: string): string | null {
-  if (identity === "demo") return null;
-  try {
-    const parsed: unknown = JSON.parse(identity);
-    if (!Array.isArray(parsed)) return null;
-    if (parsed[0] === "xiaomiCloud" && typeof parsed[1] === "string" && typeof parsed[2] === "string") return miAccountId({ userId: parsed[1], region: normalizeMiCloudRegion(parsed[2]) });
-    if (parsed[0] === "homeAssistant" && typeof parsed[1] === "string") {
-      const baseUrl = parsed[1].split("|", 1)[0] ?? parsed[1];
-      return haConnectionScope(baseUrl) ?? `ha:${baseUrl}`;
-    }
-  } catch {}
-  return null;
-}
-
-const toAutomationReference = (
-  rule: AutomationRule,
-  devices: readonly SmartDevice[],
-  scenes: readonly HomeScene[],
-  preference?: LanguagePreference,
-): AutomationReference => ({
-  id: rule.id,
-  name: `${automationTriggerTitle(rule.trigger, preference)} → ${summarizeAutomationAction(rule.action, devices, scenes, preference)}`,
-  isEnabled: rule.isEnabled,
-  action: rule.action.kind === "devices" ? { kind: "devices", targetIds: rule.action.deviceIds }
-    : rule.action.kind === "scene" ? { kind: "scene", sceneId: rule.action.sceneId }
-    : { kind: "quickAction", quickAction: rule.action.quickAction },
-});
 
 export function resolveSceneMiAccountOwner(options: {
   readonly scene: HomeScene;
@@ -718,70 +677,19 @@ export function buildIndexedCapabilityDevices(input: HostCapabilityContextInput)
   return { indexedDevices, sceneRefs };
 }
 
-function collectTimerReferencesForDeactivation(options: {
-  readonly scheduledCommandStore: ScheduledCommandStore;
-  readonly activeTimerIdentity: string | null;
-  readonly activeSessionScopes: readonly string[];
-  readonly devById: ReadonlyMap<string, CapabilityIndexedDevice>;
-  readonly sceneById: ReadonlyMap<string, SceneReference>;
-}): TimerReference[] {
-  const activeTimerScope = options.activeTimerIdentity ? parseTimerIdentityScope(options.activeTimerIdentity) : null;
-  const timers: TimerReference[] = [];
-  for (const [identity, queue] of options.scheduledCommandStore.entries()) {
-    const queueScope = parseTimerIdentityScope(identity);
-    const isActive =
-      identity === options.activeTimerIdentity ||
-      (queueScope !== null && queueScope.startsWith("ha:") && activeTimerScope === queueScope);
-    const pushList = (list: readonly ScheduledCommand[], partition: TimerReference["partition"]) => {
-      for (const item of list) {
-        const targetIds = (item.intents ?? []).map((i) => i.targetId);
-        const derived = targetIds
-          .map((tid) => options.devById.get(tid)?.sourceScope ?? options.sceneById.get(tid)?.sourceScope)
-          .filter((s): s is string => Boolean(s && s !== "demo"));
-        const sourceScopes = item.sourceScopes?.length
-          ? [...new Set(item.sourceScopes)]
-          : isActive
-            ? [...new Set([...options.activeSessionScopes, ...derived])]
-            : derived.length > 0
-              ? [...new Set(derived)]
-              : queueScope
-                ? [queueScope]
-                : [];
-        timers.push({ id: item.id, name: item.command, partition, targetIds, sourceScopes });
-      }
-    };
-    pushList(queue.scheduledCommands, isActive ? "waiting" : "foreign");
-    pushList(queue.missedScheduledCommands, isActive ? "missed" : "foreign");
-  }
-  return timers;
-}
-
 export function previewMiAccountDisable(options: {
-  readonly accountId: string; readonly context: HostCapabilityContextInput; readonly scheduledCommandStore: ScheduledCommandStore;
-  readonly activeTimerIdentity: string | null; readonly ruleStore: AutomationRuleStore; readonly preferences?: CapabilityReferenceGraph["preferences"];
+  readonly accountId: string; readonly context: HostCapabilityContextInput; readonly preferences?: CapabilityReferenceGraph["preferences"];
   readonly expectedGeneration?: number | null; readonly currentGeneration?: number | null; readonly languagePreference?: LanguagePreference;
 }): CapabilityDeactivationVerdict {
   const pref = effectivePref(options.languagePreference);
   const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices({ ...options.context, disablingAccountId: options.accountId });
-  const devById = new Map(indexedDevices.map((d) => [d.id, d] as const));
-  const sceneById = new Map(sceneRefs.map((s) => [s.id, s] as const));
-  const timers = collectTimerReferencesForDeactivation({
-    scheduledCommandStore: options.scheduledCommandStore,
-    activeTimerIdentity: options.activeTimerIdentity,
-    activeSessionScopes: options.context.state.selection.enabledConnectionScopes,
-    devById,
-    sceneById,
-  });
   const targetScope = miAccountScope(options.accountId);
   const proposed: CapabilitySelection = { ...options.context.state.selection, enabledConnectionScopes: options.context.state.selection.enabledConnectionScopes.filter((s) => s !== targetScope) };
   return evaluateCapabilityDeactivation(
     options.context.state.selection, proposed, loadSharedCapabilityManifest(), indexedDevices, EMPTY_SAFETY_POLICY,
     {
-      timers,
-      automations: options.ruleStore.load().map((rule) => toAutomationReference(rule, options.context.devices, options.context.scenes, pref)),
       quickActions: BUILTIN_QUICK_ACTIONS.map((id): QuickActionReference => ({ id, name: quickActionTitle(id, pref), kind: id, isEnabled: !options.context.state.pausedQuickActionIds.has(id) })),
       scenes: sceneRefs, ...(options.preferences ? { preferences: options.preferences } : {}),
-      ...(options.scheduledCommandStore.hasStorageError() ? { corruptedStoreReasons: ["scheduledCommands"] } : {}),
       expectedGeneration: options.expectedGeneration ?? null, currentGeneration: options.currentGeneration ?? null,
     },
   );
@@ -790,9 +698,6 @@ export function previewMiAccountDisable(options: {
 export function previewHaConnectionDisable(options: {
   readonly haScope?: string | null;
   readonly context: HostCapabilityContextInput;
-  readonly scheduledCommandStore: ScheduledCommandStore;
-  readonly activeTimerIdentity: string | null;
-  readonly ruleStore: AutomationRuleStore;
   readonly preferences?: CapabilityReferenceGraph["preferences"];
   readonly expectedGeneration?: number | null;
   readonly currentGeneration?: number | null;
@@ -803,15 +708,6 @@ export function previewHaConnectionDisable(options: {
     (options.haScope ? normalizeHaScopeString(options.haScope) : null) ??
     haConnectionScope(options.context.haBaseURL, options.context.haToken);
   const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices(options.context);
-  const devById = new Map(indexedDevices.map((d) => [d.id, d] as const));
-  const sceneById = new Map(sceneRefs.map((s) => [s.id, s] as const));
-  const timers = collectTimerReferencesForDeactivation({
-    scheduledCommandStore: options.scheduledCommandStore,
-    activeTimerIdentity: options.activeTimerIdentity,
-    activeSessionScopes: options.context.state.selection.enabledConnectionScopes,
-    devById,
-    sceneById,
-  });
   const proposed: CapabilitySelection = {
     ...options.context.state.selection,
     enabledConnections: options.context.state.selection.enabledConnections.filter((c) => c !== "home-assistant"),
@@ -826,8 +722,6 @@ export function previewHaConnectionDisable(options: {
     indexedDevices,
     EMPTY_SAFETY_POLICY,
     {
-      timers,
-      automations: options.ruleStore.load().map((rule) => toAutomationReference(rule, options.context.devices, options.context.scenes, pref)),
       quickActions: BUILTIN_QUICK_ACTIONS.map((id): QuickActionReference => ({
         id,
         name: quickActionTitle(id, pref),
@@ -836,22 +730,12 @@ export function previewHaConnectionDisable(options: {
       })),
       scenes: sceneRefs,
       ...(options.preferences ? { preferences: options.preferences } : {}),
-      ...(options.scheduledCommandStore.hasStorageError() ? { corruptedStoreReasons: ["scheduledCommands"] } : {}),
       expectedGeneration: options.expectedGeneration ?? null,
       currentGeneration: options.currentGeneration ?? null,
     },
   );
 }
 
-/**
- * Device-type deactivation preview (P4b-W). Same verdict engine and reference assembly as the
- * connection previews above, so "如果关掉传感器会怎样" has one answer on both ends.
- *
- * The device index is the host's own (`buildIndexedCapabilityDevices`), enriched with the signals the
- * last prune plan classified for each drawn card (`context.safetySignalsByDeviceId`: Mi spec metadata,
- * Home Assistant auxiliary facets). Only a card no plan has classified yet falls back to its own shape
- * (`haCardSafetySignals`). The pin is applied fresh, since it can change between rounds.
- */
 function previewSafetySignals(
   device: SmartDevice,
   planned: readonly SafetySignalKind[] | undefined,
@@ -865,9 +749,6 @@ function previewSafetySignals(
 export function previewDeviceCategorySelection(options: {
   readonly proposedCategories: readonly DeviceCategoryID[];
   readonly context: HostCapabilityContextInput;
-  readonly scheduledCommandStore: ScheduledCommandStore;
-  readonly activeTimerIdentity: string | null;
-  readonly ruleStore: AutomationRuleStore;
   readonly safetyPolicy: SafetyRetentionPolicy;
   readonly preferences?: CapabilityReferenceGraph["preferences"];
   readonly expectedGeneration?: string;
@@ -885,26 +766,11 @@ export function previewDeviceCategorySelection(options: {
     if (!device) return entry;
     return { ...entry, safetySignals: previewSafetySignals(device, options.context.safetySignalsByDeviceId?.[entry.id], starred.has(entry.id)) };
   });
-  const devById = new Map(index.map((d) => [d.id, d] as const));
-  const sceneById = new Map(sceneRefs.map((s) => [s.id, s] as const));
-  const timers = collectTimerReferencesForDeactivation({
-    scheduledCommandStore: options.scheduledCommandStore,
-    activeTimerIdentity: options.activeTimerIdentity,
-    activeSessionScopes: current.enabledConnectionScopes,
-    devById,
-    sceneById,
-  });
-  const rules = options.ruleStore.load();
   const quickActions = BUILTIN_QUICK_ACTIONS.map((id): QuickActionReference => ({
     id, name: quickActionTitle(id, pref), kind: id, isEnabled: !options.context.state.pausedQuickActionIds.has(id),
   }));
-  const corruptedStoreReasons = options.scheduledCommandStore.hasStorageError() ? ["scheduledCommands"] : [];
-  const timerQueues = options.scheduledCommandStore.entries().filter(([, queue]) =>
-    queue.scheduledCommands.length > 0 || queue.missedScheduledCommands.length > 0 || (queue.pausedScheduledCommands?.length ?? 0) > 0);
-  // Include the full references so replacing a timer or rule under the same ID also needs review.
   const generation = JSON.stringify([
-    current, proposedCategories, index, options.safetyPolicy, options.preferences, sceneRefs,
-    options.activeTimerIdentity, timerQueues, rules, quickActions, corruptedStoreReasons,
+    current, proposedCategories, index, options.safetyPolicy, options.preferences, sceneRefs, quickActions,
   ]);
   const verdict = evaluateCapabilityDeactivation(
     current,
@@ -913,12 +779,9 @@ export function previewDeviceCategorySelection(options: {
     index,
     options.safetyPolicy,
     {
-      timers,
-      automations: rules.map((rule) => toAutomationReference(rule, options.context.devices, options.context.scenes, pref)),
       quickActions,
       scenes: sceneRefs,
       ...(options.preferences ? { preferences: options.preferences } : {}),
-      corruptedStoreReasons,
       expectedGeneration: options.expectedGeneration ?? null,
       currentGeneration: generation,
     },
@@ -936,8 +799,6 @@ export function previewDeviceCategorySelection(options: {
   const retainedSafetyCards: DeviceTypeSelectionCard[] = [];
   for (const entry of index) {
     if (!retainedIds.has(entry.id)) continue;
-    // Only the alerts that are actually on explain why the card is still read; an off alert must not
-    // be advertised as a reason to keep it.
     for (const signal of entry.safetySignals) if (enabledSignals.has(signal)) retainedSignals.add(signal);
     retainedSafetyCards.push({ id: entry.id, name: deviceById.get(entry.id)?.name ?? entry.name, category: entry.category });
   }
@@ -955,52 +816,7 @@ export function previewDeviceCategorySelection(options: {
 
 export function applyPauseItemsFromVerdict(options: {
   readonly verdict: CapabilityDeactivationVerdict;
-  readonly scheduledCommandStore: ScheduledCommandStore;
-  readonly ruleStore: AutomationRuleStore;
-  readonly activeTimerIdentity?: string | null;
-  readonly activeConnectionScopes?: readonly string[];
 }): { readonly ok: boolean; readonly pausedQuickActionIds: readonly string[] } {
-  const timerItems = new Map(options.verdict.itemsToPause.filter((i) => i.kind === "waitingTimer" || i.kind === "missedTimer" || i.kind === "foreignTimer").map((i) => [i.id, i] as const));
-  if (timerItems.size > 0) {
-    const activeScopes = options.activeConnectionScopes ?? [];
-    const activeTimerScope = options.activeTimerIdentity ? parseTimerIdentityScope(options.activeTimerIdentity) : null;
-    for (const [identity, queue] of options.scheduledCommandStore.entries()) {
-      const queueScope = parseTimerIdentityScope(identity);
-      const isActive =
-        options.activeTimerIdentity !== undefined
-          ? identity === options.activeTimerIdentity ||
-            (queueScope !== null && queueScope.startsWith("ha:") && activeTimerScope === queueScope)
-          : true;
-      const paused = (queue.pausedScheduledCommands ??= []);
-      const moveFrom = (list: readonly ScheduledCommand[], orig: "waiting" | "missed") => list.filter((cmd) => {
-        const hit = timerItems.get(cmd.id);
-        if (!hit) return true;
-        const fullScopes = cmd.sourceScopes?.length
-          ? [...new Set([...cmd.sourceScopes, ...hit.connectionScopes])]
-          : isActive
-            ? [...new Set([...activeScopes, ...hit.connectionScopes])]
-            : [...new Set([...(queueScope ? [queueScope] : []), ...hit.connectionScopes])];
-        const stampedCmd: ScheduledCommand = cmd.sourceScopes?.length ? cmd : { ...cmd, sourceScopes: fullScopes };
-        paused.push({ command: stampedCmd, originalPartition: orig, sourceScopes: fullScopes, pausedCapabilities: hit.affectedCapabilities });
-        return false;
-      });
-      queue.scheduledCommands = moveFrom(queue.scheduledCommands, "waiting");
-      queue.missedScheduledCommands = moveFrom(queue.missedScheduledCommands, "missed");
-    }
-    if (!options.scheduledCommandStore.persist()) {
-      return { ok: false, pausedQuickActionIds: [] };
-    }
-  }
-  const rulePauseMap = new Map(options.verdict.itemsToPause.filter((i) => i.kind === "automationRule").map((i) => [i.id, [...new Set([...i.affectedCapabilities, ...i.connectionScopes])]] as const));
-  if (rulePauseMap.size > 0) {
-    const saved = options.ruleStore.save(options.ruleStore.load().map((rule) => {
-      const reasons = rulePauseMap.get(rule.id);
-      return reasons && rule.isEnabled ? { ...rule, isEnabled: false, pausedByCapabilities: [...new Set([...(rule.pausedByCapabilities ?? []), ...reasons])] } : rule;
-    }));
-    if (!saved) {
-      return { ok: false, pausedQuickActionIds: [] };
-    }
-  }
   return {
     ok: true,
     pausedQuickActionIds: options.verdict.itemsToPause.filter((i) => i.kind === "quickAction").map((i) => i.id),
@@ -1009,22 +825,11 @@ export function applyPauseItemsFromVerdict(options: {
 
 export function revalidateAfterMiAccountReenable(options: {
   readonly context: HostCapabilityContextInput;
-  readonly scheduledCommandStore: ScheduledCommandStore;
-  readonly activeTimerIdentity: string | null;
-  readonly ruleStore: AutomationRuleStore;
-  readonly nowMs?: number;
   readonly storage?: StorageLike | null;
   readonly completedScopes?: ReadonlySet<string>;
   readonly completedHaScopes?: ReadonlySet<string>;
   readonly hasLiveHaSnapshot?: boolean;
-  /**
-   * P5d-TW: resume paused timers only. The timer switch owns no automation rule or quick-action
-   * pause, so re-enabling it must not flip rules back on (they stay with `eventAutomationEnabled`
-   * and with the capability owners that paused them).
-   */
-  readonly timersOnly?: boolean;
 }): boolean {
-  const nowEpochSeconds = Math.floor((options.nowMs ?? Date.now()) / 1000);
   const completedMiScopes = new Set<string>();
   const completedHaScopes = new Set<string>();
   for (const raw of options.completedScopes ?? []) {
@@ -1064,7 +869,6 @@ export function revalidateAfterMiAccountReenable(options: {
     options.context.dualSourceEnabled ||
     options.context.connectionMode === "demo";
   const configuredMiScopes = options.context.accounts.map((acc) => miAccountScope(acc.id));
-  const configuredMiScopeSet = new Set(configuredMiScopes);
   const currentHaScope = haConnectionScope(options.context.haBaseURL, options.context.haToken);
   const haModeActive =
     Boolean(currentHaScope) &&
@@ -1083,11 +887,6 @@ export function revalidateAfterMiAccountReenable(options: {
     ...effectivePendingHaScopes,
     ...(!hasLiveHaSnapshot && currentHaScope ? [currentHaScope] : []),
   ]);
-  const isSignedOutMiScope = (s: string): boolean =>
-    s.startsWith("mi:") && !configuredMiScopeSet.has(s) && !unverifiedMiScopes.has(s);
-  const isSignedOutHaScope = (s: string): boolean =>
-    s.startsWith("ha:") && normalizeHaScopeString(s) !== currentHaScope && !unverifiedHaScopes.has(normalizeHaScopeString(s));
-  const isSignedOutScope = (s: string): boolean => isSignedOutMiScope(s) || isSignedOutHaScope(s);
 
   const effectiveEnabledScopes = options.context.state.selection.enabledConnectionScopes.filter(
     (s) => !unverifiedMiScopes.has(s) && !unverifiedHaScopes.has(s),
@@ -1121,218 +920,10 @@ export function revalidateAfterMiAccountReenable(options: {
     ...options.context,
     state: effectiveState,
   };
-  const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices(effectiveContext);
+  const { indexedDevices } = buildIndexedCapabilityDevices(effectiveContext);
   const selection = effectiveState.selection;
   const availSet = new Set(partitionCapabilityDevices(indexedDevices, selection, EMPTY_SAFETY_POLICY).availableDeviceIds);
   const devById = new Map(indexedDevices.map((d) => [d.id, d] as const));
-  const enabledSceneIds = new Set(
-    sceneRefs
-      .filter((sc) =>
-        evaluateControlTargetGate({
-          targetKind: "scene",
-          targetId: sc.id,
-          selection,
-          devices: indexedDevices,
-          scenes: sceneRefs,
-        }).allowed,
-      )
-      .map((sc) => sc.id),
-  );
-
-  const activeTimerScope = options.activeTimerIdentity ? parseTimerIdentityScope(options.activeTimerIdentity) : null;
-  const timerSnapshot = options.scheduledCommandStore.snapshotQueues();
-  let timersMutated = false;
-  for (const [identity, queue] of options.scheduledCommandStore.entries()) {
-    const pausedList = queue.pausedScheduledCommands ?? [];
-    if (pausedList.length === 0) continue;
-    const queueScope = parseTimerIdentityScope(identity);
-    const isSameHaScopeAsActive = Boolean(
-      queueScope && queueScope.startsWith("ha:") && activeTimerScope === queueScope && options.activeTimerIdentity !== null,
-    );
-    const isActiveQueue = identity === options.activeTimerIdentity || isSameHaScopeAsActive;
-    const isSignedOutQueue = queueScope !== null && isSignedOutScope(queueScope);
-    const activeScopes =
-      isActiveQueue
-        ? (identity === "demo"
-            ? ["demo", ...selection.enabledConnectionScopes]
-            : [...new Set([...selection.enabledConnectionScopes, ...configuredMiScopes])])
-        : queueScope && selection.enabledConnectionScopes.includes(queueScope)
-          ? [queueScope]
-          : [];
-    const stillPaused: PausedScheduledCommand[] = [];
-    for (const paused of pausedList) {
-      const timerScopes = paused.sourceScopes.length > 0 ? paused.sourceScopes : queueScope ? [queueScope] : [];
-      const pausedCapScopes = (paused.pausedCapabilities ?? []).filter((c) => c.startsWith("mi:") || c.startsWith("ha:"));
-      const candidateScopes = [...new Set([...(queueScope ? [queueScope] : []), ...timerScopes, ...pausedCapScopes])];
-      const candidateMiScopes = candidateScopes.filter((s) => s.startsWith("mi:"));
-      const candidateHaScopes = candidateScopes.filter((s) => s.startsWith("ha:")).map(normalizeHaScopeString);
-      const waitsOnPendingMi =
-        (queueScope !== null && effectivePendingScopes.has(queueScope)) ||
-        timerScopes.some((s) => effectivePendingScopes.has(s)) ||
-        (paused.pausedCapabilities ?? []).some(
-          (c) =>
-            effectivePendingScopes.has(c) ||
-            (c === "xiaomi-cloud" &&
-              effectivePendingScopes.size > 0 &&
-              (candidateMiScopes.length === 0 || candidateMiScopes.some((s) => !isSignedOutMiScope(s)))),
-        );
-      const waitsOnPendingHa =
-        (queueScope !== null && effectivePendingHaScopes.has(queueScope)) ||
-        timerScopes.some((s) => s.startsWith("ha:") && effectivePendingHaScopes.has(normalizeHaScopeString(s))) ||
-        (paused.pausedCapabilities ?? []).some(
-          (c) =>
-            (c.startsWith("ha:") && effectivePendingHaScopes.has(normalizeHaScopeString(c))) ||
-            (c === "home-assistant" &&
-              (effectivePendingHaScopes.size > 0 || (!hasLiveHaSnapshot && Boolean(currentHaScope))) &&
-              (candidateHaScopes.length === 0 || candidateHaScopes.some((s) => !isSignedOutHaScope(s)))),
-        );
-      if (waitsOnPendingMi || waitsOnPendingHa) {
-        stillPaused.push(paused);
-        continue;
-      }
-      const signedOutForTimer = candidateScopes.filter(isSignedOutScope);
-      const releasingSignedOut = signedOutForTimer.length > 0;
-      const evalTimerScopes = timerScopes.length > 0 ? timerScopes : signedOutForTimer;
-      const evalActiveScopes = releasingSignedOut
-        ? [
-            ...new Set([
-              ...activeScopes.filter((s) => !s.startsWith("ha:") || evalTimerScopes.includes(s)),
-              ...signedOutForTimer,
-              ...evalTimerScopes.filter((s) => selection.enabledConnectionScopes.includes(s)),
-            ]),
-          ]
-        : activeScopes;
-      const evalSelection: CapabilitySelection = releasingSignedOut
-        ? {
-            ...selection,
-            enabledConnections: [
-              ...new Set<ConnectionCapabilityID>([
-                ...selection.enabledConnections,
-                ...(signedOutForTimer.some((s) => s.startsWith("mi:")) ? (["xiaomi-cloud"] as const) : []),
-                ...(signedOutForTimer.some((s) => s.startsWith("ha:")) ? (["home-assistant"] as const) : []),
-              ]),
-            ],
-            enabledConnectionScopes: [...new Set([...selection.enabledConnectionScopes, ...signedOutForTimer])],
-          }
-        : selection;
-      const disp = revalidatePausedTimer({
-        timer: {
-          id: paused.command.id,
-          name: paused.command.command,
-          partition: isActiveQueue || isSignedOutQueue || releasingSignedOut ? paused.originalPartition : "foreign",
-          targetIds: (paused.command.intents ?? []).map((i) => i.targetId),
-          sourceScopes: evalTimerScopes,
-          pausedCapabilities: paused.pausedCapabilities as readonly CapabilityID[],
-        },
-        fireAtEpochSeconds: Math.floor(paused.command.fireTimestampMs / 1000),
-        nowEpochSeconds,
-        activeConnectionScopes: evalActiveScopes,
-        selection: evalSelection,
-        devices: indexedDevices,
-        scenes: sceneRefs,
-      });
-      if (disp === "keepPaused" || disp === "partitionForeign") { stillPaused.push(paused); continue; }
-      timersMutated = true;
-      const destQueue =
-        isSameHaScopeAsActive && identity !== options.activeTimerIdentity && options.activeTimerIdentity !== null
-          ? options.scheduledCommandStore.queue(options.activeTimerIdentity)
-          : queue;
-      if (disp === "armWaiting" && paused.originalPartition === "waiting" && !isSignedOutQueue) destQueue.scheduledCommands.push(paused.command);
-      else destQueue.missedScheduledCommands.push(paused.command);
-    }
-    queue.pausedScheduledCommands = stillPaused;
-  }
-  if (timersMutated && !options.scheduledCommandStore.persist()) {
-    options.scheduledCommandStore.restoreQueues(timerSnapshot);
-    return false;
-  }
-  if (options.timersOnly) return true;
-
-  const disabledDevIds = new Set([
-    ...effectiveKnownDisabled.map((d) => d.id),
-    ...effectiveKnownDisabledHa.map((d) => d.id),
-  ]);
-  const disabledSceneIds = new Set([
-    ...effectiveKnownDisabledScenes.map((s) => s.id),
-    ...effectiveKnownDisabledHaScenes.map((s) => s.id),
-  ]);
-  let rulesMutated = false;
-  const resumedRules = options.ruleStore.load().map((rule) => {
-    const reasons = rule.pausedByCapabilities;
-    if (!reasons?.length) return rule;
-    if (DEVICE_CATEGORY_IDS.some((id) => reasons.includes(id) && !selection.enabledCategories.includes(id))) return rule;
-    const scopes = reasons.filter((c) => c.startsWith("mi:") || c.startsWith("ha:"));
-    if (scopes.some((s) => unverifiedMiScopes.has(s) || (s.startsWith("ha:") && unverifiedHaScopes.has(normalizeHaScopeString(s))))) {
-      return rule;
-    }
-    if (
-      reasons.includes("xiaomi-cloud") &&
-      (effectivePendingScopes.size > 0 || (!hasLiveXiaomiSnapshot && configuredMiScopes.length > 0))
-    ) {
-      return rule;
-    }
-    if (
-      reasons.includes("home-assistant") &&
-      (effectivePendingHaScopes.size > 0 || (!hasLiveHaSnapshot && Boolean(currentHaScope)) || unverifiedHaScopes.size > 0)
-    ) {
-      return rule;
-    }
-    const allSignedOutReasons =
-      (scopes.length > 0 && scopes.every(isSignedOutScope)) ||
-      (scopes.length === 0 &&
-        reasons.includes("xiaomi-cloud") &&
-        configuredMiScopes.length === 0 &&
-        unverifiedMiScopes.size === 0) ||
-      (scopes.length === 0 &&
-        reasons.includes("home-assistant") &&
-        currentHaScope === null &&
-        unverifiedHaScopes.size === 0);
-    if (rule.action.kind === "devices") {
-      const allAvail = rule.action.deviceIds.length > 0 && rule.action.deviceIds.every((id) => availSet.has(id));
-      if (!allAvail) {
-        if (allSignedOutReasons && !rule.action.deviceIds.some((id) => disabledDevIds.has(id))) {
-          rulesMutated = true;
-          const { pausedByCapabilities: _c, ...rest } = rule;
-          return { ...rest, isEnabled: false };
-        }
-        return rule;
-      }
-    }
-    if (rule.action.kind === "scene" && !enabledSceneIds.has(rule.action.sceneId)) {
-      if (allSignedOutReasons && !disabledSceneIds.has(rule.action.sceneId)) {
-        rulesMutated = true;
-        const { pausedByCapabilities: _c, ...rest } = rule;
-        return { ...rest, isEnabled: false };
-      }
-      return rule;
-    }
-    if (rule.action.kind === "quickAction") {
-      if (effectivePendingScopes.size > 0 || effectivePendingHaScopes.size > 0) return rule;
-      const cats: readonly DeviceCategoryID[] = QUICK_ACTION_TARGET_CATEGORIES[rule.action.quickAction] ?? [];
-      if (cats.some((cat) => !selection.enabledCategories.includes(cat))) return rule;
-      const hasCat = [...availSet].some((id) => {
-        const dev = devById.get(id);
-        return (
-          dev !== undefined &&
-          cats.includes(dev.category) &&
-          (dev.connection !== "xiaomi-cloud" || hasLiveXiaomiSnapshot) &&
-          (dev.connection !== "home-assistant" || hasLiveHaSnapshot)
-        );
-      });
-      const remainingDisabledHasCat =
-        effectiveKnownDisabled.some((d) => cats.includes(d.category)) ||
-        effectiveKnownDisabledHa.some((d) => cats.includes(d.category)) ||
-        (!hasLiveXiaomiSnapshot && options.context.state.disabledAccountIds.size > 0) ||
-        (!hasLiveHaSnapshot && options.context.state.disabledHaScopes.size > 0);
-      if (!hasCat && remainingDisabledHasCat) return rule;
-    }
-    rulesMutated = true;
-    const { pausedByCapabilities: _c, ...rest } = rule;
-    return { ...rest, isEnabled: true };
-  });
-  if (rulesMutated && !options.ruleStore.save(resumedRules)) {
-    return false;
-  }
 
   const restoredQa = new Set<string>();
   if (effectivePendingScopes.size === 0 && effectivePendingHaScopes.size === 0) {
@@ -1995,77 +1586,6 @@ export function evaluateQuickActionSourceWriteGate(options: {
   if (planned.targets.length === 0) return null;
   return evaluateIntentsWriteGate({
     intents: planned.targets.map((t) => ({ targetId: t.deviceId, operation: { kind: "power" as const, isOn: false } })),
-    context: options.context,
-    languagePreference: options.languagePreference,
-  });
-}
-
-export function evaluateAutomationRuleWriteGate(options: {
-  readonly rule: AutomationRule;
-  readonly context: HostCapabilityContextInput;
-  readonly lastManuallyUsedLightId?: string | null;
-  readonly languagePreference?: LanguagePreference;
-}): string | null {
-  const pref = effectivePref(options.languagePreference);
-  const { state } = options.context;
-  const disabledCategory = DEVICE_CATEGORY_IDS.find((id) =>
-    options.rule.pausedByCapabilities?.includes(id) && !state.selection.enabledCategories.includes(id),
-  );
-  if (disabledCategory !== undefined) {
-    return controlTargetRejectionMessage({ code: "categoryDisabled", disabledCategory }, pref);
-  }
-  if (options.context.connectionMode === "demo" && !options.context.dualSourceEnabled) return null;
-  const currentHaScope = haConnectionScope(options.context.haBaseURL ?? null, options.context.haToken ?? null);
-  if (options.rule.pausedByCapabilities?.length) {
-    for (const cap of options.rule.pausedByCapabilities) {
-      if (cap.startsWith("ha:")) {
-        const normalized = normalizeHaScopeString(cap);
-        if (state.disabledHaScopes.has(normalized)) {
-          return controlTargetRejectionMessage({ code: "connectionDisabled", connection: "home-assistant", scope: normalized }, pref);
-        }
-      } else if (cap === "home-assistant") {
-        if ((currentHaScope && state.disabledHaScopes.has(currentHaScope)) || !state.selection.enabledConnections.includes("home-assistant")) {
-          return controlTargetRejectionMessage({ code: "connectionDisabled", connection: "home-assistant", scope: currentHaScope ?? "home-assistant" }, pref);
-        }
-      } else if (cap.startsWith("mi:")) {
-        if (state.disabledAccountIds.has(cap)) {
-          return controlTargetRejectionMessage({ code: "connectionScopeDisabled", connection: "xiaomi-cloud", scope: cap }, pref);
-        }
-      } else if (cap === "xiaomi-cloud") {
-        if (!state.selection.enabledConnections.includes("xiaomi-cloud")) {
-          return controlTargetRejectionMessage({ code: "connectionDisabled", connection: "xiaomi-cloud", scope: "xiaomi-cloud" }, pref);
-        }
-      }
-    }
-  }
-  const action = options.rule.action;
-  if (action.kind === "devices") {
-    return evaluateIntentsWriteGate({
-      intents: action.deviceIds.map((id) => ({ targetId: id, operation: { kind: "power" as const, isOn: action.isOn } })),
-      context: options.context,
-      languagePreference: options.languagePreference,
-    });
-  }
-  if (action.kind === "scene") {
-    return evaluateIntentsWriteGate({
-      intents: [{ targetId: action.sceneId, operation: { kind: "activateScene" as const } }],
-      context: options.context,
-      languagePreference: options.languagePreference,
-    });
-  }
-  if (state.pausedQuickActionIds.has(action.quickAction)) {
-    if (currentHaScope && state.disabledHaScopes.has(currentHaScope)) {
-      return controlTargetRejectionMessage({ code: "connectionDisabled", connection: "home-assistant", scope: currentHaScope }, pref);
-    }
-    const firstDisabledMi = [...state.disabledAccountIds][0];
-    if (firstDisabledMi) {
-      return controlTargetRejectionMessage({ code: "connectionScopeDisabled", connection: "xiaomi-cloud", scope: firstDisabledMi }, pref);
-    }
-  }
-  return evaluateQuickActionSourceWriteGate({
-    actionId: action.quickAction,
-    scopeDevices: options.context.devices,
-    lastManuallyUsedLightId: options.lastManuallyUsedLightId,
     context: options.context,
     languagePreference: options.languagePreference,
   });

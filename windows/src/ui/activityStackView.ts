@@ -1,25 +1,12 @@
 import { renderMiSceneConfirmation } from "./sceneConfirmation.js";
-import { QUICK_ACTION_TARGET_CATEGORIES } from "../core/capabilityReferenceVerdict.js";
-import { supportsClimateSleepOff, supportsLightsOff, supportsSoftNightLight } from "../core/quickActions.js";
-import { isEventAutomationEnabled } from "../core/freshInstallDefaults.js";
 import {
-  AutomationEngine,
-  type AutomationRule,
   DoorbellCameraCoordinator,
   DoorbellDetector,
-  getAutomationUndoRunId,
-  wifiDispatchDecisionForObservation,
-  wifiPollObservationFromProbe,
   type DoorbellCoordinatorScheduler,
   type DoorbellResponse,
   type DoorbellRing,
-  type EngineWifiReading,
   type HASnapshotLike,
-  type RecordedAutomationRun,
-  type SystemContextEvent,
-  type WindowsWifiProbeResult,
-  type WindowsWifiProbeState,
-} from "../core/automationEngine.js";
+} from "../core/doorbell.js";
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { speechLocale, t } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
@@ -52,42 +39,27 @@ import { sensorAlertSeverity, type AlertSeverity } from "../core/alertSeverity.j
 import { isSwitchMarkedAsLight } from "../core/switchLightMarks.js";
 import { getScopedEnergyHistory } from "../core/energyHistory.js";
 import { resolveSensorHistoryScope, sharedSensorHistoryStore } from "../core/sensorHistory.js";
-import { isDeviceActiveOn, type DeviceCommand, type FacetControl, type HomeScene, type SmartDevice } from "../core/models.js";
+import { isDeviceActiveOn, type DeviceCommand, type FacetControl, type SmartDevice } from "../core/models.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import type { ReplyBannerState } from "./appTypes.js";
 import { SF_ICONS } from "./appConstants.js";
-import { filterSafetyAlertsByGuardPrefs, loadSafetyGuardPrefs } from "./automationSettingsView.js";
-import { buildHostCapabilityContext, getHostDualSourceState, getHostMiAccountsState, haCacheIfEnabled, isDualSourceEnabled, safetyRetainedHADeviceFacets, safetyRetainedHADevices } from "./cloudRefresh.js";
-import { evaluateAutomationRuleWriteGate, evaluateDeviceEntityWriteGate } from "../core/miAccountControl.js";
+import { filterSafetyAlertsByGuardPrefs, loadSafetyGuardPrefs } from "./safetySettingsView.js";
+import { getHostDualSourceState, getHostMiAccountsState, haCacheIfEnabled, isDualSourceEnabled, safetyRetainedHADeviceFacets, safetyRetainedHADevices } from "./cloudRefresh.js";
 import { energyScopeForHost } from "./energySettingsView.js";
 import { withAliases } from "./panelPrefs.js";
 import { resetPanelSplitTransientState } from "./panelSplitTiles.js";
 import {
   isUndoHoverPaused,
-  recordUndoKindSnapshots,
   rejectIfControlBlockedWhileLocked,
 } from "./speechGuard.js";
 import { proactiveSignature, renderProactiveInlinePill } from "./proactive.js";
-import { cancelScheduledCommands } from "./scheduledCommands.js";
 import {
   isWorkstationLocked,
   isWorkstationLockBlockingControl,
-  readNativeFocusModeStatus,
-  readNativeMediaCaptureStatus,
-  syncNativeSystemEventWatchers,
 } from "./transport.js";
-import {
-  SYSTEM_CONTEXT_POLL_INTERVAL_MS,
-  planSystemSignalTransition,
-  readNativeSystemSignals,
-  resolveSystemSignalBaseline,
-  systemSignalNeed,
-  type SystemSignalBaseline,
-} from "./systemContextPoll.js";
 import { computeUndoAvailability, undoTrackerFor } from "./undoTracker.js";
 
 export const MAX_RECENT_SAFETY_ALERTS = 10;
-export const MAX_RECENT_AUTOMATION_RUNS = 10;
 const MAX_PENDING_NOTIFICATION_ACTIONS = 32;
 
 export interface DesktopNotificationAction {
@@ -121,7 +93,7 @@ export interface WeeklyReportNoticeCard {
 
 export interface ActivityFeedItem {
   readonly id: string;
-  readonly kind: "miExpiry" | "weeklyReport" | "safety" | "doorbell" | "automation";
+  readonly kind: "miExpiry" | "weeklyReport" | "safety" | "doorbell";
   readonly badge: string;
   readonly title: string;
   readonly subtitle: string;
@@ -142,14 +114,12 @@ export interface HostActivityCenter {
   /** Ordinary (offline, low battery) reminders only; safety tiering never folds into this list. */
   ordinaryExpanded: boolean;
   recentSafetyAlerts: RecordedSafetyAlert[];
-  recentAutomationRuns: RecordedAutomationRun[];
   weeklyReportCard: WeeklyReportNoticeCard | null;
   readonly dismissedActivityIds: Set<string>;
   readonly dispatchedNotifications: DesktopNotificationRecord[];
   readonly pendingNotificationActions: Map<string, PendingNotificationActionRecord>;
   readonly safetyMonitor: SafetyMonitor;
   readonly offlineHistory: OfflineHistory;
-  readonly automationEngine: AutomationEngine;
   readonly doorbellDetector: DoorbellDetector;
   doorbellCoordinator: DoorbellCameraCoordinator;
   sensorPolicyOverride: SensorAlertPolicy | null;
@@ -157,32 +127,8 @@ export interface HostActivityCenter {
   lastEvaluatedAtMs: number;
   lockPollInFlight: boolean;
   lastSampledLockState: boolean | null;
-  systemSignalBaseline: SystemSignalBaseline | null;
-  lastSystemPollAtMs: number;
-  systemPollInFlight: boolean;
-  activeSystemWatchers: { mediaCapture: boolean; focusMode: boolean };
-  mediaCaptureState: { cameraInUse: boolean; microphoneInUse: boolean };
-  /** `lastSampledLockState` 每次值翻转递增：用于作废在探针/规则执行期间被后续
-   * 翻转超越的锁屏回调（布尔值检查区分不了「解锁又上锁」的两次翻转）。 */
-  lockSampleGeneration: number;
   lastClipboardMarkdown: string | null;
-  pendingHighRiskUndoRunId?: string | null;
   dismissedProactiveSignature?: string | null;
-  automationGeneration: number;
-  automationResumedAtMs?: number;
-  needsAutomationLockBaseline: boolean;
-  /** Wi-Fi 轮询（约 10 秒一次）：最近一次派发的确定读数与探针状态。 */
-  wifiPollInFlight: boolean;
-  lastWifiPollAtMs: number;
-  lastWifiReading: EngineWifiReading | null;
-  lastWifiProbeState: WindowsWifiProbeState | null;
-  /**
-   * 探针发起序号与最近一次已应用探针的序号：锁屏实时探针与周期轮询可能并发，
-   * 只应用「发起序号更新」的结果，避免先发起、后返回的旧读数覆盖新读数并制造
-   * 假的 joined/left 转换。
-   */
-  wifiProbeSeq: number;
-  wifiAppliedSeq: number;
 }
 
 type HostWithActivity = MenuMijiaWindowsApp & {
@@ -304,23 +250,6 @@ function isLiveSnapshotReadyForTelemetry(host: MenuMijiaWindowsApp): boolean {
   return true;
 }
 
-/**
- * A home with scenes but no device cards never passes `isLiveSnapshotReadyForTelemetry`, yet
- * activating a scene needs no device telemetry. It still needs a scene list that belongs to the
- * current source (`timerSnapshot` marks a snapshot of this `sourceRevision`, as the telemetry and
- * sensor-history gates read it) and a reachable backend for the scene's own connection, so a
- * pending source switch, a failed Home Assistant connection or a dead Xiaomi session pauses the
- * rule instead of resuming it.
- */
-function isSceneSourceAvailable(host: MenuMijiaWindowsApp, scene: HomeScene): boolean {
-  const mode = host.settings.connectionMode;
-  if (mode === "demo") return false;
-  if ((host.timerSnapshot?.sourceRevision ?? -1) !== host.sourceRevision) return false;
-  return (scene.sourceBackend ?? mode) === "homeAssistant"
-    ? !host.haConnectionError
-    : !host.miSessionExpired && !host.cloudValuesStale;
-}
-
 export function computeActivityScopeKey(
   host: {
     readonly settings: MenuMijiaWindowsApp["settings"];
@@ -369,14 +298,12 @@ function createHostActivityCenter(
     isExpanded: false,
     ordinaryExpanded: false,
     recentSafetyAlerts: [],
-    recentAutomationRuns: [],
     weeklyReportCard: null,
     dismissedActivityIds: new Set<string>(),
     dispatchedNotifications: [],
     pendingNotificationActions: new Map<string, PendingNotificationActionRecord>(),
     safetyMonitor: new SafetyMonitor(storage, scopeKey),
     offlineHistory: new OfflineHistory(storage),
-    automationEngine: new AutomationEngine(storage),
     doorbellDetector: new DoorbellDetector(),
     doorbellCoordinator: new DoorbellCameraCoordinator(doorbellScheduler),
     sensorPolicyOverride: null,
@@ -384,23 +311,8 @@ function createHostActivityCenter(
     lastEvaluatedAtMs: 0,
     lockPollInFlight: false,
     lastSampledLockState: null,
-    systemSignalBaseline: null,
-    lastSystemPollAtMs: 0,
-    systemPollInFlight: false,
-    activeSystemWatchers: { mediaCapture: false, focusMode: false },
-    mediaCaptureState: { cameraInUse: false, microphoneInUse: false },
-    lockSampleGeneration: 0,
     lastClipboardMarkdown: null,
-    pendingHighRiskUndoRunId: null,
     dismissedProactiveSignature: null,
-    wifiPollInFlight: false,
-    automationGeneration: 0,
-    needsAutomationLockBaseline: false,
-    lastWifiPollAtMs: 0,
-    lastWifiReading: null,
-    lastWifiProbeState: null,
-    wifiProbeSeq: 0,
-    wifiAppliedSeq: 0,
   };
 }
 
@@ -450,23 +362,13 @@ function clearCenterActivities(center: HostActivityCenter): void {
   center.isExpanded = false;
   center.ordinaryExpanded = false;
   center.recentSafetyAlerts = [];
-  center.recentAutomationRuns = [];
   center.weeklyReportCard = null;
   center.dismissedActivityIds.clear();
   center.pendingNotificationActions.clear();
   center.doorbellCoordinator.clearAll();
   center.doorbellDetector.reset();
   center.safetyMonitor.resetSessionState(center.scopeKey);
-  center.automationEngine.resetTransientState();
   center.lastSampledLockState = null;
-  // A backend switch re-primes both sampled signals so the new scope's first sample never
-  // looks like a power or display transition.
-  center.systemSignalBaseline = null;
-  center.lastSystemPollAtMs = 0;
-  // 会话/家庭切换即作废在途的锁屏回调：代际递增后，任何挂起中的旧回调
-  // 都不得对新会话派发过时的 lockChanged。
-  center.lockSampleGeneration += 1;
-  center.pendingHighRiskUndoRunId = null;
   center.dismissedProactiveSignature = null;
 }
 
@@ -511,7 +413,6 @@ export function collapseActivityStackOnHide(host: unknown): boolean {
   if (!center) return splitWasOpen;
   const wasOpen =
     center.isExpanded || center.ordinaryExpanded || host.connectionDetailsOpen || splitWasOpen;
-  center.pendingHighRiskUndoRunId = null;
   center.isExpanded = false;
   center.ordinaryExpanded = false;
   host.connectionDetailsOpen = false;
@@ -524,14 +425,6 @@ export function pruneOrphanedDeviceActivities(
 ): boolean {
   const center = getHostActivityCenter(host);
   let changed = false;
-
-  const validRuns = center.recentAutomationRuns.filter(
-    (run) => run.scope === center.scopeKey && run.expiresAtMs > nowMs,
-  );
-  if (validRuns.length !== center.recentAutomationRuns.length) {
-    center.recentAutomationRuns = validRuns;
-    changed = true;
-  }
 
   if (host.devices.length > 0) {
     center.hasObservedNonEmptyDevices = true;
@@ -1377,155 +1270,6 @@ export function partitionUndoStepsByHighRiskConfirmation<
   return { approvedSteps, skippedHighRiskSteps, abortedAllHighRisk: approvedSteps.length === 0, armedPromptText };
 }
 
-export async function executeAutomationCardUndo(
-  host: MenuMijiaWindowsApp,
-  runId: string,
-  nowMs = Date.now(),
-): Promise<boolean> {
-  const center = getHostActivityCenter(host);
-  const pref = host.settings.interfaceLanguage;
-  const run = center.recentAutomationRuns.find((r) => r.id === runId);
-  if (!run) return false;
-
-  if (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)) {
-    const capContext = buildHostCapabilityContext(host);
-    for (const step of run.steps) {
-      const activeId = host.devices.some((d) => d.id === step.deviceId) ? step.deviceId : null;
-      const stepGate = evaluateDeviceEntityWriteGate({
-        targetKind: "device",
-        targetIdOrEntityId: step.deviceId,
-        resolvedActiveDeviceId: activeId,
-        context: capContext,
-        languagePreference: pref,
-        rejectUnknown: true,
-      });
-      if (stepGate !== null) {
-        center.recentAutomationRuns = center.recentAutomationRuns.filter((r) => r.id !== runId);
-        if (center.pendingHighRiskUndoRunId === runId) center.pendingHighRiskUndoRunId = null;
-        host.replyBanner = { text: stepGate, source: t("控制失败"), isError: true };
-        host.render();
-        return false;
-      }
-    }
-  }
-
-  if (await rejectIfControlBlockedWhileLocked(host)) return false;
-
-  if (!center.recentAutomationRuns.some((r) => r.id === runId)) return false;
-
-  const startingRevision = host.sourceRevision ?? 0;
-  const startingScope = computeActivityScopeKey(host);
-  if (run.scope !== startingScope || run.expiresAtMs <= nowMs) {
-    center.recentAutomationRuns = center.recentAutomationRuns.filter((r) => r.id !== runId);
-    if (center.pendingHighRiskUndoRunId === runId) center.pendingHighRiskUndoRunId = null;
-    host.replyBanner = {
-      text: tr3("撤销窗口已过期或家庭已切换", "撤銷視窗已過期或家庭已切換", "Undo window expired or home changed", undefined, pref),
-      source: tr3("状态感知自动化", "狀態感知自動化", "Context Automation", undefined, pref),
-      isError: true,
-    };
-    host.render();
-    return false;
-  }
-
-  const confirmation = partitionUndoStepsByHighRiskConfirmation(host, run.steps, {
-    kindSnapshots: run.kindSnapshots,
-    isArmed: center.pendingHighRiskUndoRunId === runId,
-    arm: () => { center.pendingHighRiskUndoRunId = runId; },
-    disarm: () => { if (center.pendingHighRiskUndoRunId === runId) center.pendingHighRiskUndoRunId = null; },
-  });
-  if (confirmation.abortedAllHighRisk) {
-    host.replyBanner = {
-      text: confirmation.armedPromptText ?? tr3("需要确认后才能恢复高风险设备", "需要確認後才能恢復高風險設備", "Confirm before restoring high-risk devices", undefined, pref),
-      source: tr3("需要确认", "需要確認", "Confirmation Required", undefined, pref),
-    };
-    host.render();
-    return false;
-  }
-
-  const isUndoContextValid = (): boolean =>
-    (host.sourceRevision ?? 0) === startingRevision &&
-    computeActivityScopeKey(host) === startingScope &&
-    getHostActivityCenter(host) === center &&
-    center.recentAutomationRuns.some((r) => r.id === runId && r.scope === startingScope);
-
-  let allOk = true;
-  for (const step of [...confirmation.approvedSteps].reverse()) {
-    if (!isUndoContextValid()) return false;
-    if (!host.devices.some((d) => d.id === step.deviceId)) {
-      allOk = false;
-      continue;
-    }
-    for (const cmd of step.commands) {
-      if (!isUndoContextValid()) return false;
-      if (!host.devices.some((d) => d.id === step.deviceId)) {
-        allOk = false;
-        break;
-      }
-      const ok = await host.applyCommand(cmd, true);
-      if (!isUndoContextValid()) return false;
-      if (!ok) {
-        allOk = false;
-      } else {
-        const dev = host.devices.find((d) => d.id === step.deviceId);
-        const prevKind = run.kindSnapshots.get(step.deviceId);
-        if (dev && prevKind) {
-          dev.kind = structuredClone(prevKind);
-        }
-      }
-    }
-  }
-
-  if (!isUndoContextValid()) return false;
-
-  const hasPendingArmedRest =
-    confirmation.skippedHighRiskSteps.length > 0 && center.pendingHighRiskUndoRunId === runId;
-  if (hasPendingArmedRest) {
-    center.recentAutomationRuns = center.recentAutomationRuns.map((r) =>
-      r.id === runId ? { ...r, steps: confirmation.skippedHighRiskSteps } : r,
-    );
-    if (host.lastUndoAction && getAutomationUndoRunId(host.lastUndoAction) === runId) {
-      const nextUndo = { ...host.lastUndoAction, steps: confirmation.skippedHighRiskSteps };
-      recordUndoKindSnapshots(nextUndo, run.kindSnapshots);
-      host.lastUndoAction = nextUndo;
-    }
-    host.replyBanner = {
-      text: confirmation.armedPromptText ?? run.summary,
-      source: tr3("需要确认", "需要確認", "Confirmation Required", undefined, pref),
-    };
-    host.render();
-    return allOk;
-  }
-
-  center.recentAutomationRuns = center.recentAutomationRuns.filter((r) => r.id !== runId);
-  if (host.lastUndoAction && getAutomationUndoRunId(host.lastUndoAction) === runId) {
-    host.lastUndoAction = null;
-  }
-  if (buildActivityFeed(host, nowMs).length <= 1) {
-    center.isExpanded = false;
-  }
-  host.replyBanner = {
-    text: allOk
-      ? tr3(
-          "已撤销自动化操作：{summary}",
-          "已撤銷自動化操作：{summary}",
-          "Undid automation: {summary}",
-          { summary: run.summary },
-          pref,
-        )
-      : tr3(
-          "部分设备撤销失败，请检查设备在线状态",
-          "部分設備撤銷失敗，請檢查設備連線狀態",
-          "Some devices failed to undo; please check connectivity",
-          undefined,
-          pref,
-        ),
-    source: tr3("状态感知自动化", "狀態感知自動化", "Context Automation", undefined, pref),
-    ...(allOk ? {} : { isError: true }),
-  };
-  host.render();
-  return allOk;
-}
-
 export async function ingestHostHASnapshotForDoorbell(
   host: MenuMijiaWindowsApp,
   snapshot: HASnapshotLike,
@@ -1607,429 +1351,9 @@ export async function ingestHostHASnapshotForDoorbell(
   return responses;
 }
 
-export function setEventAutomationRunning(host: MenuMijiaWindowsApp, enabled: boolean, nowMs = Date.now()): boolean {
-  if (enabled === isEventAutomationEnabled(host.settings)) return true;
-  const center = getHostActivityCenter(host);
-  if (enabled) {
-    const context = buildHostCapabilityContext(host);
-    const demo = context.connectionMode === "demo" && !context.dualSourceEnabled;
-    const live = demo || isLiveSnapshotReadyForTelemetry(host);
-    const rules = center.automationEngine.store.load();
-    const onlineDevices = aliasedHostDevices(host).filter((device) => device.isOnline && !device.telemetryStale);
-    const onlineDeviceIds = new Set(onlineDevices.map((device) => device.id));
-    const enabledCategories = context.state.selection.enabledCategories;
-    const quickActionSupport = {
-      lightsOff: supportsLightsOff,
-      softNightLight: supportsSoftNightLight,
-      climateSleepOff: supportsClimateSleepOff,
-    };
-    const validated = rules.map((rule) => {
-      if (!rule.isEnabled) return rule;
-      const sensorId = rule.triggerOptions.sensorCondition?.deviceId;
-      const action = rule.action;
-      const scene = action.kind === "scene"
-        ? host.scenes.find((s) => s.id === action.sceneId || s.entityId === action.sceneId)
-        : undefined;
-      const sourceReady = live || (scene !== undefined && !sensorId && isSceneSourceAvailable(host, scene));
-      const available = sourceReady && (!sensorId || onlineDeviceIds.has(sensorId)) &&
-        (action.kind !== "devices" || (action.deviceIds.length > 0 && action.deviceIds.every((id) => onlineDeviceIds.has(id)))) &&
-        (action.kind !== "scene" || scene !== undefined) &&
-        (action.kind !== "quickAction" || demo || (
-          QUICK_ACTION_TARGET_CATEGORIES[action.quickAction].every((category) => enabledCategories.includes(category)) &&
-          onlineDevices.some(quickActionSupport[action.quickAction])
-        ));
-      const rejection = evaluateAutomationRuleWriteGate({
-        rule, context, lastManuallyUsedLightId: host.lastManuallyUsedLightId,
-      });
-      return available && rejection === null ? rule : { ...rule, isEnabled: false };
-    });
-    if (validated.some((rule, index) => rule !== rules[index]) &&
-        !center.automationEngine.store.save(validated)) return false;
-    center.automationResumedAtMs = nowMs;
-    center.needsAutomationLockBaseline = true;
-  }
-  center.automationGeneration += 1;
-  center.lockSampleGeneration += 1;
-  center.automationEngine.resetTransientState(true);
-  center.systemSignalBaseline = null;
-  center.lastSystemPollAtMs = 0;
-  center.lastWifiReading = null;
-  center.lastWifiProbeState = null;
-  center.lastWifiPollAtMs = 0;
-  host.settings.eventAutomationEnabled = enabled;
-  void syncSystemEventWatchers(host);
-  return true;
-}
-
-export async function dispatchSystemContextEvent(
-  host: MenuMijiaWindowsApp,
-  event: SystemContextEvent,
-  nowMs = Date.now(),
-): Promise<RecordedAutomationRun[]> {
-  if (!isEventAutomationEnabled(host.settings)) return [];
-  const center = getHostActivityCenter(host);
-  // The engine reads the rule store itself: a rule disabled a moment ago must not run, and a
-  // refused high-risk rule can only be switched off when no rule snapshot is supplied.
-  const generation = center.automationGeneration;
-  const runs = await center.automationEngine.dispatchEvent(host, event, {
-    nowMs,
-    canStartRule: () => generation === center.automationGeneration && isEventAutomationEnabled(host.settings),
-    resumedAtMs: center.automationResumedAtMs,
-    scope: center.scopeKey,
-    displayDevices: aliasedHostDevices(host),
-    observationsByDeviceId: center.observationsOverride ?? undefined,
-    evaluateRuleWriteGate: (rule) =>
-      host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)
-        ? evaluateAutomationRuleWriteGate({
-            rule,
-            context: buildHostCapabilityContext(host),
-            lastManuallyUsedLightId: host.lastManuallyUsedLightId,
-            languagePreference: host.settings.interfaceLanguage,
-          })
-        : null,
-    recordUndoKindSnapshots,
-    onUndoRecorded: (run) => {
-      center.dismissedActivityIds.delete(`auto:${run.id}`);
-      center.recentAutomationRuns = [
-        run,
-        ...center.recentAutomationRuns.filter((r) => r.id !== run.id),
-      ].slice(0, MAX_RECENT_AUTOMATION_RUNS);
-    },
-  });
-  return runs;
-}
-
-/**
- * Polls the two Windows signals that the native layer can only report by sampling — AC/battery
- * (`GetSystemPowerStatus`) and the external display count (`QueryDisplayConfig`) — and dispatches
- * an engine event when either actually changed. macOS runs the same shape from
- * `MacContextObserver` (10 s) into `MacContextAutomation`; sleep and display power are pushed from
- * `system_events.rs` instead, because a poll cannot observe them in time.
- *
- * The first sample only primes the engine (see `AutomationEngine.primePowerBaseline`), so booting
- * on battery never runs a "power disconnected" rule. Returns whether a rule actually ran.
- */
-export async function pollSystemContextSignals(
-  host: MenuMijiaWindowsApp,
-  nowMs = Date.now(),
-  /** The caller's enabled-rule snapshot; reusing it avoids a second rule-store parse per tick. */
-  enabledRules?: readonly AutomationRule[],
-): Promise<boolean> {
-  if (!isEventAutomationEnabled(host.settings) || typeof window === "undefined" || !window.__TAURI_INTERNALS__?.invoke) return false;
-  const center = getHostActivityCenter(host);
-  if (center.systemPollInFlight) return false;
-  if (
-    center.lastSystemPollAtMs > 0 &&
-    nowMs - center.lastSystemPollAtMs < SYSTEM_CONTEXT_POLL_INTERVAL_MS
-  ) {
-    return false;
-  }
-  const rules = enabledRules ?? center.automationEngine.store.load().filter((r) => r.isEnabled);
-  const { power: needsPower, externalDisplayCount: needsDisplay, focusMode: needsFocus } =
-    systemSignalNeed(rules);
-  if (!needsPower && !needsDisplay && !needsFocus) return false;
-
-  center.lastSystemPollAtMs = nowMs;
-  center.systemPollInFlight = true;
-  const generation = center.automationGeneration;
-  try {
-    const signals = await readNativeSystemSignals({
-      power: needsPower,
-      externalDisplayCount: needsDisplay,
-      focusMode: needsFocus,
-    });
-    if (!isFullPanelHost(host) || generation !== center.automationGeneration) return false;
-    const latestRules = center.automationEngine.store.load().filter((r) => r.isEnabled);
-    const latestNeed = systemSignalNeed(latestRules);
-    if (!latestNeed.power && !latestNeed.externalDisplayCount && !latestNeed.focusMode) {
-      center.systemSignalBaseline = null;
-      center.lastSystemPollAtMs = 0;
-      return false;
-    }
-    const previous = center.systemSignalBaseline;
-    const transition = planSystemSignalTransition(previous, signals);
-    const baseline = resolveSystemSignalBaseline(previous, signals);
-    center.systemSignalBaseline = baseline;
-    if (baseline.power !== null && previous?.power == null) {
-      center.automationEngine.primePowerBaseline(
-        baseline.power.onExternalPower,
-        baseline.power.batteryPercent,
-      );
-    }
-    if (baseline.externalDisplayCount !== null && previous?.externalDisplayCount == null) {
-      center.automationEngine.primeExternalDisplayBaseline(baseline.externalDisplayCount);
-    }
-    if (baseline.focusMode !== undefined && baseline.focusMode !== null && previous?.focusMode == null) {
-      center.automationEngine.primeFocusModeBaseline(baseline.focusMode);
-    }
-
-    let fired = false;
-    if (transition.power !== null) {
-      const runs = await dispatchSystemContextEvent(
-        host,
-        {
-          kind: "powerChanged",
-          onExternalPower: transition.power.onExternalPower,
-          batteryPercent: transition.power.batteryPercent,
-        },
-        nowMs,
-      );
-      fired = fired || runs.length > 0;
-    }
-    if (transition.externalDisplayCount !== null && generation === center.automationGeneration) {
-      const runs = await dispatchSystemContextEvent(
-        host,
-        {
-          kind: "externalDisplayChanged",
-          externalDisplayCount: transition.externalDisplayCount,
-        },
-        nowMs,
-      );
-      fired = fired || runs.length > 0;
-    }
-    if (
-      transition.focusMode !== undefined &&
-      transition.focusMode !== null &&
-      generation === center.automationGeneration
-    ) {
-      const runs = await dispatchSystemContextEvent(
-        host,
-        {
-          kind: "focusModeChanged",
-          enabled: transition.focusMode,
-        },
-        nowMs,
-      );
-      fired = fired || runs.length > 0;
-    }
-    if (fired) host.queueBackgroundRender();
-    return fired;
-  } finally {
-    center.systemPollInFlight = false;
-  }
-}
-
-/**
- * Starts or stops the native camera/microphone registry watcher and fullscreen foreground hook
- * based on whether event automation is enabled and at least one enabled rule listens for them.
- * When a watcher transitions from off to on, primes the engine baseline first so an already-active
- * camera/mic or fullscreen app at startup never fires a spurious transition.
- */
-export async function syncSystemEventWatchers(
-  host: unknown,
-  enabledRules?: readonly AutomationRule[],
-): Promise<void> {
-  if (!isFullPanelHost(host)) return;
-  const center = getHostActivityCenter(host);
-  const automationOn = isEventAutomationEnabled(host.settings);
-  const rules = automationOn
-    ? (enabledRules ?? center.automationEngine.store.load().filter((r) => r.isEnabled))
-    : [];
-  const need = systemSignalNeed(rules);
-  const next = { mediaCapture: need.mediaCapture, focusMode: need.focusMode };
-  const prev = center.activeSystemWatchers;
-  if (next.mediaCapture === prev.mediaCapture && next.focusMode === prev.focusMode) return;
-  center.activeSystemWatchers = next;
-
-  const generation = center.automationGeneration;
-  if (next.mediaCapture && !prev.mediaCapture) {
-    const sample = await readNativeMediaCaptureStatus();
-    if (sample && generation === center.automationGeneration) {
-      center.mediaCaptureState = { cameraInUse: sample.cameraInUse, microphoneInUse: sample.microphoneInUse };
-      center.automationEngine.primeMediaCaptureBaseline(sample.cameraInUse, sample.microphoneInUse);
-    }
-  }
-  if (next.focusMode && !prev.focusMode) {
-    const focus = await readNativeFocusModeStatus();
-    if (focus !== null && generation === center.automationGeneration) {
-      center.automationEngine.primeFocusModeBaseline(focus);
-      center.systemSignalBaseline = {
-        power: center.systemSignalBaseline?.power ?? null,
-        externalDisplayCount: center.systemSignalBaseline?.externalDisplayCount ?? null,
-        focusMode: focus,
-      };
-    }
-  }
-  if (generation !== center.automationGeneration) return;
-  await syncNativeSystemEventWatchers(next);
-}
-
-/** `CapabilityAccessManager\ConsentStore` registry watch push from `system_events.rs`. */
-export function notifyMediaCaptureChanged(
-  host: unknown,
-  status: { readonly cameraInUse?: boolean; readonly microphoneInUse?: boolean },
-  nowMs = Date.now(),
-): void {
-  if (!isFullPanelHost(host)) return;
-  const center = getHostActivityCenter(host);
-  center.mediaCaptureState = { cameraInUse: status.cameraInUse ?? center.mediaCaptureState.cameraInUse, microphoneInUse: status.microphoneInUse ?? center.mediaCaptureState.microphoneInUse };
-  void dispatchSystemContextEvent(
-    host,
-    {
-      kind: "mediaCaptureChanged",
-      ...(status.cameraInUse !== undefined ? { cameraInUse: status.cameraInUse } : {}),
-      ...(status.microphoneInUse !== undefined ? { microphoneInUse: status.microphoneInUse } : {}),
-    },
-    nowMs,
-  ).then((runs) => {
-    if (runs.length > 0) host.queueBackgroundRender();
-  });
-}
-
-/** `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` + `SHQueryUserNotificationState` push from `system_events.rs`. */
-export function notifyFocusModeChanged(
-  host: unknown,
-  enabled: boolean,
-  nowMs = Date.now(),
-): void {
-  if (!isFullPanelHost(host)) return;
-  const center = getHostActivityCenter(host);
-  if (center.systemSignalBaseline !== null) {
-    center.systemSignalBaseline = { ...center.systemSignalBaseline, focusMode: enabled };
-  }
-  void dispatchSystemContextEvent(host, { kind: "focusModeChanged", enabled }, nowMs).then(
-    (runs) => {
-      if (runs.length > 0) host.queueBackgroundRender();
-    },
-  );
-}
-
-/** `PBT_APMSUSPEND` from `system_events.rs`: Windows is about to suspend. */
-export function notifySystemSleep(host: unknown, nowMs = Date.now()): void {
-  if (!isFullPanelHost(host)) return;
-  void dispatchSystemContextEvent(host, { kind: "systemSleep" }, nowMs).then((runs) => {
-    if (runs.length > 0) host.queueBackgroundRender();
-  });
-}
-
-/** `PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND` from `system_events.rs`. */
-export function notifySystemWake(host: unknown, nowMs = Date.now()): void {
-  if (!isFullPanelHost(host)) return;
-  void dispatchSystemContextEvent(host, { kind: "systemWake" }, nowMs).then((runs) => {
-    if (runs.length > 0) host.queueBackgroundRender();
-  });
-}
-
-/** `GUID_CONSOLE_DISPLAY_STATE` change from `system_events.rs` (0 = off, 1 = on, 2 = dimmed). */
-export function notifyDisplayPowerChanged(
-  host: unknown,
-  isAsleep: boolean,
-  nowMs = Date.now(),
-): void {
-  if (!isFullPanelHost(host)) return;
-  void dispatchSystemContextEvent(host, { kind: "displayPowerChanged", isAsleep }, nowMs).then(
-    (runs) => {
-      if (runs.length > 0) host.queueBackgroundRender();
-    },
-  );
-}
-
-export function notifyPanelWakeLifecycle(host: unknown, nowMs = Date.now()): void {
-  if (!isFullPanelHost(host)) return;
-  void dispatchSystemContextEvent(host, { kind: "panelWake" }, nowMs);
-}
-
-/** Wi-Fi 轮询节奏，对照 macOS `MacContextObserver` 的 10 秒上下文轮询。 */
-const WIFI_POLL_INTERVAL_MS = 10_000;
-
-/**
- * 与 tick 派发同一道快照就绪门槛（`tickSafetyHealthAndAutomation` 的 tick 分支）：
- * 应用启动早期设备来自 `cachedXiaomiDevices` / `cachedHAHome` 且不一定带
- * `telemetryStale` 标记，Wi-Fi 观察的派发会顺带评估 sensorThreshold 等规则，
- * 不设门槛就会拿旧缓存测温/告警触发自动化。门槛未达标时只记录读数、暂缓
- * 派发（快照就绪后的下一次探针自然补上）。
- */
-function wifiObservationDispatchAllowed(host: MenuMijiaWindowsApp, center: HostActivityCenter): boolean {
-  const enabledRules = center.automationEngine.store.load().filter((rule) => rule.isEnabled);
-  return (
-    (enabledRules.length > 0 &&
-      (host.settings.connectionMode === "demo" || isLiveSnapshotReadyForTelemetry(host) || host.devices.length === 0)) ||
-    center.automationEngine.arbitrator.hasPendingLock
-  );
-}
-
-/**
- * 应用一次 Wi-Fi 探针读数：记录探针状态（设置界面「无权限」引导的数据源），
- * 并在读数变化时经 `dispatchSystemContextEvent` 派发 `wifiChanged`。
- * 「无法知晓」的读数会以 SSID 置空 + 不可信派发（引擎立即按不可信判定），但连续
- * 相同的「无法知晓」读数不重复派发。
- *
- * `seq` 是探针发起时的序号：不大于已应用序号的探针结果不参与派发与基线更新
- * （周期轮询与锁屏实时探针可能并发，先发起的读数可能后返回，不能覆盖更新的
- * 读数或制造假的 joined/left 转换），但仍返回其自身读数——锁屏分支需要锁屏
- * 时刻的真实网络，而不是 fail-closed 占位。
- *
- * 返回本次探针读到的读数；在代际失效或宿主不可用时返回 null（锁屏分支回退
- * 不可信读数，且随后的代际检查会丢弃整个过时事件）。
- */
-async function observeAndDispatchWifi(
-  host: MenuMijiaWindowsApp,
-  center: HostActivityCenter,
-  probe: WindowsWifiProbeResult | null | undefined,
-  nowMs: number,
-  seq: number,
-  generation: number,
-): Promise<EngineWifiReading | null> {
-  // 会话有效性先于一切应用（写 SSID、派发 wifiChanged、写锁屏快照之前）：
-  // 家庭切换 / 会话重置递增代际后，在途探针的结果绝不能跨会话生效。
-  if (generation !== center.lockSampleGeneration) return null;
-  const observation = wifiPollObservationFromProbe(probe);
-  if (!isFullPanelHost(host)) return observation.reading;
-  const superseded = seq <= center.wifiAppliedSeq;
-  if (superseded) return observation.reading;
-  center.lastWifiProbeState = observation.state;
-  center.wifiAppliedSeq = Math.max(center.wifiAppliedSeq, seq);
-  const decision = wifiDispatchDecisionForObservation(observation, center.lastWifiReading);
-  const reading = decision ? decision.reading : center.lastWifiReading;
-  if (!decision) return reading;
-  if (!wifiObservationDispatchAllowed(host, center)) return reading;
-  center.lastWifiReading = decision.reading;
-  await dispatchSystemContextEvent(
-    host,
-    { kind: "wifiChanged", ssid: decision.reading.ssid, isAuthorized: decision.reading.isAuthorized },
-    nowMs,
-  );
-  return decision.reading;
-}
-
-/**
- * 轮询当前 WLAN 连接（`wifi_current` 命令由 `windows/src-tauri/src/wifi.rs` 提供）。
- * 探针失败（IPC 异常）与「无法知晓」返回同样按不可信读数派发，与 macOS
- * 「无法知晓 ≠ 未连接」的语义一致。
- */
-async function pollAndDispatchWifi(
-  host: MenuMijiaWindowsApp,
-  center: HostActivityCenter,
-  nowMs: number,
-): Promise<void> {
-  const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-  if (typeof invoke !== "function" || center.wifiPollInFlight) return;
-  if (nowMs - center.lastWifiPollAtMs < WIFI_POLL_INTERVAL_MS) return;
-  center.wifiPollInFlight = true;
-  center.lastWifiPollAtMs = nowMs;
-  try {
-    const seq = ++center.wifiProbeSeq;
-    const generation = center.lockSampleGeneration;
-    let probe: WindowsWifiProbeResult | null = null;
-    try {
-      probe = await invoke<WindowsWifiProbeResult>("wifi_current");
-    } catch {
-      probe = null;
-    }
-    await observeAndDispatchWifi(host, center, probe, nowMs, seq, generation);
-  } catch {
-    center.lastWifiProbeState = "unknown";
-  } finally {
-    center.wifiPollInFlight = false;
-  }
-}
-
 export function nextBackgroundActivityCadenceMs(host: unknown): number | null {
   if (!isFullPanelHost(host)) return null;
   const center = getHostActivityCenter(host);
-  const automationRunning = isEventAutomationEnabled(host.settings);
-  const hasEnabledRules =
-    automationRunning && center.automationEngine.store.load().some((r) => r.isEnabled);
   const baseSensorPolicy =
     center.sensorPolicyOverride ??
     loadSensorAlertPolicy(center.storage, center.lastSampledLockState ?? false);
@@ -2037,7 +1361,7 @@ export function nextBackgroundActivityCadenceMs(host: unknown): number | null {
     typeof window !== "undefined" &&
     Boolean(window.__TAURI_INTERNALS__?.invoke) &&
     baseSensorPolicy.onlyWhenAway;
-  if (hasEnabledRules || needsLockSampling) {
+  if (needsLockSampling) {
     return 10_000;
   }
   if (isLiveSnapshotReadyForTelemetry(host)) {
@@ -2049,7 +1373,7 @@ export function nextBackgroundActivityCadenceMs(host: unknown): number | null {
   return null;
 }
 
-export function tickSafetyHealthAndAutomation(
+export function tickSafetyAndHealth(
   host: unknown,
   nowMs = Date.now(),
 ): boolean {
@@ -2058,84 +1382,21 @@ export function tickSafetyHealthAndAutomation(
   const center = getHostActivityCenter(host);
   let needsRender = pruneOrphanedDeviceActivities(host, nowMs);
 
-  const automationRunning = isEventAutomationEnabled(host.settings);
-  const enabledRules = automationRunning ? center.automationEngine.store.load().filter((r) => r.isEnabled) : [];
   const baseSensorPolicy =
     center.sensorPolicyOverride ??
     loadSensorAlertPolicy(center.storage, center.lastSampledLockState ?? false);
   const needsLockSampling =
     typeof window !== "undefined" &&
     Boolean(window.__TAURI_INTERNALS__?.invoke) &&
-    (enabledRules.length > 0 || baseSensorPolicy.onlyWhenAway);
+    baseSensorPolicy.onlyWhenAway;
 
   if (needsLockSampling && !center.lockPollInFlight) {
     center.lockPollInFlight = true;
-    const automationGeneration = center.automationGeneration;
     void isWorkstationLocked()
-      .then(async (locked) => {
+      .then((locked) => {
         center.lockPollInFlight = false;
         if (!isFullPanelHost(host)) return;
-        const previous = center.lastSampledLockState;
-        const mayDispatch = automationRunning && automationGeneration === center.automationGeneration;
-        const primeAutomationLock = mayDispatch && center.needsAutomationLockBaseline;
-        if (mayDispatch && (previous === null || primeAutomationLock)) {
-          center.automationEngine.primeLockBaseline(locked);
-          center.needsAutomationLockBaseline = false;
-        }
-        if (previous === null || primeAutomationLock) {
-          center.lastSampledLockState = locked;
-          // 重新建立基线意味着此前的会话/重置已作废：递增代际，让任何在途的
-          // 旧锁屏回调失效，不得对新的会话派发过时的 lockChanged。
-          center.lockSampleGeneration += 1;
-          return;
-        }
-        if (!mayDispatch) {
-          center.lastSampledLockState = locked;
-          return;
-        }
-        if (locked !== previous) {
-          // 记录翻转代际：探针与规则执行都可能耗时，等待期间可能发生「解锁又
-          // 上锁」等后续翻转。代际不一致说明本回调已被超越——继续派发会把过时
-          // 的 lockChanged 压在更新的事件之后（布尔值检查区分不了同值的两次
-          // 翻转），作废并交由下一次轮询按最新状态派发。
-          center.lastSampledLockState = locked;
-          center.lockSampleGeneration += 1;
-          const myGeneration = center.lockSampleGeneration;
-          if (center.lockSampleGeneration !== myGeneration) return;
-          let lockWifi: EngineWifiReading | undefined;
-          if (locked) {
-            // 锁上的瞬间补一次实时 Wi-Fi 探针（对照 macOS 在锁屏信号时刻的实时
-            // 读取），让 #9 的锁屏快照拿到最新网络而不是最多 10 秒前的轮询缓存；
-            // 读数随 lockChanged 事件直接带给引擎，避免与并发轮询写入共享上下文
-            // 产生竞争。探针失败（IPC 异常）与轮询路径一致按「无法知晓」失_close：
-            // 传 null 探针得到不可信读数并派发，不把旧轮询的授权 SSID 带进锁屏
-            // 快照。
-            const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-            if (typeof invoke === "function") {
-              // 发起序号在探针发出前递增：锁屏探针必然晚于任何在途周期探针，
-              // 其结果不会被后返回的旧读数覆盖。
-              const seq = ++center.wifiProbeSeq;
-              let probe: WindowsWifiProbeResult | null = null;
-              try {
-                probe = await invoke<WindowsWifiProbeResult>("wifi_current");
-              } catch {
-                probe = null;
-              }
-              const applied = await observeAndDispatchWifi(host, center, probe, nowMs, seq, myGeneration).catch(() => null);
-              lockWifi =
-                applied ? { ssid: applied.ssid, isAuthorized: applied.isAuthorized } : { ssid: null, isAuthorized: false };
-            }
-          }
-          if (center.lockSampleGeneration !== myGeneration) return;
-          const runs = await dispatchSystemContextEvent(
-            host,
-            { kind: "lockChanged", isLocked: locked, ...(lockWifi ? { wifi: lockWifi } : {}) },
-            nowMs,
-          );
-          if (runs.length > 0) {
-            host.queueBackgroundRender();
-          }
-        }
+        center.lastSampledLockState = locked;
       })
       .catch(() => {
         center.lockPollInFlight = false;
@@ -2143,8 +1404,6 @@ export function tickSafetyHealthAndAutomation(
   }
 
   const isLockedSnapshot = center.lastSampledLockState ?? false;
-
-  if (automationRunning) void pollAndDispatchWifi(host, center, nowMs);
 
   if (isLiveSnapshotReadyForTelemetry(host)) {
     const aliased = aliasedHostDevices(host);
@@ -2186,32 +1445,8 @@ export function tickSafetyHealthAndAutomation(
     }
   }
 
-  if (automationRunning) tickAutomationRules(host, center, enabledRules, nowMs);
   center.lastEvaluatedAtMs = nowMs;
   return needsRender;
-}
-
-function tickAutomationRules(
-  host: MenuMijiaWindowsApp, center: HostActivityCenter, enabledRules: readonly AutomationRule[], nowMs: number,
-): void {
-  // Keep native camera/mic registry watcher and foreground fullscreen hook synced to enabled rules.
-  void syncSystemEventWatchers(host, enabledRules);
-
-  // Power, external-display, and the ≥ 5 s focus fallback run on the macOS 10 s cadence only when enabled rules consume them.
-  const need = systemSignalNeed(enabledRules);
-  if (need.power || need.externalDisplayCount || need.focusMode) {
-    void pollSystemContextSignals(host, nowMs, enabledRules);
-  } else if (center.systemSignalBaseline !== null || center.lastSystemPollAtMs !== 0) {
-    center.systemSignalBaseline = null;
-    center.lastSystemPollAtMs = 0;
-  }
-
-  if (
-    (enabledRules.length > 0 && (host.settings.connectionMode === "demo" || isLiveSnapshotReadyForTelemetry(host) || host.devices.length === 0)) ||
-    center.automationEngine.arbitrator.hasPendingLock
-  ) {
-    void dispatchSystemContextEvent(host, { kind: "tick" }, nowMs);
-  }
 }
 
 export function buildActivityFeed(
@@ -2313,45 +1548,6 @@ export function buildActivityFeed(
             actionLabel: tr3("立即关闭", "立即關閉", "Turn Off Now", undefined, pref),
             actionAttr: "data-activity-safety-off",
             actionValue: recorded.alert.id,
-          }
-        : {}),
-    });
-  }
-
-  for (const run of center.recentAutomationRuns) {
-    if (run.scope !== center.scopeKey || run.expiresAtMs <= nowMs) continue;
-    const itemId = `auto:${run.id}`;
-    if (center.dismissedActivityIds.has(itemId)) continue;
-    const remainingSec = Math.max(1, Math.ceil((run.expiresAtMs - nowMs) / 1000));
-    const remainingMin = Math.ceil(remainingSec / 60);
-    const timeNote =
-      remainingSec >= 60
-        ? tr3(
-            "{min} 分钟内可撤销",
-            "{min} 分鐘內可撤銷",
-            "Undo within {min}m",
-            { min: remainingMin },
-            pref,
-          )
-        : tr3(
-            "{sec} 秒内可撤销",
-            "{sec} 秒內可撤銷",
-            "Undo within {sec}s",
-            { sec: remainingSec },
-            pref,
-          );
-    items.push({
-      id: itemId,
-      kind: "automation",
-      badge: tr3("自动执行", "自動執行", "Automation", undefined, pref),
-      title: run.summary,
-      subtitle: timeNote,
-      tone: "neutral",
-      ...(run.steps.length > 0
-        ? {
-            actionLabel: tr3("撤销", "撤銷", "Undo", undefined, pref),
-            actionAttr: "data-activity-auto-undo",
-            actionValue: run.id,
           }
         : {}),
     });
@@ -2508,8 +1704,8 @@ export const StackedCardGeometry = {
 } as const;
 
 export type UpperStackCardKind =
-  | "haError" | "miExpiry" | "doorbell" | "safety" | "automation"
-  | "weeklyReport" | "undo" | "reply" | "suggestions" | "missedTimers" | "proactive" | "timers"
+  | "haError" | "miExpiry" | "doorbell" | "safety"
+  | "weeklyReport" | "undo" | "reply" | "suggestions" | "proactive"
   | "ordinary";
 
 export interface UpperStackCard {
@@ -2532,8 +1728,7 @@ function renderSingleActivityRow(
   options: { readonly stackCount: number; readonly showStackControls: boolean; readonly isDismissible?: boolean },
 ): string {
   const pref = host.settings.interfaceLanguage;
-  const center = getHostActivityCenter(host);
-  const isDismissible = options.isDismissible ?? !(item.kind === "automation" && item.actionValue && center.pendingHighRiskUndoRunId === item.actionValue);
+  const isDismissible = options.isDismissible ?? true;
   const miAttr = item.isMiExpiryNotice ? " data-mi-expiry-warning" : "";
   const toneClass = item.tone === "danger" ? " is-error" : item.tone === "warning" ? " is-warning" : "";
   const role = item.tone === "danger" ? "alert" : "status";
@@ -2638,19 +1833,6 @@ function feedbackHint(host: MenuMijiaWindowsApp, reply: ReplyBannerState | null,
   return text ? `<p class="cc-feedback-hint">${host.escapeHtml(text)}</p>` : "";
 }
 
-/** Missed timers never auto-run; one shared row keeps both shells on the same copy and actions. */
-function missedTimerRows(host: MenuMijiaWindowsApp): string {
-  return host.missedScheduledCommands
-    .map((item) => `<div class="cc-timer-row"><span>${t("已错过定时：{command}（没有自动执行，请确认后运行）", { command: host.escapeHtml(item.command) })}</span><button class="cc-inline-pill" data-run-missed="${host.escapeHtml(item.id)}">${t("立即执行")}</button><button class="cc-inline-pill" data-dismiss-missed="${host.escapeHtml(item.id)}">${t("忽略")}</button></div>`)
-    .join("");
-}
-
-/** Liquid Glass missed-timer card; `renderActivityStack` interleaves it between the pinned cards and the capsule. */
-export function renderMissedScheduledCards(host: MenuMijiaWindowsApp): string {
-  if (host.missedScheduledCommands.length === 0) return "";
-  return `<div class="win-notif-card cc-feedback-card is-warning" role="status" data-missed-timers><div class="cc-timers-stack">${missedTimerRows(host)}</div></div>`;
-}
-
 function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()): UpperCardFactory[] {
   const center = getHostActivityCenter(host);
   const pref = host.settings.interfaceLanguage;
@@ -2677,35 +1859,10 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
     factories.push(wrapCard("ha:error", "haError", false, "cc-feedback-card is-error", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">Home Assistant</span><span class="cc-feedback-text">${host.escapeHtml(errText)}</span>${btns}</div>`, " data-ha-error", "alert"));
   }
 
-  let replyConsumedByArmedAuto = false;
   const tieredFeed = partitionActivityFeed(host, buildActivityFeed(host, nowMs));
   syncOrdinaryExpansion(host, tieredFeed.ordinary);
   for (const item of tieredFeed.pinned) {
-    const isArmedHighRisk = item.kind === "automation" && Boolean(center.pendingHighRiskUndoRunId) && (item.actionValue === center.pendingHighRiskUndoRunId || item.id === `auto:${center.pendingHighRiskUndoRunId}`);
-    const isDismissible = !isArmedHighRisk;
-    const renderedItem = isArmedHighRisk
-      ? {
-          ...item,
-          tone: "warning" as const,
-          subtitle: host.replyBanner?.text || item.subtitle,
-          actionLabel: tr3("确认撤销", "確認撤銷", "Confirm Undo", undefined, host.settings.interfaceLanguage),
-        }
-      : item;
-    if (isArmedHighRisk && host.replyBanner && !host.replyBanner.isError && host.pendingHighRisk === null) {
-      replyConsumedByArmedAuto = true;
-    }
-    const factory: UpperCardFactory = { id: item.id, kind: item.kind, isDismissible, render: (opts) => renderSingleActivityRow(host, renderedItem, { stackCount: opts.stackCount, showStackControls: opts.showStackControls, isDismissible }) };
-    if (isArmedHighRisk) factories.unshift(factory);
-    else factories.push(factory);
-  }
-
-  // Pinned alerts -> missed timers -> ordinary capsule: the foldable capsule never jumps ahead of a missed
-  // timer, and an expanded timer list can never hide the safety cards above it.
-  if (host.missedScheduledCommands.length > 0) {
-    factories.push({
-      id: "missed:timers", kind: "missedTimers", isDismissible: true,
-      render: (opts) => `<div class="win-notif-card cc-feedback-card is-warning" data-upper-card-id="missed:timers" data-upper-kind="missedTimers" data-upper-dismissible="true"><div class="cc-timers-stack">${missedTimerRows(host)}</div>${opts.showStackControls && opts.stackCount > 1 ? `<div class="cc-feedback-row">${renderStackBtns(opts, "missed:timers", true)}</div>` : ""}</div>`,
-    });
+    factories.push({ id: item.id, kind: item.kind, isDismissible: true, render: (opts) => renderSingleActivityRow(host, item, { stackCount: opts.stackCount, showStackControls: opts.showStackControls, isDismissible: true }) });
   }
 
   if (tieredFeed.ordinary.length > 0) {
@@ -2731,14 +1888,12 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
     });
   }
 
-  const autoRunId = host.lastUndoAction ? getAutomationUndoRunId(host.lastUndoAction) : null;
-  const isDuplicateAutoUndo = autoRunId !== null && center.recentAutomationRuns.some((r) => r.id === autoRunId && r.expiresAtMs > nowMs);
   const undoDismissKey = host.lastUndoAction ? `undo:${host.lastUndoAction.expiresAtMs}:${host.lastUndoAction.summary}` : "";
   let replyConsumedByUndo = false;
   let manualUndoRendered = false;
-  if (undoState.isAvailable && host.lastUndoAction && !isDuplicateAutoUndo && !center.dismissedActivityIds.has(undoDismissKey)) {
+  if (undoState.isAvailable && host.lastUndoAction && !center.dismissedActivityIds.has(undoDismissKey)) {
     const reply = host.replyBanner;
-    const mergeReply = Boolean(reply && !reply.isError && host.pendingHighRisk === null && !replyConsumedByArmedAuto);
+    const mergeReply = Boolean(reply && !reply.isError && host.pendingHighRisk === null);
     if (mergeReply) replyConsumedByUndo = true;
     manualUndoRendered = true;
     const badge = mergeReply && reply ? reply.source : t("撤销提示");
@@ -2747,7 +1902,7 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
     factories.push(wrapCard("undo:manual", "undo", true, "cc-live-banner cc-feedback-card", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">${host.escapeHtml(badge)}</span><span class="cc-feedback-text">${host.escapeHtml(text)}</span><button class="cc-inline-pill" id="btn-undo">${t("撤销")}</button>${btns}</div>${hint}`));
   }
 
-  if (host.replyBanner && !replyConsumedByUndo && !replyConsumedByArmedAuto) {
+  if (host.replyBanner && !replyConsumedByUndo) {
     const reply = host.replyBanner;
     const hasActiveHighRisk = host.pendingHighRisk !== null && host.pendingHighRisk.expiresAtMs > nowMs;
     const isDismissible = !hasActiveHighRisk;
@@ -2776,9 +1931,6 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
       }
     }
   }
-  if (host.scheduledCommands.length > 0) {
-    factories.push(wrapCard("timers:active", "timers", true, "cc-feedback-card", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">${SF_ICONS.clock} ${t("定时指令")}</span><div class="cc-timers-stack" style="flex:1;">${host.scheduledCommands.map((item) => `<div class="cc-timer-row"><span>${host.escapeHtml(item.command)} ${t("· 剩余 {remaining}", { remaining: host.formatRemainingMs(item.fireTimestampMs - nowMs) })}</span><button class="cc-inline-pill" data-cancel-timer="${host.escapeHtml(item.id)}">${t("取消")}</button></div>`).join("")}</div>${btns}</div>`, ' data-notif-card="timers"'));
-  }
   return factories;
 }
 
@@ -2792,17 +1944,10 @@ export function collectUpperStackCards(host: MenuMijiaWindowsApp, nowMs = Date.n
   return factories.map((f, idx) => ({ id: f.id, kind: f.kind, isDismissible: f.isDismissible, html: f.render({ stackCount: factories.length, showStackControls: showCollapsedControls && idx === 0 }) }));
 }
 
-/**
- * Safety and urgent cards stay visible: whenever more than one card can never be folded away, the Classic stack
- * is pinned open, so the header must not offer a 收起/Collapse control that the next render would immediately undo.
- * The confirmation/error cards render *above* the pinned list, so one smoke card behind `ha:error` would otherwise
- * be the hidden `cards[1]`; missed timers join the same never-folded group (#280 review).
- */
 export function classicStackForcedExpanded(host: MenuMijiaWindowsApp, nowMs = Date.now()): boolean {
   const leading = host.haConnectionError ? 1 : 0;
   const pinned = partitionActivityFeed(host, buildActivityFeed(host, nowMs)).pinned.length;
-  const missed = host.missedScheduledCommands.length > 0 ? 1 : 0;
-  return leading + pinned + missed > 1;
+  return leading + pinned > 1;
 }
 
 export function renderClassicUnifiedUpperStack(host: MenuMijiaWindowsApp, nowMs = Date.now()): string {
@@ -2828,9 +1973,7 @@ export function renderClassicUnifiedUpperStack(host: MenuMijiaWindowsApp, nowMs 
 
 export function dismissActivityById(host: MenuMijiaWindowsApp, activityId: string): void {
   const center = getHostActivityCenter(host);
-  const bannerOwnedByPinnedCard =
-    host.pendingHighRisk !== null ||
-    (Boolean(center.pendingHighRiskUndoRunId) && Boolean(host.replyBanner && !host.replyBanner.isError));
+  const bannerOwnedByPinnedCard = host.pendingHighRisk !== null;
   if (activityId === "ordinary:alerts") {
     dismissOrdinaryActivities(host);
     return;
@@ -2849,15 +1992,6 @@ export function dismissActivityById(host: MenuMijiaWindowsApp, activityId: strin
     if (!bannerOwnedByPinnedCard) host.replyBanner = null;
   } else if (activityId === "suggestions:pending") {
     host.pendingSuggestions = [];
-  } else if (activityId === "missed:timers") {
-    for (const item of [...host.missedScheduledCommands]) cancelScheduledCommands(host, item.id);
-  } else if (activityId === "timers:active") {
-    for (const item of [...host.scheduledCommands]) cancelScheduledCommands(host, item.id);
-  } else if (activityId.startsWith("auto:")) {
-    const runId = activityId.slice("auto:".length);
-    if (center.pendingHighRiskUndoRunId === runId) return;
-    center.dismissedActivityIds.add(activityId);
-    center.recentAutomationRuns = center.recentAutomationRuns.filter((r) => r.id !== runId);
   } else {
     center.dismissedActivityIds.add(activityId);
     if (activityId.startsWith("safety:")) {
@@ -2880,15 +2014,13 @@ export const dismissUpperStackCard = dismissActivityById;
 export function dismissAllActivities(host: MenuMijiaWindowsApp): void {
   const center = getHostActivityCenter(host);
   for (const item of buildActivityFeed(host)) {
-    if (item.kind === "automation" && item.actionValue && center.pendingHighRiskUndoRunId === item.actionValue) continue;
     center.dismissedActivityIds.add(item.id);
   }
   center.recentSafetyAlerts = [];
-  center.recentAutomationRuns = center.recentAutomationRuns.filter((r) => center.pendingHighRiskUndoRunId === r.id);
   center.weeklyReportCard = null;
   center.doorbellCoordinator.clearAll();
   if (host.settings.panelTheme === "classic") {
-    for (const id of ["undo:manual", "proactive:suggestions", "reply:banner", "suggestions:pending", "missed:timers", "timers:active"]) dismissActivityById(host, id);
+    for (const id of ["undo:manual", "proactive:suggestions", "reply:banner", "suggestions:pending"]) dismissActivityById(host, id);
   }
   center.isExpanded = false;
   center.ordinaryExpanded = false;
@@ -3036,16 +2168,6 @@ export function bindActivityStackAfterRender(host: MenuMijiaWindowsApp): void {
       const alertId = btn.dataset.activitySafetyOff;
       if (!alertId) return;
       void executeSafetyTurnOffAction(host, alertId);
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-activity-auto-undo]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const runId = btn.dataset.activityAutoUndo;
-      if (!runId) return;
-      void executeAutomationCardUndo(host, runId);
     });
   }
 

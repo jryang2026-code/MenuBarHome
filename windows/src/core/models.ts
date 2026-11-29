@@ -510,18 +510,6 @@ export interface IntentPlan {
   readonly suggestions: readonly AssistantSuggestion[];
 }
 
-export interface ScheduledCommand {
-  readonly id: string;
-  readonly command: string;
-  readonly delaySeconds: number;
-  readonly fireTimestampMs: number;
-  readonly reply: string;
-  /** Resolved when the timer was set, so 「10 分钟后关灯」 keeps the devices chosen then (#273). */
-  readonly intents?: readonly DeviceIntent[];
-  /** Active connection scopes stamped at creation time (ADR-0019 / ADR-0023). */
-  readonly sourceScopes?: readonly string[];
-}
-
 /** The entity a card's controls address, from its kind alone. */
 export function primaryEntityIdForKind(k: DeviceKind): string | null {
   switch (k.kind) {
@@ -864,26 +852,6 @@ export function allOffTargets(
   return visible.filter(
     (d) => d.kind.kind !== "cover" && isDeviceActiveOn(d) && joinsAllOff(d, overrides) && deviceCanTogglePower(d),
   );
-}
-
-/** A timer that comes due more than this late (the PC slept, the app was frozen) waits for the user (#22). */
-const LATE_TIMER_GRACE_MS = 60_000;
-
-/** Splits timers into ones to run now, ones that were missed, and ones still counting down. */
-export function partitionDueTimers(
-  items: readonly ScheduledCommand[],
-  nowMs: number,
-  graceMs = LATE_TIMER_GRACE_MS
-): { run: ScheduledCommand[]; missed: ScheduledCommand[]; remaining: ScheduledCommand[] } {
-  const run: ScheduledCommand[] = [];
-  const missed: ScheduledCommand[] = [];
-  const remaining: ScheduledCommand[] = [];
-  for (const item of items) {
-    if (item.fireTimestampMs > nowMs) remaining.push(item);
-    else if (nowMs - item.fireTimestampMs > graceMs) missed.push(item);
-    else run.push(item);
-  }
-  return { run, missed, remaining };
 }
 
 export function isDeviceActiveOn(device: SmartDevice): boolean {

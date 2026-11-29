@@ -10,12 +10,10 @@ import { setLanguage } from "../src/core/i18n.js";
 import { MiCloudChannelWriteBatcher } from "../src/core/miCloud/channelWriteBatcher.js";
 import { MiCloudClient, type MiotPropWrite } from "../src/core/miCloud/client.js";
 import type { MiotDeviceSpec } from "../src/core/miCloud/spec.js";
-import { makeMiAccount, miAccountId } from "../src/core/miAccountsStore.js";
 import { claimDeviceWrite } from "../src/core/optimisticLock.js";
 import { miSessionFingerprint, storeCachedXiaomiTopology } from "../src/core/pollingPolicy.js";
 import { setChannelWriteBatcherForTesting, waitForSliderMailboxIdle } from "../src/ui/commandDispatch.js";
-import { getLockBlockCount, runWithScheduledTimerTickExemption } from "../src/ui/speechGuard.js";
-import type { DeviceCommand, ScheduledCommand, SmartDevice } from "../src/core/models.js";
+import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
 
 async function waitUntil(predicate: () => boolean, label: string, maxTicks = 300): Promise<void> {
   for (let i = 0; i < maxTicks; i += 1) {
@@ -292,56 +290,6 @@ describe("Windows control write safety gates (H-01 / H-10 / H-03 / H-04)", () =>
     assert.match(app.replyBanner?.text ?? "", /会打开/);
     app.dispose();
   });
-  it("lock exemption: a timer tick keeps it across awaits; a manual missed run blocked late goes back to missed", async () => {
-    const executed: string[] = [];
-    let lockAnswers: boolean[] = [];
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {
-        invoke: async (cmd: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-          if (cmd === "is_workstation_locked") return lockAnswers.length > 1 ? lockAnswers.shift()! : (lockAnswers[0] ?? false);
-          if (cmd === "ha_execute") {
-            executed.push((args.command as { entity_id: string }).entity_id);
-            return null;
-          }
-          return cmd === "ha_snapshot" ? { areas: [], devices: [], entities: [], states: [] } : null;
-        },
-      },
-    });
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      connectionMode: "homeAssistant", hasCompletedOnboarding: true, autoCheckUpdates: false,
-      haBaseURL: "https://ha.example.test", haToken: "tok", blockControlWhileLocked: true,
-    }));
-    const app = new MenuMijiaWindowsApp(document.querySelector<HTMLElement>("#app")!);
-    app.refreshDevices = async () => {};
-    app.refreshHADevices = async () => {};
-    app.devices = [mkLight("a", 90, 5000), mkLight("b", 90, 5000)];
-    const item: ScheduledCommand = {
-      id: "timer_two_lights", command: "关灯", reply: "关灯", delaySeconds: 60, fireTimestampMs: 1_000,
-      intents: [
-        { targetId: "a", operation: { kind: "power", isOn: false } },
-        { targetId: "b", operation: { kind: "power", isOn: false } },
-      ],
-    };
-
-    // Locked for the whole run: the tick-fired timer still sends every step.
-    lockAnswers = [true];
-    await runWithScheduledTimerTickExemption(() => app.runScheduledCommand(item));
-    await waitUntil(() => executed.length === 2, "both timer steps sent while locked");
-    assert.deepEqual([...executed].sort(), ["light.a", "light.b"]);
-    assert.equal(app.missedScheduledCommands.length, 0);
-
-    // "Run Now" on a missed timer: the entry check sees unlocked, the screen locks before the send.
-    executed.length = 0;
-    lockAnswers = [false, true];
-    app.missedScheduledCommands = [];
-    await app.runScheduledCommand(item, true);
-    await setImmediate();
-    assert.deepEqual(executed, [], "nothing is sent once the screen locked");
-    assert.deepEqual(app.missedScheduledCommands.map((entry) => entry.id), [item.id], "the missed timer is kept");
-    assert.match(app.replyBanner?.text ?? "", /屏幕已锁定/);
-    app.dispose();
-  });
 
   it("H-04: a cover refresh landing during the async lock check still refuses an unconfirmed opening write", async () => {
     const executed: Array<{ entity_id: string; data: Record<string, unknown> }> = [];
@@ -398,56 +346,6 @@ describe("Windows control write safety gates (H-01 / H-10 / H-03 / H-04)", () =>
     assert.deepEqual(executed, [], "no unconfirmed opening write is sent");
     assert.match(app.replyBanner?.text ?? "", /会打开/);
     app.dispose();
-  });
-
-  it("lock exemption: a manual missed run of a Mi scene blocked by the screen lock stays missed", async () => {
-    let lockAnswers: boolean[] = [];
-    const sceneRuns: string[] = [];
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      value: {
-        invoke: async (cmd: string): Promise<unknown> => {
-          if (cmd === "is_workstation_locked") return lockAnswers.length > 1 ? lockAnswers.shift()! : (lockAnswers[0] ?? false);
-          return null;
-        },
-      },
-    });
-    const session = { userId: "test", cUserId: "test", region: "cn", ssecurity: "test", serviceToken: "test", passToken: "test" };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      connectionMode: "xiaomiCloud", hasCompletedOnboarding: true, autoCheckUpdates: false,
-      blockControlWhileLocked: true, miSession: session,
-    }));
-    const app = new MenuMijiaWindowsApp(document.querySelector<HTMLElement>("#app")!);
-    app.refreshDevices = async () => {};
-    app.miAccountsOverride = [makeMiAccount(session)];
-    const accountId = miAccountId(session);
-    const sceneEntityId = `${accountId}/mi-scene:home-a:s1`;
-    app.scenes = [{
-      id: sceneEntityId, name: "回家", entityId: sceneEntityId, accountId, sourceBackend: "xiaomiCloud",
-      miScene: { id: "s1", name: "回家", homeId: "home-a", ownerUid: "test" },
-    }];
-    const origRun = MiCloudClient.prototype.runManualScene;
-    MiCloudClient.prototype.runManualScene = async function (scene) {
-      sceneRuns.push(scene.id);
-    };
-    const item: ScheduledCommand = {
-      id: "timer_mi_scene", command: "回家", reply: "回家", delaySeconds: 60, fireTimestampMs: 1_000,
-      intents: [{ targetId: sceneEntityId, operation: { kind: "activateScene" } }],
-    };
-    try {
-      lockAnswers = [false, true];
-      app.missedScheduledCommands = [];
-      const blockedBefore = getLockBlockCount(app);
-      await app.runScheduledCommand(item, true);
-      await waitUntil(() => lockAnswers.length === 1, "the Mi scene's own lock check ran");
-      await setImmediate();
-      assert.deepEqual(sceneRuns, [], "the Mi scene is not run once the screen locked");
-      assert.deepEqual(app.missedScheduledCommands.map((entry) => entry.id), [item.id], "the missed timer is kept");
-      assert.equal(getLockBlockCount(app), blockedBefore + 1, "the refusal is recorded as a lock block");
-    } finally {
-      MiCloudClient.prototype.runManualScene = origRun;
-      app.dispose();
-    }
   });
 
   it("H-04: a cover refresh landing during the send-time lock check refuses the opening write at beforeSend", async () => {

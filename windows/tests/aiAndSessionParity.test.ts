@@ -638,30 +638,6 @@ describe("Proactive favorites/aliases, collapsed assistant bar & missed timers (
     app.render();
     assertMissing(document.querySelector("[data-proactive-bar]"));
   });
-
-  it("keeps missedScheduledCommands visible even when !isShowingAssistantBar", () => {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }),
-    );
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    app.isShowingAssistantBar = false;
-    app.missedScheduledCommands = [
-      {
-        id: "missed-1",
-        command: "关闭主卧空调",
-        delaySeconds: 600,
-        fireTimestampMs: Date.now() - 30_000,
-        reply: "10分钟后：关闭主卧空调",
-        intents: [{ targetId: "climate.bedroom", operation: { kind: "power", isOn: false } }],
-      },
-    ];
-    app.render();
-
-    const runBtn = document.querySelector<HTMLElement>('[data-run-missed="missed-1"]');
-    assert.ok(runBtn, "missed timer action must remain visible while assistant bar is collapsed");
-    assert.match(document.body.textContent ?? "", /已错过定时：关闭主卧空调/);
-  });
 });
 
 describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {

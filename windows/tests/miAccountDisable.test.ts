@@ -22,19 +22,12 @@ import {
 } from "../src/ui/cloudRefresh.js";
 import { scheduleEchoReadBack } from "../src/ui/commandDispatch.js";
 import { addOrUpdateMiAccountOnHost, setMiAccountEnabledOnHost } from "../src/ui/connectionsAndDiagView.js";
-import { saveSafetyGuardPrefs } from "../src/ui/automationSettingsView.js";
+import { saveSafetyGuardPrefs } from "../src/ui/safetySettingsView.js";
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
-import {
-  enqueueScheduledCommand,
-  markTimerSnapshotReady,
-  processScheduledCommands,
-  scheduledCommandIdentity,
-} from "../src/ui/scheduledCommands.js";
 import { executeBuiltInQuickAction } from "../src/ui/speechGuard.js";
 import { signOutAndRevokeAll } from "../src/ui/settingsEvents.js";
 import { filterByListCut, orderAndAliasRooms } from "../src/ui/listCut.js";
 import { onOpenURL } from "../src/core/appUrlCommand.js";
-import { AutomationRuleStore, createAutomationRule } from "../src/core/automationEngine.js";
 import { DualSourceCoordinator } from "../src/core/dualSourceProvider.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { makeMiAccount, mergeMiAccountSnapshots } from "../src/core/miAccountsStore.js";
@@ -56,7 +49,6 @@ import {
 import { MiCloudError, MiotSpecResolver, parseMiotDeviceSpec, type HttpRequest, type HttpResponse, type HttpTransport, type MiSession } from "../src/core/miCloudClient.js";
 import { scheduleDelayedReadBack } from "../src/core/optimisticLock.js";
 import { getXiaomiBackoffUntilMs } from "../src/core/pollingPolicy.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY } from "../src/core/scheduledCommands.js";
 import { CredentialVault, type SecureInvoke } from "../src/core/secureStore.js";
 
 const SEC = "AQIDBAUGBwgJCgsMDQ4PEA==";
@@ -413,7 +405,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal(app.settings.cachedXiaomiDevices.length, 0);
   });
 
-  it("previews affected timers/automations/quickActions, pauses on confirm, revalidates on re-enable without auto-firing expired timers, and defers revalidation on failed snapshot", async () => {
+  it("previews affected quickActions, pauses on confirm, revalidates on re-enable, and defers revalidation on failed snapshot", async () => {
     let activeDids = ["101", "102"];
     let failMiNetwork = false;
     const writes: string[] = [];
@@ -442,72 +434,30 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = SESS_A;
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
 
     const nowMs = 1_700_000_000_000;
-    const idA = scheduledCommandIdentity(app.settings)!;
-    const queueA = app.scheduledCommandStore.queue(idA);
-    queueA.scheduledCommands = [
-      { id: "timer_expire", command: "关书房台灯", reply: "好", delaySeconds: 60, fireTimestampMs: nowMs + 60_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-      { id: "timer_future", command: "调亮书房台灯", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: "101", operation: { kind: "brightness", percent: 90 } }] },
-      { id: "timer_deleted", command: "关备用台灯", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: "102", operation: { kind: "power", isOn: false } }] },
-    ];
-    queueA.missedScheduledCommands = [
-      { id: "timer_missed", command: "早先错过", reply: "好", delaySeconds: 30, fireTimestampMs: nowMs - 10_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-    ];
-    const queueB = app.scheduledCommandStore.queue(JSON.stringify(["xiaomiCloud", "20002", "sg"]));
-    queueB.scheduledCommands = [
-      { id: "timer_foreign_b", command: "关副号灯", reply: "好", delaySeconds: 120, fireTimestampMs: nowMs + 120_000, intents: [{ targetId: "202", operation: { kind: "power", isOn: false } }] },
-    ];
-    app.scheduledCommandStore.persist();
-
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "rule_on", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101"], isOn: false } }),
-      createAutomationRule({ id: "rule_user_off", isEnabled: false, trigger: "screenUnlocked", action: { kind: "devices", deviceIds: ["101"], isOn: true } }),
-    ]);
-
     const preview = await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
     assert.equal(preview.status, "requiresPauseConfirmation");
     if (preview.status === "requiresPauseConfirmation") {
       const kinds = new Set(preview.verdict.itemsToPause.map((i) => `${i.kind}:${i.id}`));
-      assert.equal(kinds.has("waitingTimer:timer_expire"), true);
-      assert.equal(kinds.has("missedTimer:timer_missed"), true);
-      assert.equal(kinds.has("automationRule:rule_on"), true);
-      assert.equal(kinds.has("automationRule:rule_user_off"), false);
       assert.equal(kinds.has("quickAction:lightsOff"), true);
     }
     assert.equal(app.devices.length, 2);
 
     const confirmed = await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
     assert.equal(confirmed.status, "applied");
-    assert.equal(app.scheduledCommands.length, 0);
-    assert.equal(app.missedScheduledCommands.length, 0);
-    assert.equal(ruleStore.load().find((r) => r.id === "rule_on")?.isEnabled, false);
 
-    processScheduledCommands(app, nowMs + 120_000);
     await executeBuiltInQuickAction(app, "lightsOff");
     assert.deepEqual(writes, []);
 
     activeDids = ["101"];
     failMiNetwork = true;
     await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
-    assert.equal(app.scheduledCommands.length, 0);
-    assert.equal(queueA.pausedScheduledCommands?.length, 4);
-    assert.equal(ruleStore.load().find((r) => r.id === "rule_on")?.isEnabled, false);
+    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"), true);
 
     failMiNetwork = false;
-    (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs = nowMs + 120_000;
-    try {
-      await refreshDevices(app, false);
-    } finally {
-      delete (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs;
-    }
+    await refreshDevices(app, false);
     assert.deepEqual(writes, []);
-    assert.deepEqual(app.scheduledCommands.map((t) => t.id), ["timer_future"]);
-    assert.deepEqual(new Set(app.missedScheduledCommands.map((t) => t.id)), new Set(["timer_missed", "timer_expire", "timer_deleted"]));
-    assert.equal(ruleStore.load().find((r) => r.id === "rule_on")?.isEnabled, true);
-    assert.equal(ruleStore.load().find((r) => r.id === "rule_user_off")?.isEnabled, false);
     assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"), false);
   });
 
@@ -580,23 +530,11 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.deepEqual(writes, []);
   });
 
-  it("renders minimal 连接 toggle, human-readable preview names with 等 suffix, checks preview generation before confirming, and gives trilingual feedback for paused quick actions", async () => {
+  it("renders minimal 连接 toggle, human-readable preview names, and gives trilingual feedback for paused quick actions", async () => {
     const app = mountApp(makeBasicMiTransport());
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = SESS_A;
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
-
-    const nowMs = Date.now();
-    app.scheduledCommands = [
-      { id: "t1", command: "定时一", reply: "好", delaySeconds: 60, fireTimestampMs: nowMs + 60_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-      { id: "t2", command: "定时二", reply: "好", delaySeconds: 120, fireTimestampMs: nowMs + 120_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-    ];
-    app.scheduledCommandStore.persist();
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "rule_1712345678", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101"], isOn: false } }),
-    ]);
 
     app.openSettingsSheet("connection");
     const connPanel = document.querySelector<HTMLElement>('[data-settings-panel="connection"]')!;
@@ -610,8 +548,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
 
     const previewBox = connPanel.querySelector<HTMLElement>(`[data-mi-account-pause-preview="${ACC_A}"]`)!;
     assert.match(previewBox.textContent ?? "", /暂停这些项并关闭/);
-    assert.doesNotMatch(previewBox.textContent ?? "", /rule_1712345678|lightsOff/);
-    assert.match(previewBox.textContent ?? "", /等/);
+    assert.doesNotMatch(previewBox.textContent ?? "", /lightsOff/);
 
     connPanel.querySelector<HTMLButtonElement>(`[data-mi-account-cancel-disable="${ACC_A}"]`)!.click();
     await new Promise((r) => setTimeout(r, 0));
@@ -622,20 +559,8 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     toggle2.dispatchEvent(new window.Event("change", { bubbles: true }));
     await new Promise((r) => setTimeout(r, 0));
 
-    app.scheduledCommands.push({
-      id: "t_gen_2", command: "新加关灯二", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }],
-    });
-    app.scheduledCommandStore.persist();
-
     connPanel.querySelector<HTMLButtonElement>(`[data-mi-account-confirm-disable="${ACC_A}"]`)!.click();
     await new Promise((r) => setTimeout(r, 0));
-    assert.equal(app.scheduledCommands.length, 3);
-    const updatedPreview = connPanel.querySelector<HTMLElement>(`[data-mi-account-pause-preview="${ACC_A}"]`)!;
-    assert.match(updatedPreview.textContent ?? "", /新加关灯二/);
-
-    connPanel.querySelector<HTMLButtonElement>(`[data-mi-account-confirm-disable="${ACC_A}"]`)!.click();
-    await new Promise((r) => setTimeout(r, 0));
-    assert.equal(app.scheduledCommands.length, 0);
     assert.equal(connPanel.querySelector<HTMLInputElement>(`[data-mi-account-enabled="${ACC_A}"]`)?.checked, false);
 
     const readBannerText = (): string => app.replyBanner?.text ?? "";
@@ -750,34 +675,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal(haExecutes.length, 5);
   });
 
-  it("includes paused timers when cancelling all timers via 取消所有定时", async () => {
-    const app = mountApp(makeBasicMiTransport());
-    app.settings.connectionMode = "xiaomiCloud";
-    app.settings.miSession = SESS_A;
-    await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
-
-    const nowMs = Date.now();
-    const queueA = app.scheduledCommandStore.queue(scheduledCommandIdentity(app.settings));
-    queueA.scheduledCommands = [
-      { id: "t_pause_1", command: "十分钟后关灯", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-      { id: "t_pause_2", command: "二十分钟后调暗", reply: "好", delaySeconds: 1200, fireTimestampMs: nowMs + 1_200_000, intents: [{ targetId: "101", operation: { kind: "brightness", percent: 20 } }] },
-    ];
-    app.scheduledCommandStore.persist();
-
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
-    assert.equal(queueA.pausedScheduledCommands?.length, 2);
-
-    await app.handleNaturalCommand("取消所有定时");
-    assert.match(app.replyBanner?.text ?? "", /已取消 2 项定时指令/);
-    assert.equal(queueA.pausedScheduledCommands?.length ?? 0, 0);
-
-    await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
-    assert.equal(app.scheduledCommands.length, 0);
-    assert.equal(app.missedScheduledCommands.length, 0);
-  });
-
-  it("prevents in-flight dual-source refresh from contaminating DualSourceCoordinator cache and preserves dual-source timer scopes across disable/re-enable", async () => {
+  it("prevents in-flight dual-source refresh from contaminating DualSourceCoordinator cache across disable/re-enable", async () => {
     let gateEnabled = false;
     let releaseMi!: () => void;
     const miGate = new Promise<void>((r) => { releaseMi = r; });
@@ -798,29 +696,14 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     installSimpleHaLight(app);
 
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
     assert.equal(app.devices.some((d) => d.name === "米家书房灯"), true);
 
     const nowMs = Date.now();
-    assert.equal(
-      enqueueScheduledCommand(app, {
-        id: "dual_enqueued", command: "五分钟后关米家书房灯", reply: "好", delaySeconds: 300,
-        fireTimestampMs: nowMs + 300_000, intents: [{ targetId: "102", operation: { kind: "power", isOn: false } }],
-      }),
-      true,
-    );
-    app.scheduledCommands.push({
-      id: "dual_legacy", command: "十分钟后调亮米家书房灯", reply: "好", delaySeconds: 600,
-      fireTimestampMs: nowMs + 600_000, intents: [{ targetId: "102", operation: { kind: "brightness", percent: 90 } }],
-    });
-    app.scheduledCommandStore.persist();
-
     gateEnabled = true;
     const inFlight = refreshDevices(app, true);
     await new Promise((r) => setTimeout(r, 0));
     await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
     assert.equal(app.devices.some((d) => d.name === "米家书房灯"), false);
-    assert.equal(app.scheduledCommands.length, 0);
 
     gateEnabled = false;
     releaseMi();
@@ -834,11 +717,9 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
 
     const reenabled = await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 10_000 });
     assert.equal(reenabled.status, "applied");
-    assert.deepEqual(new Set(app.scheduledCommands.map((t) => t.id)), new Set(["dual_enqueued", "dual_legacy"]));
-    assert.equal(app.missedScheduledCommands.length, 0);
   });
 
-  it("rolls back atomically on disable/re-enable storage write failures, keeps pendingRevalidationAccountIds until all stores persist, and displays trilingual blocked banners", async () => {
+  it("rolls back atomically on disable/re-enable storage write failures and keeps pendingRevalidationAccountIds until persist succeeds", async () => {
     let refreshRequests = 0;
     const secure = makeSecure();
     const app = mountApp(
@@ -856,20 +737,8 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await store.upsertAccount(SESS_A);
     await store.upsertAccount(SESS_B);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
 
     const nowMs = Date.now();
-    const devAId = app.devices.find((d) => d.name === "主号台灯")?.id ?? `${ACC_A}/101`;
-    const queueA = app.scheduledCommandStore.queue(scheduledCommandIdentity(app.settings));
-    queueA.scheduledCommands = [
-      { id: "t_atomic", command: "关主号台灯", reply: "好", delaySeconds: 300, fireTimestampMs: nowMs + 300_000, intents: [{ targetId: devAId, operation: { kind: "power", isOn: false } }] },
-    ];
-    app.scheduledCommandStore.persist();
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "rule_atomic", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: [devAId], isOn: false } }),
-    ]);
-
     const origSetItem = localStorage.setItem.bind(localStorage);
     let blockedKey: string | null = MI_ACCOUNT_CAPABILITY_STORAGE_KEY;
     Object.defineProperty(localStorage, "setItem", {
@@ -883,14 +752,10 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     try {
       const outcome = await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
       assert.equal(outcome.status, "blocked");
-      assert.equal(app.scheduledCommands.length, 1);
-      assert.equal(queueA.pausedScheduledCommands?.length ?? 0, 0);
-      assert.equal(ruleStore.load()[0]?.isEnabled, true);
       assert.equal(app.replyBanner?.isError, true);
 
       blockedKey = null;
       await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
-      assert.equal(queueA.pausedScheduledCommands?.length, 1);
       app.openSettingsSheet("connection");
       const toggleBox = () => document.querySelector<HTMLInputElement>(`[data-mi-account-enabled="${ACC_A}"]`);
       assert.equal(toggleBox()?.checked, false);
@@ -906,51 +771,18 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
 
       app.settings.connectionMode = "demo";
       assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 })).status, "blocked");
-      assert.equal(queueA.pausedScheduledCommands?.length, 1);
       app.settings.connectionMode = "xiaomiCloud";
 
-      blockedKey = SCHEDULED_COMMANDS_STORAGE_KEY;
-      await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
-      assert.equal(
-        resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A), makeMiAccount(SESS_B)], hasExistingPreferences: true }).pendingRevalidationAccountIds.has(ACC_A),
-        true,
-      );
-
-      blockedKey = AutomationRuleStore.storageKey;
-      await refreshDevices(app, false);
-      assert.equal(
-        resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A), makeMiAccount(SESS_B)], hasExistingPreferences: true }).pendingRevalidationAccountIds.has(ACC_A),
-        true,
-      );
-      assert.equal(ruleStore.load()[0]?.isEnabled, false);
-
       blockedKey = null;
+      await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
       await refreshDevices(app, false);
       assert.equal(
         resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A), makeMiAccount(SESS_B)], hasExistingPreferences: true }).pendingRevalidationAccountIds.has(ACC_A),
         false,
       );
-      assert.equal(app.scheduledCommands.some((t) => t.id === "t_atomic"), true);
-      assert.equal(ruleStore.load()[0]?.isEnabled, true);
     } finally {
       Object.defineProperty(localStorage, "setItem", { configurable: true, writable: true, value: origSetItem });
     }
-
-    queueA.scheduledCommands = [
-      { id: "t_unknown_owner", command: "关未知设备", reply: "好", delaySeconds: 300, fireTimestampMs: nowMs + 300_000, intents: [{ targetId: "unknown-did-999", operation: { kind: "power", isOn: false } }], sourceScopes: [ACC_A, ACC_B] },
-    ];
-    app.scheduledCommandStore.persist();
-    for (const [lang, expected] of [
-      ["zh-Hans", /刷新|同步/],
-      ["zh-Hant", /重新整理|同步/],
-      ["en", /refresh/i],
-    ] as const) {
-      setLanguage(lang);
-      const blocked = await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
-      assert.equal(blocked.status, "blocked");
-      assert.match(app.replyBanner?.text ?? "", expected);
-    }
-    setLanguage("zh-Hans");
   });
 
   it("keeps Home Assistant and Demo devices, facets, and readings intact when disabling a Xiaomi account with dual-source off (4622786203)", async () => {
@@ -1036,9 +868,8 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal(stateAfterDemo.knownDisabledDevices.some((d) => d.id === "demo_desk_lamp"), false);
   });
 
-  it("queues revalidation when QR login re-enables a disabled account and releases paused items on sign-out across primary-switch, full sign-out, dual-source, and revoke-all flows (4622786217 / 4623897070)", async () => {
+  it("queues revalidation when QR login re-enables a disabled account and cleans up on sign-out across primary-switch, full sign-out, dual-source, and revoke-all flows (4622786217 / 4623897070)", async () => {
     let failRefresh = false;
-    let executedCommands = 0;
     const writes: string[] = [];
     const transport = makeBasicMiTransport({
       name: "主号台灯",
@@ -1055,58 +886,23 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     const store = getHostMiAccountsStore(app);
     await store.upsertAccount(SESS_A);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
 
     const nowMs = Date.now();
-    app.scheduledCommands = [
-      { id: "qr_expired", command: "一分钟后关灯", reply: "好", delaySeconds: 60, fireTimestampMs: nowMs + 60_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-      { id: "qr_future", command: "十分钟后关灯", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-    ];
-    app.scheduledCommandStore.persist();
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "r_qr_auto", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101"], isOn: false } }),
-      createAutomationRule({ id: "r_qr_manual_off", isEnabled: false, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101"], isOn: false } }),
-    ]);
-
     await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
     failRefresh = true;
     await addOrUpdateMiAccountOnHost(app, { ...SESS_A, serviceToken: "tok-a-rescanned" });
     const midState = resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true });
     assert.equal(midState.disabledAccountIds.has(ACC_A), false);
     assert.equal(midState.pendingRevalidationAccountIds.has(ACC_A), true);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_qr_auto")?.isEnabled, false);
+    assert.equal(midState.pausedQuickActionIds.has("lightsOff"), true);
 
     failRefresh = false;
-    (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs = nowMs + 120_000;
-    try {
-      await refreshDevices(app, false);
-    } finally {
-      delete (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs;
-    }
-    processScheduledCommands(app, nowMs + 120_000);
+    await refreshDevices(app, false);
     assert.equal(writes.length, 0);
-    assert.deepEqual(app.scheduledCommands.map((t) => t.id), ["qr_future"]);
-    assert.deepEqual(app.missedScheduledCommands.map((t) => t.id), ["qr_expired"]);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_qr_auto")?.isEnabled, true);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_qr_manual_off")?.isEnabled, false);
+    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"), false);
 
     await store.upsertAccount(SESS_B);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
-    const identityA = scheduledCommandIdentity(app.settings)!;
-    const queueA = app.scheduledCommandStore.queue(identityA);
-    queueA.scheduledCommands = [
-      { id: "t_primary_future", command: "五分钟后关主号灯", reply: "好", delaySeconds: 300, fireTimestampMs: nowMs + 300_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-      { id: "t_primary_expired", command: "十秒后关主号灯", reply: "好", delaySeconds: 10, fireTimestampMs: nowMs - 5_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-    ];
-    queueA.missedScheduledCommands = [];
-    app.scheduledCommandStore.persist();
-    ruleStore.save([
-      createAutomationRule({ id: "r_only_a", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101"], isOn: false } }),
-      createAutomationRule({ id: "r_mixed_ab", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101", "202"], isOn: false } }),
-    ]);
-
     await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
     app.openSettingsSheet("connection");
     document.querySelector<HTMLButtonElement>(`[data-mi-account-signout="${ACC_A}"]`)!.click();
@@ -1114,13 +910,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
       await new Promise((r) => setTimeout(r, 0));
     }
     await new Promise((r) => setTimeout(r, 0));
-
-    assert.notEqual(scheduledCommandIdentity(app.settings), identityA);
-    assert.equal(queueA.pausedScheduledCommands?.length ?? 0, 0);
-    assert.deepEqual(new Set(queueA.missedScheduledCommands.map((t) => t.id)), new Set(["t_primary_future", "t_primary_expired"]));
-    assert.equal(ruleStore.load().find((r) => r.id === "r_only_a")?.pausedByCapabilities, undefined);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_mixed_ab")?.isEnabled, false);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_mixed_ab")?.pausedByCapabilities, undefined);
+    assert.equal(store.getAccounts().some((a) => a.id === ACC_A), false);
 
     app.settings.connectionMode = "homeAssistant";
     app.settings.haBaseURL = "https://ha.example.test:8123";
@@ -1128,49 +918,19 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     setHostDualSourceEnabled(app, true, { persist: true });
     installSimpleHaLight(app);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
-
-    const haQueue = app.scheduledCommandStore.queue(scheduledCommandIdentity(app.settings)!);
-    const miQueueB = app.scheduledCommandStore.queue(JSON.stringify(["xiaomiCloud", SESS_B.userId, "sg"]));
-    const miOnlyDev = app.devices.find((d) => d.name === "副号落地灯")!;
-    haQueue.scheduledCommands = [
-      { id: "t_dual_ha_queue", command: "五分钟后关副号灯", reply: "好", delaySeconds: 300, fireTimestampMs: nowMs + 300_000, intents: [{ targetId: miOnlyDev.id, operation: { kind: "power", isOn: false } }], sourceScopes: ["ha:https://ha.example.test:8123", ACC_B] },
-    ];
-    miQueueB.scheduledCommands = [
-      { id: "t_dual_mi_queue", command: "十分钟后关副号灯", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: miOnlyDev.id, operation: { kind: "power", isOn: false } }], sourceScopes: [ACC_B] },
-    ];
-    app.scheduledCommandStore.persist();
-    ruleStore.save([
-      createAutomationRule({ id: "r_qa_signout", isEnabled: true, trigger: "screenLocked", action: { kind: "quickAction", quickAction: "lightsOff" } }),
-    ]);
 
     await setMiAccountEnabledOnHost(app, ACC_B, false, { confirmPause: true, nowMs });
     signOutXiaomiAccount(app);
     await new Promise((r) => setTimeout(r, 0));
-    assert.equal(haQueue.pausedScheduledCommands?.length ?? 0, 0);
-    assert.equal(haQueue.missedScheduledCommands.some((t) => t.id === "t_dual_ha_queue"), true);
-    assert.equal(miQueueB.pausedScheduledCommands?.length ?? 0, 0);
-    assert.equal(miQueueB.missedScheduledCommands.some((t) => t.id === "t_dual_mi_queue"), true);
 
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = SESS_A;
     setHostDualSourceEnabled(app, false, { persist: true });
     await store.upsertAccount(SESS_A);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
-    const miQueueC = app.scheduledCommandStore.queue(scheduledCommandIdentity(app.settings)!);
-    miQueueC.missedScheduledCommands = [];
-    miQueueC.scheduledCommands = [
-      { id: "t_revoke_all", command: "五分钟后关主号灯", reply: "好", delaySeconds: 300, fireTimestampMs: nowMs + 300_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-    ];
-    app.scheduledCommandStore.persist();
     await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
-    assert.equal(miQueueC.pausedScheduledCommands?.length, 1);
 
     await signOutAndRevokeAll(app);
-    assert.equal(miQueueC.pausedScheduledCommands?.length ?? 0, 0);
-    assert.equal(miQueueC.missedScheduledCommands.some((t) => t.id === "t_revoke_all"), true);
-    assert.equal(executedCommands, 0);
     assert.equal(writes.length, 0);
   });
 
@@ -1247,7 +1007,6 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     const store = getHostMiAccountsStore(app);
     await store.upsertAccount(SESS_B);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
 
     assert.deepEqual(app.scenes.map((s) => s.id), ["scene.ha_movie"]);
     const multiState = app.multiAccountState!;
@@ -1274,22 +1033,13 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
       }),
     });
 
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "r_ha_scene", isEnabled: true, trigger: "screenLocked", action: { kind: "scene", sceneId: "scene.ha_movie" } }),
-      createAutomationRule({ id: "r_mi_dual_scene", isEnabled: true, trigger: "screenLocked", action: { kind: "scene", sceneId: miSceneFromChild.id } }),
-    ]);
-
     const preflight = buildHostCapabilityContext(app, [makeMiAccount(SESS_A), makeMiAccount(SESS_B)]);
     assert.deepEqual(
       new Set(preflight.scenes.map((s) => s.id)),
       new Set(["scene.ha_movie", miSceneFromLastMi.id, miSceneFromChild.id, miSceneFromChildB.id]),
     );
 
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false)).status, "requiresPauseConfirmation");
     assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true })).status, "applied");
-    assert.equal(ruleStore.load().find((r) => r.id === "r_mi_dual_scene")?.isEnabled, false);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_ha_scene")?.isEnabled, true);
 
     const ctx = buildHostCapabilityContext(app, [makeMiAccount(SESS_A), makeMiAccount(SESS_B)]);
     assert.match(
@@ -1333,13 +1083,8 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await refreshDevices(app, false);
     const devBId = app.devices.find((d) => d.name === "副号台灯")!.id;
 
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "r_b_inflight", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: [devBId], isOn: false } }),
-    ]);
     await setMiAccountEnabledOnHost(app, ACC_B, false, { confirmPause: true });
     assert.equal(app.devices.some((d) => d.name === "副号台灯"), false);
-    assert.equal(ruleStore.load()[0]?.isEnabled, false);
 
     currentGate = makeGate();
     gateAccA = true;
@@ -1371,7 +1116,6 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     releaseAccA();
     await Promise.all([inFlightBeforeToggle, reenablePromise]);
     assert.equal(app.devices.some((d) => d.name === "副号台灯"), true);
-    assert.equal(ruleStore.load()[0]?.isEnabled, true);
   });
 
   it("preserves remaining disconnected Xiaomi accounts in DualSourceCoordinator.removeXiaomiAccount and distinguishes disconnected vs turned off in all 3 languages (4622827993)", async () => {
@@ -1491,7 +1235,6 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await store.upsertAccount(SESS_A);
     await store.upsertAccount(SESS_B);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
 
     const scopedRoomB = `${ACC_B}/room_r-sec`;
     const scopedHomeB = `${ACC_B}/9202`;
@@ -1503,19 +1246,9 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
 
     assert.deepEqual(app.multiAccountState?.merged?.deviceOwners["101"], [ACC_A, ACC_B]);
     const nowMs = Date.now();
-    app.scheduledCommands = [
-      { id: "t_shared_101", command: "五分钟后关共享灯", reply: "好", delaySeconds: 300, fireTimestampMs: nowMs + 300_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-    ];
-    app.scheduledCommandStore.persist();
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "r_shared_101", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101"], isOn: false } }),
-    ]);
 
     const disableA = await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
     assert.equal(disableA.status, "applied");
-    assert.equal(app.scheduledCommands.some((t) => t.id === "t_shared_101"), true);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_shared_101")?.isEnabled, true);
     const stateAfterA = resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A), makeMiAccount(SESS_B)], hasExistingPreferences: true });
     assert.equal(stateAfterA.pausedQuickActionIds.has("lightsOff"), false);
     assert.equal(stateAfterA.knownDisabledDevices.some((d) => d.id === "101"), false);
@@ -1536,8 +1269,6 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
 
     assert.equal((await setMiAccountEnabledOnHost(app, ACC_B, false, { nowMs })).status, "requiresPauseConfirmation");
     assert.equal((await setMiAccountEnabledOnHost(app, ACC_B, false, { confirmPause: true, nowMs })).status, "applied");
-    assert.equal(app.scheduledCommands.length, 0);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_shared_101")?.isEnabled, false);
 
     await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
     await setMiAccountEnabledOnHost(app, ACC_B, true, { nowMs: nowMs + 5_000 });
@@ -1549,16 +1280,13 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs: nowMs + 10_000 })).status, "applied");
     assert.equal(app.devices.some((d) => d.id === "101"), true);
     assert.equal(app.devices.find((d) => d.id === "202")?.roomId, scopedRoomB);
-    assert.equal(app.scheduledCommands.some((t) => t.id === "t_shared_101"), true);
   });
 
-  it("does not prematurely expire Xiaomi timers or unpause lightsOff on Home Assistant refresh while Xiaomi revalidation is pending (4623387411)", async () => {
+  it("does not prematurely unpause lightsOff on Home Assistant refresh while Xiaomi revalidation is pending (4623387411)", async () => {
     const writes: string[] = [];
     const sceneId = `${ACC_A}/mi-scene:9101:sc_night`;
     const baseTransport = makeBasicMiTransport({ name: "米家书房灯", writes });
     const app = mountApp(async (req) => {
-      // A real cloud scene row survives every Xiaomi round because the round fetches it. The
-      // scene API needs the home's owner uid, which the basic transport's home listing omits.
       const path = reqPath(req);
       if (path === "v2/homeroom/gethome_merged") {
         return okMi({ homelist: [{ id: "9101", uid: "10001", name: "Home-A", roomlist: [] }] });
@@ -1573,39 +1301,15 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await getHostMiAccountsStore(app).upsertAccount(SESS_A);
     await refreshDevices(app, false);
     assert.ok(app.scenes.some((scene) => scene.id === sceneId), "the refresh owns the cloud scene row");
-    markTimerSnapshotReady(app);
 
     const nowMs = Date.now();
-    const miQueue = app.scheduledCommandStore.queue(scheduledCommandIdentity(app.settings));
-    miQueue.scheduledCommands = [
-      { id: "t_mi_valid_future", command: "十分钟后关书房灯", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-      { id: "t_mi_valid_scene", command: "十分钟后执行晚安场景", reply: "好", delaySeconds: 600, fireTimestampMs: nowMs + 600_000, intents: [{ targetId: sceneId, operation: { kind: "activateScene" } }] },
-      { id: "t_mi_expired", command: "一分钟后关书房灯", reply: "好", delaySeconds: 60, fireTimestampMs: nowMs + 60_000, intents: [{ targetId: "101", operation: { kind: "power", isOn: false } }] },
-    ];
-    app.scheduledCommandStore.persist();
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "r_mi_pending_dev", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: ["101"], isOn: false } }),
-      createAutomationRule({ id: "r_mi_pending_qa", isEnabled: true, trigger: "screenLocked", action: { kind: "quickAction", quickAction: "lightsOff" } }),
-    ]);
-
     assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs })).status, "applied");
-    assert.equal(miQueue.pausedScheduledCommands?.length, 3);
 
     app.settings.connectionMode = "homeAssistant";
     app.settings.haBaseURL = "https://ha.example.test:8123";
     app.settings.haToken = "ha-tok";
     setHostDualSourceEnabled(app, false, { persist: true });
     installSimpleHaLight(app);
-
-    const haQueue = app.scheduledCommandStore.queue(scheduledCommandIdentity(app.settings));
-    haQueue.pausedScheduledCommands = [{
-      command: { id: "t_dual_mi_scene", command: "五分钟后米家晚安", reply: "好", delaySeconds: 300, fireTimestampMs: nowMs + 300_000, intents: [{ targetId: sceneId, operation: { kind: "activateScene" } }], sourceScopes: ["ha:https://ha.example.test:8123", ACC_A] },
-      originalPartition: "waiting",
-      sourceScopes: ["ha:https://ha.example.test:8123", ACC_A],
-      pausedCapabilities: ["xiaomi-cloud"],
-    }];
-    app.scheduledCommandStore.persist();
 
     await refreshDevices(app, false);
     assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 20_000 })).status, "applied");
@@ -1622,27 +1326,14 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     });
     assert.equal(stateInHa.pendingRevalidationAccountIds.has(ACC_A), true);
     assert.equal(stateInHa.pausedQuickActionIds.has("lightsOff"), true);
-    assert.equal(miQueue.pausedScheduledCommands?.length, 3);
-    assert.equal(miQueue.missedScheduledCommands.length, 0);
-    assert.equal(haQueue.pausedScheduledCommands?.length, 1);
-    assert.equal(haQueue.missedScheduledCommands.length, 0);
 
     app.settings.connectionMode = "xiaomiCloud";
-    (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs = nowMs + 120_000;
-    try {
-      await refreshDevices(app, false);
-    } finally {
-      delete (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs;
-    }
-    // A Xiaomi round owns its cloud scene rows, and the transport refetches the scene, so the
-    // scheduled target survives the reenable refresh without a manual fixture.
-    processScheduledCommands(app, nowMs + 120_000);
+    await refreshDevices(app, false);
     assert.equal(writes.length, 0);
-    assert.deepEqual(new Set(miQueue.scheduledCommands.map((t) => t.id)), new Set(["t_mi_valid_future", "t_mi_valid_scene"]));
-    assert.deepEqual(miQueue.missedScheduledCommands.map((t) => t.id), ["t_mi_expired"]);
-    assert.equal(miQueue.pausedScheduledCommands?.length ?? 0, 0);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_mi_pending_dev")?.isEnabled, true);
-    assert.equal(ruleStore.load().find((r) => r.id === "r_mi_pending_qa")?.isEnabled, true);
+    assert.equal(
+      resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"),
+      false,
+    );
   });
 });
 
