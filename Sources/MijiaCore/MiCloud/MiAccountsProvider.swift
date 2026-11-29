@@ -219,6 +219,15 @@ public actor MiAccountsProvider: HomeProvider {
         }
     }
 
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.attach(continuation, token: token) })
+    }
+
     private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) async {
         guard !isShutDown, token > activeEventStreamToken else {
             cont.finish()
@@ -243,7 +252,8 @@ public actor MiAccountsProvider: HomeProvider {
             publishStatus(force: true)
         }
         for account in accounts {
-            if let report = lastMiotTypePruneReports[account.id] {
+            if let report = lastMiotTypePruneReports[account.id],
+               (report.miHomeGeneration ?? 0) >= homeGeneration {
                 continuation?.yield(.miotTypePruneChanged(report))
             }
         }
@@ -364,6 +374,7 @@ public actor MiAccountsProvider: HomeProvider {
         for entry in keptChildren where !expiredAccounts.contains(entry.account.id) {
             if scopeBox.hasSelectionChanged(for: entry.account.id, rawSelection: rawSelection) {
                 snapshots.removeValue(forKey: entry.account.id)
+                lastMiotTypePruneReports.removeValue(forKey: entry.account.id)
                 freshAccounts.remove(entry.account.id)
                 retainedIdsToRefresh.insert(entry.account.id)
             }
@@ -437,6 +448,7 @@ public actor MiAccountsProvider: HomeProvider {
         isShutDown = true
         for task in forwardTasks.values { task.cancel() }
         forwardTasks.removeAll()
+        lastMiotTypePruneReports.removeAll()
         let currentChildren = children
         children = []
         for child in currentChildren { await child.provider.shutdown() }
@@ -451,6 +463,9 @@ public actor MiAccountsProvider: HomeProvider {
         for (accountId, snap) in snapshots where (snap.miHomeGeneration ?? 0) < generation {
             snapshots.removeValue(forKey: accountId)
             freshAccounts.remove(accountId)
+        }
+        for (accountId, report) in lastMiotTypePruneReports where (report.miHomeGeneration ?? 0) < generation {
+            lastMiotTypePruneReports.removeValue(forKey: accountId)
         }
         rebuildDeviceOwners()
         let providers = children.map(\.provider)
@@ -545,6 +560,7 @@ public actor MiAccountsProvider: HomeProvider {
         case .sessionExpired(let session):
             let expiredStatus = ConnectionStatus.disconnected(MiCloudError.sessionExpired.localizedDescription)
             expiredAccounts.insert(accountId)
+            lastMiotTypePruneReports.removeValue(forKey: accountId)
             disconnectedStatuses[accountId] = expiredStatus
             statuses[accountId] = expiredStatus
             publishLocalNetworkPermission()
@@ -567,7 +583,14 @@ public actor MiAccountsProvider: HomeProvider {
         case .doorbellRang(let ring):
             continuation?.yield(.doorbellRang(ring))
         case .miotTypePruneChanged(let report):
-            lastMiotTypePruneReports[accountId] = report
+            if let reportGen = report.miHomeGeneration, reportGen < homeGeneration {
+                return
+            }
+            if report.isEmpty {
+                lastMiotTypePruneReports.removeValue(forKey: accountId)
+            } else {
+                lastMiotTypePruneReports[accountId] = report
+            }
             continuation?.yield(.miotTypePruneChanged(report))
         case .haTypePruneChanged:
             break

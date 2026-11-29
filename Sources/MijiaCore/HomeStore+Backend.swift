@@ -302,6 +302,9 @@ extension HomeStore {
             // A provider that is mid-teardown can still deliver a buffered report; a scope the user
             // has since disabled must not resurrect its retained safety set (P3a-M).
             guard report.scope.isEmpty || isMiAccountEnabled(report.scope) else { return }
+            if let reportGen = report.miHomeGeneration, reportGen < miHomeGeneration {
+                return
+            }
             applyMiotTypePruneReport(report)
 
         case .haTypePruneChanged(let report):
@@ -1867,6 +1870,7 @@ extension HomeStore {
         selectRoom(nil)
 
         if liveMiContext {
+            dropMiTypePruneReportsForHomeSwitch()
             if !hasEnabledHASource, let cached = cachedMiHomeSnapshots[Self.miHomeCacheKey(for: id)] {
                 applyCachedMiHomeSnapshot(cached)
                 isSwitchingMiHome = false

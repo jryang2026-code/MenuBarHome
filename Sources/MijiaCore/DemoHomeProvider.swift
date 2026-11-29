@@ -59,6 +59,15 @@ public actor MockHomeProvider: HomeProvider {
         }
     }
 
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.register(continuation, token: token) })
+    }
+
     private func register(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
         guard token > activeEventStreamToken else {
             cont.finish()
@@ -235,6 +244,15 @@ public actor DemoHomeProvider: HomeProvider {
                 await self.register(cont, token: token)
             }
         }
+    }
+
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.register(continuation, token: token) })
     }
 
     private func register(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {

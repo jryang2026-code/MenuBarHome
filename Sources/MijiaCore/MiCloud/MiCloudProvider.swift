@@ -255,6 +255,15 @@ public actor MiCloudProvider: HomeProvider {
         }
     }
 
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.attach(continuation, token: token) })
+    }
+
     private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
         guard !isShutDown, token > activeEventStreamToken else {
             cont.finish()
@@ -564,7 +573,7 @@ public actor MiCloudProvider: HomeProvider {
     }
 
     private func runLoop() async {
-        guard !isShutDown else { return }
+        guard !isShutDown, !Task.isCancelled else { return }
         guard let session = account?.session ?? sessionLoader() else {
             api = nil
             continuation?.yield(.statusChanged(.disconnected(MiCloudError.notLoggedIn.localizedDescription)))
@@ -580,8 +589,14 @@ public actor MiCloudProvider: HomeProvider {
         self.session = session
         clearRejectionIfCredentialChanged(session)
         // Stop before any cloud call: this credential is the one the server refused and a Mi token
-        // cannot refresh itself, so every request until a new scan can only 401 again.
-        guard !isRejected(session) else { return }
+        // cannot refresh itself, so every request until a new scan can only 401 again. Replay the
+        // rejected/disconnected state so a re-subscribing stream never stalls silently.
+        if isRejected(session) {
+            lastReportedConnected = false
+            continuation?.yield(.statusChanged(.disconnected(MiCloudError.sessionExpired.localizedDescription)))
+            clearExpiredSnapshot()
+            return
+        }
         // The declaration is already stored, so a relaunch only reports it; no cloud call, no event.
         if session.expiryState(at: Date()) == .expired {
             api = nil
@@ -2300,7 +2315,8 @@ public actor MiCloudProvider: HomeProvider {
             scope: scope,
             hiddenIndexedDevices: plan.isPruned ? plan.hiddenIndexedDevices : [],
             hiddenDeviceIds: plan.isPruned ? plan.hiddenDeviceIds : [],
-            safetyDevices: safetyDevices
+            safetyDevices: safetyDevices,
+            miHomeGeneration: homeGeneration
         )))
     }
 

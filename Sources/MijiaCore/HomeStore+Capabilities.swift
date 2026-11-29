@@ -177,6 +177,7 @@ extension HomeStore {
         }
         if changed { persistIndexedDevices() }
         if enableSafetyAlerts,
+           snapshotGeneration != listeningSnapshotGeneration,
            !report.safetyDevices.isEmpty,
            report.safetyDevices != previousSafetyDevices {
             let alerts = evaluateSafetyAlerts(now: Date())
@@ -223,6 +224,15 @@ extension HomeStore {
     func clearMiotTypePruneReports() {
         guard !miotTypePruneReports.isEmpty else { return }
         miotTypePruneReports.removeAll()
+    }
+
+    /// Drops Xiaomi pruning reports when switching Mi Homes while preserving Home Assistant's
+    /// retained safety set. The newly selected home refills its own report on its first read.
+    func dropMiTypePruneReportsForHomeSwitch() {
+        guard !miotTypePruneReports.isEmpty else { return }
+        miotTypePruneReports = miotTypePruneReports.filter {
+            CapabilityReferenceEngine.connectionCapability(forScope: $0.key) == .homeAssistant
+        }
     }
 
     /// Devices a closed type keeps only for enabled alerts: evaluated for safety, never drawn, listed

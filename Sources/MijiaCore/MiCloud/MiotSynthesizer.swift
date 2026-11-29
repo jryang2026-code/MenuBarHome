@@ -1652,6 +1652,22 @@ public struct MiotTypePruneReport: Equatable, Sendable {
     /// Hidden devices whose enabled safety alerts still need evaluating; they are synthesised with
     /// the same values as the visible cards and never reach the panel.
     public let safetyDevices: [SmartDevice]
+    /// Mi Home switch generation that produced this report (#594); nil for Home Assistant or synthetic reports.
+    public let miHomeGeneration: UInt64?
+
+    public init(
+        scope: String,
+        hiddenIndexedDevices: [CapabilityIndexedDevice],
+        hiddenDeviceIds: Set<String>,
+        safetyDevices: [SmartDevice],
+        miHomeGeneration: UInt64? = nil
+    ) {
+        self.scope = scope
+        self.hiddenIndexedDevices = hiddenIndexedDevices
+        self.hiddenDeviceIds = hiddenDeviceIds
+        self.safetyDevices = safetyDevices
+        self.miHomeGeneration = miHomeGeneration
+    }
 
     public var isEmpty: Bool { hiddenIndexedDevices.isEmpty && hiddenDeviceIds.isEmpty && safetyDevices.isEmpty }
 }

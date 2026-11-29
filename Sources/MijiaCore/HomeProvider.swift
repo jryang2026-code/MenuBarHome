@@ -565,6 +565,15 @@ public actor HAWebSocketProvider: HomeProvider {
         eventStream { $0.providerEvent }
     }
 
+    nonisolated func makeDeferredEventStreamForTesting() -> (
+        stream: AsyncStream<HomeProviderEvent>,
+        attach: @Sendable () async -> Void
+    ) {
+        let token = eventStreamTokens.next()
+        let (stream, continuation) = AsyncStream<HomeProviderEvent>.makeStream()
+        return (stream, { await self.attachContinuation(continuation, token: token, transform: { $0.providerEvent }) })
+    }
+
     nonisolated func eventStream<Event: Sendable>(
         _ transform: @escaping @Sendable (HomeAdapterEvent) -> Event
     ) -> AsyncStream<Event> {
