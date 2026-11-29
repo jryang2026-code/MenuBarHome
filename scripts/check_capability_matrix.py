@@ -203,17 +203,6 @@ CODE_ANCHORS = (
         },
     },
     {
-        "id": "app-intents",
-        "macos": {
-            "path": "Sources/MenuBarMijiaApp/AppIntents.swift",
-            "symbol": "AppIntent",
-        },
-        "windows": {
-            "roots": ("windows/src", "windows/src-tauri/src"),
-            "symbol": "AppIntent",
-        },
-    },
-    {
         "id": "url-scheme",
         "macos": {
             "path": "Sources/MenuBarMijiaApp/MenuBarMijiaApp.swift",
@@ -222,17 +211,6 @@ CODE_ANCHORS = (
         "windows": {
             "path": "windows/src/core/appUrlCommand.ts",
             "symbol": "onOpenURL",
-        },
-    },
-    {
-        "id": "raycast-cli",
-        "macos": {
-            "path": "Sources/MijiaCore/RaycastSnapshot.swift",
-            "symbol": "RaycastSnapshot",
-        },
-        "windows": {
-            "path": "windows/src/core/raycastSnapshot.ts",
-            "symbol": "RaycastSnapshot",
         },
     },
     {

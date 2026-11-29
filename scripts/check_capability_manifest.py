@@ -13,7 +13,7 @@ ROOT_KEYS = frozenset({"schemaVersion", "hostCoreCapabilityMatrixIds", "capabili
 ENTRY_KEYS = frozenset({"id", "kind", "dependsOn", "defaultOnFreshInstall", "startupPolicy", "platforms", "capabilityMatrix"})
 EXPECTED_DEFAULTS: dict[str, bool] = {
     "xiaomi-cloud": False, "home-assistant": False,
-    "voice-input": False, "ai-assistant": False, "proactive-suggestions": True, "companion-integration": False,
+    "voice-input": False, "ai-assistant": False, "proactive-suggestions": True,
     "event-automation": True, "sensor-history": True, "plug-energy": True, "camera-live": True,
     "light": True, "plug": True, "climate": True, "fan": True, "cover": True, "appliance": True, "fridge": True,
     "vacuum": True, "speaker": True, "tv": True, "camera": True, "sensor": True, "valve": True, "generic": True,

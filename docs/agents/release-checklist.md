@@ -19,7 +19,7 @@
 
 ## 2. 版本号、变更日志与本地门禁（打 tag 前）
 
-- [ ] **七处版本元数据一致**：确认 `VERSION` 与 `windows/src-tauri/tauri.conf.json`、`windows/package.json`、`windows/package-lock.json`、`windows/src-tauri/Cargo.toml`、`windows/src-tauri/Cargo.lock`、`scripts/mijia`（`MCP_SERVER_INFO`）版本号完全一致（CI `verify-tag` 会通过 `scripts/check_release.sh` 校验）。
+- [ ] **六处版本元数据一致**：确认 `VERSION` 与 `windows/src-tauri/tauri.conf.json`、`windows/package.json`、`windows/package-lock.json`、`windows/src-tauri/Cargo.toml`、`windows/src-tauri/Cargo.lock` 版本号完全一致（CI `verify-tag` 会通过 `scripts/check_release.sh` 校验）。
 - [ ] **整理 [`CHANGELOG.md`](../../CHANGELOG.md)**：将「未发布」整理到新版本段；已在 `git tag` 的历史版本段严禁追加或改写。
 - [ ] **本地门禁全绿**：按 `AGENTS.md` 执行 `bash scripts/check.sh`（非 UI 改动至少 `bash scripts/check.sh --changed`）与 `bash scripts/check.sh --lint-only --script-tests`，确认无非预期跳过项。
 

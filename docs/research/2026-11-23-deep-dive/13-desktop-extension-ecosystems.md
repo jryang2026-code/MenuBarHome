@@ -58,7 +58,7 @@
 - 它同时声明了 3 个 Raycast AI `tools`（`get-entities`、`get-attributes`、`run-service`），并在 JSDoc 中明确教导模型「不要混批不同操作」「先拉实体列表并只拉一次」（`src/tools/get-entities.ts:17-22`、`src/tools/run-service.ts:25-44`）【源码】。
 - **缺点也很明显**：它要求用户在 Raycast 加密库里直接填写 Home Assistant 长效令牌和内网/外网 URL，凭据与连接逻辑（WS + mDNS + Ping）在 Node Worker 里重做了一遍，无法共享桌面主控端的设备去重、米家直连和防误触确认。
 
-**对照我们现有的 `raycast/`（[raycast/package.json](../../../raycast/package.json)、[raycast/src/](../../../raycast/src/)）**：
+**对照我们现有的 `raycast/`（`raycast/package.json`、`raycast/src/`）**：
 - **优势**：严格遵守 [ADR-0013](../../adr/0013-raycast-companion-contract.md)，零凭据、复用双端主控、支持拼音首字母、三层精确数值边界校验、高风险二次确认与锁屏拦截不绕过。
 - **明显差距**：
   1. **缺少 `no-view` 与快捷绑定能力**：目前 3 个命令全为 `mode: "view"`（`search-devices`、`search-scenes`、`ask`）。用户无法直接给「一键全关」「全屋关灯」「运行某场景」或「切换某设备」绑一个全局快捷键或一键静默执行，必须先打开列表或表单。
@@ -232,12 +232,12 @@
 
 | 我们文件 | 现状 | 对标做法 | 建议 | 成本 |
 | :--- | :--- | :--- | :--- | :---: |
-| [raycast/package.json](../../../raycast/package.json)<br>[raycast/src/](../../../raycast/src/) | 仅 3 个 `view` 命令；无 `no-view`、无 `menu-bar`、无 AI `tools`、无 `help.md` 与截图；`author` 仍为停用旧名 `jryang1997` | `raycast/extensions`（`extensions/homeassistant`）：`no-view` 静默命令（支持 `LaunchContext`）+ `menu-bar` + `tools` + `ai.instructions` + `help.md` | 新增 `run-quick-action`（`no-view`）、`devices-menu`（`menu-bar`，可选开关）、AI `tools`（`list-devices`/`control-device`/`run-scene`）；补齐 `help.md`、`@dark` 图标与 Store 规范检查（修正 `author`） | **M** |
-| [raycast/src/url.ts](../../../raycast/src/url.ts)<br>[raycast/src/search-devices.tsx](../../../raycast/src/search-devices.tsx) | 发令后死等 150ms 轮询写回结果才弹 Toast；亮度/色温固定阶梯选项 | `@raycast/api`：`Toast.Style.Animated` 即时反馈 + `useCachedPromise` 本地瞬时渲染 | 点击动作先弹 `Animated` Toast「正在执行…」，拿到 `lastCommandFeedback` 再原地更新为 Success/Failure；常用设备支持 Action 置顶或 `LaunchContext` 直达 | **S** |
-| [scripts/mijia](../../../scripts/mijia)<br>[scripts/mijia-mcp](../../../scripts/mijia-mcp) | `mijia-mcp` 仅支持 stdio；写工具 `destructiveHint` 全 `false`；无 `--read-only`；`prompts/list` 为空；无 Alfred/SwiftBar 输出子命令 | HA `mcp_server`（`ToolAnnotations` 保守默认、`read_only` 剥离写工具、`prompts` 引导）、`ha-mcp`（指出 stdio 脆弱性并推 Streamable HTTP）、Alfred Script Filter JSON | ① 为 `mijia-mcp` 增加 `--read-only` 与更准确的 `destructiveHint`（`run_scene` 含 `allOff` / `ask_home`）、填充 `prompts/list` 提供家居语义提示；② 新增 `mijia alfred` 与 `mijia swiftbar` 只读/URL 输出子命令 | **S** |
-| [Sources/MenuBarMijiaApp/AppIntents.swift](../../../Sources/MenuBarMijiaApp/AppIntents.swift) | 仅 4 个 Intent（`ToggleDevice`、`RunScene`、`AskAssistant`、`GetRoomClimate`），缺少按值调节（亮度/色温/空调温度/风扇）与内置快捷动作执行 | 对齐 [ADR-0013](../../adr/0013-raycast-companion-contract.md) 已落地的精确值契约与 `BuiltInURLScene` | 补齐 `SetBrightnessIntent`、`SetTemperatureIntent`、`RunQuickActionIntent`，全部复用 `HomeStore` 执行口与安全守卫 | **S** |
-| [Sources/MijiaCore/AppURLCommand.swift](../../../Sources/MijiaCore/AppURLCommand.swift)<br>[Sources/MijiaCore/RaycastSnapshot.swift](../../../Sources/MijiaCore/RaycastSnapshot.swift)<br>[Sources/MenuBarMijiaApp/URLCommandHandler.swift](../../../Sources/MenuBarMijiaApp/URLCommandHandler.swift) | 依赖 OS URL Scheme + 单文件快照轮询实现 IPC，无实时事件推送、高频旋钮调光开销大 | Stream Deck WS（`willAppear` 精准订阅 + `dialRotate` 300ms 分桶）+ PowerToys `x-cmdpal://` 队列上限与重校验 + Windows `companion.rs` 本地环回 HTTP | 保持 L1/L2 契约稳定；后续评估新增 **L5 本地环回 WS/HTTP 桥**（独立 Token 与限流），支撑 Stream Deck 插件与未来独立 MCP HTTP 传输 | **L** |
-| [windows/src-tauri/src/companion.rs](../../../windows/src-tauri/src/companion.rs) | 已实现带 `x-menubarhome-secret` 的本地 HTTP 单实例转发与 `raycast-snapshot.json` 原子写入，但仅用于内部转发与 Raycast/CLI，未接入 Windows 原生启动器生态 | Microsoft PowerToys CmdPal（WinRT out-of-proc COM + `Frozen` 桩缓存 + `ConfirmableCommand`） | 中远期基于 `Microsoft.CommandPalette.Extensions.Toolkit` 构建 Windows 伴生扩展，读同一份 `%LOCALAPPDATA%\MenuBarMijia\raycast-snapshot.json` 并通过本地 IPC/URI 转发指令 | **M** |
+| `raycast/package.json`<br>`raycast/src/` | 仅 3 个 `view` 命令；无 `no-view`、无 `menu-bar`、无 AI `tools`、无 `help.md` 与截图；`author` 仍为停用旧名 `jryang1997` | `raycast/extensions`（`extensions/homeassistant`）：`no-view` 静默命令（支持 `LaunchContext`）+ `menu-bar` + `tools` + `ai.instructions` + `help.md` | 新增 `run-quick-action`（`no-view`）、`devices-menu`（`menu-bar`，可选开关）、AI `tools`（`list-devices`/`control-device`/`run-scene`）；补齐 `help.md`、`@dark` 图标与 Store 规范检查（修正 `author`） | **M** |
+| `raycast/src/url.ts`<br>`raycast/src/search-devices.tsx` | 发令后死等 150ms 轮询写回结果才弹 Toast；亮度/色温固定阶梯选项 | `@raycast/api`：`Toast.Style.Animated` 即时反馈 + `useCachedPromise` 本地瞬时渲染 | 点击动作先弹 `Animated` Toast「正在执行…」，拿到 `lastCommandFeedback` 再原地更新为 Success/Failure；常用设备支持 Action 置顶或 `LaunchContext` 直达 | **S** |
+| `scripts/mijia`<br>`scripts/mijia-mcp` | `mijia-mcp` 仅支持 stdio；写工具 `destructiveHint` 全 `false`；无 `--read-only`；`prompts/list` 为空；无 Alfred/SwiftBar 输出子命令 | HA `mcp_server`（`ToolAnnotations` 保守默认、`read_only` 剥离写工具、`prompts` 引导）、`ha-mcp`（指出 stdio 脆弱性并推 Streamable HTTP）、Alfred Script Filter JSON | ① 为 `mijia-mcp` 增加 `--read-only` 与更准确的 `destructiveHint`（`run_scene` 含 `allOff` / `ask_home`）、填充 `prompts/list` 提供家居语义提示；② 新增 `mijia alfred` 与 `mijia swiftbar` 只读/URL 输出子命令 | **S** |
+| `Sources/MenuBarMijiaApp/AppIntents.swift` | 仅 4 个 Intent（`ToggleDevice`、`RunScene`、`AskAssistant`、`GetRoomClimate`），缺少按值调节（亮度/色温/空调温度/风扇）与内置快捷动作执行 | 对齐 [ADR-0013](../../adr/0013-raycast-companion-contract.md) 已落地的精确值契约与 `BuiltInURLScene` | 补齐 `SetBrightnessIntent`、`SetTemperatureIntent`、`RunQuickActionIntent`，全部复用 `HomeStore` 执行口与安全守卫 | **S** |
+| [Sources/MijiaCore/AppURLCommand.swift](../../../Sources/MijiaCore/AppURLCommand.swift)<br>`Sources/MijiaCore/RaycastSnapshot.swift`<br>[Sources/MenuBarMijiaApp/URLCommandHandler.swift](../../../Sources/MenuBarMijiaApp/URLCommandHandler.swift) | 依赖 OS URL Scheme + 单文件快照轮询实现 IPC，无实时事件推送、高频旋钮调光开销大 | Stream Deck WS（`willAppear` 精准订阅 + `dialRotate` 300ms 分桶）+ PowerToys `x-cmdpal://` 队列上限与重校验 + Windows `companion.rs` 本地环回 HTTP | 保持 L1/L2 契约稳定；后续评估新增 **L5 本地环回 WS/HTTP 桥**（独立 Token 与限流），支撑 Stream Deck 插件与未来独立 MCP HTTP 传输 | **L** |
+| `windows/src-tauri/src/companion.rs` | 已实现带 `x-menubarhome-secret` 的本地 HTTP 单实例转发与 `raycast-snapshot.json` 原子写入，但仅用于内部转发与 Raycast/CLI，未接入 Windows 原生启动器生态 | Microsoft PowerToys CmdPal（WinRT out-of-proc COM + `Frozen` 桩缓存 + `ConfirmableCommand`） | 中远期基于 `Microsoft.CommandPalette.Extensions.Toolkit` 构建 Windows 伴生扩展，读同一份 `%LOCALAPPDATA%\MenuBarMijia\raycast-snapshot.json` 并通过本地 IPC/URI 转发指令 | **M** |
 
 ---
 
@@ -323,12 +323,12 @@
 - [docs/adr/0020-backend-descriptor-table.md](../../adr/0020-backend-descriptor-table.md)
 - [docs/adr/0023-host-owned-builtin-capabilities.md](../../adr/0023-host-owned-builtin-capabilities.md)
 - [Sources/MijiaCore/AppURLCommand.swift](../../../Sources/MijiaCore/AppURLCommand.swift)
-- [Sources/MijiaCore/RaycastSnapshot.swift](../../../Sources/MijiaCore/RaycastSnapshot.swift)
+- `Sources/MijiaCore/RaycastSnapshot.swift`
 - [Sources/MenuBarMijiaApp/URLCommandHandler.swift](../../../Sources/MenuBarMijiaApp/URLCommandHandler.swift)
-- [Sources/MenuBarMijiaApp/AppIntents.swift](../../../Sources/MenuBarMijiaApp/AppIntents.swift)
-- [windows/src-tauri/src/companion.rs](../../../windows/src-tauri/src/companion.rs)
-- [raycast/package.json](../../../raycast/package.json)、[raycast/src/snapshot.ts](../../../raycast/src/snapshot.ts)、[raycast/src/url.ts](../../../raycast/src/url.ts)、[raycast/src/url-builder.ts](../../../raycast/src/url-builder.ts)、[raycast/src/search-devices.tsx](../../../raycast/src/search-devices.tsx)、[raycast/src/search-scenes.tsx](../../../raycast/src/search-scenes.tsx)、[raycast/src/ask.tsx](../../../raycast/src/ask.tsx)
-- [scripts/mijia](../../../scripts/mijia)、[scripts/mijia-mcp](../../../scripts/mijia-mcp)
+- `Sources/MenuBarMijiaApp/AppIntents.swift`
+- `windows/src-tauri/src/companion.rs`
+- `raycast/package.json`、`raycast/src/snapshot.ts`、`raycast/src/url.ts`、`raycast/src/url-builder.ts`、`raycast/src/search-devices.tsx`、`raycast/src/search-scenes.tsx`、`raycast/src/ask.tsx`
+- `scripts/mijia`、`scripts/mijia-mcp`
 
 **外部文档与检索来源（2026-11-23）**：
 - Alfred Script Filter JSON Format：https://www.alfredapp.com/help/workflows/inputs/script-filter/json/
