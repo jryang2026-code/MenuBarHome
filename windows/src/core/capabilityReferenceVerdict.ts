@@ -50,7 +50,7 @@ export const QUICK_ACTION_TARGET_CATEGORIES = {
 export interface TimerReference {
   readonly id: string; readonly name: string; readonly partition: TimerPartition;
   readonly targetIds: readonly string[]; readonly sourceScopes: readonly string[];
-  readonly allTargetsLGLan?: boolean; readonly pausedCapabilities?: readonly CapabilityID[];
+  readonly pausedCapabilities?: readonly CapabilityID[];
 }
 export type AutomationReferenceAction =
   | { readonly kind: "devices"; readonly targetIds: readonly string[] }
@@ -335,11 +335,6 @@ export function evaluateCapabilityDeactivation(
 
   for (const t of references.timers ?? []) {
     const kind: AffectedReferenceKind = t.partition === "waiting" ? "waitingTimer" : t.partition === "missed" ? "missedTimer" : "foreignTimer";
-    if (t.allTargetsLGLan) {
-      const lostLG = expand(t.targetIds).filter((id) => (beforeAvail.has(id) && !afterAvail.has(id)) || (disabledCats.has("tv") && !devById.has(id)));
-      if (lostLG.length > 0) addItem(kind, t.id, t.name, t.sourceScopes, lostLG, [...lostCaps(lostLG), ...(disabledCats.has("tv") ? ["tv" as const] : [])]);
-      continue;
-    }
     const r = inspect(t.id, t.targetIds, t.sourceScopes);
     if (!r.blocked && r.targets.length > 0) addItem(kind, t.id, t.name, r.scopes.length > 0 ? r.scopes : t.sourceScopes, r.targets, r.caps);
   }
@@ -436,11 +431,10 @@ export function revalidatePausedTimer(options: {
   readonly devices: readonly CapabilityIndexedDevice[]; readonly scenes?: readonly SceneReference[];
   readonly deviceGroups?: readonly DeviceGroupReference[];
 }): PausedTimerResumeDisposition {
-  const active = new Set(options.activeConnectionScopes), lgOnly = Boolean(options.timer.allTargetsLGLan);
-  if (!lgOnly && !timerScopesMatch(options.timer.sourceScopes, active)) return "partitionForeign";
-  if (lgOnly && !options.selection.enabledCategories.includes("tv")) return "keepPaused";
+  const active = new Set(options.activeConnectionScopes);
+  if (!timerScopesMatch(options.timer.sourceScopes, active)) return "partitionForeign";
   const activeStamped = options.timer.sourceScopes.filter((s) => active.has(s));
-  if (!lgOnly && !activeStamped.some((s) => isSourceEnabled(options.selection, null, s))) return "keepPaused";
+  if (!activeStamped.some((s) => isSourceEnabled(options.selection, null, s))) return "keepPaused";
   for (const cap of options.timer.pausedCapabilities ?? []) {
     if (CAPABILITY_EXPECTED_KIND[cap] === "connection") {
       const conn = cap as ConnectionCapabilityID;
@@ -469,7 +463,7 @@ export function revalidatePausedTimer(options: {
     }
   }
   if (hasMissingTarget) {
-    if (!lgOnly && activeStamped.some((s) => !isSourceEnabled(options.selection, null, s))) return "keepPaused";
+    if (activeStamped.some((s) => !isSourceEnabled(options.selection, null, s))) return "keepPaused";
     return "moveToMissed";
   }
   return options.fireAtEpochSeconds <= options.nowEpochSeconds ? "moveToMissed" : "armWaiting";

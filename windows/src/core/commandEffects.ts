@@ -129,7 +129,6 @@ export function applyCommandToDevices(
             k.isMuted = command.isOn;
           } else if (k.mediaEntityId === command.entityId) {
             k.state = command.isOn ? "on" : "standby";
-            if (command.isOn) k.isScreenOff = false;
           }
         } else if (k.kind === "humidifier" && k.entityId === command.entityId) {
           k.isOn = command.isOn;
@@ -225,7 +224,6 @@ export function applyCommandToDevices(
         if (k.kind === "tv") {
           if (k.turnOnButtonId === command.entityId || k.powerOnActionId === command.entityId) {
             k.state = "on";
-            k.isScreenOff = false;
           } else if (k.powerOffActionId === command.entityId) {
             k.state = "standby";
           }

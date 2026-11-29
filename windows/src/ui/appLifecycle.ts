@@ -43,8 +43,6 @@ import { quickActionTitle } from "../core/quickActions.js";
 import { normalizeGlobalShortcut, recordShortcutFromKeyEvent, tr3 } from "./panelPrefs.js";
 import { APP_VERSION } from "./appConstants.js";
 import { invokeTauriVoid } from "./transport.js";
-import { getDdcDisplayController } from "./ddcDisplaySection.js";
-import { getTVBridgeController } from "./tvBridgeSection.js";
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { loadSettings, stripCredentialFieldsFromStoredCopies, evaluateLegacyOnboardingMigration, writeSettingsForStorage } from "./settings.js";
 import { normalizeSettingsTab, type SettingsTab } from "./settingsViews.js";
@@ -423,7 +421,6 @@ export async function clearHostSessionAndDualSourceState(
     appDiagnosticsLog.clear();
     host.dualSourceCoordinator?.reset(false);
     host.dualSourceCoordinator = null;
-    host.builtInDeviceMacs = {};
     await clearNativeCanonicalRegistry().catch(() => {});
     host.dualSourceEnabledOverride = null;
     if (host.settings) {
@@ -1220,7 +1217,6 @@ export function disposeAppLifecycle(host: object): void {
   const state = hostLifecycles.get(host);
   if (!state || state.disposed) return;
   state.disposed = true;
-  void getTVBridgeController().dispose();
   clearTimerInterval(state, host);
   clearRecoveryListeners(state);
   clearKeyListeners(state);
@@ -1267,8 +1263,6 @@ export function bindLifecycleRecovery(
     if ((ownerDoc as { readonly visibilityState?: string }).visibilityState === "hidden") {
       // Clearing the flags is not enough: the mounted dialog/expanded list must leave the DOM too.
       if (collapseActivityStackOnHide(host)) host.render?.();
-      // Optional TV bridge: lets the bridge sleep; a no-op while switched off.
-      getTVBridgeController().onPanelHidden();
     } else {
       notifyPanelWakeLifecycle(host);
     }
@@ -1286,9 +1280,6 @@ export function bindLifecycleRecovery(
     notePanelInteraction(host);
     state.syncTimerSchedule?.();
     controller.trigger("focus");
-    // Optional DDC/CI monitor card: lists displays on show, and does nothing while switched off.
-    getDdcDisplayController().onPanelShown();
-    getTVBridgeController().onPanelShown();
   };
   const onOnline = () => {
     if (state.disposed || !isLifecycleHostAttached(host)) {

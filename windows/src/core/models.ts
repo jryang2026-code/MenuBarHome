@@ -185,8 +185,6 @@ export interface TvSpec {
   volumePercent: number;
   isMuted?: boolean;
   readonly muteSwitchEntityId?: string | null;
-  isScreenOff?: boolean;
-  readonly isPairingPromptActive?: boolean;
   currentSource: string | null;
   readonly availableSources: readonly string[];
   readonly turnOnButtonId?: string | null;
@@ -1353,11 +1351,7 @@ export function deviceStatusSummary(device: SmartDevice): string {
       return `${play} · ${t("音量 {percent}%", { percent: k.volumePercent })}`;
     }
     case "tv": {
-      if (k.isPairingPromptActive) return t("请在电视上确认配对");
       if (k.state === "off" || k.state === "standby") return t("待机");
-      if (k.isScreenOff) {
-        return k.volumePresent === false ? t("熄屏") : `${t("熄屏")} · ${k.volumePercent}%`;
-      }
       const src = k.currentSource?.trim() ?? "";
       if (k.isMuted) {
         return src ? `${src} · ${t("已静音")}` : t("已静音");
