@@ -14,6 +14,7 @@ mod network_monitor;
 mod placement;
 mod system_events;
 mod update;
+mod upgrade_cleanup;
 mod webview_lifecycle;
 mod win_theme;
 mod window;
@@ -369,6 +370,7 @@ fn main() {
             secure_store_set,
             secure_store_delete,
             secure_store_list_mi_account_slots,
+            upgrade_cleanup::run_upgrade_cleanup_1_5_0,
             hide_panel,
             finish_hide_panel,
             quit_app,
