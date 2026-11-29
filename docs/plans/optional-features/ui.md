@@ -133,7 +133,7 @@
 
 | ID | 范围及主要文件 | 依赖（能力） | 通道／高风险面 | 快照 | 规模／模型档位 |
 | --- | --- | --- | --- | --- | --- |
-| WP1a | 对接并审阅内置清单、双端解析与穷尽门禁。拟建 `Shared/capability-manifest.json`、`docs/capabilities.json`、双端映射。零行为。 | 架构的内置能力清单与零行为兼容映射 | PR／5 | 否 | 350–650 行／高智商设计、审查 |
+| WP1a | 对接并审阅内置清单、双端解析与穷尽门禁。拟建 Shared/capability-manifest.json（已于 1.5.0 P9 移除）、`docs/capabilities.json`、双端映射。零行为。 | 架构的内置能力清单与零行为兼容映射 | PR／5 | 否 | 350–650 行／高智商设计、审查 |
 | WP1b | 定义引用判决和黄金语料，判决引擎按端随首个消费者落地。拟建 capability_selection_golden.json（拟建，放在 Tests/Fixtures）、`GoldenCorpusTests.swift`、`windows/tests/core.test.ts`。 | WP1a。架构的引用判决、规范身份与暂停复验 | PR／2、3、5 | 否 | 350–700 行／高智商设计、审查 |
 | WP1c | 连接停用、回收与统一写门，先米家再 HA，两端分开。Windows 的 TS 停用/写门与 Rust 可取消连接各自成 PR。Core `HomeStore+Backend.swift`、`HomeProvider.swift`、`MiCloud/MiAccountsProvider.swift`，`cloudRefresh.ts`、`sourceSwitch.ts`、Rust `home_assistant.rs`。 | WP1a/b。架构的米家账号暂停、HA 暂停和可等待断开，共用 `activeBackends` 输入 | PR／1、2 | 否 | 每端每切片 450–780 行／高智商设计、普通实现、审查 |
 | WP1d | 裁剪设备类型并保留安全信号、原始归属和宿主拒写。先米家和 HA 窗帘，按平台扩展。摄像机类型与实况回收同切片。Core `MiCloud/MiCloudProvider.swift`、`HAHomeSnapshot.swift`、`HomeStore+ControlWrite.swift`，`cloudRefresh.ts`、`commandDispatch.ts`、`CameraLivePanelController.swift`、`cameraLive.ts`、Rust `camera.rs`。 | WP1b/c 对应端。架构的米家属性计划、HA 本机裁剪、安全独立采集及摄像机懒启动/回收 | PR／2、3 | 是，类型状态及实况回归 | 每端每批 400–780 行／高智商设计、普通实现、审查 |

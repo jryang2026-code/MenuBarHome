@@ -270,7 +270,7 @@ Scrypted（以视频 NVR、HomeKit/Matter 桥接和低延迟设备自动化闻�
 | 我们文件 | 现状 | 对标做法 | 建议 | 成本 |
 | :--- | :--- | :--- | :--- | :---: |
 | [HomeBackendDescriptor.swift](../../../Sources/MijiaCore/HomeBackendDescriptor.swift) / [homeProvider.ts](../../../windows/src/core/homeProvider.ts) | `HomeBackend` 为三值封闭枚举，第三个源 LG 电视绕开接缝直接插卡（ADR-0020 已记录） | Scrypted 接口即能力（`ScryptedDeviceBase` + `RpcPeer`）；Homebridge `ChildBridgeService` 统一桥接模型 | 保持 `HomeBackend` 封闭不动；若评估进程外适配器，单独设计平行的 `ExternalAdapterSlot` 投影层，不把 `HomeBackend` 改开放字符串 | **M** |
-| [Shared/capability-manifest.json](../../../Shared/capability-manifest.json) | 静态记录内置连接/功能/设备类型及依赖，受静态门禁校验 | SmartThings `config.yaml`（权限声明）+ Homebridge `config.schema.json`（UI 表单） | 保持内置清单纯洁；若引入外部适配器，使用独立 `adapter-manifest.json`（含 `permissions` 与 `configSchema`），与内置清单隔离 | **S** |
+| `Shared/capability-manifest.json` | 静态记录内置连接/功能/设备类型及依赖，受静态门禁校验 | SmartThings `config.yaml`（权限声明）+ Homebridge `config.schema.json`（UI 表单） | 保持内置清单纯洁；若引入外部适配器，使用独立 `adapter-manifest.json`（含 `permissions` 与 `configSchema`），与内置清单隔离 | **S** |
 | [HomeStore+Capabilities.swift](../../../Sources/MijiaCore/HomeStore+Capabilities.swift) / [HomeStore+Security.swift](../../../Sources/MijiaCore/HomeStore+Security.swift) | 已有完备的单点写入门（`capabilityWriteRejection`）与高风险二次确认防漂移核验（`ModalDeviceContext`） | Scrypted `AccessControls` 四维过滤；ioBroker `States` ACK 隔离 | **直接复用并作为强约束**：所有进程外适配器写请求必须经过此写入门与 `ManualControlPolicy`，严禁适配器旁路直控 | **S** |
 | [CredentialVault.swift](../../../Sources/MijiaCore/CredentialVault.swift) / [secureStore.ts](../../../windows/src/core/secureStore.ts) | 全应用凭据收敛于单一 Keychain Vault / Windows 凭据槽 | Node-RED `credentials.js` 分库加密；ioBroker `encryptedNative` 按实例隔离密钥 | 为外部适配器分配独立隔离槽位（`adapter:<id>:secret`），仅通过 stdin RPC 按需单次下发给对应子进程，严禁读取主 Vault | **M** |
 | `Sources/MijiaCore/MiCloud/XiaomiCameraBridge.swift` / `windows/src-tauri/src/companion.rs` | 已有子进程二进制路径/mtime 校验（`Go2RTCOwnerRecord`）与 Rust Loopback Secret HTTP IPC | Homebridge `ChildBridgeService`（`maxRestarts=4` + `stableRunResetMs=5min`）+ ioBroker `MAX_CRASHES=3` + Scrypted `ping` 心跳 | 把 `XiaomiCameraBridge` 的“进程身份校验”与 Homebridge/ioBroker 的“崩溃退避熔断 + 稳定期复位”抽象为通用子进程监督基元 | **M** |
@@ -317,7 +317,7 @@ Scrypted（以视频 NVR、HomeKit/Matter 桥接和低延迟设备自动化闻�
 - [docs/adr/0013-raycast-companion-contract.md](../../../docs/adr/0013-raycast-companion-contract.md)
 - [docs/adr/0020-backend-descriptor-table.md](../../../docs/adr/0020-backend-descriptor-table.md)
 - [docs/adr/0023-host-owned-builtin-capabilities.md](../../../docs/adr/0023-host-owned-builtin-capabilities.md)
-- [Shared/capability-manifest.json](../../../Shared/capability-manifest.json)
+- `Shared/capability-manifest.json`
 - [Sources/MijiaCore/HomeBackendDescriptor.swift](../../../Sources/MijiaCore/HomeBackendDescriptor.swift)
 - [Sources/MijiaCore/HomeStore+Capabilities.swift](../../../Sources/MijiaCore/HomeStore+Capabilities.swift)
 - [Sources/MijiaCore/HomeStore+Security.swift](../../../Sources/MijiaCore/HomeStore+Security.swift)

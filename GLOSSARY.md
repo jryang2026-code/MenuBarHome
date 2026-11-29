@@ -26,14 +26,6 @@ _Avoid_: Server type（服务器类型）、Mode（模式）
 `Sources/MijiaCore/HomeBackendDescriptor.swift` 为每个 `HomeBackend` 枚举值建立的集中描述表条目（`HomeBackend.descriptor`，含显示名、是否已配置、主/全量连接源标识、provider 工厂）与唯一生效后端计算（`HomeBackendDescriptor.activeBackends` / `HomeStore.activeBackends`，ADR-0020）；由穷尽 `switch` 承载，不是运行时插件扩展点。
 _Avoid_: Plugin（插件）、Registry（注册表）
 
-**CapabilityManifest（内置能力清单）**：
-`Shared/capability-manifest.json` 声明连接（`ConnectionCapabilityID`）、功能（`FeatureID`）、设备类型（`DeviceCategoryID`）稳定 ID、种类、硬依赖、新装默认、启动策略、平台可用性与 `docs/capabilities.json` 映射的纯数据契约（ADR-0023），由双端封闭枚举/字面量联合穷尽解析，不含持久状态、凭据秘密或设备危险等级。
-_Avoid_: Plugin manifest（插件清单）、Dynamic registry（动态注册表）
-
-**CapabilityDeactivationVerdict（能力停用引用判决）**：
-宿主在停用连接、功能或设备类型前由 `CapabilityReferenceEngine`（Windows：`capabilityReferenceVerdict.ts`）输出的纯函数判决契约（`allowed` / `requiresPauseConfirmation` / `blocked`），汇总受影响定时/自动化/快捷动作、软提示、安全保留集（`hiddenSafetyRetainedDeviceIds`）与宿主写入门（`ControlTargetGateVerdict`），由双端共读 `Tests/Fixtures/capability_selection_golden.json` 校验。
-_Avoid_: Silent drop（静默丢弃）、Filter-only disable（仅过滤隐藏）
-
 **LocalNetworkEndpoint（局域网端点）**：
 不离开本机或家庭网络的地址（回环、私有/Tailscale 网段、`.local`/`.lan`/`.home.arpa`/`.internal`、无点单段主机名，ccTLD/`xn--` 除外）；凭据只发给 HTTPS 或局域网端点，其余 HTTP HA 须逐一经用户明文确认；连接前同时在双端校验 DNS 解析结果（`Sources/MijiaCore/HAPlaintextConsent.swift` / `windows/src-tauri/src/network.rs`）防范 DNS 重绑定。
 _Avoid_: Intranet（内网）、Trusted host（可信主机）
@@ -127,10 +119,6 @@ _Avoid_: Local scene（本地场景）、Custom script（自定义脚本）
 **allOffTargets（全关目标）**：
 当前视图内开启中且允许参与「全关」的 `SmartDevice` 集合（macOS `HomeStore.allOffTargets`；Windows `models.ts:allOffTargets`，插座、扫地机、摄像机等默认不加入，支持单设备覆盖；通用卡不可加入）。
 _Avoid_: All devices（全部设备）
-
-**DeviceTypeSelection（设备类型选择）**：
-用户持久化的设备类型选择（全部已支持类型 / 只用灯和开关 / 自己选），存于连接选择的同一记录（`extraFields.enabledCategories`），决定面板、搜索、AI 目录与直接控制入口纳入哪些 `DeviceCategoryID`。它只裁剪可用集合，安全保留集由 `partitionCapabilityDevices` 决定；缺失即「未选择」= 显示全部。Windows 见 `deviceTypeSelection.ts` 与 `deviceTypeSelectionView.ts`（P4b-W）。
-_Avoid_: DeviceListCut（一次性房间/类型筛选）、Device visibility（单台设备手动隐藏）
 
 **DeviceListCut（房间或类型筛选）**：
 内存态一次性筛选（全部 / 单房间 / 单设备类型），不写入磁盘且不改写房间计数/磁贴尺寸基准。

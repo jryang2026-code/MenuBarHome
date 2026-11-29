@@ -117,7 +117,6 @@ jobs:
             bash scripts/check.sh --lint-only
             python3 scripts/check_doc_links.py
             python3 scripts/check_capability_matrix.py
-            python3 scripts/check_capability_manifest.py
             python3 scripts/check_supported_devices.py
           fi
       - name: Test NAS deployment safety

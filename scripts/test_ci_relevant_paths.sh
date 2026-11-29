@@ -63,8 +63,8 @@ expect_true_keys "release and finalize workflow edits run lint and script tests 
     ".github/workflows/release.yml\n.github/workflows/finalize.yml\n" \
     code scripts
 
-expect_true_keys "Shared capability manifest runs lint, macOS, Windows, and Linux core" \
-    "Shared/capability-manifest.json\n" \
+expect_true_keys "Shared device labels runs lint, macOS, Windows, and Linux core" \
+    "Shared/deviceLabels.json\n" \
     code macos windows core
 
 expect_true_keys "unknown path falls back to full CI" \
