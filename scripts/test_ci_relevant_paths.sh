@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ALL_KEYS=(code macos windows core raycast scripts website macos_build appintents windows_native nas go2rtc tv_bridge)
+ALL_KEYS=(code macos windows core scripts website macos_build windows_native nas go2rtc tv_bridge)
 failures=0
 
 expect_true_keys() {
@@ -59,7 +59,7 @@ expect_true_keys "record_snapshots script runs the macOS snapshot job and script
     "scripts/record_snapshots.sh\n" \
     code macos scripts
 
-expect_true_keys "Tests/* changes do not trigger macos_build or appintents" \
+expect_true_keys "Tests/* changes do not trigger macos_build" \
     "Tests/MijiaCoreTests/HomeStoreTests.swift\nTests/MenuBarMijiaAppTests/SnapshotTests.swift\n" \
     code macos core
 

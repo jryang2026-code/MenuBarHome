@@ -92,16 +92,16 @@ spdx_document "MenuBarHome-${version}-windows-x64" > "$good/MenuBarHome-${versio
 printf 'tampered\n' > "$good/$dmg"
 expect_draft 1 'draft-assets rejects an installer whose SHA-256 does not match'
 
-# check_release.sh tag 版本一致性自测（含 scripts/mijia、package-lock.json 与 Cargo.lock）
+# check_release.sh tag 版本一致性自测（含 package-lock.json 与 Cargo.lock）
 tag_repo="$workdir/tag-repo"
-mkdir -p "$tag_repo/windows/src-tauri" "$tag_repo/scripts"
+mkdir -p "$tag_repo/windows/src-tauri"
 git -C "$tag_repo" init -q
 git -C "$tag_repo" config user.email t@example.com
 git -C "$tag_repo" config user.name t
 git -C "$tag_repo" config commit.gpgsign false
 
 write_tag_repo_files() {
-    local ver="$1" mijia_ver="$2" lock_ver="$3" cargo_lock_ver="$4"
+    local ver="$1" lock_ver="$2" cargo_lock_ver="$3"
     printf '%s\n' "$ver" > "$tag_repo/VERSION"
     printf '{"version":"%s","bundle":{"active":true,"targets":["nsis","msi"]}}\n' "$ver" \
         > "$tag_repo/windows/src-tauri/tauri.conf.json"
@@ -118,9 +118,6 @@ EOF
 [[package]]
 name = "menubarmijia-windows"
 version = "$cargo_lock_ver"
-EOF
-    cat > "$tag_repo/scripts/mijia" <<EOF
-MCP_SERVER_INFO = {"name": "menubarmijia", "version": "$mijia_ver"}
 EOF
     git -C "$tag_repo" add -A
     git -C "$tag_repo" commit -q -m "release $ver" --allow-empty
@@ -145,18 +142,15 @@ expect_tag() {
     fi
 }
 
-write_tag_repo_files "1.2.5" "1.2.5" "1.2.5" "1.2.5"
-expect_tag 0 "v1.2.5" "tag accepts matching VERSION, package/lock, Cargo.toml/lock, and scripts/mijia"
+write_tag_repo_files "1.2.5" "1.2.5" "1.2.5"
+expect_tag 0 "v1.2.5" "tag accepts matching VERSION, package/lock, and Cargo.toml/lock"
 expect_tag 0 "v1.2.5" "tag accepts push ref refs/tags/v1.2.5" "" "push" "refs/tags/v1.2.5" "tag"
 expect_tag 1 "v1.2.5" "tag rejects push ref refs/heads/main" "推送触发的 ref refs/heads/main 不是 refs/tags/v1.2.5" "push" "refs/heads/main" "branch"
 
-write_tag_repo_files "1.2.5" "1.2.0" "1.2.5" "1.2.5"
-expect_tag 1 "v1.2.5" "tag rejects stale scripts/mijia MCP_SERVER_INFO version" "scripts/mijia MCP_SERVER_INFO"
-
-write_tag_repo_files "1.2.5" "1.2.5" "1.2.0" "1.2.5"
+write_tag_repo_files "1.2.5" "1.2.0" "1.2.5"
 expect_tag 1 "v1.2.5" "tag rejects stale windows/package-lock.json version" "windows/package-lock.json"
 
-write_tag_repo_files "1.2.5" "1.2.5" "1.2.5" "1.2.0"
+write_tag_repo_files "1.2.5" "1.2.5" "1.2.0"
 expect_tag 1 "v1.2.5" "tag rejects stale windows/src-tauri/Cargo.lock version" "windows/src-tauri/Cargo.lock"
 
 # 若当前环境 openssl 支持 Ed25519，额外实测 assets 模式拒绝仅含 DMG 的单平台签名清单

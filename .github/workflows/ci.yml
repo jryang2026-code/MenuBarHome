@@ -23,11 +23,9 @@ jobs:
       macos: ${{ steps.filter.outputs.macos }}
       windows: ${{ steps.filter.outputs.windows }}
       core: ${{ steps.filter.outputs.core }}
-      raycast: ${{ steps.filter.outputs.raycast }}
       scripts: ${{ steps.filter.outputs.scripts }}
       website: ${{ steps.filter.outputs.website }}
       macos_build: ${{ steps.filter.outputs.macos_build }}
-      appintents: ${{ steps.filter.outputs.appintents }}
       windows_native: ${{ steps.filter.outputs.windows_native }}
       nas: ${{ steps.filter.outputs.nas }}
       go2rtc: ${{ steps.filter.outputs.go2rtc }}
@@ -47,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           full_ci() {
-            printf 'code=true\nmacos=true\nwindows=true\ncore=true\nraycast=true\nscripts=true\nwebsite=true\nmacos_build=true\nappintents=true\nwindows_native=true\nnas=true\ngo2rtc=true\ntv_bridge=true\n' >> "$GITHUB_OUTPUT"
+            printf 'code=true\nmacos=true\nwindows=true\ncore=true\nscripts=true\nwebsite=true\nmacos_build=true\nwindows_native=true\nnas=true\ngo2rtc=true\ntv_bridge=true\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$REF_NAME" = "refs/heads/main" ]; then
@@ -87,7 +85,7 @@ jobs:
           fi
           git diff --name-only --no-renames "$base" "$head" > "$RUNNER_TEMP/changed.txt"
           scope="$(bash scripts/ci_relevant_paths.sh < "$RUNNER_TEMP/changed.txt")"
-          for key in code macos windows core raycast scripts website macos_build appintents windows_native nas go2rtc tv_bridge; do
+          for key in code macos windows core scripts website macos_build windows_native nas go2rtc tv_bridge; do
             if ! printf '%s\n' "$scope" | grep -Eq "^${key}=(true|false)$"; then
               full_ci
               echo "unexpected scope output; running full CI"
@@ -163,29 +161,6 @@ jobs:
             scripts/linux-check/.build
             scripts/linux-check/.work
           key: ${{ steps.linux-cache.outputs.cache-primary-key }}
-
-  raycast:
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.raycast == 'true'
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-        node: [22]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: raycast
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-          cache-dependency-path: raycast/package-lock.json
-      - name: Test and typecheck the Raycast extension
-        run: npm ci --no-audit --no-fund && npm test && npm run typecheck
 
   website:
     needs: changes
@@ -441,49 +416,6 @@ jobs:
             exit 1
           fi
 
-  macos-appintents:
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.appintents == 'true' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-26-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Select Xcode 26.6
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
-        with:
-          xcode-version: "26.6"
-      - id: appintents-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .derived
-          key: appintents-v4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
-          restore-keys: |
-            appintents-v4-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore source mtimes for the Xcode cache
-        run: bash scripts/ci_restore_mtimes.sh
-      - name: App Intents metadata
-        run: APP_INTENTS_ONLY=1 APP_INTENTS_CONFIGURATION=Debug bash scripts/build_app.sh
-      - name: Trim Xcode derived data
-        if: success() && github.ref == 'refs/heads/main'
-        run: |
-          find .derived -type d \( -name ModuleCache -o -name Index.noindex \) -prune -exec rm -rf {} + 2>/dev/null || true
-          rm -f .derived/appintents-build.log
-          du -sh .derived 2>/dev/null || true
-      - name: Save Xcode derived data
-        if: success() && github.ref == 'refs/heads/main' && steps.appintents-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .derived
-          key: ${{ steps.appintents-cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: appintents-log
-          path: .derived/appintents-build.log
-          if-no-files-found: ignore
-
   macos-release:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.macos_build == 'true' || github.event_name == 'workflow_dispatch')
@@ -525,7 +457,6 @@ jobs:
       - name: Build app (release native)
         env:
           ARCHS: native
-          SKIP_APP_INTENTS: "1"
         run: bash scripts/build_app.sh
       - name: Save patched go2rtc cache
         if: success() && github.ref == 'refs/heads/main' && steps.go2rtc-ptz-cache.outputs.cache-hit != 'true'
@@ -537,7 +468,6 @@ jobs:
         if: success() && github.ref == 'refs/heads/main'
         run: |
           find .build -type d \( -name ModuleCache -o -name Index.noindex \) -prune -exec rm -rf {} + 2>/dev/null || true
-          rm -f .build/appintents-build.log
           du -sh .build 2>/dev/null || true
       - name: Save Swift build cache
         if: success() && github.ref == 'refs/heads/main' && steps.swift-release-cache.outputs.cache-hit != 'true'
@@ -549,7 +479,7 @@ jobs:
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
 
   ci:
-    needs: [changes, nas-safety, linux-core, raycast, website, go2rtc-test, tv-bridge-test, windows-core, windows-camera-bin, windows-rust-test, windows-installer, macos-test, macos-release, macos-appintents]
+    needs: [changes, nas-safety, linux-core, website, go2rtc-test, tv-bridge-test, windows-core, windows-camera-bin, windows-rust-test, windows-installer, macos-test, macos-release]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -561,13 +491,11 @@ jobs:
           MACOS: ${{ needs.changes.outputs.macos }}
           WINDOWS: ${{ needs.changes.outputs.windows }}
           CORE: ${{ needs.changes.outputs.core }}
-          RAYCAST: ${{ needs.changes.outputs.raycast }}
           WEBSITE: ${{ needs.changes.outputs.website }}
           GO2RTC: ${{ needs.changes.outputs.go2rtc }}
           TV_BRIDGE: ${{ needs.changes.outputs.tv_bridge }}
           NAS: ${{ needs.nas-safety.result }}
           LINUX: ${{ needs.linux-core.result }}
-          RAYCAST_RES: ${{ needs.raycast.result }}
           WEBSITE_RES: ${{ needs.website.result }}
           GO2RTC_TEST: ${{ needs.go2rtc-test.result }}
           TV_BRIDGE_TEST: ${{ needs.tv-bridge-test.result }}
@@ -577,10 +505,8 @@ jobs:
           WINDOWS_INSTALLER: ${{ needs.windows-installer.result }}
           MACOS_TEST: ${{ needs.macos-test.result }}
           MACOS_RELEASE: ${{ needs.macos-release.result }}
-          MACOS_INTENTS: ${{ needs.macos-appintents.result }}
           WINDOWS_NATIVE_ACTIVE: ${{ (needs.changes.outputs.windows_native == 'true' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
           MACOS_BUILD_ACTIVE: ${{ (needs.changes.outputs.macos_build == 'true' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
-          APPINTENTS_ACTIVE: ${{ (needs.changes.outputs.appintents == 'true' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
         run: |
           set -euo pipefail
           if [ "${CHANGES:-}" != "success" ]; then
@@ -610,7 +536,6 @@ jobs:
           }
           check_job "nas-safety" "$NAS" "always"
           check_job "linux-core" "$LINUX" "$CORE"
-          check_job "raycast" "$RAYCAST_RES" "$RAYCAST"
           check_job "website" "$WEBSITE_RES" "$WEBSITE"
           check_job "go2rtc-test" "$GO2RTC_TEST" "$GO2RTC"
           check_job "tv-bridge-test" "$TV_BRIDGE_TEST" "$TV_BRIDGE"
@@ -620,5 +545,4 @@ jobs:
           check_job "windows-installer" "$WINDOWS_INSTALLER" "$WINDOWS_NATIVE_ACTIVE"
           check_job "macos-test" "$MACOS_TEST" "$MACOS"
           check_job "macos-release" "$MACOS_RELEASE" "$MACOS_BUILD_ACTIVE"
-          check_job "macos-appintents" "$MACOS_INTENTS" "$APPINTENTS_ACTIVE"
           exit "$fail"

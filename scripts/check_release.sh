@@ -120,26 +120,6 @@ print(f"{top} {root_pkg}")
 PY
 }
 
-mijia_mcp_version() {
-    python3 - scripts/mijia <<'PY'
-import ast
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    tree = ast.parse(handle.read(), filename=sys.argv[1])
-for node in tree.body:
-    if isinstance(node, ast.Assign):
-        for target in node.targets:
-            if isinstance(target, ast.Name) and target.id == "MCP_SERVER_INFO":
-                info = ast.literal_eval(node.value)
-                version = info.get("version") if isinstance(info, dict) else None
-                if isinstance(version, str) and version.strip():
-                    print(version.strip())
-                    raise SystemExit(0)
-raise SystemExit(f"无法从 {sys.argv[1]} 读取 MCP_SERVER_INFO['version']")
-PY
-}
-
 if command -v sha256sum >/dev/null 2>&1; then
     HASH_CMD=(sha256sum)
 elif command -v shasum >/dev/null 2>&1; then
@@ -228,13 +208,6 @@ validate_tag() {
         cargo_lock_ver="$(cargo_lock_version)"
         [ "$cargo_lock_ver" = "$version" ] \
             || fail "windows/src-tauri/Cargo.lock 中 menubarmijia-windows 的版本 ${cargo_lock_ver:-<缺失>} 与 VERSION=$version 不一致"
-    fi
-
-    if [ -f scripts/mijia ]; then
-        local mcp_version
-        mcp_version="$(mijia_mcp_version)" || fail "无法读取 scripts/mijia 的 MCP_SERVER_INFO 版本"
-        [ "$mcp_version" = "$version" ] \
-            || fail "scripts/mijia MCP_SERVER_INFO 的版本 $mcp_version 与 VERSION=$version 不一致"
     fi
 
     info "标签与版本校验通过：$tag @ $head_sha"
