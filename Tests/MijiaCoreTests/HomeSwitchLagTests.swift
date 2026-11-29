@@ -625,6 +625,29 @@ struct HomeSwitchLagTests {
         }
     }
 
+    private func drainStreamEvents(
+        _ stream: AsyncStream<HomeProviderEvent>,
+        timeout: Duration = .seconds(5)
+    ) async -> (events: [HomeProviderEvent], finished: Bool) {
+        await withTaskGroup(of: (events: [HomeProviderEvent], finished: Bool)?.self) { group in
+            group.addTask {
+                var collected: [HomeProviderEvent] = []
+                for await event in stream {
+                    if Task.isCancelled { return nil }
+                    collected.append(event)
+                }
+                return Task.isCancelled ? nil : (collected, true)
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? ([], false)
+        }
+    }
+
     private func waitForTask(
         _ task: Task<Void, Never>,
         timeout: Duration = .seconds(3)
@@ -1187,7 +1210,8 @@ struct HomeSwitchLagTests {
         let homeBListGate = HomeSwitchGate()
         await api.setDeviceListGate(homeBListGate)
         store.selectMiHome(scopedHomeB)
-        #expect(store.typeHiddenSafetyDevices.isEmpty, "switching Mi Home must clear Home A hidden devices immediately")
+        #expect(store.typeHiddenSafetyDevices.map(\.id) == ["leak-a"],
+                "switching Mi Home must keep retained hidden safety devices until gen-1 arrives")
         let enteredHomeB = await waitUntilGateEntered(homeBListGate, timeout: .seconds(5))
         try #require(enteredHomeB, "expected switchMiHome(generation: 1) to start fetching home-b")
 
@@ -1197,10 +1221,9 @@ struct HomeSwitchLagTests {
         let probe2 = provider.makeDeferredEventStreamForTesting()
         await probe1.attach()
         await probe2.attach()
-        var replayedDuringSwitch: [HomeProviderEvent] = []
-        for await event in probe1.stream {
-            replayedDuringSwitch.append(event)
-        }
+        let drainedProbe1 = await drainStreamEvents(probe1.stream, timeout: .seconds(5))
+        try #require(drainedProbe1.finished, "superseded probe1 stream must finish promptly on re-attach")
+        let replayedDuringSwitch = drainedProbe1.events
         #expect(replayedDuringSwitch.contains {
             if case .statusChanged = $0 { return true }
             return false
@@ -1209,7 +1232,8 @@ struct HomeSwitchLagTests {
             if case .miotTypePruneChanged = $0 { return true }
             return false
         }, "gen-0 Home A pruning report must not replay after switch to gen-1 Home B")
-        // Verify HomeStore directly discards a late buffered gen-0 prune report.
+        // Verify HomeStore directly discards late buffered gen-0 prune reports without overwriting
+        // or clearing the retained hidden safety set.
         let lateGen0Report = MiotTypePruneReport(
             scope: accA.id,
             hiddenIndexedDevices: [],
@@ -1225,8 +1249,34 @@ struct HomeSwitchLagTests {
             )],
             miHomeGeneration: 0
         )
-        store.handleProviderEvent(.miotTypePruneChanged(lateGen0Report))
-        #expect(store.typeHiddenSafetyDevices.isEmpty, "HomeStore must discard stale-generation Mi prune reports")
+        let staleDifferentGen0Report = MiotTypePruneReport(
+            scope: accA.id,
+            hiddenIndexedDevices: [],
+            hiddenDeviceIds: ["leak-stale-gen0"],
+            safetyDevices: [SmartDevice(
+                id: "leak-stale-gen0", name: "过期水浸", roomId: "\(accA.id)/room-a", roomName: "客厅",
+                model: "bkxh.flood.yf02", isOnline: true,
+                kind: .sensor(SensorSpec(
+                    battery: 90,
+                    observations: [SensorObservation(sourceId: "leak-stale-gen0#miot:2", kind: .leak, alarming: true)]
+                )),
+                accountId: accA.id
+            )],
+            miHomeGeneration: 0
+        )
+        let staleEmptyGen0Report = MiotTypePruneReport(
+            scope: accA.id,
+            hiddenIndexedDevices: [],
+            hiddenDeviceIds: [],
+            safetyDevices: [],
+            miHomeGeneration: 0
+        )
+        store.handleProviderEvent(.miotTypePruneChanged(staleDifferentGen0Report))
+        #expect(store.typeHiddenSafetyDevices.map(\.id) == ["leak-a"],
+                "HomeStore must discard stale-generation Mi prune reports without overwriting retained devices")
+        store.handleProviderEvent(.miotTypePruneChanged(staleEmptyGen0Report))
+        #expect(store.typeHiddenSafetyDevices.map(\.id) == ["leak-a"],
+                "HomeStore must discard stale-generation empty Mi prune reports without clearing retained devices")
 
         // 4. Release Home B's in-flight switch fetch -> gen-1 Home B report lands on the active stream
         // (`probe2`), and re-subscribing HomeStore replays gen-1 Home B (`dev-b` + `leak-b`).
@@ -1328,6 +1378,156 @@ struct HomeSwitchLagTests {
         }
         #expect(replayedHA, "HA pruning report must still replay across a Mi home switch")
         #expect(!replayedStaleMi, "stale gen-0 Mi pruning report must not replay from DualSourceHomeProvider after switchMiHome(generation: 1)")
+        await dual.shutdown()
+    }
+
+    @Test("Switching Mi home in dual-source mode preserves long-run timers of hidden safety devices still in scope")
+    @MainActor
+    func switchingMiHomeInDualSourcePreservesHiddenSafetyLongRunTimer() async throws {
+        let haURL = "http://192.168.1.61:8123"
+        let haScope = "ha:\(haURL)"
+        let miScope = MiAccount(session: Self.sessionA).id
+
+        let haVisibleLight = SmartDevice(
+            id: "ha-light-keep", name: "HA 书房灯", roomId: "ha-study", roomName: "书房",
+            model: "ha.light", isOnline: true,
+            kind: .light(.init(entityId: "light.ha_study", isOn: true))
+        )
+        let devALight = SmartDevice(
+            id: "dev-a", name: "A 客厅灯", roomId: "room-a", roomName: "客厅",
+            model: "yeelink.light.ceiling22", isOnline: true,
+            kind: .light(.init(entityId: "miot:dev-a:2", isOn: true)),
+            accountId: miScope
+        )
+        let devBLight = SmartDevice(
+            id: "dev-b", name: "B 卧室灯", roomId: "room-b", roomName: "卧室",
+            model: "yeelink.light.ceiling22", isOnline: true,
+            kind: .light(.init(entityId: "miot:dev-b:2", isOn: true)),
+            accountId: miScope
+        )
+        let miHeaterPlug = SmartDevice(
+            id: "mi-heater-a", name: "A 取暖器插座", roomId: "room-a", roomName: "客厅",
+            model: "cuco.plug.v3", isOnline: true,
+            kind: .plug(PlugSpec(switchEntityId: "miot:mi-heater-a:2", isOn: true, powerWatts: 1500, powerWritable: true)),
+            accountId: miScope
+        )
+        let miOtherPlug = SmartDevice(
+            id: "mi-heater-b", name: "B 取暖器插座", roomId: "room-b", roomName: "卧室",
+            model: "cuco.plug.v3", isOnline: true,
+            kind: .plug(PlugSpec(switchEntityId: "miot:mi-heater-b:2", isOn: true, powerWatts: 1200, powerWritable: true)),
+            accountId: miScope
+        )
+        let homes = [
+            HomeOption(id: "home-a", name: "A 家", deviceCount: 2),
+            HomeOption(id: "home-b", name: "B 家", deviceCount: 2),
+        ]
+
+        func makePruneReport(devices: [SmartDevice], generation: UInt64) -> MiotTypePruneReport {
+            MiotTypePruneReport(
+                scope: miScope,
+                hiddenIndexedDevices: devices.map { device in
+                    let keys = device.referencedEntityIds.isEmpty ? [device.id] : device.referencedEntityIds
+                    return CapabilityIndexedDevice(
+                        id: device.id, name: device.name, category: device.capabilityCategoryID,
+                        connection: .xiaomiCloud, sourceScope: miScope,
+                        isSourceAvailable: true, upstreamHiddenOrDisabled: false, participatesInAllOff: false,
+                        safetySignals: [.longRunningPlug], readKeys: keys, safetyReadKeys: keys
+                    )
+                },
+                hiddenDeviceIds: Set(devices.map(\.id)),
+                safetyDevices: devices,
+                miHomeGeneration: generation
+            )
+        }
+
+        let defaults = InMemoryUserDefaults()
+        let vault = CredentialVault(storage: MemoryVaultStorage().storage)
+        defaults.set(haURL, forKey: "ha_server_url")
+        defaults.set(HomeBackend.homeAssistant.rawValue, forKey: "home_backend")
+        _ = KeychainHelper.saveToken("ha-token", defaults: defaults, vault: vault)
+
+        let haMock = MockHomeProvider(snapshot: SynthesizedHome(
+            rooms: [RoomArea(id: "ha-study", name: "书房")],
+            devices: [haVisibleLight]
+        ))
+        let miProvider = ControlledHomeSwitchProvider()
+        let dual = DualSourceHomeProvider(homeAssistant: haMock, xiaomiCloud: miProvider)
+        let store = HomeStore(provider: dual, credentialVault: vault, defaults: defaults)
+        defer { Task { await dual.shutdown() } }
+        store.toastAutoDismissInterval = nil
+        // Keep safety alerts off until the initial hidden plugs have landed so we can seed the
+        // heater's long-run timer deterministically at -35m before switching Mi homes.
+        store.enableSafetyAlerts = false
+        var selection = store.capabilitySelection
+        selection.enabledConnections.formUnion([.homeAssistant, .xiaomiCloud])
+        selection.enabledConnectionScopes.formUnion([haScope, miScope])
+        selection.enabledCategories.remove(.plug)
+        store.capabilitySelection = selection
+
+        await miProvider.waitUntilAttached()
+        var allHomesSnap = SynthesizedHome(
+            rooms: [RoomArea(id: "room-a", name: "客厅"), RoomArea(id: "room-b", name: "卧室")],
+            devices: [devALight, devBLight]
+        )
+        allHomesSnap.homes = homes
+        allHomesSnap.miHomeGeneration = 0
+        await miProvider.emit(.statusChanged(.connected))
+        await miProvider.emit(.miotTypePruneChanged(makePruneReport(devices: [miHeaterPlug, miOtherPlug], generation: 0)))
+        await miProvider.emit(.snapshotUpdated(allHomesSnap))
+
+        #expect(await waitForMainActor("dual all-homes loaded with hidden heaters", timeout: .seconds(5)) {
+            Set(store.devices.map(\.id)) == [haVisibleLight.id, devALight.id, devBLight.id]
+                && Set(store.typeHiddenSafetyDevices.map(\.id)) == [miHeaterPlug.id, miOtherPlug.id]
+                && store.homes.count == 2
+        })
+
+        // Seed the hidden heater's accumulated runtime at 35 minutes before now (< 45m threshold).
+        store.enableSafetyAlerts = true
+        let seededAt = Date().addingTimeInterval(-35 * 60)
+        #expect(store.evaluateSafetyAlerts(now: seededAt).isEmpty)
+
+        // Switch from "all homes" (nil) -> "home-a" while the gen-1 Mi read is delayed.
+        // DualSourceHomeProvider.switchMiHome publishes an HA-only intermediate snapshot before
+        // gen-1 lands; HomeStore must retain the previous Mi pruning report so SafetyMonitor does
+        // not wipe activeSinceByDeviceId for mi-heater-a during that intermediate evaluation.
+        let snapshotGenBeforeSwitch = store.snapshotGeneration
+        store.selectMiHome("home-a")
+        #expect(store.isSwitchingMiHome)
+        #expect(store.devices.map(\.id) == [haVisibleLight.id])
+        #expect(Set(store.typeHiddenSafetyDevices.map(\.id)) == [miHeaterPlug.id, miOtherPlug.id],
+                "selectMiHome must not drop Mi pruning reports synchronously")
+
+        #expect(await waitForMainActor("dual HA-only intermediate snapshot evaluated during switch", timeout: .seconds(5)) {
+            store.snapshotGeneration > snapshotGenBeforeSwitch
+                && store.devices.map(\.id) == [haVisibleLight.id]
+                && store.isSwitchingMiHome
+        })
+        #expect(await miProvider.switchedGenerations == [1])
+        #expect(store.typeHiddenSafetyDevices.contains { $0.id == miHeaterPlug.id },
+                "hidden heater must remain in typeHiddenSafetyDevices across intermediate HA-only snapshot")
+
+        // Now deliver the delayed gen-1 read for home-a (containing mi-heater-a, dropping mi-heater-b).
+        var homeASnap = SynthesizedHome(
+            rooms: [RoomArea(id: "room-a", name: "客厅")],
+            devices: [devALight]
+        )
+        homeASnap.homes = homes
+        homeASnap.miHomeGeneration = 1
+        await miProvider.emit(.miotTypePruneChanged(makePruneReport(devices: [miHeaterPlug], generation: 1)))
+        await miProvider.emit(.snapshotUpdated(homeASnap))
+
+        #expect(await waitForMainActor("gen-1 home-a settled with retained heater", timeout: .seconds(5)) {
+            Set(store.devices.map(\.id)) == [haVisibleLight.id, devALight.id]
+                && !store.isSwitchingMiHome
+                && store.typeHiddenSafetyDevices.map(\.id) == [miHeaterPlug.id]
+        })
+
+        // Original 45-minute deadline (seededAt + 45m) is ~10m after the switch: must not fire
+        // early at 44m, and must fire at the original 45m deadline (would miss if timer reset).
+        #expect(store.evaluateSafetyAlerts(now: seededAt.addingTimeInterval(44 * 60)).isEmpty)
+        let deadlineAlerts = store.evaluateSafetyAlerts(now: seededAt.addingTimeInterval(45 * 60 + 1))
+        #expect(deadlineAlerts.map(\.id).contains("longrun:\(miHeaterPlug.id)"),
+                "hidden heater accumulated runtime must be preserved and alert at the original 45m deadline")
         await dual.shutdown()
     }
 

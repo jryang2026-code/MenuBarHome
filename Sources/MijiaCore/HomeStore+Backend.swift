@@ -1870,7 +1870,6 @@ extension HomeStore {
         selectRoom(nil)
 
         if liveMiContext {
-            dropMiTypePruneReportsForHomeSwitch()
             if !hasEnabledHASource, let cached = cachedMiHomeSnapshots[Self.miHomeCacheKey(for: id)] {
                 applyCachedMiHomeSnapshot(cached)
                 isSwitchingMiHome = false
