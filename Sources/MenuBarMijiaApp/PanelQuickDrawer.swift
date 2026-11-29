@@ -81,10 +81,10 @@ final class PanelQuickDrawerState {
 struct PanelQuickDrawerToggleButton: View {
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     let isExpanded: Bool
-    let theme: PanelTheme
     let action: () -> Void
 
     var body: some View {
+        let shape = Capsule(style: .continuous)
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: "sparkles")
@@ -102,9 +102,15 @@ struct PanelQuickDrawerToggleButton: View {
                     .foregroundStyle(isExpanded ? Color.accentColor : Color.secondary)
             }
             .padding(.horizontal, 9)
-            .frame(height: theme == .liquidGlass ? 30 : 32)
-            .contentShape(Capsule(style: .continuous))
-            .modifier(QuickDrawerToggleSurface(theme: theme, isExpanded: isExpanded))
+            .frame(height: 32)
+            .contentShape(shape)
+            .classicAdaptiveGlass(in: shape, tint: isExpanded ? .accentColor : nil, interactive: true)
+            .overlay(
+                shape.strokeBorder(
+                    isExpanded ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
+                    lineWidth: DesignTokens.hairline
+                )
+            )
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -115,28 +121,5 @@ struct PanelQuickDrawerToggleButton: View {
         .panelHelp(isExpanded
             ? L10n.tr("收起快捷场景与推荐（⌘K）", "Collapse shortcuts and suggestions (⌘K)")
             : L10n.tr("展开快捷场景与推荐（⌘K）", "Expand shortcuts and suggestions (⌘K)"))
-    }
-}
-
-private struct QuickDrawerToggleSurface: ViewModifier {
-    let theme: PanelTheme
-    let isExpanded: Bool
-
-    func body(content: Content) -> some View {
-        let shape = Capsule(style: .continuous)
-        switch theme {
-        case .liquidGlass:
-            content
-                .adaptiveGlass(in: shape, tint: isExpanded ? .accentColor : nil, interactive: true)
-        case .classic:
-            content
-                .classicAdaptiveGlass(in: shape, tint: isExpanded ? .accentColor : nil, interactive: true)
-                .overlay(
-                    shape.strokeBorder(
-                        isExpanded ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
-                        lineWidth: DesignTokens.hairline
-                    )
-                )
-        }
     }
 }

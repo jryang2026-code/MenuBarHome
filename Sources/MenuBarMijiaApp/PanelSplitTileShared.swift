@@ -1,7 +1,7 @@
 import SwiftUI
 import MijiaCore
 
-// MARK: - Split-Tile Action Layout (Shared Classic & Liquid Glass)
+// MARK: - Split-Tile Action Layout
 
 public enum DeviceTilePrimaryKind: Equatable, Sendable {
     case togglePower
@@ -108,7 +108,7 @@ public enum DeviceTileActionLayout: Equatable, Sendable {
 
 // MARK: - Shared Compact Split-Tile Header View
 
-/// Shared compact tile header used by both `DeviceCardView` (Liquid Glass) and `ClassicDeviceCardView` (Classic).
+/// Shared compact tile header used by `ClassicDeviceCardView`.
 /// Left zone triggers primary toggle/live action; right zone opens/collapses the adjustment drawer;
 /// single-action tiles render a single full-tile button without misleading affordances.
 struct SplitDeviceTileHeader<Orb: View, Badge: View, QuickBadge: View>: View {
@@ -508,7 +508,6 @@ struct PanelLongTailBar: View {
     let hiddenCount: Int
     let isExpanded: Bool
     let rooms: [PanelRoomBrowseOption]
-    let theme: PanelTheme
     let onToggleExpand: () -> Void
     let onSelectRoom: (String) -> Void
 
@@ -530,7 +529,7 @@ struct PanelLongTailBar: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 11)
                 .frame(maxWidth: .infinity, minHeight: DesignTokens.minHitTarget)
-                .modifier(PanelCapsuleSurface(theme: theme))
+                .classicAdaptiveGlass(in: Capsule(style: .continuous), interactive: true)
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
@@ -561,7 +560,7 @@ struct PanelLongTailBar: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
                     .frame(minHeight: DesignTokens.minHitTarget)
-                    .modifier(PanelCapsuleSurface(theme: theme))
+                    .classicAdaptiveGlass(in: Capsule(style: .continuous), interactive: true)
                     .contentShape(Capsule(style: .continuous))
                 }
                 .menuStyle(.button)
@@ -571,19 +570,6 @@ struct PanelLongTailBar: View {
                 .accessibilityLabel(Text(PanelDeviceOrganizer.browseByRoomTitle()))
                 .panelHelp(L10n.tr("按房间筛选设备", "Filter devices by room"))
             }
-        }
-    }
-}
-
-private struct PanelCapsuleSurface: ViewModifier {
-    let theme: PanelTheme
-
-    func body(content: Content) -> some View {
-        switch theme {
-        case .classic:
-            content.classicAdaptiveGlass(in: Capsule(style: .continuous), interactive: true)
-        case .liquidGlass:
-            content.adaptiveGlass(in: Capsule(style: .continuous), interactive: true)
         }
     }
 }

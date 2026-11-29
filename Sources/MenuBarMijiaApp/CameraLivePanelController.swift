@@ -2043,35 +2043,33 @@ struct CameraControlBarView: View {
         let bar = CameraControlBar(spec: spec)
         let motion = bar.moreItems.filter { if case .toggleMotion = $0.action { return true }; return false }
         let night = bar.moreItems.filter { if case .setNightShot = $0.action { return true }; return false }
-        AdaptiveGlassContainer(spacing: 6) {
-            HStack(spacing: 6) {
-                if let power = bar.power {
-                    Button {
-                        guard let device else { return }
-                        _ = store.togglePrimary(device)
-                    } label: {
-                        Label(power.title, systemImage: power.symbol)
-                    }
-                    .buttonStyle(PillActionButtonStyle(isSelected: power.isSelected, tintColor: .cyan))
-                    .accessibilityAddTraits(power.isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
-                    .accessibilityRemoveTraits(power.isSelected ? AccessibilityTraits() : AccessibilityTraits.isSelected)
+        HStack(spacing: 6) {
+            if let power = bar.power {
+                Button {
+                    guard let device else { return }
+                    _ = store.togglePrimary(device)
+                } label: {
+                    Label(power.title, systemImage: power.symbol)
                 }
-
-                if !bar.moreItems.isEmpty {
-                    Menu {
-                        ForEach(motion) { item in menuButton(item) }
-                        if !motion.isEmpty, !night.isEmpty { Divider() }
-                        ForEach(night) { item in menuButton(item) }
-                    } label: {
-                        CameraMenuPillLabel(title: L10n.tr("更多 ▾", "More ▾"))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                }
-
-                Spacer(minLength: 0)
+                .buttonStyle(PillActionButtonStyle(isSelected: power.isSelected, tintColor: .cyan))
+                .accessibilityAddTraits(power.isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
+                .accessibilityRemoveTraits(power.isSelected ? AccessibilityTraits() : AccessibilityTraits.isSelected)
             }
+
+            if !bar.moreItems.isEmpty {
+                Menu {
+                    ForEach(motion) { item in menuButton(item) }
+                    if !motion.isEmpty, !night.isEmpty { Divider() }
+                    ForEach(night) { item in menuButton(item) }
+                } label: {
+                    CameraMenuPillLabel(title: L10n.tr("更多 ▾", "More ▾"))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)

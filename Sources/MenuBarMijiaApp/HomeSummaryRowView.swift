@@ -9,13 +9,12 @@ struct HomeSummaryRowView: View {
 
     let summary: HomeSummary
     let activeListCut: DeviceListCut
-    let theme: PanelTheme
     let onTapCapsule: (HomeSummaryCapsule) -> Void
 
     var body: some View {
         if !summary.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: theme == .classic ? ClassicDesign.Space.s : 6) {
+                HStack(spacing: ClassicDesign.Space.s) {
                     ForEach(summary.capsules) { capsule in
                         capsuleButton(capsule)
                     }
@@ -55,7 +54,7 @@ struct HomeSummaryRowView: View {
         let isCriticalAlert = capsule.kind == .alerts && capsule.alertSeverity == .alert
 
         return Button {
-            _ = withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                 onTapCapsule(capsule)
             }
         } label: {
@@ -69,9 +68,9 @@ struct HomeSummaryRowView: View {
                     .foregroundStyle(selected ? .primary : (isCriticalAlert ? tint : .primary.opacity(0.88)))
                     .lineLimit(1)
             }
-            .padding(.horizontal, theme == .classic ? ClassicDesign.Space.m : 9)
+            .padding(.horizontal, ClassicDesign.Space.m)
             .padding(.vertical, 4)
-            .frame(minHeight: theme == .classic ? ClassicDesign.iconButton : 26)
+            .frame(minHeight: ClassicDesign.iconButton)
             .background(
                 Capsule(style: .continuous)
                     .fill(tint.opacity(
@@ -87,7 +86,7 @@ struct HomeSummaryRowView: View {
                         lineWidth: selected || isCriticalAlert ? 1 : 0
                     )
             )
-            .modifier(HomeSummaryCapsuleSurface(theme: theme))
+            .classicAdaptiveGlass(in: Capsule(style: .continuous), interactive: true)
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
@@ -99,19 +98,6 @@ struct HomeSummaryRowView: View {
                 : L10n.tr("点击筛选或定位相关设备", "Click to filter or jump to matching devices")
         ))
         .accessibilityIdentifier("home-summary-capsule-\(capsule.kind.rawValue)")
-    }
-}
-
-private struct HomeSummaryCapsuleSurface: ViewModifier {
-    let theme: PanelTheme
-
-    func body(content: Content) -> some View {
-        switch theme {
-        case .classic:
-            content.classicAdaptiveGlass(in: Capsule(style: .continuous), interactive: true)
-        case .liquidGlass:
-            content.adaptiveGlass(in: Capsule(style: .continuous), interactive: true)
-        }
     }
 }
 

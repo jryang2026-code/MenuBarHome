@@ -15,7 +15,6 @@ struct TransientStackView: View {
     let store: HomeStore
     /// Already filtered by the panel: a toast the pinned notice repeats never reaches this surface.
     let toast: ToastNotice?
-    let theme: PanelTheme
     let onHeightChange: (CGFloat) -> Void
 
     @State private var isExpanded: Bool
@@ -33,12 +32,10 @@ struct TransientStackView: View {
         store: HomeStore,
         toast: ToastNotice?,
         initialExpanded: Bool = false,
-        theme: PanelTheme = .liquidGlass,
         onHeightChange: @escaping (CGFloat) -> Void = { _ in }
     ) {
         self.store = store
         self.toast = toast
-        self.theme = theme
         self.onHeightChange = onHeightChange
         _isExpanded = State(initialValue: initialExpanded)
         _isManuallyExpanded = State(initialValue: initialExpanded)
@@ -57,12 +54,7 @@ struct TransientStackView: View {
     /// Reduced motion never offsets or scales; only the opacity changes.
     private var peekOffset: CGFloat {
         guard !reduceMotion else { return 0 }
-        switch theme {
-        case .liquidGlass:
-            return StackedCardGeometry.offsetY(depth: 1)
-        case .classic:
-            return ClassicStackedCardGeometry.transform(depth: 1).offsetY
-        }
+        return ClassicStackedCardGeometry.transform(depth: 1).offsetY
     }
 
     var body: some View {
@@ -173,12 +165,7 @@ struct TransientStackView: View {
                 .background {
                     GeometryReader { proxy in
                         if !reduceMotion {
-                            switch theme {
-                            case .liquidGlass:
-                                StackedCardBackplate(depth: 1, size: proxy.size)
-                            case .classic:
-                                ClassicStackedCardBackplate(depth: 1, size: proxy.size)
-                            }
+                            ClassicStackedCardBackplate(depth: 1, size: proxy.size)
                         }
                     }
                     .allowsHitTesting(false)
@@ -271,11 +258,11 @@ struct TransientStackView: View {
                 }
             }
             .keyboardShortcut("z", modifiers: .command)
-            .themedPillButtonStyle(theme, isSelected: true, tintColor: DesignTokens.active)
+            .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: DesignTokens.active))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .themedAdaptiveGlass(theme, in: shape)
+        .classicAdaptiveGlass(in: shape)
         .clipShape(shape)
     }
 
@@ -297,11 +284,11 @@ struct TransientStackView: View {
             // Inside the stack every card fills the row, so the two edges line up.
             banner
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .themedAdaptiveGlass(theme, in: stackShape)
+                .classicAdaptiveGlass(in: stackShape)
                 .clipShape(stackShape)
         } else {
             banner
-                .themedAdaptiveGlass(theme, in: Capsule(style: .continuous))
+                .classicAdaptiveGlass(in: Capsule(style: .continuous))
         }
     }
 

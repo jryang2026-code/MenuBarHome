@@ -959,6 +959,21 @@ extension ClassicControlCenterPanel {
     }
 }
 
+/// Applies a modifier only when there is one; keeps a single view identity either way.
+struct OptionalModifier<Wrapped: ViewModifier>: ViewModifier {
+    let wrapped: Wrapped?
+
+    init(_ wrapped: Wrapped?) { self.wrapped = wrapped }
+
+    func body(content: Content) -> some View {
+        if let wrapped {
+            content.modifier(wrapped)
+        } else {
+            content
+        }
+    }
+}
+
 // MARK: - Kind Chip Row Policy
 
 /// The classic panel's kind-chip row: visible while a kind filter is on, hidden behind a second tap

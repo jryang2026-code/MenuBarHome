@@ -29,7 +29,6 @@ enum LocalNetworkSystemSettings {
 struct DeviceTransportReadoutRow: View {
     let deviceId: String
     let store: HomeStore
-    var theme: PanelTheme = .liquidGlass
 
     var body: some View {
         if let diagnostics = store.deviceTransportDiagnostics[deviceId] {
@@ -67,10 +66,10 @@ struct DeviceTransportReadoutRow: View {
             DetailValueText(text: L10n.tr("云端转发", "Cloud Relay"), color: .secondary)
         case .cooldown:
             Button(L10n.tr("重试", "Retry")) { store.retryDeviceLAN(deviceId) }
-                .themedPillButtonStyle(theme)
+                .buttonStyle(ClassicPillActionButtonStyle())
         case .localNetworkBlocked:
             Button(L10n.tr("打开系统设置", "Open System Settings")) { LocalNetworkSystemSettings.open() }
-                .themedPillButtonStyle(theme, isSelected: true, tintColor: .orange)
+                .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .orange))
         }
     }
 
@@ -109,25 +108,20 @@ struct DeviceTransportReadoutRow: View {
 }
 
 struct DeviceCardContextMenuItems: View {
-    @Environment(\.headerlessStackMenu) private var headerlessStackMenu
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @AppStorage(GroupPrefs.groupsKey) private var groupsRaw: String = "[]"
 
     let device: SmartDevice
     let store: HomeStore
-    var theme: PanelTheme = .liquidGlass
     let isExpanded: Bool
 
     private var layoutScope: String { store.selectedRoomId ?? "all" }
     private var panelLayout: PanelLayoutStore { PanelLayoutStore.shared(for: store.userDefaults) }
     private var chosenSize: TileSize {
-        let raw = panelLayout.size(of: device.id, scope: layoutScope)
-        return theme == .classic ? classicTileSize(raw) : raw
+        classicTileSize(panelLayout.size(of: device.id, scope: layoutScope))
     }
     private var isFavorite: Bool { store.favoriteDeviceIds.contains(device.id) }
-    private var availableSizes: [TileSize] {
-        theme == .classic ? classicTileSizes : TileSize.allCases
-    }
+    private var availableSizes: [TileSize] { classicTileSizes }
 
     private func setSize(_ size: TileSize) {
         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
@@ -295,14 +289,6 @@ struct DeviceCardContextMenuItems: View {
             Label(L10n.tr("移到分组", "Move to Group"), systemImage: "folder")
         }
 
-        if theme == .liquidGlass, let parentMenu = headerlessStackMenu {
-            Menu {
-                parentMenu.makeContent()
-            } label: {
-                Label(parentMenu.title, systemImage: parentMenu.symbol)
-            }
-        }
-
         Divider()
 
         Button {
@@ -360,7 +346,7 @@ struct DeviceCardContextMenuItems: View {
             }
         }
 
-        if DeviceCardView.showsAllOffMenuOption(for: device) {
+        if ClassicDeviceCardView.showsAllOffMenuOption(for: device) {
             Button {
                 store.setJoinsAllOff(!store.joinsAllOff(device), deviceId: device.id)
             } label: {
@@ -387,7 +373,6 @@ struct DeviceCardContextMenuItems: View {
 struct LocalNetworkPermissionBannerView: View {
     let blockedFeatures: Set<LocalNetworkBlockedFeature>
     let store: HomeStore
-    var theme: PanelTheme = .liquidGlass
     var inSettings: Bool = false
 
     private var subsystemNames: String {
@@ -414,15 +399,27 @@ struct LocalNetworkPermissionBannerView: View {
                 }
             }
             HStack(spacing: 8) {
-                Button(L10n.tr("打开系统设置", "Open System Settings")) {
-                    LocalNetworkSystemSettings.open()
-                }
-                .themedPillButtonStyle(theme, isSelected: true, tintColor: .orange)
+                if inSettings {
+                    Button(L10n.tr("打开系统设置", "Open System Settings")) {
+                        LocalNetworkSystemSettings.open()
+                    }
+                    .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .orange))
 
-                Button(L10n.tr("重试连接", "Retry")) {
-                    store.refreshNow()
+                    Button(L10n.tr("重试连接", "Retry")) {
+                        store.refreshNow()
+                    }
+                    .buttonStyle(PillActionButtonStyle())
+                } else {
+                    Button(L10n.tr("打开系统设置", "Open System Settings")) {
+                        LocalNetworkSystemSettings.open()
+                    }
+                    .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .orange))
+
+                    Button(L10n.tr("重试连接", "Retry")) {
+                        store.refreshNow()
+                    }
+                    .buttonStyle(ClassicPillActionButtonStyle())
                 }
-                .themedPillButtonStyle(theme)
             }
         }
         .padding(inSettings ? 0 : 10)

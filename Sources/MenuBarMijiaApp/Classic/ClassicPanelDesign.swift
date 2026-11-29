@@ -176,10 +176,9 @@ struct ClassicHoldToConfirmButton: View {
 
 // MARK: - Classic Panel Root
 
-/// The classic panel root: one system material behind every state, with the forced appearance and
-/// the "Reduce transparency" fallback (#41). On macOS 26 the material is the system's glass slab;
-/// on 14 and 15 it is `ultraThinMaterial`. Either way a scrim pins the chosen appearance, because a
-/// bare material follows the wallpaper and would turn a dark panel light.
+/// The classic panel root: one native SwiftUI material behind every state, with the forced
+/// appearance and the "Reduce transparency" fallback (#41). A scrim pins the chosen appearance,
+/// because a bare material follows the wallpaper and would turn a dark panel light.
 public struct ClassicPanelRoot: ViewModifier {
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.effectiveReduceTransparency) private var reduceTransparency
@@ -191,13 +190,6 @@ public struct ClassicPanelRoot: ViewModifier {
             .background {
                 if reduceTransparency {
                     Rectangle().fill(Color(nsColor: .windowBackgroundColor))
-                } else if #available(macOS 26.0, *) {
-                    // Native glass slab, kept inside the shared `adaptiveGlass` wrapper: it is the
-                    // same `.regular` glass the classic panel asked for before the two themes split,
-                    // and new files never touch the macOS 26 API directly.
-                    Color.clear
-                        .adaptiveGlass(in: Rectangle())
-                    Rectangle().fill(scheme == .dark ? Color.black.opacity(0.30) : Color.white.opacity(0.18))
                 } else {
                     Rectangle().fill(.ultraThinMaterial)
                     Rectangle().fill(scheme == .dark ? Color.black.opacity(0.42) : Color.white.opacity(0.32))

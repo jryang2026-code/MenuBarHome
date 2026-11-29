@@ -62,6 +62,7 @@ public struct SettingsWindowView: View {
     /// The ⌘, window is a separate scene, so it must apply the app's appearance itself.
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
     @Environment(\.effectiveReduceMotion) private var reduceMotion
+    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
 
     public init(store: HomeStore) {
         self.store = store
@@ -108,7 +109,14 @@ public struct SettingsWindowView: View {
                 )
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .adaptiveGlass(in: Capsule(style: .continuous))
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.ultraThinMaterial))
+                }
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: DesignTokens.hairline)
+                }
                 .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 3)
                 .padding(.bottom, 14)
                 .transition(.opacity)
@@ -473,7 +481,6 @@ enum GeneralSettingsDisclosure {
         }
 
         mutating func applyInitialNonDefaultIfNeeded(
-            panelTheme: PanelTheme,
             panelHeight: PanelHeight,
             isCompactGridMode: Bool,
             climatePanelModule: Bool,
@@ -483,7 +490,6 @@ enum GeneralSettingsDisclosure {
             guard !hasAppliedInitialDefaults else { return }
             hasAppliedInitialDefaults = true
             if GeneralSettingsDisclosure.hasNonDefaultDisplaySettings(
-                panelTheme: panelTheme,
                 panelHeight: panelHeight,
                 isCompactGridMode: isCompactGridMode,
                 climatePanelModule: climatePanelModule,
@@ -506,14 +512,12 @@ enum GeneralSettingsDisclosure {
     }
 
     static func hasNonDefaultDisplaySettings(
-        panelTheme: PanelTheme,
         panelHeight: PanelHeight,
         isCompactGridMode: Bool,
         climatePanelModule: Bool,
         hideGroupedLights: Bool,
         hasPinnedMenuBarReadouts: Bool = false
     ) -> Bool {
-        if panelTheme != .classic { return true }
         if panelHeight != .standard { return true }
         if !isCompactGridMode { return true }
         if !climatePanelModule { return true }
@@ -584,7 +588,6 @@ private struct GeneralSettingsTab: View {
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @State private var showNotificationRationale = false
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
-    @AppStorage(PanelTheme.storageKey) private var panelThemeRaw: String = PanelTheme.defaultValue.rawValue
     @AppStorage(PanelHeight.storageKey) private var panelHeightRaw: String = PanelHeight.standard.rawValue
     @AppStorage(PanelPrefs.climatePanelKey) private var climatePanelModule: Bool = true
     @AppStorage(SoundFeedback.storageKey) private var soundFeedbackEnabled = false
@@ -593,12 +596,6 @@ private struct GeneralSettingsTab: View {
     private var notifications: NotificationPermissionState { .shared }
     private var hotkey: HotkeySettingsState { .shared }
     @MainActor private var launchAtLogin: LaunchAtLoginCoordinator { .live(store: store) }
-
-    /// The theme the app actually renders, so a stored Liquid Glass choice on an older system still
-    /// shows the classic controls.
-    private var panelTheme: PanelTheme {
-        PanelTheme.resolved(from: panelThemeRaw)
-    }
 
     var body: some View {
         let _ = store.effectiveLanguage
@@ -826,37 +823,19 @@ private struct GeneralSettingsTab: View {
             SettingsSection(title: L10n.tr("高级显示", "Advanced Display")) {
                 DisclosureGroup(isExpanded: $advancedDisplay.isExpanded) {
                     VStack(alignment: .leading, spacing: DesignTokens.Settings.rowSpacing) {
-                        if #available(macOS 26.0, *) {
-                            HStack {
-                                Text(L10n.tr("面板主题", "Panel Theme"))
-                                    .font(.system(size: DesignTokens.TypeSize.body))
-                                Spacer()
-                                GlassSegmentedControl(
-                                    selection: $panelThemeRaw,
-                                    segments: PanelTheme.allCases.map { GlassSegment(value: $0.rawValue, title: $0.title) }
-                                )
-                                .frame(width: 210)
-                            }
-                            .frame(minHeight: DesignTokens.Settings.rowHeight)
-
-                            Divider().overlay(Color.primary.opacity(0.06))
+                        HStack {
+                            Text(L10n.tr("面板高度", "Panel Height"))
+                                .font(.system(size: DesignTokens.TypeSize.body))
+                            Spacer()
+                            GlassSegmentedControl(
+                                selection: $panelHeightRaw,
+                                segments: PanelHeight.allCases.map { GlassSegment(value: $0.rawValue, title: $0.title) }
+                            )
+                            .frame(width: 210)
                         }
+                        .frame(minHeight: DesignTokens.Settings.rowHeight)
 
-                        if panelTheme == .classic {
-                            HStack {
-                                Text(L10n.tr("面板高度", "Panel Height"))
-                                    .font(.system(size: DesignTokens.TypeSize.body))
-                                Spacer()
-                                GlassSegmentedControl(
-                                    selection: $panelHeightRaw,
-                                    segments: PanelHeight.allCases.map { GlassSegment(value: $0.rawValue, title: $0.title) }
-                                )
-                                .frame(width: 210)
-                            }
-                            .frame(minHeight: DesignTokens.Settings.rowHeight)
-
-                            Divider().overlay(Color.primary.opacity(0.06))
-                        }
+                        Divider().overlay(Color.primary.opacity(0.06))
 
                         SettingsToggleRow(
                             title: L10n.tr("双列紧凑磁贴视图", "2-Column Compact Grid"),
@@ -953,7 +932,6 @@ private struct GeneralSettingsTab: View {
         .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }
         .onAppear {
             advancedDisplay.applyInitialNonDefaultIfNeeded(
-                panelTheme: panelTheme,
                 panelHeight: PanelHeight(rawValue: panelHeightRaw) ?? .standard,
                 isCompactGridMode: store.isCompactGridMode,
                 climatePanelModule: climatePanelModule,
@@ -1405,7 +1383,6 @@ private struct ConnectionSettingsTab: View {
                         LocalNetworkPermissionBannerView(
                             blockedFeatures: store.effectiveLocalNetworkBlocks,
                             store: store,
-                            theme: .liquidGlass,
                             inSettings: true
                         )
                     }

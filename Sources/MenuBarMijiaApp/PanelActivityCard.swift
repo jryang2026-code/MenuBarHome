@@ -7,7 +7,6 @@ enum PanelActivityCard {
     static func content<NoticeView: View>(
         _ activity: PanelActivity,
         store: HomeStore,
-        theme: PanelTheme,
         @ViewBuilder notice: (PanelNoticeSlot.Kind) -> NoticeView
     ) -> some View {
         switch activity.kind {
@@ -34,7 +33,7 @@ enum PanelActivityCard {
                     Button(L10n.tr("立即关闭", "Turn Off Now")) {
                         _ = store.executeSafetyAlertAction(recorded.alert, deliveredInScope: recorded.scope)
                     }
-                    .themedPillButtonStyle(theme, isSelected: true, tintColor: .orange)
+                    .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .orange))
                 }
             }
             .padding(10)
@@ -53,7 +52,7 @@ enum PanelActivityCard {
                 }
                 if canOpenLive {
                     Button(L10n.tr("查看画面", "View Camera")) { store.openCameraLiveView(ring.deviceId) }
-                        .themedPillButtonStyle(theme, isSelected: true, tintColor: .accentColor)
+                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
                 }
             }
             .padding(10)
@@ -91,33 +90,6 @@ enum PanelActivityCard {
     }
 }
 
-extension ControlCenterPanel {
-    var activityStack: some View {
-        ActivityStackView(
-            activities: store.panelActivities,
-            store: store,
-            isExpanded: $activitiesExpanded,
-            dismiss: store.dismissActivity,
-            clear: store.clearDismissibleActivities,
-            label: { PanelActivityCard.label($0, devices: store.devices) }
-        ) { activity in
-            PanelActivityCard.content(activity, store: store, theme: .liquidGlass) { kind in
-                switch kind {
-                case .miBlocked, .miExpiringSoon: miSessionExpiryBanner
-                case .haPlaintext(let prompt): haPlaintextConsentBanner(prompt)
-                case .localNetworkBlocked(let blocked):
-                    LocalNetworkPermissionBannerView(
-                        blockedFeatures: blocked,
-                        store: store,
-                        theme: .liquidGlass
-                    )
-                case .haAddress(let instance): haAddressSuggestionBanner(instance)
-                }
-            }
-        }
-    }
-}
-
 extension ClassicControlCenterPanel {
     var activityStack: some View {
         ActivityStackView(
@@ -125,20 +97,18 @@ extension ClassicControlCenterPanel {
             store: store,
             isExpanded: $activitiesExpanded,
             expandedViewportHeight: activityViewportHeight,
-            theme: .classic,
             dismiss: store.dismissActivity,
             clear: store.clearDismissibleActivities,
             label: { PanelActivityCard.label($0, devices: store.devices) }
         ) { activity in
-            PanelActivityCard.content(activity, store: store, theme: .classic) { kind in
+            PanelActivityCard.content(activity, store: store) { kind in
                 switch kind {
                 case .miBlocked, .miExpiringSoon: miSessionExpiryBanner
                 case .haPlaintext(let prompt): haPlaintextConsentBanner(prompt)
                 case .localNetworkBlocked(let blocked):
                     LocalNetworkPermissionBannerView(
                         blockedFeatures: blocked,
-                        store: store,
-                        theme: .classic
+                        store: store
                     )
                 case .haAddress(let instance): haAddressSuggestionBanner(instance)
                 }

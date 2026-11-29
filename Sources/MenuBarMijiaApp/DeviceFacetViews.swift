@@ -5,37 +5,6 @@ import SwiftUI
 
 // MARK: - Shared Detail Controls (#5)
 
-extension View {
-    @ViewBuilder
-    func themedAdaptiveGlass<S: InsettableShape>(
-        _ theme: PanelTheme,
-        in shape: S,
-        tint: Color? = nil,
-        interactive: Bool = false
-    ) -> some View {
-        switch theme {
-        case .liquidGlass:
-            adaptiveGlass(in: shape, tint: tint, interactive: interactive)
-        case .classic:
-            classicAdaptiveGlass(in: shape, tint: tint, interactive: interactive)
-        }
-    }
-
-    @ViewBuilder
-    func themedPillButtonStyle(
-        _ theme: PanelTheme,
-        isSelected: Bool = false,
-        tintColor: Color = DesignTokens.active
-    ) -> some View {
-        switch theme {
-        case .liquidGlass:
-            buttonStyle(PillActionButtonStyle(isSelected: isSelected, tintColor: tintColor))
-        case .classic:
-            buttonStyle(ClassicPillActionButtonStyle(isSelected: isSelected, tintColor: tintColor))
-        }
-    }
-}
-
 /// A reading value in the drawer's right column. Shared by the cover battery and generic facets.
 struct DetailValueText: View {
     let text: String
@@ -56,16 +25,15 @@ struct DetailValueText: View {
 struct DetailPillButton: View {
     let title: String
     var tint: Color?
-    var theme: PanelTheme = .liquidGlass
     let action: () -> Void
 
     var body: some View {
         Button(title, action: action)
-            .themedPillButtonStyle(theme, tintColor: tint ?? .accentColor)
+            .buttonStyle(ClassicPillActionButtonStyle(tintColor: tint ?? .accentColor))
     }
 }
 
-/// The glass slider shared by the cover position row and generic sliders.
+/// The classic slider shared by the cover position row and generic sliders.
 struct DetailSliderControl: View {
     let value: Double
     let range: ClosedRange<Double>
@@ -74,7 +42,6 @@ struct DetailSliderControl: View {
     var iconColor: Color = .secondary
     var trackColors: [Color]
     let formattedValue: String
-    var theme: PanelTheme = .liquidGlass
     let onChange: (Double) -> Void
 
     var body: some View {
@@ -87,28 +54,15 @@ struct DetailSliderControl: View {
             get: { value },
             set: { newValue in onChange(newValue) }
         )
-        switch theme {
-        case .liquidGlass:
-            LiquidGlassSlider(
-                value: binding,
-                in: range,
-                step: step,
-                iconName: iconName,
-                iconColor: iconColor,
-                trackFill: trackFill,
-                formattedValue: formattedValue
-            )
-        case .classic:
-            ClassicLiquidGlassSlider(
-                value: binding,
-                in: range,
-                step: step,
-                iconName: iconName,
-                iconColor: iconColor,
-                trackFill: trackFill,
-                formattedValue: formattedValue
-            )
-        }
+        ClassicLiquidGlassSlider(
+            value: binding,
+            in: range,
+            step: step,
+            iconName: iconName,
+            iconColor: iconColor,
+            trackFill: trackFill,
+            formattedValue: formattedValue
+        )
     }
 }
 
@@ -206,7 +160,6 @@ struct DeviceFacetSection: View {
     let store: HomeStore
     let accent: Color
     let statusColor: Color
-    let theme: PanelTheme
 
     @State private var isExpanded: Bool
     @State private var showsRest: Bool
@@ -219,14 +172,12 @@ struct DeviceFacetSection: View {
         accent: Color,
         statusColor: Color,
         initiallyExpanded: Bool = false,
-        initiallyShowsRest: Bool = false,
-        theme: PanelTheme = .liquidGlass
+        initiallyShowsRest: Bool = false
     ) {
         self.device = device
         self.store = store
         self.accent = accent
         self.statusColor = statusColor
-        self.theme = theme
         _isExpanded = State(initialValue: initiallyExpanded)
         _showsRest = State(initialValue: initiallyShowsRest)
     }
@@ -314,8 +265,7 @@ struct DeviceFacetSection: View {
                 if hasDiagnostics {
                     DeviceTransportReadoutRow(
                         deviceId: device.id,
-                        store: store,
-                        theme: theme
+                        store: store
                     )
                 }
             }
@@ -461,8 +411,7 @@ struct DeviceFacetSection: View {
                             iconName: FacetLabel.icon(control.name),
                             iconColor: statusColor,
                             trackColors: [accent.opacity(0.55), accent.opacity(0.92)],
-                            formattedValue: FacetLabel.value(control),
-                            theme: theme
+                            formattedValue: FacetLabel.value(control)
                         ) { newValue in
                             store.setFacetValue(device.id, controlId: control.id, value: .number(newValue))
                         }
@@ -488,7 +437,7 @@ struct DeviceFacetSection: View {
                     if locked {
                         lockedButton(title)
                     } else {
-                        DetailPillButton(title: title, tint: accent, theme: theme) {
+                        DetailPillButton(title: title, tint: accent) {
                             store.runFacetAction(
                                 device.id,
                                 controlId: control.id,

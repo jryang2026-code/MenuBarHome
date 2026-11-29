@@ -5,9 +5,6 @@ import MijiaCore
 // MARK: - Panel Height
 
 /// User-chosen panel height; `.max` fills the screen below the menu bar.
-///
-/// Only the classic panel reads this: the Liquid Glass column always runs to the bottom of the
-/// screen. The storage key predates the themes, so the choice survives a theme switch.
 public enum PanelHeight: String, CaseIterable, Identifiable, Sendable {
     case compact, standard, tall, max
 
@@ -75,15 +72,10 @@ public enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
 
 // MARK: - Panel Theme
 
-/// The panel's layout family.
-///
-/// The two themes are structural, not skins: `classic` is the compact card panel that hangs under
-/// the menu-bar item, `liquidGlass` is the full-height column that slides in from the right edge.
-/// The Liquid Glass theme is designed around macOS 26's native glass, so it is unavailable before
-/// macOS 26. Every macOS version keeps the classic panel.
+/// The panel's layout family. Since 1.5.0 only the classic menu-bar card panel remains;
+/// any legacy stored value (such as `"liquidGlass"`) resolves cleanly to `.classic`.
 public enum PanelTheme: String, CaseIterable, Identifiable, Sendable {
     case classic
-    case liquidGlass
 
     public static let storageKey = "panel_theme"
     public static let defaultValue: PanelTheme = .classic
@@ -93,25 +85,15 @@ public enum PanelTheme: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .classic: return L10n.tr("常规", "Classic")
-        case .liquidGlass: return L10n.tr("液态玻璃", "Liquid Glass")
         }
     }
 
-    /// The Liquid Glass panel is built on native glass, which macOS 26 introduced.
-    public static var isLiquidGlassAvailable: Bool {
-        if #available(macOS 26.0, *) { return true }
-        return false
-    }
-
-    /// Resolves a stored value against platform support. Older systems always get `.classic`, and
-    /// an unknown value falls back to the default. Tests pass `liquidGlassAvailable` so the
-    /// fallback is exercised without a macOS 26 host.
-    public static func resolved(
-        from raw: String?,
-        liquidGlassAvailable: Bool = isLiquidGlassAvailable
-    ) -> PanelTheme {
-        guard liquidGlassAvailable, let raw else { return .classic }
-        return PanelTheme(rawValue: raw) ?? .classic
+    /// Resolves any stored value (including legacy `"liquidGlass"` or unknown strings) to `.classic`.
+    public static func resolved(from raw: String?) -> PanelTheme {
+        if let raw, let parsed = PanelTheme(rawValue: raw) {
+            return parsed
+        }
+        return .classic
     }
 
     /// The theme the next panel presentation builds.
@@ -120,53 +102,7 @@ public enum PanelTheme: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-// MARK: - System Panel Look
-
-/// One system design, no skins. A tile is always the same glass: a quiet well when off, one step
-/// lighter when on, and a family-colour wash when on with a tint. Nothing paints an opaque slab, so
-/// the ink inside a tile never has to flip against the window scheme.
-public struct TileSurface: Equatable, Sendable {
-    public var isActive: Bool
-    public var tint: Color?
-    public var scheme: ColorScheme
-
-    public init(isActive: Bool, tint: Color? = nil, scheme: ColorScheme) {
-        self.isActive = isActive
-        self.tint = tint
-        self.scheme = scheme
-    }
-
-    /// Text ink follows the window scheme in every state. An active tile earns its emphasis from
-    /// the orb, a heavier weight and the fill — never from inverting the ink.
-    public var ink: Color { .primary }
-
-    public var secondaryInk: Color { .secondary }
-
-    /// Fallback fill for Reduce Transparency and macOS 14/15 Material mode. On macOS 26 with native
-    /// Liquid Glass enabled, `GlassShapeBackground` delegates directly to `ThemeAndMotion` without
-    /// painting a background fill over the glass.
-    public var fill: AnyShapeStyle {
-        if scheme == .dark {
-            return AnyShapeStyle(Color.white.opacity(isActive ? 0.14 : 0.08))
-        }
-        return AnyShapeStyle(Color.white.opacity(isActive ? 0.56 : 0.42))
-    }
-}
-
-// MARK: - Motion Helpers
-
-struct BreathingDot: View {
-    @Environment(\.effectiveReduceMotion) private var reduceMotion
-    let color: Color
-
-    var body: some View {
-        // Online → syncing → offline fades between hues rather than blinking to a new dot.
-        Circle()
-            .fill(color)
-            .frame(width: 7, height: 7)
-            .animation(AppleMotion.resolve(.hoverFade, reduceMotion: reduceMotion), value: color)
-    }
-}
+// MARK: - Toast Notice
 
 struct NoticeToastBanner: View {
     let notice: ToastNotice
@@ -262,131 +198,6 @@ struct AllOffHoldLatch: Equatable, Sendable {
     mutating func reset() {
         latchedMode = nil
     }
-}
-
-/// "All Off" control: press and hold 0.6s to fire, with a filling progress sweep. It wears the
-/// same quiet chip surface as its header neighbours; the sweep is the only accent.
-struct HoldToConfirmButton: View {
-    let title: String
-    let count: Int
-    let helpText: String
-    let onBeginHold: () -> HomeStore.AllOffHoldMode
-    let onConfirm: (HomeStore.AllOffHoldMode) -> Void
-    let onTap: () -> Void
-
-    @Environment(\.effectiveReduceMotion) private var reduceMotion
-    @State private var holding = false
-    /// Rehearsal-or-live decision, latched at press-down: SwiftUI can deliver
-    /// `onPressingChanged(false)` immediately before `perform`.
-    @State private var holdLatch = AllOffHoldLatch()
-    /// The panel-wide hold session: Esc, focus loss and hiding invalidate it so a cancelled press
-    /// cannot confirm, and `shouldSuppressTap` keeps the mouse-up from becoming a tap.
-    @State private var holdSessionId: UInt64?
-
-    var body: some View {
-        let capsule = Capsule(style: .continuous)
-        HStack(spacing: 4) {
-            Image(systemName: "power").font(.system(size: DesignTokens.TypeSize.micro, weight: .bold))
-            Text(title)
-                .font(.system(size: DesignTokens.TypeSize.control, weight: .semibold))
-                .monospacedDigit()
-        }
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-        .foregroundStyle(Color.primary.opacity(0.88))
-        .padding(.horizontal, 11)
-        .frame(height: 30)
-        .overlay {
-            // Scaling (not resizing) the fill keeps the 0.6 s sweep on the compositor.
-            Rectangle()
-                .fill(Color.accentColor.opacity(0.28))
-                .scaleEffect(x: holding ? 1 : 0, y: 1, anchor: .leading)
-                .clipShape(capsule)
-            .allowsHitTesting(false)
-        }
-        .modifier(ChipSurface(shape: capsule, tint: nil, interactive: true, clear: false))
-        // The press dip answers at once; only the fill runs at hold speed.
-        .animation(AppleMotion.resolve(.pressFeedback, reduceMotion: reduceMotion)) {
-            $0.scaleEffect(holding && !reduceMotion ? 0.96 : 1)
-        }
-        // The fill is the hold's progress readout, so it keeps its linear sweep under Reduce Motion.
-        .transaction { if reduceMotion { $0.disablesAnimations = false } }
-        .contentShape(capsule)
-        .onTapGesture {
-            guard !PanelTransientUIState.shared.shouldSuppressTap() else { return }
-            onTap()
-        }
-        .onLongPressGesture(minimumDuration: 0.6, maximumDistance: 20) {
-            holding = false
-            let session = holdSessionId
-            holdSessionId = nil
-            // A release kept the session consumable; only Esc, focus loss or hiding void it.
-            guard PanelTransientUIState.shared.consumeConfirmedHold(session: session) else {
-                holdLatch.reset()
-                return
-            }
-            let mode = holdLatch.consumeOnConfirm(fallback: onBeginHold)
-            // #54: a confirm that turns off the whole room deserves a level-change tap.
-            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            onConfirm(mode)
-        } onPressingChanged: { pressing in
-            holdLatch.pressingChanged(pressing, beginHold: onBeginHold)
-            if pressing {
-                holdSessionId = PanelTransientUIState.shared.beginAllOffHold {
-                    holdSessionId = nil
-                    holdLatch.reset()
-                    withAnimation(AppleMotion.resolve(.pressFeedback, reduceMotion: reduceMotion)) { holding = false }
-                }
-            } else {
-                // A release is not a cancel: `perform` still needs the session.
-                PanelTransientUIState.shared.releaseAllOffHold(session: holdSessionId)
-            }
-            withAnimation(AppleMotion.resolve(pressing ? .holdProgress : .valueChange, reduceMotion: reduceMotion)) { holding = pressing }
-        }
-        .onDisappear {
-            // Leaving the tree is an explicit cancel: a late `perform` must not fire.
-            PanelTransientUIState.shared.cancelAllOffHold()
-            holdSessionId = nil
-            holding = false
-            holdLatch.reset()
-        }
-        .panelHelp(helpText)
-        // VoiceOver cannot long-press easily; give it an explicit, clearly named action instead.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(title))
-        .accessibilityHint(Text(L10n.tr("按住 0.6 秒关闭", "Hold 0.6 seconds to turn off")))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(named: Text(L10n.tr("关闭这 \(count) 台设备", "Turn off these \(count) devices"))) {
-            holdLatch.reset()
-            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            onConfirm(onBeginHold())
-        }
-    }
-}
-
-// MARK: - Panel Root
-
-/// Transparent module host, with an opaque accessibility fallback and forced appearance.
-public struct PanelRoot: ViewModifier {
-    @Environment(\.colorScheme) private var systemScheme
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
-    @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
-
-    public func body(content: Content) -> some View {
-        let scheme = (AppAppearance(rawValue: appearanceRaw) ?? .system).colorScheme ?? systemScheme
-        content
-            .background {
-                if reduceTransparency {
-                    RoundedRectangle(cornerRadius: DesignTokens.Radius.panel, style: .continuous)
-                        .fill(Color(nsColor: .windowBackgroundColor))
-                }
-            }
-            .environment(\.colorScheme, scheme)
-    }
-}
-
-extension View {
-    public func panelRoot() -> some View { modifier(PanelRoot()) }
 }
 
 // MARK: - Panel Preferences

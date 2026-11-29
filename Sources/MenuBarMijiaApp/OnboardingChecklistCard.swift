@@ -7,7 +7,6 @@ struct OnboardingChecklistCard: View {
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     let store: HomeStore
     var onBeginSearch: () -> Void
-    var theme: PanelTheme = .liquidGlass
 
     var body: some View {
         let checklist = store.onboardingChecklist
@@ -36,7 +35,7 @@ struct OnboardingChecklistCard: View {
                 Button(L10n.tr("试试", "Try")) {
                     run(next)
                 }
-                .themedPillButtonStyle(theme, isSelected: true, tintColor: .accentColor)
+                .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
                 .disabled(next == .allOffAndUndo && store.allOffTargets.isEmpty)
                 .panelHelp(tryHelp(next))
             }
@@ -67,21 +66,11 @@ struct OnboardingChecklistCard: View {
         .frame(height: 44)
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        cardChrome(row)
+        // A neutral card like every other classic tile; the accent stays on the one action.
+        row
+            .classicTile(isActive: false, cornerRadius: ClassicDesign.Radius.card)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("onboarding-lesson-row")
-    }
-
-    @ViewBuilder
-    private func cardChrome<Content: View>(_ content: Content) -> some View {
-        switch theme {
-        case .liquidGlass:
-            content
-                .glassTile(isActive: false, cornerRadius: DesignTokens.Radius.panel, isCapsule: true)
-        case .classic:
-            // A neutral card like every other classic tile; the accent stays on the one action.
-            content.classicTile(isActive: false, cornerRadius: ClassicDesign.Radius.card)
-        }
     }
 
     private func rowTitle(_ checklist: OnboardingChecklist, nextStep: OnboardingStep?) -> String {
@@ -155,7 +144,7 @@ struct OnboardingChecklistCard: View {
                 }
             }
         }
-        .themedPillButtonStyle(theme, isSelected: true, tintColor: .accentColor)
+        .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
         .accessibilityLabel(Text(store.launchAtLoginPolicy.needsManualApproval
             ? L10n.tr("去系统设置开启登录时自动启动", "Open System Settings to turn on Launch at Login")
             : L10n.tr("开启登录 Mac 时自动启动", "Turn on Launch at Login")))
@@ -183,7 +172,7 @@ struct OnboardingChecklistCard: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(
-                    size: theme == .classic ? 12 : DesignTokens.TypeSize.caption,
+                    size: 12,
                     weight: .bold
                 ))
                 .foregroundStyle(.secondary)
