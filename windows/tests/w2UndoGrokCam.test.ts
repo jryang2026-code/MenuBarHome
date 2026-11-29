@@ -6,7 +6,7 @@ import type { Window } from "happy-dom";
 import { assertMissing } from "./dom.js";
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 import { setLanguage } from "../src/core/i18n.js";
-import { MenuMijiaWindowsApp } from "../src/ui/app.js";
+import { MenuMijiaWindowsApp, undoBannerMs } from "../src/ui/app.js";
 
 let dom: Window;
 
@@ -167,5 +167,106 @@ describe("Wave 2 — A1 Camera Adaptive Frame Pacing (>5fps), Fast Switch, HUD M
       hidePanelBefore,
       "Escape on camera modal must not collapse the main panel window",
     );
+  });
+});
+
+describe("Undo retry banner window — partial failure and high-risk arming", () => {
+  let app: MenuMijiaWindowsApp | null = null;
+  beforeEach(() => {
+    dom = mountTestWindow();
+    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }));
+  });
+  afterEach(async () => { app?.dispose(); app = null; setLanguage("zh-Hans"); await closeTestWindow(dom); });
+
+  it("re-arms a fresh banner window and timer after a slow partial undo failure and on high-risk arming", async () => {
+    const realNow = Date.now, origSet = window.setTimeout.bind(window), origClear = window.clearTimeout.bind(window);
+    let fakeNow = 1_700_000_000_000, nextId = 10_000;
+    const timers: Array<{ id: number; dueAt: number; fn: () => void; cleared: boolean }> = [];
+    Date.now = () => fakeNow;
+    Object.defineProperty(window, "setTimeout", {
+      configurable: true,
+      value: (fn: TimerHandler, ms = 0) =>
+        typeof fn === "function"
+          ? (timers.push({ id: ++nextId, dueAt: fakeNow + Math.max(0, ms), fn: fn as () => void, cleared: false }), nextId)
+          : origSet(fn, ms),
+    });
+    Object.defineProperty(window, "clearTimeout", {
+      configurable: true,
+      value: (id?: number) => { const hit = timers.find((t) => t.id === id); if (hit) hit.cleared = true; origClear(id); },
+    });
+    const advance = (ms: number): void => {
+      fakeNow += ms;
+      for (const t of [...timers]) if (!t.cleared && t.dueAt <= fakeNow) { t.cleared = true; t.fn(); }
+    };
+
+    try {
+      app = new MenuMijiaWindowsApp(element("#app"));
+      const [light1, light2] = app.devices.filter((d) => d.kind.kind === "light" && d.isOnline);
+      const plug = app.devices.find((d) => d.kind.kind === "plug" && d.isOnline);
+      assert.ok(light1?.kind.kind === "light" && light2?.kind.kind === "light" && plug?.kind.kind === "plug");
+      light1.kind = { ...light1.kind, isOn: true };
+      light2.kind = { ...light2.kind, isOn: true };
+      plug.kind = { ...plug.kind, isOn: true };
+      let failSecondRestore = false;
+      app.applyCommand = async (cmd) => {
+        if (cmd.kind === "setLightPower") {
+          const dev = app!.devices.find((d) => d.kind.kind === "light" && d.kind.entityId === cmd.entityId);
+          if (failSecondRestore && cmd.isOn && dev?.id === light2.id) {
+            advance(15_000); // 15 s HA timeout exceeds the original 10 s banner window
+            app!.replyBanner = { text: "请求超时", source: "控制失败", isError: true };
+            return false;
+          }
+          if (dev?.kind.kind === "light") dev.kind = { ...dev.kind, isOn: cmd.isOn };
+        } else if (cmd.kind === "setSwitch") {
+          const dev = app!.devices.find((d) => d.kind.kind === "plug" && d.kind.switchEntityId === cmd.entityId);
+          if (dev?.kind.kind === "plug") dev.kind = { ...dev.kind, isOn: cmd.isOn };
+        }
+        return true;
+      };
+
+      const currentUndo = () => app!.lastUndoAction;
+      const runAllOff = () => app!.executeIntents(
+        [{ targetId: light1.id, operation: { kind: "power", isOn: false } }, { targetId: light2.id, operation: { kind: "power", isOn: false } }],
+        "已关闭 2 台设备", "一键全关",
+      );
+      await runAllOff();
+      failSecondRestore = true;
+      await app.performUndo();
+      assert.equal(light1.kind.isOn, true);
+      assert.equal(light2.kind.isOn, false);
+      assert.match(app.replyBanner?.text ?? "", /撤销未完成，1 项待恢复/);
+      assert.equal(currentUndo()?.expiresAtMs, fakeNow + undoBannerMs(1));
+      assert.ok(document.querySelector("#btn-undo"));
+
+      advance(5_000);
+      failSecondRestore = false;
+      await app.performUndo();
+      assert.equal(light2.kind.isOn, true);
+      assert.equal(currentUndo(), null);
+
+      // Fresh retry timer auto-expires once its 10 s window elapses.
+      await runAllOff();
+      failSecondRestore = true;
+      await app.performUndo();
+      advance(undoBannerMs(1));
+      assert.equal(currentUndo(), null);
+      assertMissing(document.querySelector("#btn-undo"));
+
+      // Sibling retry site: high-risk confirmation arming near expiry grants a fresh window past original deadline.
+      await app.executeIntents([{ targetId: plug.id, operation: { kind: "power", isOn: false } }], "已关闭插座", "实时控制");
+      advance(9_000);
+      await app.performUndo();
+      assert.equal(plug.kind.isOn, false);
+      assert.equal(currentUndo()?.expiresAtMs, fakeNow + undoBannerMs(1));
+      advance(3_000);
+      assert.ok(document.querySelector("#btn-undo"));
+      await app.performUndo();
+      assert.equal(plug.kind.isOn, true);
+      assert.equal(currentUndo(), null);
+    } finally {
+      Date.now = realNow;
+      Object.defineProperty(window, "setTimeout", { configurable: true, value: origSet });
+      Object.defineProperty(window, "clearTimeout", { configurable: true, value: origClear });
+    }
   });
 });

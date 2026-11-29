@@ -283,6 +283,48 @@ struct CurtainDeviceTests {
         #expect(await mock.executedCommands.last == .setSelectOption(entityId: "miot:curtain1:2", option: "Pause"))
     }
 
+    @Test("Assistant cover position change restores prior position on banner undo and stays retryable when screen-locked")
+    @MainActor
+    func assistantCoverPositionBannerUndoRestoresAndStaysRetryableWhenLocked() async throws {
+        let (curtain, _, _) = try singleTrackHome(position: 30, status: 0)
+        let (movedCurtain, _, _) = try singleTrackHome(position: 70, status: 0)
+        let (store, mock) = try await makeStore([curtain])
+        store.toastAutoDismissInterval = nil
+        let card = try #require(store.devices.first)
+
+        await mock.holdSnapshots()
+        _ = await store.executeIntentPlan(
+            IntentPlan(intents: [DeviceIntent(targetId: card.id, operation: .coverPosition(70))], reply: "已将客厅窗帘调到 70%", source: .local),
+            recordedUtterance: "把客厅窗帘调到70%",
+            origin: .userInitiated
+        )
+        store.pauseUndoBannerCountdown()
+        let beforeMovedSnapshot = store.snapshotGeneration
+        await mock.updateSnapshot(SynthesizedHome(devices: [movedCurtain]))
+        await mock.emitSnapshot()
+        await store.waitForCoverSnapshot(after: beforeMovedSnapshot)
+        await mock.holdSnapshots()
+        #expect(await mock.executedCommands == [.setNumberValue(entityId: "miot:curtain1:2", value: 70)])
+        #expect(store.devices.first?.coverPosition == 70)
+
+        store.setScreenLocked(true)
+        #expect(store.undoTurnAllOff() == nil)
+        #expect(store.toastNotice?.message == store.screenLockBlockedMessage)
+        #expect(store.undoBanner != nil)
+        #expect(await mock.executedCommands.count == 1)
+
+        store.setScreenLocked(false)
+        let undoTask = try #require(store.undoTurnAllOff())
+        await undoTask.value
+        #expect(await mock.executedCommands == [
+            .setNumberValue(entityId: "miot:curtain1:2", value: 70),
+            .setNumberValue(entityId: "miot:curtain1:2", value: 30),
+        ])
+        #expect(store.devices.first?.coverPosition == 30)
+        #expect(store.undoBanner == nil)
+        #expect(store.toastNotice?.isError != true)
+    }
+
     @Test("A dual-track motor reached through both sources shows only its two track cards")
     func dualSourceDualTrackDeduplicates() throws {
         let (drape, lace, _) = try dualTrackHome()

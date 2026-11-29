@@ -148,7 +148,7 @@ import {
 } from "./settingsViews.js";
 import {
   bindUndoBannerHoverGuard, clearUndoHoverPause, copyUndoKindSnapshots, hasPendingMiVaultDeletion, isUndoHoverPaused,
-  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, shouldKeepPopoverPinned, syncUndoBannerClock, undoButtonVisible,
+  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, shouldKeepPopoverPinned, syncUndoBannerClock, undoBannerMs, undoButtonVisible, undoDeviceCount,
 } from "./speechGuard.js";
 import { createPanelSearchState, normalizeSearch, PanelSearchIndex } from "../core/panelSearch.js";
 import { focusPanelOnActivate } from "./panelKeyboard.js";
@@ -1524,16 +1524,27 @@ export class MenuMijiaWindowsApp {
       disarm: () => { if (this.pendingHighRiskUndoAction === action) this.pendingHighRiskUndoAction = null; },
     });
     const defaultConfirmText = tr3("需要确认后才能恢复高风险设备", "需要確認後才能恢復高風險設備", "Confirm before restoring high-risk devices", undefined, this.settings.interfaceLanguage);
+    const rearmUndoRetry = (
+      steps: readonly UndoStep[],
+      habitReceipt: UndoAction["habitReceipt"],
+      keepArmed: boolean,
+    ): void => {
+      if (this.lastUndoAction !== null) return;
+      const now = Date.now();
+      const retryAction: UndoAction = {
+        ...action,
+        steps,
+        habitReceipt,
+        expiresAtMs: now + undoBannerMs(undoDeviceCount(steps)),
+      };
+      copyUndoKindSnapshots(action, retryAction);
+      if (ownerBatch) registerUndoActionBatch(retryAction, ownerBatch);
+      this.lastUndoAction = retryAction;
+      if (keepArmed) this.pendingHighRiskUndoAction = retryAction;
+      this.syncUndoBannerClock(now);
+    };
     if (confirmation.abortedAllHighRisk) {
-      if (this.lastUndoAction === null) {
-        const retryAction = eligibleSteps.length === action.steps.length ? action : { ...action, steps: eligibleSteps };
-        if (retryAction !== action) {
-          copyUndoKindSnapshots(action, retryAction);
-          if (ownerBatch) registerUndoActionBatch(retryAction, ownerBatch);
-        }
-        this.lastUndoAction = retryAction;
-        if (this.pendingHighRiskUndoAction === action) this.pendingHighRiskUndoAction = retryAction;
-      }
+      rearmUndoRetry(eligibleSteps, action.habitReceipt, this.pendingHighRiskUndoAction === action);
       this.replyBanner = { text: confirmation.armedPromptText ?? defaultConfirmText, source: t("需要确认") };
       this.render();
       return;
@@ -1605,12 +1616,8 @@ export class MenuMijiaWindowsApp {
     }
     const armedRest = this.pendingHighRiskUndoAction === action ? confirmation.skippedHighRiskSteps : [];
     const pendingSteps = [...failedSteps, ...armedRest];
-    if (pendingSteps.length > 0 && this.lastUndoAction === null) {
-      const retryAction: UndoAction = { ...action, steps: pendingSteps, habitReceipt: remainingReceipt };
-      copyUndoKindSnapshots(action, retryAction);
-      if (ownerBatch) registerUndoActionBatch(retryAction, ownerBatch);
-      this.lastUndoAction = retryAction;
-      if (armedRest.length > 0) this.pendingHighRiskUndoAction = retryAction;
+    if (pendingSteps.length > 0) {
+      rearmUndoRetry(pendingSteps, remainingReceipt, armedRest.length > 0);
     }
     this.replyBanner =
       failedSteps.length > 0

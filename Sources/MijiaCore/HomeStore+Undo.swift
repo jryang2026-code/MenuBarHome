@@ -1195,6 +1195,33 @@ extension HomeStore {
         }
     }
 
+    static func coverPositionEffect(position: Int, on device: SmartDevice, reportedStart: Int? = nil) -> AssistantEffect? {
+        guard (0...100).contains(position), case .cover(var spec) = device.kind,
+              spec.positionWritable else { return nil }
+        let start = reportedStart ?? coverReportedPosition(device)
+        let restore: [DeviceCommand] = start.map { [.setNumberValue(entityId: spec.entityId, value: Double($0))] } ?? []
+        let direction = start.flatMap { coverDragDirection(from: $0, to: position) }
+        spec.positionPercent = CoverSpec.snappedPosition(position)
+        spec.motion = direction.map { $0 ? .opening : .closing } ?? .stopped
+        spec.motionIsInferred = false
+        var updated = device
+        updated.kind = .cover(spec)
+        return AssistantEffect(
+            updated: updated,
+            command: .setNumberValue(entityId: spec.entityId, value: Double(position)),
+            restore: restore
+        )
+    }
+
+    static func coverPositionRestore(
+        _ command: DeviceCommand, on device: SmartDevice, reportedStart: Int? = nil
+    ) -> AssistantEffect? {
+        guard case .setNumberValue(let entityId, let value) = command,
+              case .cover(let spec) = device.kind, spec.entityId == entityId,
+              value.isFinite, (0...100).contains(value), value.rounded() == value else { return nil }
+        return coverPositionEffect(position: Int(value), on: device, reportedStart: reportedStart)
+    }
+
     struct UndoConfirmationFilterResult {
         let excludedDeviceIds: Set<String>
         let abortUndo: Bool
@@ -1265,6 +1292,35 @@ extension HomeStore {
                     if let ownerId = owningDeviceIdForCommand(command) {
                         approvedDeviceIds.remove(ownerId)
                         contextInvalidatedDeviceIds.insert(ownerId)
+                    }
+                    continue
+                }
+                if let original = previousDevices.first(where: { Self.coverPositionRestore(command, on: $0) != nil }) {
+                    guard let live = devices.first(where: { $0.id == original.id }), live.isOnline,
+                          !excludingDeviceIds.contains(live.id), !declinedDeviceIds.contains(live.id),
+                          !contextInvalidatedDeviceIds.contains(live.id),
+                          Self.coverPositionRestore(command, on: live) != nil else {
+                        contextInvalidatedDeviceIds.insert(original.id)
+                        continue
+                    }
+                    let operation = IntentOperation.power(true)
+                    if settle(
+                        live,
+                        requiresConfirmation: ManualControlPolicy.requiresConfirmation(operation, for: live),
+                        postModalValid: { current, captured in
+                            Self.coverPositionRestore(command, on: current) != nil
+                                && postModalAllowsOperation(operation, on: current, captured: captured, didPresentModal: true)
+                        },
+                        ask: {
+                            manualControlConfirmationHandler?(ManualControlConfirmation(
+                                title: L10n.tr("确认恢复位置？", "Restore cover position?"),
+                                message: live.name,
+                                confirmTitle: L10n.tr("确认执行", "Confirm"),
+                                cancelTitle: L10n.tr("取消", "Cancel")
+                            )) == true
+                        }
+                    ) {
+                        didPresentModalInPass = true
                     }
                     continue
                 }
@@ -1526,6 +1582,18 @@ extension HomeStore {
         var applicable: [UndoApplicableCommand] = []
         for command in commands {
             guard capabilityUndoRejectionReason(for: command) == nil else { continue }
+            if let original = previousDevices.first(where: { Self.coverPositionRestore(command, on: $0) != nil }) {
+                guard !excludingDeviceIds.contains(original.id),
+                      let live = devices.first(where: { $0.id == original.id && $0.isOnline }),
+                      let effect = Self.coverPositionRestore(command, on: live, reportedStart: lastCoverPositions[live.id]) else { continue }
+                let write = beginOptimisticWrite(from: live, to: effect.updated, lock: .seconds(3))
+                guard let revision = write.revision else { continue }
+                applicable.append(UndoApplicableCommand(
+                    command: command, deviceId: live.id, deviceName: live.name, lockRevision: revision,
+                    lockedFields: Set(write.fieldRevisions.keys), lockedFacetControlIds: []
+                ))
+                continue
+            }
             // A 更多设置 write has no card-state effect; undo restores the facet value it carries.
             if let target = Self.facetTarget(for: command),
                let device = devices.first(where: { device in
