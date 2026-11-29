@@ -37,13 +37,6 @@
       "windows": "supported"
     },
     {
-      "id": "proactive-suggestions",
-      "en": "Proactive \"For You\" Suggestions",
-      "zh": "「猜你想控」主动推荐",
-      "macos": "supported",
-      "windows": "supported"
-    },
-    {
       "id": "quick-actions",
       "en": "Quick Actions & Scenes Strip",
       "zh": "顶部快捷动作与场景栏",

@@ -121,17 +121,6 @@ CODE_ANCHORS = (
         },
     },
     {
-        "id": "proactive-suggestions",
-        "macos": {
-            "path": "Sources/MijiaCore/HomeStore+Assistant.swift",
-            "symbol": "refreshProactiveSuggestionCacheIfStale",
-        },
-        "windows": {
-            "path": "windows/src/ui/proactive.ts",
-            "symbol": "currentProactiveSuggestions",
-        },
-    },
-    {
         "id": "quick-actions",
         "macos": {
             "path": "Sources/MijiaCore/Models.swift",

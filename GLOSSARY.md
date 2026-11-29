@@ -201,28 +201,16 @@ _Avoid_: Platter（白色底板）、Card background（卡片底色）
 _Avoid_: Border、Hairline
 
 **ViewPreference（本地视图偏好）**：
-仅作用于本机的置顶、分组、排序、磁贴尺寸、隐藏、面板高度/主题/位置及菜单栏常驻指标，不回写远端数据源。
+仅作用于本机的置顶、排序、磁贴尺寸、隐藏、面板高度/位置及菜单栏常驻指标，不回写远端数据源。
 _Avoid_: Device config（设备配置）、Profile（档案）
 
 **NativeBackdrop（原生背景）**：
 Windows DWM 绘制的 Mica/Acrylic 背景（`data-backdrop="acrylic"` / `none`），区别于 WebView 内模糊与透明度调节。
 _Avoid_: 玻璃皮、壁纸透出
 
-**MoodSnapshot（本地氛围快照）**：
-跨数据源按房间采集的本机设备状态快照（最多 32 个，`Sources/MijiaCore/MoodSnapshot.swift`、`windows/src/core/moodSnapshot.ts`，契约见 `Tests/Fixtures/mood_snapshot.schema.json`），可通过快捷区或自定义快捷键一键还原，受锁屏、能力门与整批确认保护。
-_Avoid_: Cloud scene（米家云端场景）、Preset（单设备预设）
-
-**RoomAutoGroup（房间同品类自动分组）**：
-同房间同品类（`light` / `cover` / `plug` / `fan` / `climate`）在线可控设备达到 2 台及以上时自动生成的房间控制胶囊（`Sources/MijiaCore/RoomAutoGroup.swift`、`windows/src/core/roomAutoGroup.ts`）。
-_Avoid_: Custom device group（手动自定义分组）
-
 **AssistantDiffPreview（指令变更预览）**：
 语音或文本指令涉及 2 台及以上目标或任意高风险设备时，在命令栏内联展示的「当前状态 → 目标状态」预览确认卡（`Sources/MijiaCore/AssistantDiffPreview.swift`、`windows/src/core/assistantDiffPreview.ts`）。
 _Avoid_: Toast（瞬时提示）
-
-**HotkeyBinding（自定义全局热键绑定）**：
-绑定到单个设备电源、场景、快捷动作或本地氛围的自定义全局快捷键（双端上限 8 组，`Sources/MijiaCore/HotkeyShortcut.swift`、`windows/src/ui/hotkeyBindings.ts`），执行路径复用面板锁屏拦截与高风险确认，macOS 附带非激活态提示浮层（`Sources/MenuBarMijiaApp/MacOSPrivacyAndHUD.swift` `HotkeyHUDController`）。
-_Avoid_: Panel hotkey（主面板呼出热键）
 
 **MediaPlaybackState（正在播放与防回跳进度态）**：
 HA `media_player.*`、小米 MIoT 电视与音箱共享的四维播放态模型（`Sources/MijiaCore/MediaPlayback.swift`、`windows/src/core/mediaPlayback.ts`，配合 `MediaArtworkLoader.swift` / `ha_media_artwork` 同源鉴权封面代理与 2 秒防回跳 `MediaSeekGuard`）；仅当协议同时上报 `canSeek`、`duration` 与 `position` 时渲染可拖拽进度条，遥控键通过 `Tests/Fixtures/ha_remote_commands_golden.json` 按生态自适应映射。
