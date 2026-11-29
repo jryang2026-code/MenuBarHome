@@ -92,9 +92,7 @@ export interface SettingsEventsHost extends SourceSwitchHost {
   readonly settings: PersistedSettings;
   readonly cameraLive: {
     readonly activeLiveCameraId: string | null;
-    readonly liveCameraKeepAliveTimer: number | null;
     closeCameraLiveView(): void;
-    discardRetainedCloudSessions?(): void;
   };
   assistantKeysByPreset: Record<string, string>;
   devices: SmartDevice[];
@@ -586,10 +584,9 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   // Revoke-all supersedes any single-connection removal: everything is being wiped here, and a
   // stale record would keep a later sign-in disabled by the removal overlay (P2c-W).
   clearConnectionRemovals();
-  if (host.cameraLive.activeLiveCameraId !== null || host.cameraLive.liveCameraKeepAliveTimer !== null) {
+  if (host.cameraLive.activeLiveCameraId !== null) {
     host.cameraLive.closeCameraLiveView();
   }
-  host.cameraLive.discardRetainedCloudSessions?.();
   switchSource(host, "settings-sign-out-revoke-all");
   host.clearPendingHighRisk();
   host.pendingCloudConsent = null;
@@ -1234,7 +1231,7 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.connMode as ConnectionMode | undefined;
       if (!mode) return;
-      if (host.cameraLive.activeLiveCameraId !== null || host.cameraLive.liveCameraKeepAliveTimer !== null) {
+      if (host.cameraLive.activeLiveCameraId !== null) {
         host.cameraLive.closeCameraLiveView();
       }
       switchSource(host, "settings-connection-mode");

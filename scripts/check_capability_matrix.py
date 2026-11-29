@@ -331,14 +331,12 @@ CODE_ANCHORS = (
                     "path": "windows/src/ui/cameraLive.ts",
                     "symbols": (
                         "CameraLiveController",
-                        "cameraActiveFrameGapMs",
-                        "cameraHiddenFrameGapMs",
-                        "cameraKeepAliveMs",
+                        "startHaCameraProxy",
                     ),
                 },
                 {
-                    "path": "windows/src-tauri/src/camera.rs",
-                    "symbol": "go2rtc_jpeg_frame",
+                    "path": "windows/src-tauri/src/ha_camera_proxy.rs",
+                    "symbol": "start_ha_camera_proxy",
                 },
             ),
         },

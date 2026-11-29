@@ -1,19 +1,9 @@
-import type { CameraStreamQuality } from "../core/cameraQuality.js";
-
 export const STORAGE_KEY = "menumijia.windows.settings.v2";
 // The #52 language/unit preferences live inside the one settings blob above, so a save writes them
 // atomically with the rest; `i18n.ts` and `temperature.ts` expose matching standalone keys for tools.
 export const LEGACY_STORAGE_KEY = "menumijia.windows.settings.v1";
 // Bump when a cached device shape needs a one-time migration on load (#148).
 export const CACHED_DEVICES_VERSION = 1;
-
-/** UI labels for the Xiaomi quality pills; the values match the macOS menu (#193). */
-export const CAMERA_QUALITY_TITLES: Record<CameraStreamQuality, string> = {
-  auto: "自动",
-  sd: "流畅",
-  hd: "高清",
-  max: "超清",
-};
 
 /**
  * Panel timings a user is told about (Nit-6, #293), so the guide's copy and the controls that

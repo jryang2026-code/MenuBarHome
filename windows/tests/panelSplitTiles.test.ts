@@ -150,25 +150,27 @@ function makeReadOnlyGeneric(id: string, name: string, isOnline = true): SmartDe
 function makeCamera(
   id: string,
   name: string,
-  options?: { isOnline?: boolean; isOn?: boolean; streamEntityId?: string | null },
+  options?: { isOnline?: boolean; isOn?: boolean; streamEntityId?: string | null; supportsLiveView?: boolean },
 ): SmartDevice {
+  const supportsLiveView = options?.supportsLiveView ?? false;
   return {
     id,
     name,
     roomName: "玄关",
     roomId: "room-entry",
     isOnline: options?.isOnline ?? true,
-    sourceBackend: "xiaomiCloud",
+    sourceBackend: supportsLiveView ? "homeAssistant" : "xiaomiCloud",
     model: "isa.camera.hlc7",
     kind: {
       kind: "camera",
-      entityId: `miot:${id}:2`,
+      entityId: supportsLiveView ? (options?.streamEntityId ?? `camera.${id}`) : `miot:${id}:2`,
       isOn: options?.isOn ?? false,
       nightShot: null,
       availableNightShots: [],
       motionDetectionEntityId: null,
       isMotionDetectionOn: null,
       streamEntityId: options?.streamEntityId ?? null,
+      supportsLiveView,
       powerWritable: true,
     },
   };
@@ -394,12 +396,14 @@ describe("WP5b-2 · 4-way tile action layout, hit zones, a11y, camera lock guard
     const sleepingCam = makeCamera("cam-sleep", "玄关摄像头", {
       isOnline: true,
       isOn: false,
-      streamEntityId: null,
+      streamEntityId: "camera.sleep",
+      supportsLiveView: true,
     });
     const awakeCam = makeCamera("cam-awake", "客厅摄像头", {
       isOnline: true,
       isOn: true,
-      streamEntityId: null,
+      streamEntityId: "camera.awake",
+      supportsLiveView: true,
     });
     const { host, commands } = startApp([sleepingCam, awakeCam], {
       blockControlWhileLocked: true,
@@ -435,7 +439,8 @@ describe("WP5b-2 · 4-way tile action layout, hit zones, a11y, camera lock guard
     const splitCam = makeCamera("cam-split", "客厅摄像头", {
       isOnline: true,
       isOn: true,
-      streamEntityId: null,
+      streamEntityId: "camera.split",
+      supportsLiveView: true,
     });
     const primaryCam: SmartDevice = {
       id: "cam-primary",
@@ -453,9 +458,20 @@ describe("WP5b-2 · 4-way tile action layout, hit zones, a11y, camera lock guard
         availableNightShots: [],
         motionDetectionEntityId: null,
         isMotionDetectionOn: null,
-        streamEntityId: null,
+        streamEntityId: "camera.front",
+        supportsLiveView: true,
       },
     };
+    const miPowerOnlyCam = makeCamera("cam-mi-b3", "米家摄像机", {
+      isOnline: true,
+      isOn: true,
+      streamEntityId: null,
+      supportsLiveView: false,
+    });
+    assert.deepEqual(resolveDeviceTileActionLayout(miPowerOnlyCam, []), {
+      kind: "split",
+      primary: "togglePower",
+    });
     const { host } = startApp([splitCam, primaryCam]);
 
     assert.deepEqual(resolveDeviceTileActionLayout(splitCam, []), {

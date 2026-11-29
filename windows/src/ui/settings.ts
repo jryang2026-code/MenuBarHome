@@ -1,6 +1,5 @@
 import { assistantEndpointIdentity, inferAssistantPreset, resolveHabitSharing, type HabitEntry } from "../core/assistant.js";
 import { AutomationRuleStore } from "../core/automationEngine.js";
-import { normalizeCameraStreamQualityMap } from "../core/cameraQuality.js";
 import {
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,
   DUAL_SOURCE_ENABLED_STORAGE_KEY,
@@ -51,6 +50,7 @@ export function upgradeCachedDevices(devices: SmartDevice[], migrateLegacyFridge
           motionDetectionEntityId: null,
           isMotionDetectionOn: null,
           streamEntityId: null,
+          supportsLiveView: false,
         },
       };
     }
@@ -414,7 +414,6 @@ export function loadSettings(): LoadedSettings {
                 ),
               )
             : {},
-        cameraStreamQualities: normalizeCameraStreamQualityMap(parsed.cameraStreamQualities),
         layout: { ...emptyLayoutPrefs(), ...(parsed.layout ?? {}) },
         selectedHomeId: parsed.selectedHomeId ?? null,
         ...(typeof parsed.customHomeTitle === "string"
@@ -504,7 +503,6 @@ function buildDefaultSettings(): PersistedSettings {
     voiceInputEnabled: true,
     allowDirectURLControl: false,
     cameraStreamURLs: {},
-    cameraStreamQualities: {},
   };
 }
 

@@ -320,7 +320,22 @@ function cachedKind(value: unknown): DeviceKind {
     case "plug": return { kind: "plug", switchEntityId: requiredText(k.switchEntityId), isOn: requiredBoolean(k.isOn), powerWatts: nullableNumber(k.powerWatts), energyKwh: nullableNumber(k.energyKwh ?? null), childLockEntityId: nullableText(k.childLockEntityId), isChildLocked: requiredBoolean(k.isChildLocked) };
     case "fridge": return { kind: "fridge", modeEntityId: nullableText(k.modeEntityId), currentMode: requiredText(k.currentMode), availableModes: requiredStrings(k.availableModes), fridgeCurrentTemp: nullableNumber(k.fridgeCurrentTemp), fridgeTargetTemp: requiredNumber(k.fridgeTargetTemp), fridgeTargetEntityId: nullableText(k.fridgeTargetEntityId), freezerCurrentTemp: nullableNumber(k.freezerCurrentTemp), freezerTargetTemp: requiredNumber(k.freezerTargetTemp), freezerTargetEntityId: nullableText(k.freezerTargetEntityId), ...(k.fridgeTargetPresent !== undefined ? { fridgeTargetPresent: requiredBoolean(k.fridgeTargetPresent) } : {}), ...(k.freezerTargetPresent !== undefined ? { freezerTargetPresent: requiredBoolean(k.freezerTargetPresent) } : {}) };
     case "vacuum": return { kind: "vacuum", entityId: requiredText(k.entityId), status: requiredText(k.status), battery: nullableNumber(k.battery), modeEntityId: nullableText(k.modeEntityId), currentMode: nullableText(k.currentMode), availableModes: requiredStrings(k.availableModes) };
-    case "camera": return { kind: "camera", entityId: requiredText(k.entityId), isOn: requiredBoolean(k.isOn), nightShot: nullableText(k.nightShot), availableNightShots: requiredStrings(k.availableNightShots), motionDetectionEntityId: nullableText(k.motionDetectionEntityId), isMotionDetectionOn: nullableBoolean(k.isMotionDetectionOn), streamEntityId: nullableText(k.streamEntityId), snapshotPath: null };
+    case "camera": {
+      const entityId = requiredText(k.entityId);
+      const streamEntityId = nullableText(k.streamEntityId);
+      return {
+        kind: "camera",
+        entityId,
+        isOn: requiredBoolean(k.isOn),
+        nightShot: nullableText(k.nightShot),
+        availableNightShots: requiredStrings(k.availableNightShots),
+        motionDetectionEntityId: nullableText(k.motionDetectionEntityId),
+        isMotionDetectionOn: nullableBoolean(k.isMotionDetectionOn),
+        streamEntityId,
+        snapshotPath: null,
+        supportsLiveView: !entityId.startsWith("miot:") && Boolean(streamEntityId && !streamEntityId.startsWith("miot:")),
+      };
+    }
     case "cover": return { kind: "cover", entityId: requiredText(k.entityId), subtype: requiredCoverSubtype(k.subtype), positionPercent: nullableNumber(k.positionPercent), positionWritable: requiredBoolean(k.positionWritable), openDescription: nullableText(k.openDescription), closeDescription: nullableText(k.closeDescription), pauseDescription: nullableText(k.pauseDescription), batteryPercent: nullableNumber(k.batteryPercent), faultText: nullableText(k.faultText), motion: requiredCoverMotion(k.motion) };
     case "sensor": return { kind: "sensor", temperature: nullableNumber(k.temperature), humidity: nullableNumber(k.humidity), battery: nullableNumber(k.battery), ...(k.statusText !== undefined && k.statusText !== null ? { statusText: requiredText(k.statusText) } : {}), ...(k.alertKind !== undefined && k.alertKind !== null ? { alertKind: requiredSensorAlertKind(k.alertKind) } : {}), ...(k.safetyObservations !== undefined ? { safetyObservations: requiredSafetyObservations(k.safetyObservations) } : {}) };
     default: return cachedExtendedKind(k);
@@ -689,6 +704,13 @@ function buildKind(
       if (item) claimed.add(item.entityId);
     }
     const powerId = power?.entityId ?? state.entityId;
+    const streamEntityId = camera?.entityId ?? null;
+    const snapshotPath =
+      typeof camera?.attributes.entity_picture === "string"
+        ? camera.attributes.entity_picture
+        : typeof camera?.attributes.access_token === "string" && camera.entityId
+          ? `/api/camera_proxy/${camera.entityId}?token=${camera.attributes.access_token}`
+          : null;
     kind = {
       kind: "camera",
       entityId: night ? `${powerId}|${night.entityId}` : powerId,
@@ -697,13 +719,9 @@ function buildKind(
       availableNightShots: strings(night?.attributes.options),
       motionDetectionEntityId: motion?.entityId ?? null,
       isMotionDetectionOn: motion ? motion.state === "on" : null,
-      streamEntityId: camera?.entityId ?? null,
-      snapshotPath:
-        typeof camera?.attributes.entity_picture === "string"
-          ? camera.attributes.entity_picture
-          : typeof camera?.attributes.access_token === "string" && camera.entityId
-            ? `/api/camera_proxy/${camera.entityId}?token=${camera.attributes.access_token}`
-            : null,
+      streamEntityId,
+      snapshotPath,
+      supportsLiveView: Boolean(streamEntityId?.trim() || snapshotPath?.trim()),
     };
   } else if (
     (state = find(

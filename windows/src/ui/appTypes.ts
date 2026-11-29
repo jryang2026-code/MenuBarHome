@@ -1,5 +1,4 @@
 import type { HabitEntry, HabitRecordingReceipt } from "../core/assistant.js";
-import type { CameraStreamQuality } from "../core/cameraQuality.js";
 import type { LanguagePreference } from "../core/i18n.js";
 import type { MiSession } from "../core/miCloudClient.js";
 import type { DeviceCommand, DeviceIntent, SmartDevice, SynthesizedHome } from "../core/models.js";
@@ -157,10 +156,8 @@ export interface PersistedSettings {
   scheduledCommandsEnabled?: boolean;
   /** Runs `menumijia://` links without the external-link confirmation prompt when on. */
   allowDirectURLControl: boolean;
-  /** Per-camera custom stream URLs (e.g. local go2rtc / HLS), persisted across restarts. */
+  /** Per-camera custom stream URLs (e.g. Home Assistant / MJPEG), persisted across restarts. */
   cameraStreamURLs?: Record<string, string>;
-  /** Per-camera Xiaomi stream quality (#97); missing or unknown values mean `hd`. */
-  cameraStreamQualities?: Record<string, CameraStreamQuality>;
 }
 
 export interface UndoStep {

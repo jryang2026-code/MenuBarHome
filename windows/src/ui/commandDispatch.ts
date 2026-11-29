@@ -938,24 +938,7 @@ export function scheduleEchoReadBack(
       const synthesized = singleHome.devices.find((d) => d.id === deviceId);
       if (!synthesized || !isStillCurrent()) return;
 
-      const patchedKind: DeviceKind =
-        latestExisting.kind.kind === "camera" && synthesized.kind.kind === "camera"
-          ? {
-              ...synthesized.kind,
-              ...(latestExisting.kind.subdid !== undefined
-                ? { subdid: latestExisting.kind.subdid }
-                : {}),
-              ...(latestExisting.kind.gatewayDid !== undefined
-                ? { gatewayDid: latestExisting.kind.gatewayDid }
-                : {}),
-              ...(latestExisting.kind.gatewayModel !== undefined
-                ? { gatewayModel: latestExisting.kind.gatewayModel }
-                : {}),
-              ...(latestExisting.kind.gatewayLocalIp !== undefined
-                ? { gatewayLocalIp: latestExisting.kind.gatewayLocalIp }
-                : {}),
-            }
-          : synthesized.kind;
+      const patchedKind: DeviceKind = synthesized.kind;
 
       const patchedDevice: SmartDevice = {
         ...synthesized,

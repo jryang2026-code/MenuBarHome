@@ -114,11 +114,18 @@ export interface CameraSpec {
   readonly streamEntityId: string | null;
   /** HA-only still frame URL; always absent on the MIoT backend (model parity with macOS). */
   readonly snapshotPath?: string | null;
+  /** True only for non-MIoT (Home Assistant / demo) cameras with a stream entity or snapshot path (B3). */
+  readonly supportsLiveView?: boolean;
   readonly powerWritable?: boolean;
-  readonly subdid?: string | null;
-  readonly gatewayDid?: string | null;
-  readonly gatewayModel?: string | null;
-  readonly gatewayLocalIp?: string | null;
+}
+
+/** True only for non-MIoT (Home Assistant / demo) cameras with a stream entity or snapshot path. */
+export function cameraSupportsLiveView(spec: CameraSpec): boolean {
+  if (spec.entityId.startsWith("miot:") || spec.supportsLiveView === false) return false;
+  const stream = spec.streamEntityId?.trim() ?? "";
+  if (stream.length > 0 && !stream.startsWith("miot:")) return true;
+  const snapshot = spec.snapshotPath?.trim() ?? "";
+  return snapshot.length > 0;
 }
 
 export interface SensorSafetyObservationSpec {
@@ -1316,7 +1323,7 @@ export function deviceStatusSummary(device: SmartDevice): string {
       const parts: string[] = [t("监控中")];
       if (k.nightShot) parts.push(localizeNightShot(k.nightShot));
       if (k.isMotionDetectionOn) parts.push(t("侦测开"));
-      parts.push(t("点击看画面"));
+      if (cameraSupportsLiveView(k)) parts.push(t("点击看画面"));
       return parts.join(" · ");
     }
     case "sensor": {

@@ -19,7 +19,6 @@ import {
   type MiRoom,
   type MiotPropKey,
 } from "./client.js";
-import { attachCameraGateway } from "./cameraHubs.js";
 import {
   hvacModeFromDescription,
   inferFallbackSpec,
@@ -874,7 +873,7 @@ export const MiotSynthesizer = {
 
         const kind =
           record.isOnline || built.kind !== "sensor" || !built.statusText || !isAffirmativeLockStatus(built.statusText)
-            ? attachCameraGateway(built, record, devices, rooms)
+            ? built
             : { ...built, statusText: t("锁状态未知") };
         const smartDevice: SmartDevice = {
           id: plan.id,
@@ -1801,9 +1800,6 @@ export const MiotSynthesizer = {
       const nightShot = readProp(primaryService, "night-shot");
       const motionSvc = spec.services.find((s) => miotShortName(s.type) === "motion-detection");
       const motion = motionSvc ? readProp(motionSvc, "motion-detection") : null;
-      const streamSvc = spec.services.find(
-        (s) => miotShortName(s.type) === "camera-stream-for-google-home" && s.actions.some((a) => miotShortName(a.type) === "start-hls-stream")
-      );
       const nightVal = typeof nightShot?.val === "number" ? Math.trunc(nightShot.val) : null;
       const currentNightShot = nightVal !== null ? (nightShot?.prop.valueList?.find((i) => i.value === nightVal)?.description ?? null) : null;
       const onWritable = exposesWrite(on?.prop.access);
@@ -1818,7 +1814,8 @@ export const MiotSynthesizer = {
         motionDetectionEntityId:
           motion && exposesWrite(motion.prop.access) ? makeMiotAddress(did, motion.service.iid) : null,
         isMotionDetectionOn: miotBool(motion?.val),
-        streamEntityId: streamSvc ? makeMiotAddress(did, streamSvc.iid) : null,
+        streamEntityId: null,
+        supportsLiveView: false,
         ...readOnlyFlags({ powerWritable: onWritable }),
       };
     }

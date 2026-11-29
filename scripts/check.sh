@@ -323,7 +323,6 @@ run_contract_checks() {
         "$PYTHON_BIN" scripts/check_device_rules.py
         "$PYTHON_BIN" scripts/check_supported_devices.py
         "$PYTHON_BIN" scripts/check_windows_geometry.py
-        "$PYTHON_BIN" scripts/go2rtc-ptz/check_model_tables.py
     fi
 }
 
@@ -447,9 +446,6 @@ if [ "$CHANGED_ONLY" = "1" ]; then
             fi
             if [ "$SCOPE_WINDOWS" = "true" ]; then
                 "$PYTHON_BIN" scripts/check_windows_geometry.py
-            fi
-            if [ "$SCOPE_GO2RTC" = "true" ] || printf '%s\n' "$changed_list" | grep -Eq '(CameraPTZ\.swift|camera_ptz_models\.json)'; then
-                "$PYTHON_BIN" scripts/go2rtc-ptz/check_model_tables.py
             fi
         fi
     fi

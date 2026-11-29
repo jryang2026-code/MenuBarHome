@@ -178,14 +178,10 @@ export interface ConnectionsAndDiagHost extends SourceSwitchHost {
   escapeHtml?(value: string): string;
   readonly cameraLive?: {
     readonly activeLiveCameraId: string | null;
-    readonly liveCameraKeepAliveTimer: number | null;
     closeCameraLiveView(): void;
-    closeXiaomiCameraLiveView?(accountId?: string): void;
-    activeLiveCameraUsesXiaomiCloud?(accountId?: string): boolean;
     closeHomeAssistantCameraLiveView?(): boolean;
     activeLiveCameraUsesHomeAssistant?(): boolean;
     retargetActiveLiveCamera?(deviceId: string): boolean;
-    discardRetainedCloudSessions?(): void;
   };
   readonly credentialVault?: CredentialVault;
   readonly transport?: HttpTransport;
@@ -805,7 +801,6 @@ export async function setMiAccountEnabledOnHost(
 
   const removedIds = new Set(ownedDevices.filter((d) => !hasHaAlternate(d)).map((d) => d.id));
   if (host.cameraLive?.activeLiveCameraId) {
-    host.cameraLive.closeXiaomiCameraLiveView?.(accountId);
     const camId = host.cameraLive.activeLiveCameraId;
     if (camId && (removedIds.has(camId) || MiAccountScope.isOwned(camId, accountId))) host.cameraLive.closeCameraLiveView();
   }
@@ -1270,7 +1265,7 @@ export async function setHaConnectionEnabledOnHost(
 
   beginHaScopeDisable(haScope);
 
-  if (host.cameraLive?.activeLiveCameraId || host.cameraLive?.liveCameraKeepAliveTimer) {
+  if (host.cameraLive?.activeLiveCameraId) {
     if (host.cameraLive.closeHomeAssistantCameraLiveView) {
       host.cameraLive.closeHomeAssistantCameraLiveView();
     } else if (!wasDualSource && host.settings.connectionMode === "homeAssistant") {
@@ -1653,12 +1648,8 @@ async function performSignOutSingleMiAccountOnHost(
         : [],
     );
     const activeCamId = host.cameraLive?.activeLiveCameraId;
-    if (activeCamId) {
-      if (host.cameraLive?.closeXiaomiCameraLiveView) {
-        host.cameraLive.closeXiaomiCameraLiveView(accountId);
-      } else if (removedIds.has(activeCamId) || MiAccountScope.isOwned(activeCamId, accountId)) {
-        host.cameraLive?.closeCameraLiveView();
-      }
+    if (activeCamId && (removedIds.has(activeCamId) || MiAccountScope.isOwned(activeCamId, accountId))) {
+      host.cameraLive?.closeCameraLiveView();
     }
 
     if (removal.resetSelectedHome) host.settings.selectedHomeId = null;
@@ -1941,9 +1932,7 @@ export function finishAllMiAccountsSignedOutOnHost(
 ): { readonly transitionedToHASingleSource: boolean } {
   const { wasDualSource, wasXiaomiMode, alreadySwitchedSource = false } = options;
   if (wasDualSource || wasXiaomiMode) {
-    if (host.cameraLive?.closeXiaomiCameraLiveView) {
-      host.cameraLive.closeXiaomiCameraLiveView();
-    } else if (host.cameraLive?.activeLiveCameraId || host.cameraLive?.liveCameraKeepAliveTimer) {
+    if (host.cameraLive?.activeLiveCameraId && !host.cameraLive.activeLiveCameraUsesHomeAssistant?.()) {
       host.cameraLive.closeCameraLiveView();
     }
     if (!alreadySwitchedSource) {
@@ -1953,7 +1942,6 @@ export function finishAllMiAccountsSignedOutOnHost(
     resetHostUnsupportedScanner(host);
     host.waitingDeviceIds?.clear();
   }
-  host.cameraLive?.discardRetainedCloudSessions?.();
   applyMiotTypePruneSnapshot(host, null);
   host.settings.cachedXiaomiDevices = [];
   host.miSessionExpired = false;
@@ -1995,7 +1983,7 @@ export function finishAllMiAccountsSignedOutOnHost(
       host.environmentReadings = [];
       host.deviceFacets = {};
       host.expandedDeviceId = null;
-      if (host.cameraLive?.activeLiveCameraId || host.cameraLive?.liveCameraKeepAliveTimer) {
+      if (host.cameraLive?.activeLiveCameraId) {
         host.cameraLive.closeCameraLiveView();
       }
       revalidateHostAfterAccountRemoval(host, []);
@@ -2097,7 +2085,7 @@ export async function disconnectHomeAssistantOnHost(host: ConnectionsAndDiagHost
     return reportConnectionRemovalIncomplete(host, haRemovalExecution, lang, "Home Assistant");
   };
 
-  if (host.cameraLive?.activeLiveCameraId || host.cameraLive?.liveCameraKeepAliveTimer) {
+  if (host.cameraLive?.activeLiveCameraId) {
     if (host.cameraLive.closeHomeAssistantCameraLiveView) {
       host.cameraLive.closeHomeAssistantCameraLiveView();
     } else {

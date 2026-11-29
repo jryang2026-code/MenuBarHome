@@ -319,15 +319,12 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal(app.devices.some((d) => d.name === "副号台灯"), true);
 
     const camDev = app.devices.find((d) => d.name === "副号摄像机")!;
-    app.cameraLive.activeLiveCameraId = camDev.id;
-    app.cameraLive.liveCameraKeepAliveTimer = window.setInterval(() => {}, 15_000);
+    assert.ok(camDev);
     await miCloudRateLimiter.recordLimit(ACC_B, "60");
 
     calls.length = 0;
     const disableB = await setMiAccountEnabledOnHost(app, ACC_B, false);
     assert.equal(disableB.status, "applied");
-    assert.equal(app.cameraLive.activeLiveCameraId, null);
-    assert.equal(app.cameraLive.liveCameraKeepAliveTimer, null);
     assert.equal(app.devices.some((d) => d.name === "副号台灯"), false);
     assert.equal(app.devices.some((d) => d.name === "主号台灯"), true);
 
@@ -361,11 +358,9 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal(app.devices.some((d) => d.name === "HA客厅灯"), true);
   });
 
-  it("produces zero new requests, timers, tasks, or writes after disable across in-flight refresh, read-backs, and camera negotiation", async () => {
+  it("produces zero new requests, timers, tasks, or writes after disable across in-flight refresh and read-backs", async () => {
     let releaseRefresh!: () => void;
-    let releaseSpec!: () => void;
     const refreshGate = new Promise<void>((r) => { releaseRefresh = r; });
-    const specGate = new Promise<void>((r) => { releaseSpec = r; });
     const callsAfterDisable: string[] = [];
     let disabled = false;
     const secure = makeSecure();
@@ -383,32 +378,23 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     app.settings.miSession = SESS_A;
     app.devices = [
       { id: "101", name: "书房灯", roomId: "r1", roomName: "书房", model: LIGHT_MODEL, isOnline: true, sourceBackend: "xiaomiCloud", kind: { kind: "light", entityId: "101.2.1", isOn: true, brightnessPercent: 60, colorTempKelvin: null, minKelvin: 2700, maxKelvin: 6500, availableEffects: [], currentEffect: null } },
-      { id: "109", name: "玄关摄像机", roomId: "r1", roomName: "玄关", model: CAM_MODEL, isOnline: true, sourceBackend: "xiaomiCloud", kind: { kind: "camera", entityId: "109.2.1", isOn: true, powerWritable: true, nightShot: null, availableNightShots: [], motionDetectionEntityId: null, isMotionDetectionOn: null, streamEntityId: null } },
+      { id: "109", name: "玄关摄像机", roomId: "r1", roomName: "玄关", model: CAM_MODEL, isOnline: true, sourceBackend: "xiaomiCloud", kind: { kind: "camera", entityId: "109.2.1", isOn: true, powerWritable: true, nightShot: null, availableNightShots: [], motionDetectionEntityId: null, isMotionDetectionOn: null, streamEntityId: null, supportsLiveView: false } },
     ];
 
     const inFlightRefresh = refreshDevices(app, true);
     scheduleEchoReadBack(app, "101", null, 20);
     let delayedFired = false;
     scheduleDelayedReadBack(app, "101", 20, () => { delayedFired = true; });
-    (app as unknown as { specResolver: { resolve: () => Promise<typeof CAM_SPEC> } }).specResolver = {
-      resolve: async () => { await specGate; return CAM_SPEC; },
-    };
-    app.cameraLive.activeLiveCameraId = "109";
-    const inFlightCam = app.cameraLive.resolveCloudCameraStream(app.devices[1]!);
 
     await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true });
     disabled = true;
-    const tauriCountAtDisable = secure.tauriCalls.filter((c) => c.cmd === "start_xiaomi_camera_bridge").length;
 
     releaseRefresh();
-    releaseSpec();
     await inFlightRefresh;
-    await inFlightCam;
     await new Promise((r) => setTimeout(r, 40));
 
     assert.deepEqual(callsAfterDisable, []);
     assert.equal(delayedFired, false);
-    assert.equal(secure.tauriCalls.filter((c) => c.cmd === "start_xiaomi_camera_bridge").length, tauriCountAtDisable);
     assert.equal(app.devices.length, 0);
     assert.equal(app.settings.cachedXiaomiDevices.length, 0);
   });

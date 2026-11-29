@@ -607,8 +607,8 @@ describe("A2: PollingPolicy cadence, 20-round topology split, 429 backoff, lock 
     );
     const cam = home.devices.find((d) => d.id === "cam-1");
     assert.ok(cam && cam.kind.kind === "camera");
-    assert.equal(cam.kind.gatewayDid, "hub-1");
-    assert.equal(cam.kind.gatewayLocalIp, "192.0.2.88");
+    assert.equal(cam.kind.streamEntityId, null);
+    assert.equal(cam.kind.supportsLiveView, false);
   });
 
   it("persists 401 / code 3 miSessionExpired in localStorage without leaking secrets, skips dead session on restart, and clears on recovery or sign-out", async () => {

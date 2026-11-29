@@ -21,7 +21,6 @@ import {
   type HttpTransport,
   type MiSession,
 } from "../src/core/miCloudClient.js";
-import { fetchCameraMetadataList, parsePrivateLanIpv4, resolveLiveCameraTarget } from "../src/core/miCloud/cameraHubs.js";
 
 const SETTINGS_KEY = STORAGE_KEY;
 const SECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
@@ -620,70 +619,6 @@ describe("MiCloud transport redirect lock, rate-limit non-fallback, and spec ded
     );
     assert.equal(roomRequests.length, 1);
     assert.ok(roomRequests[0]?.url.endsWith("/v2/homeroom/gethome_merged"));
-
-    const camRequests: HttpRequest[] = [];
-    const camClient = new MiCloudClient(SESSION, async (req) => {
-      camRequests.push(req);
-      return {
-        status: 429,
-        headers: {},
-        body: JSON.stringify({ code: -1, message: "rate limit exceeded" }),
-      };
-    }, new MiCloudRateLimiter());
-    await assert.rejects(
-      () => fetchCameraMetadataList(camClient),
-      (err: unknown) => err instanceof MiCloudError && err.code === 429,
-    );
-    assert.equal(camRequests.length, 1);
-    assert.ok(camRequests[0]?.url.endsWith("/v2/home/device_list_page"));
-
-    const liveCamRequests: HttpRequest[] = [];
-    const liveCamClient = new MiCloudClient(SESSION, async (req) => {
-      liveCamRequests.push(req);
-      if (req.url.endsWith("/v2/homeroom/gethome_merged")) {
-        return {
-          status: 429,
-          headers: {},
-          body: JSON.stringify({ code: -1, message: "too many requests" }),
-        };
-      }
-      const nonce = MiCloudCrypto.makeNonce();
-      const signed = MiCloudCrypto.signedNonce(SECURITY, nonce);
-      void signed;
-      return {
-        status: 429,
-        headers: {},
-        body: JSON.stringify({ code: -1, message: "too many requests" }),
-      };
-    }, new MiCloudRateLimiter());
-    await assert.rejects(
-      () =>
-        resolveLiveCameraTarget(
-          liveCamClient,
-          {
-            id: "cam-1",
-            name: "门厅摄像机",
-            roomId: "r1",
-            roomName: "客厅",
-            model: "isa.camera.hlc7",
-            isOnline: true,
-            kind: {
-              kind: "camera",
-              entityId: "miot:cam-1:2",
-              isOn: true,
-              nightShot: null,
-              availableNightShots: [],
-              motionDetectionEntityId: null,
-              isMotionDetectionOn: null,
-              streamEntityId: null,
-              snapshotPath: null,
-            },
-          },
-          [],
-        ),
-      (err: unknown) => err instanceof MiCloudError && err.code === 429,
-    );
-    assert.ok(liveCamRequests.every((r) => !r.url.endsWith("/home/device_list") && !r.url.endsWith("/v2/homeroom/gethome")));
   });
 
   it("deduplicates concurrent MiotSpecResolver.fetchInstance requests per URN and cleans up on settle", async () => {
@@ -721,13 +656,5 @@ describe("MiCloud transport redirect lock, rate-limit non-fallback, and spec ded
     assert.equal(fetchCount, 2);
     assert.equal(recovered["yeelink.light.a"]?.type, sharedUrn);
     assert.equal(recovered["yeelink.light.b"]?.type, sharedUrn);
-  });
-
-  it("accepts non-/24 RFC1918 .0 and .255 hosts while rejecting public and loopback addresses", () => {
-    assert.equal(parsePrivateLanIpv4("192.168.1.0"), "192.168.1.0");
-    assert.equal(parsePrivateLanIpv4("172.16.0.255"), "172.16.0.255");
-    for (const bad of ["192.0.2.10", "8.8.8.8", "127.0.0.1", "172.32.0.1", "example.com"]) {
-      assert.equal(parsePrivateLanIpv4(bad), null);
-    }
   });
 });

@@ -5,6 +5,7 @@ import {
   type OverviewSlotSize,
 } from "../core/overviewSlotBudget.js";
 import {
+  cameraSupportsLiveView,
   deviceCanTogglePower,
   devicePresentsAsActive,
   deviceReadout,
@@ -96,7 +97,7 @@ export function resolveDeviceTileActionLayout(
     (dev.kind.kind === "sensor" && hasPlottableSensorMetrics(dev, facets));
 
   const primary: DeviceTilePrimaryAction | null =
-    dev.kind.kind === "camera"
+    dev.kind.kind === "camera" && cameraSupportsLiveView(dev.kind)
       ? "openCamera"
       : deviceCanTogglePower(dev)
         ? "togglePower"
