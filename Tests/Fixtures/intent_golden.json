@@ -679,17 +679,6 @@
       "expectedEntityId": null
     }
   ],
-  "undoCases": [
-    { "utterance": "撤销", "isUndo": true },
-    { "utterance": "刚才那个撤销", "isUndo": true },
-    { "utterance": "还原", "isUndo": true },
-    { "utterance": "undo", "isUndo": true },
-    { "utterance": "revert", "isUndo": true },
-    { "utterance": "撤销定时", "isUndo": false },
-    { "utterance": "取消刚才的定时", "isUndo": false },
-    { "utterance": "undo timer", "isUndo": false },
-    { "utterance": "打开书房灯", "isUndo": false }
-  ],
   "catalogCases": [
     {
       "name": "只读门磁与窗帘边界",

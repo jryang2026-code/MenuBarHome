@@ -31,28 +31,6 @@ struct AssistantResponseArea: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            if store.undoBanner == nil,
-               UndoAvailabilityTracker.shared.isAvailable {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Image(systemName: "arrow.uturn.backward.circle")
-                        .foregroundStyle(Color.orange)
-                    Text(L10n.tr(
-                        "刚才的操作 10 分钟内仍可撤销（也可以直接输入「撤销」）",
-                        "The last action can still be undone for 10 minutes (or just type \"undo\")"
-                    ))
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button(L10n.tr("撤销上一步", "Undo")) {
-                        Task { await UndoAvailabilityTracker.shared.performUndo(store: store) }
-                    }
-                    .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .orange))
-                }
-                .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                .padding(.horizontal, 4)
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
             if let preview = store.pendingDiffPreview {
                 diffPreviewCard(preview)
             }
@@ -147,7 +125,7 @@ struct AssistantResponseArea: View {
     }
 }
 
-/// Local habit suggestion chips shown in the quick drawer.
+/// Recently used quick-action chips (≤ 4) shown in the quick drawer.
 struct AssistantSuggestionsRow: View {
     let store: HomeStore
 
@@ -171,7 +149,7 @@ struct AssistantSuggestionsRow: View {
                         .background(.primary.opacity(0.06), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.tr("你在当前时间段的常用习惯（点击立即执行）", "Your frequent habit in this time slot (click to execute)"))
+                    .help(L10n.tr("最近常用操作（点击立即执行）", "Recently used action (click to execute)"))
                 }
             }
             .padding(.horizontal, 2)

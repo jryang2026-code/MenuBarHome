@@ -67,7 +67,6 @@ struct IntentCoverageBaselineTests {
         if let query = LocalIntentParser.stateQuery(in: text) {
             return query.answer(devices: devices) != nil ? .local : .none
         }
-        if UndoPhrase.isUndo(text) { return .none }
         return LocalIntentParser.parse(text, devices: devices, scenes: scenes) == nil ? .model : .local
     }
 

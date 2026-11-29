@@ -6,7 +6,7 @@
   ],
   "allFeatures": [
     "camera-live",
-    "proactive-suggestions", "sensor-history"
+    "sensor-history"
   ],
   "catalog": {
     "devices": [
@@ -136,7 +136,7 @@
       "expectedSelection": {
         "enabledConnections": [],
         "enabledConnectionScopes": [],
-        "enabledFeatures": ["camera-live", "proactive-suggestions", "sensor-history"],
+        "enabledFeatures": ["camera-live", "sensor-history"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -159,7 +159,7 @@
         "enabledConnectionScopes": ["ha:http://home.local:8123", "mi:acctA"],
         "enabledFeatures": [
           "camera-live",
-          "proactive-suggestions", "sensor-history"
+          "sensor-history"
         ],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
@@ -184,7 +184,7 @@
         "enabledConnectionScopes": ["mi:acctA"],
         "enabledFeatures": [
           "camera-live",
-          "proactive-suggestions", "sensor-history"
+          "sensor-history"
         ],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",

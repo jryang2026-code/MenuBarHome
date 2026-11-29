@@ -313,29 +313,21 @@ extension LayoutUIState {
     /// Esc never falls through to "clear first responder" / "hide panel" behind a typing field.
     @discardableResult
     func dismissActivePrompt() -> Bool {
-        guard newGroupForDevice != nil || renamingGroupId != nil || renamingDeviceId != nil || renamingRoomId != nil
+        guard renamingDeviceId != nil || renamingRoomId != nil
         else { return false }
-        newGroupForDevice = nil
-        renamingGroupId = nil
         renamingDeviceId = nil
         renamingRoomId = nil
         return true
     }
 
     var hasActivePrompt: Bool {
-        newGroupForDevice != nil || renamingGroupId != nil || renamingDeviceId != nil || renamingRoomId != nil
+        renamingDeviceId != nil || renamingRoomId != nil
     }
 
-    /// Drops any open prompt whose target device, group, or room vanished from the current snapshot.
-    func pruneStalePrompts(deviceIds: Set<String>, groupIds: Set<String>, roomIds: Set<String>) {
-        if let devId = newGroupForDevice, !deviceIds.contains(devId) {
-            newGroupForDevice = nil
-        }
+    /// Drops any open prompt whose target device or room vanished from the current snapshot.
+    func pruneStalePrompts(deviceIds: Set<String>, roomIds: Set<String>) {
         if let devId = renamingDeviceId, !deviceIds.contains(devId) {
             renamingDeviceId = nil
-        }
-        if let groupId = renamingGroupId, !groupIds.contains(groupId) {
-            renamingGroupId = nil
         }
         if let roomId = renamingRoomId, !roomIds.contains(roomId) {
             renamingRoomId = nil
@@ -351,8 +343,6 @@ extension LayoutUIState {
         kindOrderDraft = nil
         orderTarget = .rooms
         focusedRoomId = nil
-        newGroupForDevice = nil
-        renamingGroupId = nil
         renamingDeviceId = nil
         renamingRoomId = nil
         isEditingLayoutRequested = false

@@ -328,31 +328,8 @@ struct LocalizationTests {
         }
     }
 
-    @Test("Habit readable items and offline bare-category replies follow active UI language (C13, F30h)")
-    func habitDayTypeSuffixAndOfflineReplyLocalization() throws {
-        var memory = UserHabitMemory()
-        let cal = Calendar.current
-        // 2026-10-16 is a Friday (weekday).
-        let fridayEvening = try #require(
-            cal.date(from: DateComponents(year: 2026, month: 10, day: 16, hour: 21, minute: 0))
-        )
-        memory.record(
-            utterance: nil,
-            intents: [DeviceIntent(targetId: "dev_study_ceiling", operation: .power(true))],
-            devices: AssistantTests.devices,
-            scenes: AssistantTests.scenes,
-            now: fridayEvening
-        )
-        L10n.$overrideLanguage.withValue(.en) {
-            let items = memory.readableItems(devices: AssistantTests.devices, scenes: AssistantTests.scenes)
-            #expect(items.first?.text.hasPrefix("Evening (Weekday):") == true)
-            #expect(items.first?.text.contains("（") == false)
-        }
-        L10n.$overrideLanguage.withValue(.zhHans) {
-            let items = memory.readableItems(devices: AssistantTests.devices, scenes: AssistantTests.scenes)
-            #expect(items.first?.text.hasPrefix("夜晚常做（工作日）：") == true)
-        }
-
+    @Test("Offline bare-category replies follow active UI language (C13, F30h)")
+    func offlineBareCategoryReplyLocalization() throws {
         let offlineLight = SmartDevice(
             id: "dev_offline_light",
             name: "书房吸顶灯",
@@ -499,15 +476,6 @@ struct LocalizationTests {
             #expect(dimPlan.intents == [
                 DeviceIntent(targetId: "dev_bedside", operation: .brightness(60))
             ])
-        }
-    }
-
-    @Test("UndoPhrase supports English spoken undo commands")
-    func englishUndoPhrases() {
-        L10n.$overrideLanguage.withValue(.en) {
-            #expect(UndoPhrase.isUndo("undo"))
-            #expect(UndoPhrase.isUndo("undo that"))
-            #expect(UndoPhrase.isUndo("revert"))
         }
     }
 

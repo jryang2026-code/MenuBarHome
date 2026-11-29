@@ -140,32 +140,27 @@ struct AssistantTests {
         #expect(Self.parse("打开厨房灯") == nil)              // no such room
     }
 
-    @Test("UserHabitMemory learns time-bucket habits, personal phrases, and filters already-active states")
+    @Test("UserHabitMemory tracks recent actions by frequency + recency and localizes temperature units")
     func userHabitMemoryLearning() {
         var memory = UserHabitMemory()
-        // TimeBucket reads the machine's local time, so build 21:30 in the local zone too.
-        let calendar = Calendar.current
-        let eveningDate = calendar.date(from: DateComponents(year: 2026, month: 10, day: 16, hour: 21, minute: 30))!
+        let recordedAt = Date(timeIntervalSince1970: 2_000_000)
 
         memory.record(
-            utterance: "老规矩写代码",
             intents: [
                 DeviceIntent(targetId: "dev_study_ceiling", operation: .lightEffect("Night")),
                 DeviceIntent(targetId: "dev_living_ac", operation: .targetTemperature(25))
             ],
-            devices: Self.devices,
-            scenes: Self.scenes,
-            now: eveningDate
+            now: recordedAt
         )
 
         let suggestions = L10n.$overrideTemperatureUnit.withValue(.celsius) {
-            memory.topSuggestions(for: eveningDate, devices: Self.devices, scenes: Self.scenes)
+            memory.topSuggestions(devices: Self.devices, scenes: Self.scenes)
         }
-        #expect(suggestions.map(\.title) == ["书房吸顶灯·月光模式", "客厅空调·25°C", "关闭主卧床头灯", "打开书房台灯"])
+        #expect(suggestions.map(\.title) == ["客厅空调·25°C", "书房吸顶灯·月光模式"])
         let fahrenheitSuggestions = L10n.$overrideTemperatureUnit.withValue(.fahrenheit) {
-            memory.topSuggestions(for: eveningDate, devices: Self.devices, scenes: Self.scenes)
+            memory.topSuggestions(devices: Self.devices, scenes: Self.scenes)
         }
-        #expect(fahrenheitSuggestions.map(\.title) == ["书房吸顶灯·月光模式", "客厅空调·77°F", "关闭主卧床头灯", "打开书房台灯"])
+        #expect(fahrenheitSuggestions.map(\.title) == ["客厅空调·77°F", "书房吸顶灯·月光模式"])
         #expect(fahrenheitSuggestions.map(\.intents) == suggestions.map(\.intents))
     }
 

@@ -20,7 +20,7 @@ struct CapabilityManifestTests {
         #expect(manifest.entry(for: .feature(.cameraLive)).dependsOn == [.deviceCategory(.camera)])
         #expect(manifest.entry(for: .connection(.xiaomiCloud)).defaultOnFreshInstall == false)
         #expect(manifest.entry(for: .connection(.homeAssistant)).defaultOnFreshInstall == false)
-        #expect(manifest.entry(for: .feature(.proactiveSuggestions)).defaultOnFreshInstall == true)
+        #expect(manifest.entry(for: .feature(.sensorHistory)).defaultOnFreshInstall == true)
         #expect(manifest.entry(for: .deviceCategory(.light)).defaultOnFreshInstall == true)
 
         var covered = Set(manifest.hostCoreCapabilityMatrixIds)
@@ -54,9 +54,9 @@ struct CapabilityManifestTests {
         #expect(throws: CapabilityManifestError.duplicateCapabilityID("xiaomi-cloud")) {
             _ = try CapabilityManifest.parse(from: try mutate(base) { caps in caps.append(caps[0]) })
         }
-        #expect(throws: CapabilityManifestError.dependencyCycle([.feature(.proactiveSuggestions), .feature(.sensorHistory), .feature(.proactiveSuggestions)])) {
+        #expect(throws: CapabilityManifestError.dependencyCycle([.feature(.sensorHistory), .feature(.cameraLive), .feature(.sensorHistory)])) {
             _ = try CapabilityManifest.parse(from: try mutate(base) { caps in
-                caps[2]["dependsOn"] = ["sensor-history"]; caps[3]["dependsOn"] = ["proactive-suggestions"]
+                caps[2]["dependsOn"] = ["camera-live"]; caps[3]["dependsOn"] = ["sensor-history"]
             })
         }
         #expect(throws: CapabilityManifestError.missingCapabilities([.deviceCategory(.generic)])) {

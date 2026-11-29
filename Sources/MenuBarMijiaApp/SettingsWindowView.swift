@@ -736,10 +736,6 @@ private struct GeneralSettingsTab: View {
                     if store.enableGlobalHotkey {
                         HotkeyRecorderRow()
                     }
-
-                    Divider().overlay(Color.primary.opacity(0.06))
-
-                    CustomHotkeyBindingsSection(store: store)
                 }
             }
 

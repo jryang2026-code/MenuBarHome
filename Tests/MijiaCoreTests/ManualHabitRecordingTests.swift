@@ -136,8 +136,8 @@ struct ManualHabitRecordingTests {
         #expect(memory.entries.isEmpty)
     }
 
-    @Test("Four burning lights still yield four candidates via per-light backfill")
-    func fourLightsBackfillToFour() {
+    @Test("Empty history yields no synthetic suggestions")
+    func emptyMemoryProducesNoPadding() {
         let memory = UserHabitMemory()
         let lights = (0..<4).map { idx in
             SmartDevice(
@@ -147,12 +147,8 @@ struct ManualHabitRecordingTests {
             )
         }
 
-        let evening = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 21, minute: 30))!
-        let suggestions = memory.topSuggestions(for: evening, devices: lights, scenes: [])
-
-        #expect(suggestions.count == 4)
-        #expect(suggestions[0].id == "builtin:lightsOff")
-        #expect(suggestions.dropFirst().allSatisfy { $0.id.hasPrefix("active:dev_light") })
+        let suggestions = memory.topSuggestions(devices: lights, scenes: [])
+        #expect(suggestions.isEmpty)
     }
 
     @Test("A typed scene command records its habit and reports success")
@@ -236,6 +232,5 @@ struct ManualHabitRecordingTests {
 
         let entries = store.userHabitMemory.entries
         #expect(entries.map { "\($0.targetId)|\($0.operationKey)" } == ["dev_ceiling|power:off"])
-        #expect(store.userHabitMemory.phrases.isEmpty, "Partial plan must not bind utterance to an incomplete intent list")
     }
 }

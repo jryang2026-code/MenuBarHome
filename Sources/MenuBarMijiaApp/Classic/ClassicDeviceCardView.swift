@@ -55,7 +55,6 @@ public struct ClassicDeviceCardView: View {
 
     private var isExpanded: Bool {
         guard device.isOnline else { return false }
-        if resolvedSize == .panel { return true }
         if isEditingLayout { return false }
         return store.expandedDeviceId == device.id
     }
@@ -127,7 +126,7 @@ public struct ClassicDeviceCardView: View {
         let _ = store.effectiveLanguage
         if !isCompactTile, resolvedSize != .half, case .climate(let spec) = device.kind,
            climatePanelModule || chosenSize != .auto {
-            ClassicClimatePanelModule(device: device, spec: spec, store: store, showRoomBadge: showRoomBadge, forceExpanded: resolvedSize == .panel)
+            ClassicClimatePanelModule(device: device, spec: spec, store: store, showRoomBadge: showRoomBadge)
                 .contextMenu { contextMenuItems }
         } else if case .sensor(let spec) = device.kind, (spec.temperature != nil || spec.humidity != nil) {
             ClassicSensorCardView(
@@ -135,8 +134,7 @@ public struct ClassicDeviceCardView: View {
                 spec: spec,
                 store: store,
                 isCompact: isCompactTile,
-                showRoomBadge: showRoomBadge,
-                forceExpanded: resolvedSize == .panel
+                showRoomBadge: showRoomBadge
             )
             .contextMenu { contextMenuItems }
         } else {

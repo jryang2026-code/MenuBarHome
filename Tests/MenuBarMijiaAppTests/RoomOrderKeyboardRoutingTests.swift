@@ -182,20 +182,24 @@ struct RoomOrderKeyboardRoutingTests {
     func pruneStalePromptsDropsMissingTargets() {
         let ui = LayoutUIState()
         ui.renamingDeviceId = "dev_gone"
-        ui.newGroupForDevice = "dev_alive"
-        ui.renamingGroupId = "grp_gone"
         ui.renamingRoomId = "room_gone"
 
         ui.pruneStalePrompts(
             deviceIds: ["dev_alive"],
-            groupIds: ["grp_alive"],
             roomIds: ["room_alive"]
         )
 
         #expect(ui.renamingDeviceId == nil)
-        #expect(ui.newGroupForDevice == "dev_alive")
-        #expect(ui.renamingGroupId == nil)
         #expect(ui.renamingRoomId == nil)
+
+        ui.renamingDeviceId = "dev_alive"
+        ui.renamingRoomId = "room_alive"
+        ui.pruneStalePrompts(
+            deviceIds: ["dev_alive"],
+            roomIds: ["room_alive"]
+        )
+        #expect(ui.renamingDeviceId == "dev_alive")
+        #expect(ui.renamingRoomId == "room_alive")
     }
 
     @Test("Committing keeps rooms of another home in the saved order")

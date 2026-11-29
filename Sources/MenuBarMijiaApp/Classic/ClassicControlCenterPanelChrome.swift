@@ -117,9 +117,8 @@ extension ClassicControlCenterPanel {
                             title: copy.title,
                             count: store.allOffTargets.count,
                             helpText: copy.tooltip,
-                            onBeginHold: { store.beginAllOffHold() },
-                            onConfirm: { mode in
-                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { _ = store.confirmAllOffHold(mode: mode) }
+                            onConfirm: {
+                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { _ = store.turnAllOff() }
                                 SoundFeedback.playSuccess()
                             },
                             onTap: {
@@ -228,7 +227,7 @@ extension ClassicControlCenterPanel {
                 var set = collapsedGroups
                 if set.contains(key) {
                     set.remove(key)
-                    collapsedRaw = GroupPrefs.encode(set)
+                    collapsedRaw = DeviceAliasPrefs.encode(set)
                 }
             }
             revealClassicDeviceIfNeeded(env.id)
@@ -249,7 +248,7 @@ extension ClassicControlCenterPanel {
                 : L10n.tr("调整房间顺序", "Reorder rooms")
         }
         if isEditingLayout {
-            return L10n.tr("拖动卡片排序，点右下角圆弧手柄改大小", "Drag to reorder, drag or tap the corner handle to resize")
+            return L10n.tr("拖动卡片调整顺序，右键卡片可改大小", "Drag to reorder, right-click a card to resize")
         }
         return nil
     }

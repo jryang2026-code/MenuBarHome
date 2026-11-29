@@ -40,8 +40,6 @@ public struct ToastNotice: Equatable, Sendable {
 
 public struct UndoBanner: Equatable, Sendable {
     public let id: UUID
-    /// Logical action identity shared with `lastAssistantUndo` only when both entries were recorded
-    /// by the same execution, so a partial or refused undo never cross-pollinates independent stacks.
     public let actionId: UUID
     public var title: String
     public var restoreCommands: [DeviceCommand]
@@ -53,12 +51,12 @@ public struct UndoBanner: Equatable, Sendable {
     public var habitReceipt: UserHabitMemory.RecordingReceipt?
     /// Explicit window for actions outside the panel (automation, #59); nil uses the device-count rule.
     public var duration: TimeInterval?
-    /// True only for 全关, so the onboarding marker records an undo of the all-off lesson (#180).
-    public var isAllOff: Bool
     /// Devices the action's batch actually sent to. `nil` when no batch reported them (assistant
     /// plans), where undo sends every restore command it carries. A device a newer write took
     /// before its send is missing here, and its restore command is dropped.
     public var attemptedDeviceIds: Set<String>?
+    /// True only for an All-Off banner so the panel renders the power icon instead of the undo arrow.
+    public var isAllOff: Bool
 
     public init(
         id: UUID = UUID(),
@@ -69,8 +67,8 @@ public struct UndoBanner: Equatable, Sendable {
         deviceCount: Int = 1,
         habitReceipt: UserHabitMemory.RecordingReceipt? = nil,
         duration: TimeInterval? = nil,
-        isAllOff: Bool = false,
-        attemptedDeviceIds: Set<String>? = nil
+        attemptedDeviceIds: Set<String>? = nil,
+        isAllOff: Bool = false
     ) {
         self.id = id
         self.actionId = actionId
@@ -80,42 +78,9 @@ public struct UndoBanner: Equatable, Sendable {
         self.deviceCount = deviceCount
         self.habitReceipt = habitReceipt
         self.duration = duration
-        self.isAllOff = isAllOff
         self.attemptedDeviceIds = attemptedDeviceIds
+        self.isAllOff = isAllOff
     }
-}
-
-struct AssistantUndoEntry: Equatable, Sendable {
-    var actionId: UUID
-    var reply: String
-    var restore: [DeviceCommand]
-    var previous: [SmartDevice]
-    var at: Date
-    var habitReceipt: UserHabitMemory.RecordingReceipt?
-
-    init(
-        actionId: UUID = UUID(),
-        reply: String,
-        restore: [DeviceCommand],
-        previous: [SmartDevice],
-        at: Date,
-        habitReceipt: UserHabitMemory.RecordingReceipt? = nil
-    ) {
-        self.actionId = actionId
-        self.reply = reply
-        self.restore = restore
-        self.previous = previous
-        self.at = at
-        self.habitReceipt = habitReceipt
-    }
-}
-
-/// Work only the 主动建议 branch does (P5b-M): ambient signatures, habit rankings and reads of
-/// the AI suggestion cache.
-struct ProactiveWorkCounters: Equatable {
-    var signatures = 0
-    var rankings = 0
-    var cacheReads = 0
 }
 
 @Observable
@@ -223,7 +188,6 @@ public final class HomeStore {
     /// Member did → Mi light-group did from the current snapshot; folding reads it (#189).
     public internal(set) var lightGroupOwners: [String: String] = [:]
     public internal(set) var environmentReadings: [EnvironmentReading] = []
-    public internal(set) var moods: [MoodSnapshot]
 
     public internal(set) var scenes: [HomeScene] = [] {
         didSet {
@@ -529,16 +493,6 @@ public final class HomeStore {
         }
     }
 
-    /// True when the user skipped the dashboard checklist's launch-at-login row (#281).
-    public internal(set) var hasDismissedLaunchAtLoginSuggestion: Bool = false {
-        didSet {
-            userDefaults.set(
-                hasDismissedLaunchAtLoginSuggestion,
-                forKey: Self.launchAtLoginSuggestionDismissedKey
-            )
-        }
-    }
-
     /// The app injects its real login-item adapter here. Core owns the onboarding rule, the app
     /// owns the ServiceManagement call (#281, ADR-0003).
     public var launchAtLoginSystem: LaunchAtLoginSystem?
@@ -558,10 +512,6 @@ public final class HomeStore {
         }
     }
 
-    /// Steps the guide has seen the user try (#180). Persisted so the checkmarks survive a relaunch.
-    /// Connecting is deliberately not stored here: it is derived from the live connection state.
-    public internal(set) var onboardingMilestones: Set<OnboardingMilestone> = []
-
     /// Transient flag allowing the user to reopen the onboarding guide from Settings at any time.
     public var isShowingOnboarding: Bool = false
 
@@ -569,32 +519,17 @@ public final class HomeStore {
     /// add a second platform (dual-source) before entering the dashboard.
     public var isKeepingOnboardingGuideOpenForDualSource: Bool = false
 
-    /// Which onboarding surface to draw. The full guide only replaces the dashboard while nothing
-    /// is configured; after connecting, the remaining lessons ride above the dashboard so search and
-    /// All Off/Undo can be tried while the instructions stay visible (#180 review).
-    public var onboardingPresentation: OnboardingPresentation {
-        OnboardingPresentation.resolve(
-            checklist: onboardingChecklist,
-            hasCompletedOnboarding: hasCompletedOnboarding,
-            isReopened: isShowingOnboarding,
-            isIdentityUncertain: identityMigrationDiagnostic != nil,
-            keepFullGuideOpen: isKeepingOnboardingGuideOpenForDualSource
-        )
-    }
-
-    /// Any onboarding surface is on screen: the full guide or the dashboard checklist.
-    public var shouldShowOnboarding: Bool {
-        onboardingPresentation != .hidden
-    }
-
-    /// The full-screen guide replaces the dashboard. Only true before a source is configured.
+    /// The full-screen connection guide replaces the dashboard while unconfigured, during dual-source
+    /// setup, or when explicitly reopened from Settings. Fails closed when identity reads are uncertain.
     public var showsFullOnboardingGuide: Bool {
-        onboardingPresentation == .fullGuide
+        if isIdentityUncertain { return false }
+        if isKeepingOnboardingGuideOpenForDualSource || isShowingOnboarding { return true }
+        if hasCompletedOnboarding { return false }
+        return !hasConfiguredHomeSource
     }
 
-    /// The compact next-steps card rides above the live dashboard.
-    public var showsOnboardingChecklist: Bool {
-        onboardingPresentation == .dashboardChecklist
+    public var shouldShowOnboarding: Bool {
+        showsFullOnboardingGuide
     }
 
     /// A genuine first completion applies the guide's launch-at-login checkbox. Reopening the guide
@@ -911,7 +846,6 @@ public final class HomeStore {
         }
     }
     var bannerUndoRevision: UInt64 = 0
-    var assistantUndoRevision: UInt64 = 0
     /// Delivers a newly fired safety alert to the app's notifier. Optional: the panel's activity
     /// stack records the alert in `recentSafetyAlerts` whether or not this is installed.
     public var onSafetyAlert: ((SafetyAlert) -> Void)?
@@ -1191,7 +1125,6 @@ public final class HomeStore {
         let ud = defaults ?? defaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         let testEnvironment = (provider != nil || dualSource != nil || defaultsSuiteName != nil || defaults != nil)
         self.userDefaults = ud
-        self.moods = MoodPreferences.load(from: ud)
         self.usesInjectedProvider = (provider != nil || dualSource != nil)
         self.credentialVault = credentialVault
         self.miAccountsProviderFactory = miAccountsProviderFactory
@@ -1265,12 +1198,7 @@ public final class HomeStore {
         self.hasCompletedOnboarding = ud.bool(forKey: "has_completed_onboarding")
         self.launchAtLoginOnboardingChoice = boolOrDefaultTrue(Self.launchAtLoginOnboardingChoiceKey)
         self.hasAppliedLaunchAtLoginOnboardingChoice = ud.bool(forKey: Self.launchAtLoginChoiceAppliedKey)
-        self.hasDismissedLaunchAtLoginSuggestion = ud.bool(forKey: Self.launchAtLoginSuggestionDismissedKey)
         self.launchAtLoginRegistrationFailed = ud.bool(forKey: Self.launchAtLoginRegistrationFailedKey)
-        self.onboardingMilestones = Set(
-            (ud.stringArray(forKey: Self.onboardingMilestonesKey) ?? [])
-                .compactMap(OnboardingMilestone.init(rawValue:))
-        )
         self.hideOfflineDevices = HomePreferences.hideOfflineDevices.load(from: ud)
         self.hideGroupedLights = HomePreferences.hideGroupedLights.load(from: ud)
         self.allowAdvancedFacetWrites = HomePreferences.allowAdvancedFacetWrites.load(from: ud)
@@ -1567,35 +1495,16 @@ public final class HomeStore {
     public internal(set) var lastAssistantReceipt: AssistantExecutionReceipt?
     /// A multi-device or high-risk omnibar command waiting for user confirmation in the inline diff preview card.
     public internal(set) var pendingDiffPreview: AssistantDiffPreview?
-    /// Per-cover deadlines during which intermediate motor updates are ignored after a room group command.
-    @ObservationIgnored var groupCoverIgnoreUntil: [String: Date] = [:]
     public internal(set) var assistantSuggestions: [AssistantSuggestion] = []
-    /// Ambient signature (time bucket + rounded readings) the suggestion cache was built from (#113).
-    var lastProactiveRefreshSignature: String?
     var assistantResetTask: Task<Void, Never>?
     /// Test seam for the auto-reset after a finished reply: `.production` keeps the shipping
     /// 3.2 s / 8 s clock, suites that assert the reply use `.never`.
     var assistantAutoResetTiming: AssistantAutoResetTiming = .production
-    /// Generation of the 主动建议 branch alone (P5b-M).
-    @ObservationIgnored var proactiveEpoch: Int = 0
-    /// Suggestion-only work done so far (P5b-M test seam): with the switch off every count stays 0.
-    @ObservationIgnored var proactiveWorkCounters = ProactiveWorkCounters()
     /// `snapshotGeneration` at the last `startListening()`.
     var listeningSnapshotGeneration: UInt64 = 0
     /// Card writes that have finished, including a cancellation that shows no toast.
     @ObservationIgnored var manualWriteExits = 0
-    /// The most recent assistant action, kept so "撤销" can restore it after the 5 s banner is gone.
-    var lastAssistantUndo: AssistantUndoEntry? {
-        didSet {
-            if lastAssistantUndo != nil {
-                assistantUndoRevision &+= 1
-            }
-        }
-    }
-    public var lastAssistantActionAt: Date? { lastAssistantUndo?.at }
-    /// How long a spoken "撤销" can still reach back.
-    static let voiceUndoWindow: TimeInterval = 10 * 60
-    /// Test seam for "now" in assistant suggestions and undo.
+    /// Test seam for "now" in assistant commands and recent-action recording.
     var assistantNow: @Sendable () -> Date = { Date() }
 
     @ObservationIgnored var isApplyingProviderSnapshot: Bool = false

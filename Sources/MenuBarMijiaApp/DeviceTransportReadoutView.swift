@@ -109,7 +109,6 @@ struct DeviceTransportReadoutRow: View {
 
 struct DeviceCardContextMenuItems: View {
     @Environment(\.effectiveReduceMotion) private var reduceMotion
-    @AppStorage(GroupPrefs.groupsKey) private var groupsRaw: String = "[]"
 
     let device: SmartDevice
     let store: HomeStore
@@ -126,12 +125,6 @@ struct DeviceCardContextMenuItems: View {
     private func setSize(_ size: TileSize) {
         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
             panelLayout.setSize(size, of: device.id, scope: layoutScope)
-        }
-    }
-
-    private func assignGroup(_ groupId: String?) {
-        withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
-            panelLayout.assign(device.id, toGroup: groupId)
         }
     }
 
@@ -157,10 +150,6 @@ struct DeviceCardContextMenuItems: View {
 
         if let diagnostics {
             Text(Self.transportRouteTitle(diagnostics))
-            if let reachability = diagnostics.offlineLANReachability, Date() < reachability.expiresAt,
-               !store.effectiveLocalNetworkBlocks.contains(.xiaomiLAN) {
-                Text(L10n.tr("云端离线，但局域网可达", "Cloud offline, LAN reachable"))
-            }
             switch diagnostics.route {
             case .cooldown:
                 Button {
@@ -260,33 +249,6 @@ struct DeviceCardContextMenuItems: View {
             LayoutUIState.shared.isEditingLayoutRequested = true
         } label: {
             Label(L10n.tr("编辑布局…", "Edit Layout…"), systemImage: "rectangle.3.group")
-        }
-
-        Menu {
-            let groups = GroupPrefs.groups(groupsRaw)
-            let current = panelLayout.groupMap[device.id]
-            ForEach(groups) { group in
-                Button {
-                    assignGroup(group.id)
-                } label: {
-                    Label(group.name, systemImage: current == group.id ? "checkmark" : "folder")
-                }
-            }
-            if current != nil {
-                Button {
-                    assignGroup(nil)
-                } label: {
-                    Label(L10n.tr("不分组", "No Group"), systemImage: "tray")
-                }
-            }
-            if !groups.isEmpty { Divider() }
-            Button {
-                LayoutUIState.shared.newGroupForDevice = device.id
-            } label: {
-                Label(L10n.tr("新建分组…", "New Group…"), systemImage: "folder.badge.plus")
-            }
-        } label: {
-            Label(L10n.tr("移到分组", "Move to Group"), systemImage: "folder")
         }
 
         Divider()

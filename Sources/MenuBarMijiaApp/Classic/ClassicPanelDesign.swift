@@ -80,15 +80,11 @@ struct ClassicHoldToConfirmButton: View {
     let title: String
     let count: Int
     let helpText: String
-    let onBeginHold: () -> HomeStore.AllOffHoldMode
-    let onConfirm: (HomeStore.AllOffHoldMode) -> Void
+    let onConfirm: () -> Void
     let onTap: () -> Void
 
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @State private var holding = false
-    /// Rehearsal-or-live decision, latched at press-down: SwiftUI can deliver
-    /// `onPressingChanged(false)` immediately before `perform`.
-    @State private var holdLatch = AllOffHoldLatch()
     /// The panel-wide hold session: Esc, focus loss and hiding invalidate it so a cancelled press
     /// cannot confirm, and `shouldSuppressTap` keeps the mouse-up from becoming a tap.
     @State private var holdSessionId: UInt64?
@@ -132,19 +128,15 @@ struct ClassicHoldToConfirmButton: View {
             holdSessionId = nil
             // A release kept the session consumable; only Esc, focus loss or hiding void it.
             guard PanelTransientUIState.shared.consumeConfirmedHold(session: session) else {
-                holdLatch.reset()
                 return
             }
-            let mode = holdLatch.consumeOnConfirm(fallback: onBeginHold)
             // #54: a confirm that turns off the whole room deserves a level-change tap.
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            onConfirm(mode)
+            onConfirm()
         } onPressingChanged: { pressing in
-            holdLatch.pressingChanged(pressing, beginHold: onBeginHold)
             if pressing {
                 holdSessionId = PanelTransientUIState.shared.beginAllOffHold {
                     holdSessionId = nil
-                    holdLatch.reset()
                     withAnimation(AppleMotion.resolve(.pressFeedback, reduceMotion: reduceMotion)) { holding = false }
                 }
             } else {
@@ -158,7 +150,6 @@ struct ClassicHoldToConfirmButton: View {
             PanelTransientUIState.shared.cancelAllOffHold()
             holdSessionId = nil
             holding = false
-            holdLatch.reset()
         }
         .panelHelp(helpText)
         // VoiceOver cannot long-press easily; give it an explicit, clearly named action instead.
@@ -167,9 +158,8 @@ struct ClassicHoldToConfirmButton: View {
         .accessibilityHint(Text(L10n.tr("按住 0.6 秒关闭", "Hold 0.6 seconds to turn off")))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(named: Text(L10n.tr("关闭这 \(count) 台设备", "Turn off these \(count) devices"))) {
-            holdLatch.reset()
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            onConfirm(onBeginHold())
+            onConfirm()
         }
     }
 }

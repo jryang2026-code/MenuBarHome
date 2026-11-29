@@ -705,31 +705,33 @@ struct ProviderResilienceAndPerfTests {
     func habitMemoryDecodeMemoization() throws {
         let defaults = InMemoryUserDefaults()
 
-        let memory = UserHabitMemory(
-            lastAction: UserHabitMemory.LastAction(
+        let memory = UserHabitMemory(entries: [
+            UserHabitMemory.HabitEntry(
                 targetId: "lamp-1",
                 operationKey: "power:on",
-                recordedAt: Date(timeIntervalSince1970: 1_800_000_000)
+                count: 2,
+                lastRecordedAt: Date(timeIntervalSince1970: 1_800_000_000)
             )
-        )
+        ])
         memory.save(to: defaults)
 
         let first = UserHabitMemory.load(from: defaults)
         let second = UserHabitMemory.load(from: defaults)
         #expect(first == second)
 
-        let external = UserHabitMemory(
-            lastAction: UserHabitMemory.LastAction(
+        let external = UserHabitMemory(entries: [
+            UserHabitMemory.HabitEntry(
                 targetId: "lamp-2",
                 operationKey: "power:off",
-                recordedAt: Date(timeIntervalSince1970: 1_800_000_060)
+                count: 1,
+                lastRecordedAt: Date(timeIntervalSince1970: 1_800_000_060)
             )
-        )
+        ])
         let rawExternal = try JSONEncoder().encode(external)
         defaults.set(rawExternal, forKey: UserHabitMemory.storageKey)
 
         let third = UserHabitMemory.load(from: defaults)
-        #expect(third.lastAction?.targetId == "lamp-2")
+        #expect(third.entries.first?.targetId == "lamp-2")
 
         let fourth = UserHabitMemory.load(from: defaults)
         #expect(fourth == third)

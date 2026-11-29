@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import MenuBarMijiaApp
 
-/// The panel's saved order, sizes and group membership: published at once, persisted to the same keys.
+/// The panel's saved order and sizes: published at once, persisted to the same keys.
 @MainActor
 struct PanelLayoutStoreTests {
     private func freshDefaults() -> UserDefaults {
@@ -15,29 +15,18 @@ struct PanelLayoutStoreTests {
         let layout = PanelLayoutStore(defaults: defaults)
         layout.setOrder(["b", "a"])
         layout.setSize(.full, of: "a", scope: "all")
-        layout.assign("a", toGroup: "g1")
 
         #expect(layout.order == ["b", "a"])
         #expect(layout.size(of: "a", scope: "all") == .full)
-        #expect(layout.groupMap == ["a": "g1"])
     }
 
     @Test("A new instance reads what an earlier one saved")
     func reloadsSavedLayout() {
         let defaults = freshDefaults()
-        PanelLayoutStore(defaults: defaults).setSize(.panel, of: "ac", scope: "room-1")
+        PanelLayoutStore(defaults: defaults).setSize(.full, of: "ac", scope: "room-1")
         let reopened = PanelLayoutStore(defaults: defaults)
-        #expect(reopened.size(of: "ac", scope: "room-1") == .panel)
+        #expect(reopened.size(of: "ac", scope: "room-1") == .full)
         #expect(reopened.size(of: "ac", scope: "all") == .auto)
-    }
-
-    @Test("Deleting a group sends its devices back to the ungrouped section")
-    func removeGroup() {
-        let layout = PanelLayoutStore(defaults: freshDefaults())
-        layout.assign("a", toGroup: "g1")
-        layout.assign("b", toGroup: "g2")
-        layout.removeGroup("g1")
-        #expect(layout.groupMap == ["b": "g2"])
     }
 
     @Test("A key written elsewhere reaches the store")
@@ -61,7 +50,6 @@ struct PanelLayoutStoreTests {
 
         layout.setOrder(["a", "b"])
         layout.setSize(.full, of: "a", scope: "all")
-        layout.assign("a", toGroup: "g1")
         defaults.set("unrelated", forKey: "some_other_preference")
         otherDefaults.set(DeviceLayoutPrefs.encodeOrder(["z"]), forKey: DeviceLayoutPrefs.orderKey)
         NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)

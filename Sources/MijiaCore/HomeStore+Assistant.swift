@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 
-// Assistant side of HomeStore: command bar, model/local intent resolution,
-// spoken delays, voice undo and applying intents to devices.
+// Assistant side of HomeStore: local command bar, recent-action ranking,
+// and applying intents to devices.
 // Stored state lives in HomeStore.swift (extensions cannot hold stored properties).
 
 /// Test seam for how long a finished assistant reply stays on screen. Production always uses
@@ -20,55 +20,6 @@ enum AssistantAutoResetTiming: Sendable {
 }
 
 extension HomeStore {
-    /// Whether 主动建议 is enabled (P5b-M). Fresh installs start with it on (the
-    /// `proactive-suggestions` manifest entry), upgraded users keep it on, and an uncertain
-    /// identity read preserves whatever was read last.
-    public var proactiveSuggestionsEnabled: Bool {
-        capabilitySelection.enabledFeatures.contains(.proactiveSuggestions)
-    }
-
-    /// Turns 主动建议 on or off (P5b-M). Off means the shared snapshot cadence never enters the
-    /// suggestion branch: no ambient signature, habit ranking, or chip is produced.
-    @discardableResult
-    public func setProactiveSuggestionsEnabled(_ enabled: Bool) -> Bool {
-        guard enabled != proactiveSuggestionsEnabled else { return true }
-        guard !isIdentityUncertain else {
-            showToast(
-                L10n.tr(
-                    "仍无法读取历史配置或凭据，请检查钥匙串授权后重试",
-                    "Still unable to read settings or credentials; check Keychain access and try again"
-                ),
-                isError: true
-            )
-            return false
-        }
-        let previous = capabilitySelection
-        var next = capabilitySelection
-        if enabled {
-            next.enabledFeatures.insert(.proactiveSuggestions)
-        } else {
-            next.enabledFeatures.remove(.proactiveSuggestions)
-        }
-        capabilitySelection = next.normalized(with: .shared)
-        proactiveEpoch &+= 1
-        if !enabled {
-            lastProactiveRefreshSignature = nil
-            // Choices a command is waiting on are not suggestions; keep them.
-            if case .awaitingChoice = assistantState {} else {
-                assistantSuggestions = []
-            }
-        }
-        guard persistCapabilitySelection() else {
-            capabilitySelection = previous
-            showToast(
-                L10n.tr("无法保存主动建议开关状态，请重试", "Could not save the suggestions switch; try again"),
-                isError: true
-            )
-            return false
-        }
-        return true
-    }
-
     public var userHabitMemory: UserHabitMemory {
         get { UserHabitMemory.load(from: userDefaults) }
         set { newValue.save(to: userDefaults) }
@@ -76,55 +27,24 @@ extension HomeStore {
 
     public func presentAssistantBar() {
         isShowingAssistantBar = true
-        refreshProactiveSuggestionCacheIfStale()
+        refreshRecentSuggestions()
         assistantFocusRequest &+= 1
     }
 
-    /// Zero delay: re-ranks suggestions locally from habits, favorites, environment, and running
-    /// devices when empty or stale (#113).
-    public func refreshProactiveSuggestionCacheIfStale() {
-        guard proactiveSuggestionsEnabled else { return }
-        if !assistantState.isUserActive {
-            let signature = proactiveRefreshSignature()
-            if assistantSuggestions.isEmpty || signature != lastProactiveRefreshSignature {
-                lastProactiveRefreshSignature = signature
-                assistantSuggestions = proactiveDisplaySuggestions()
-            }
+    /// Recomputes the "最近常用" quick actions (≤ 4) from recorded frequency + recency.
+    public func refreshRecentSuggestions() {
+        guard !assistantState.isUserActive else { return }
+        let next = recentSuggestions()
+        if assistantSuggestions != next {
+            assistantSuggestions = next
         }
     }
 
-    /// The suggestions to show when nothing else claims the chips: the local Top 4.
-    /// Empty while 主动建议 is off (P5b-M).
-    func proactiveDisplaySuggestions() -> [AssistantSuggestion] {
-        guard proactiveSuggestionsEnabled else { return [] }
-        return localTopSuggestions()
-    }
-
-    /// The local zero-delay Top 4 (#113). Empty while 主动建议 is off: no habit ranking runs (P5b-M).
-    func localTopSuggestions() -> [AssistantSuggestion] {
-        guard proactiveSuggestionsEnabled else { return [] }
-        proactiveWorkCounters.rankings += 1
-        return userHabitMemory.topSuggestions(
-            for: assistantNow(),
+    func recentSuggestions() -> [AssistantSuggestion] {
+        userHabitMemory.topSuggestions(
             devices: categoryVisibleDevices,
-            scenes: scenes,
-            favoriteIds: favoriteOrder,
-            environmentReadings: environmentReadings
+            scenes: scenes
         )
-    }
-
-    /// Time bucket + per-room temperature (1 °C steps) and humidity (5 % steps): the ambient
-    /// signature that decides when local suggestions refresh (#113).
-    func proactiveRefreshSignature(now: Date? = nil) -> String {
-        proactiveWorkCounters.signatures += 1
-        let now = now ?? assistantNow()
-        let bucket = UserHabitMemory.TimeBucket.from(date: now)
-        let readings = environmentReadings.map { reading -> String in
-            let temperature = reading.temperature.map { String(($0 / 1.0).rounded()) } ?? "-"
-            let humidity = reading.humidity.map { String((($0 / 5.0).rounded() * 5)) } ?? "-"
-            return "\(temperature)/\(humidity)"
-        }
-        return "\(bucket.rawValue)|\(readings.joined(separator: ","))"
     }
 
     public func setPreviewState(
@@ -269,7 +189,7 @@ extension HomeStore {
         }
     }
 
-    public func applyAssistantSuggestion(_ suggestion: AssistantSuggestion, offersUndoBanner: Bool = false) async {
+    public func applyAssistantSuggestion(_ suggestion: AssistantSuggestion, offersUndoBanner: Bool = true) async {
         let contextBeforeModal = controlContextID
         assistantSuggestions.removeAll { $0.id == suggestion.id }
         if let capabilityMsg = firstPlanCapabilityRejectionMessage(for: suggestion.intents) {
@@ -313,10 +233,6 @@ extension HomeStore {
             }
             return plan
         }
-        if UndoPhrase.isUndo(spoken) {
-            await undoLastAssistantAction()
-            return nil
-        }
         setAssistantState(.thinking)
 
         let catalogDevices = categoryVisibleDevices
@@ -330,12 +246,6 @@ extension HomeStore {
         )
         if case .matched(let local) = localOutcome {
             plan = local
-        } else if let shortcut = userHabitMemory.learnedShortcutPlan(
-            for: utterance,
-            devices: catalogDevices,
-            scenes: scenes
-        ) {
-            plan = shortcut
         } else if case .missed(let missReason) = localOutcome, missReason != .unrecognizedPhrasing {
             let message = missReason == .unsupportedAction
                 ? L10n.tr("该设备不支持此操作", "This device does not support that action")
@@ -434,7 +344,7 @@ extension HomeStore {
                 return plan
             }
             if plan.source == .local, !plan.reply.isEmpty {
-                assistantSuggestions = localTopSuggestions()
+                assistantSuggestions = recentSuggestions()
                 setAssistantState(.done(plan.reply))
                 return plan
             }
@@ -491,214 +401,7 @@ extension HomeStore {
         setAssistantState(.done(L10n.tr("已取消", "Cancelled")))
     }
 
-    // MARK: - Voice Undo
-
-    /// Restores only the devices the last assistant action touched; others may have changed since.
-    private func undoLastAssistantAction() async {
-        guard let last = lastAssistantUndo, Date().timeIntervalSince(last.at) <= Self.voiceUndoWindow else {
-            lastAssistantUndo = nil
-            setAssistantState(.failed(L10n.tr("没有可以撤销的操作", "Nothing to undo")))
-            return
-        }
-        // A locked Mac refuses the restore itself, not just the command that made the change: the
-        // entry stays recorded so the same 撤销 works after unlocking (#143).
-        if rejectControlWhileLocked() {
-            setAssistantState(.failed(screenLockBlockedMessage))
-            return
-        }
-        let prePartition = partitionUndoCommandsByCapability(
-            last.restore,
-            previousDevices: last.previous
-        )
-        if !last.restore.isEmpty,
-           prePartition.eligibleCommands.isEmpty,
-           !prePartition.blockedReasons.isEmpty {
-            reportAssistantCapabilityUndo(
-                blockedCount: prePartition.blockedCommands.count,
-                reasons: prePartition.blockedReasons,
-                actionId: last.actionId
-            )
-            return
-        }
-        if !prePartition.eligibleCommands.isEmpty, rejectWritesBlockedByMiSession() {
-            setAssistantState(.failed(Self.miSessionBlockedMessage))
-            return
-        }
-        let contextBeforeModal = controlContextID
-        let confirmation = confirmUndoTargets(prePartition.eligibleCommands, previousDevices: last.previous)
-        if confirmation.abortUndo {
-            setAssistantState(.failed(L10n.tr("已取消高风险操作", "High-risk action cancelled.")))
-            return
-        }
-        guard controlContextID == contextBeforeModal,
-              lastAssistantUndo?.actionId == last.actionId else {
-            return
-        }
-        let postPartition = partitionUndoCommandsByCapability(
-            last.restore,
-            previousDevices: last.previous,
-            excludingDeviceIds: confirmation.excludedDeviceIds
-        )
-        if !last.restore.isEmpty,
-           postPartition.eligibleCommands.isEmpty,
-           !postPartition.blockedReasons.isEmpty {
-            reportAssistantCapabilityUndo(
-                blockedCount: postPartition.blockedCommands.count,
-                reasons: postPartition.blockedReasons,
-                actionId: last.actionId
-            )
-            return
-        }
-        if rejectControlWhileLocked() {
-            setAssistantState(.failed(screenLockBlockedMessage))
-            return
-        }
-        if !postPartition.eligibleCommands.isEmpty, rejectWritesBlockedByMiSession() {
-            setAssistantState(.failed(Self.miSessionBlockedMessage))
-            return
-        }
-        let savedBanner = undoBanner?.actionId == last.actionId ? undoBanner : nil
-        lastAssistantUndo = nil
-        if savedBanner != nil {
-            undoTimerTask?.cancel()
-            undoBanner = nil
-        }
-        let capturedAssistantRevision = assistantUndoRevision
-        let capturedBannerRevision = bannerUndoRevision
-        let preUndoById = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let preUndoFacetsById = deviceFacets
-        let applicable = applyUndoCommands(
-            postPartition.eligibleCommands,
-            previousDevices: last.previous,
-            excludingDeviceIds: confirmation.excludedDeviceIds
-        )
-        if applicable.isEmpty, !last.restore.isEmpty {
-            if !postPartition.blockedReasons.isEmpty {
-                let blockedCount = max(postPartition.blockedDeviceIds.count, postPartition.blockedCommands.count)
-                let remainingReceipt = last.habitReceipt.flatMap {
-                    Self.partitionHabitReceipt($0, failedDeviceIds: postPartition.blockedDeviceIds).remaining
-                }
-                lastAssistantUndo = AssistantUndoEntry(
-                    actionId: last.actionId,
-                    reply: remainingAssistantUndoReply(count: blockedCount),
-                    restore: postPartition.blockedCommands,
-                    previous: last.previous.filter { postPartition.blockedDeviceIds.contains($0.id) },
-                    at: assistantNow(),
-                    habitReceipt: remainingReceipt
-                )
-                if let savedBanner {
-                    scheduleUndoBanner(
-                        actionId: savedBanner.actionId,
-                        title: remainingUndoTitle(count: blockedCount),
-                        restoreCommands: postPartition.blockedCommands,
-                        previousDevices: savedBanner.previousDevices.filter { postPartition.blockedDeviceIds.contains($0.id) },
-                        deviceCount: blockedCount,
-                        habitReceipt: remainingReceipt,
-                        duration: savedBanner.duration,
-                        isAllOff: savedBanner.isAllOff
-                    )
-                }
-                reportAssistantCapabilityUndo(
-                    blockedCount: blockedCount, reasons: postPartition.blockedReasons, actionId: last.actionId
-                )
-                return
-            }
-            setAssistantState(.failed(L10n.tr("设备状态已变化，无法撤销", "Device state changed; cannot undo")))
-            return
-        }
-        let context = controlContextID
-        guard let outcome = await runUndoCommands(
-            applicable,
-            context: context,
-            preUndoById: preUndoById,
-            preUndoFacetsById: preUndoFacetsById,
-            habitReceipt: last.habitReceipt,
-            preBlockedDeviceIds: postPartition.blockedDeviceIds
-        ) else { return }
-        let remainingCommands = outcome.failedCommands + postPartition.blockedCommands
-        let remainingDeviceIds = outcome.failedDeviceIds.union(postPartition.blockedDeviceIds)
-        if remainingCommands.isEmpty {
-            let what = last.reply.hasPrefix("已") ? String(last.reply.dropFirst()) : last.reply
-            setAssistantState(.done(L10n.tr("已撤销：\(what)", "Undone: \(what)")))
-            return
-        }
-        let remainingCount = max(remainingDeviceIds.count, remainingCommands.count)
-        let lockedBeforeAnySend = outcome.blockedByScreenLock && !outcome.didSendAnyCommand
-        if assistantUndoRevision == capturedAssistantRevision {
-            if lockedBeforeAnySend {
-                lastAssistantUndo = last
-            } else {
-                lastAssistantUndo = AssistantUndoEntry(
-                    actionId: last.actionId,
-                    reply: remainingCommands.count < last.restore.count
-                        ? remainingAssistantUndoReply(count: remainingCount) : last.reply,
-                    restore: remainingCommands,
-                    previous: last.previous.filter { remainingDeviceIds.contains($0.id) },
-                    at: assistantNow(),
-                    habitReceipt: outcome.habitReceipt
-                )
-            }
-        }
-        if let savedBanner, bannerUndoRevision == capturedBannerRevision {
-            if lockedBeforeAnySend {
-                scheduleUndoBanner(
-                    actionId: savedBanner.actionId,
-                    title: savedBanner.title,
-                    restoreCommands: savedBanner.restoreCommands,
-                    previousDevices: savedBanner.previousDevices,
-                    deviceCount: savedBanner.deviceCount,
-                    habitReceipt: savedBanner.habitReceipt,
-                    duration: savedBanner.duration,
-                    isAllOff: savedBanner.isAllOff,
-                    attemptedDeviceIds: savedBanner.attemptedDeviceIds
-                )
-            } else {
-                scheduleUndoBanner(
-                    actionId: savedBanner.actionId,
-                    title: remainingCommands.count < savedBanner.restoreCommands.count
-                        ? remainingUndoTitle(count: remainingCount) : savedBanner.title,
-                    restoreCommands: remainingCommands,
-                    previousDevices: savedBanner.previousDevices.filter { remainingDeviceIds.contains($0.id) },
-                    deviceCount: remainingCount,
-                    habitReceipt: outcome.habitReceipt,
-                    duration: savedBanner.duration,
-                    isAllOff: savedBanner.isAllOff
-                )
-            }
-        }
-        if outcome.blockedByScreenLock {
-            setAssistantState(.failed(screenLockBlockedMessage))
-            return
-        }
-        let capabilityBlockedReasons = postPartition.blockedReasons + outcome.capabilityBlockedReasons
-        if !capabilityBlockedReasons.isEmpty, outcome.nonCapabilityFailedNames.isEmpty {
-            reportAssistantCapabilityUndo(
-                blockedCount: remainingCount, reasons: capabilityBlockedReasons, actionId: last.actionId
-            )
-            return
-        }
-        let sep = L10n.isEnglish ? ", " : "、"
-        let list = outcome.failedNames.joined(separator: sep)
-        setAssistantState(.failed(L10n.tr("撤销未完成：\(list) 未响应，可再次撤销重试", "Undo incomplete: \(list) did not respond; retry undo")))
-    }
-
-    private func reportAssistantCapabilityUndo(
-        blockedCount: Int,
-        reasons: [ControlTargetRejectionReason],
-        actionId: UUID
-    ) {
-        let hasBanner = undoBanner?.actionId == actionId
-        let hasAssistantUndo = lastAssistantUndo?.actionId == actionId
-        showToast(capabilityUndoMessage(
-            blockedCount: blockedCount, reasons: reasons,
-            forAssistant: !hasBanner, canRetry: hasBanner || hasAssistantUndo
-        ), isError: true)
-        setAssistantState(.failed(capabilityUndoMessage(
-            blockedCount: blockedCount, reasons: reasons, forAssistant: true, canRetry: hasAssistantUndo
-        )))
-    }
-
-    /// Where an executed plan came from; only explicit user actions train habits (#34).
+    /// Where an executed plan came from; only explicit user actions train recents (#34).
     enum AssistantExecutionOrigin: Equatable, Sendable {
         /// Local plan from a typed command, or a suggestion the user tapped.
         case userInitiated
@@ -711,7 +414,7 @@ extension HomeStore {
         _ plan: IntentPlan,
         recordedUtterance: String?,
         origin: AssistantExecutionOrigin,
-        offersUndoBanner: Bool = false,
+        offersUndoBanner: Bool = true,
         receiptStartedAt: Date? = nil
     ) async -> IntentPlan {
         if origin.blocksWhileScreenLocked, isControlBlockedByScreenLock {
@@ -786,40 +489,22 @@ extension HomeStore {
 
         guard context == controlContextID else { return plan }
 
-        // Only explicit user actions become habits, and only for intents that actually succeeded (#34/#113).
+        // Only explicit user actions record into recents, and only for intents that actually succeeded (#34/#113).
         var habitReceipt: UserHabitMemory.RecordingReceipt?
         if origin.recordsHabits, isHabitLearningEnabled, !succeededIntents.isEmpty {
             var memory = userHabitMemory
-            let utteranceForHabit = (failedNames.isEmpty && offlineNames.isEmpty) ? recordedUtterance : nil
-            habitReceipt = memory.record(
-                utterance: utteranceForHabit,
-                intents: succeededIntents,
-                devices: devices,
-                scenes: scenes
-            )
+            habitReceipt = memory.record(intents: succeededIntents, now: assistantNow())
             userHabitMemory = memory
         }
 
-        if !appliedDeviceIds.isEmpty {
-            let actionId = UUID()
-            lastAssistantUndo = AssistantUndoEntry(
-                actionId: actionId,
-                reply: plan.reply,
-                restore: restoreCommands.reversed(),
-                previous: previousSnapshot.filter { appliedDeviceIds.contains($0.id) },
-                at: Date(),
+        if offersUndoBanner, !appliedDeviceIds.isEmpty, !restoreCommands.isEmpty {
+            scheduleUndoBanner(
+                title: plan.reply.isEmpty ? L10n.tr("已执行指令", "Executed command") : plan.reply,
+                restoreCommands: restoreCommands.reversed(),
+                previousDevices: previousSnapshot,
+                deviceCount: appliedDeviceIds.count,
                 habitReceipt: habitReceipt
             )
-            if appliedDeviceIds.count > 1 || offersUndoBanner {
-                scheduleUndoBanner(
-                    actionId: actionId,
-                    title: plan.reply.isEmpty ? L10n.tr("已执行指令", "Executed command") : plan.reply,
-                    restoreCommands: restoreCommands.reversed(),
-                    previousDevices: previousSnapshot,
-                    deviceCount: appliedDeviceIds.count,
-                    habitReceipt: habitReceipt
-                )
-            }
         }
 
         if !failedNames.isEmpty {
@@ -840,7 +525,7 @@ extension HomeStore {
                 setAssistantState(.failed(reason))
             }
         } else {
-            assistantSuggestions = plan.suggestions.isEmpty ? proactiveDisplaySuggestions() : plan.suggestions
+            assistantSuggestions = plan.suggestions.isEmpty ? recentSuggestions() : plan.suggestions
             let receipt = receiptStartedAt.map { start in
                 AssistantExecutionReceipt(
                     route: .localRule,

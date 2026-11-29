@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 import MijiaCore
 
-/// Pure persistence helper for the unified Quick Actions + "For You" suggestions fold state.
+/// Pure persistence helper for the unified Quick Actions + "Recently Used" fold state.
 /// Defaults to folded (`false`) so the first screen stays within ≤3 stacked layers.
 enum PanelQuickDrawerPrefs {
     static func load(from defaults: UserDefaults = .standard) -> Bool {
@@ -21,15 +21,14 @@ enum PanelQuickDrawerPrefs {
     }
 }
 
-/// Pure visibility rules for the folded Quick Actions + "For You" suggestions drawer.
+/// Pure visibility rules for the folded Quick Actions + "Recently Used" drawer.
 enum PanelQuickDrawerPolicy {
     static func hasContent(
         showQuickActionsBar: Bool,
         hasScenes: Bool,
-        proactiveEnabled: Bool,
         suggestionCount: Int
     ) -> Bool {
-        showQuickActionsBar || hasScenes || proactiveEnabled || suggestionCount > 0
+        showQuickActionsBar || hasScenes || suggestionCount > 0
     }
 
     static func shouldShowDrawer(
@@ -115,11 +114,11 @@ struct PanelQuickDrawerToggleButton: View {
         .buttonStyle(.plain)
         .fixedSize()
         .accessibilityIdentifier("panel-quick-drawer-toggle")
-        .accessibilityLabel(Text(L10n.tr("快捷操作与为你推荐", "Shortcuts & For You")))
+        .accessibilityLabel(Text(L10n.tr("快捷操作与最近常用", "Shortcuts & Recently Used")))
         .accessibilityValue(Text(isExpanded ? L10n.tr("已展开", "Expanded") : L10n.tr("已折叠", "Collapsed")))
         .accessibilityAddTraits(isExpanded ? .isSelected : [])
         .panelHelp(isExpanded
-            ? L10n.tr("收起快捷场景与推荐（⌘K）", "Collapse shortcuts and suggestions (⌘K)")
-            : L10n.tr("展开快捷场景与推荐（⌘K）", "Expand shortcuts and suggestions (⌘K)"))
+            ? L10n.tr("收起快捷场景与最近常用（⌘K）", "Collapse shortcuts and recently used (⌘K)")
+            : L10n.tr("展开快捷场景与最近常用（⌘K）", "Expand shortcuts and recently used (⌘K)"))
     }
 }

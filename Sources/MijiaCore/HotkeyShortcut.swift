@@ -104,214 +104,23 @@ public enum HotkeyPreferences {
         defaults.removeObject(forKey: modifiersKey)
         defaults.removeObject(forKey: keyLabelKey)
     }
-}
 
-// MARK: - Per-Device / Per-Scene Global Hotkey Bindings (P1-6)
-
-public enum HotkeyBindingTarget: Equatable, Hashable, Sendable, Codable {
-    case devicePower(deviceId: String)
-    case scene(sceneId: String)
-    case mood(moodId: String)
-    case quickAction(QuickAction)
-
-    private enum CodingKeys: String, CodingKey {
-        case kind, id
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let kind = try c.decode(String.self, forKey: .kind)
-        let id = try c.decode(String.self, forKey: .id)
-        switch kind {
-        case "devicePower":
-            self = .devicePower(deviceId: id)
-        case "scene":
-            self = .scene(sceneId: id)
-        case "mood":
-            self = .mood(moodId: id)
-        case "quickAction":
-            guard let action = QuickAction(rawValue: id) else {
-                throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "Unknown QuickAction: \(id)")
-            }
-            self = .quickAction(action)
-        default:
-            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown HotkeyBindingTarget kind: \(kind)")
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .devicePower(let deviceId):
-            try c.encode("devicePower", forKey: .kind)
-            try c.encode(deviceId, forKey: .id)
-        case .scene(let sceneId):
-            try c.encode("scene", forKey: .kind)
-            try c.encode(sceneId, forKey: .id)
-        case .mood(let moodId):
-            try c.encode("mood", forKey: .kind)
-            try c.encode(moodId, forKey: .id)
-        case .quickAction(let action):
-            try c.encode("quickAction", forKey: .kind)
-            try c.encode(action.rawValue, forKey: .id)
-        }
-    }
-}
-
-public struct HotkeyBinding: Identifiable, Equatable, Sendable, Codable {
-    public let id: String
-    public var target: HotkeyBindingTarget
-    /// Cached display name from bind time so missing targets still render readably.
-    public var targetLabel: String
-    public var shortcut: HotkeyShortcut
-
-    public init(
-        id: String = UUID().uuidString,
-        target: HotkeyBindingTarget,
-        targetLabel: String,
-        shortcut: HotkeyShortcut
-    ) {
-        self.id = id
-        self.target = target
-        self.targetLabel = targetLabel
-        self.shortcut = shortcut
-    }
-
-    public func isTargetAvailable(devices: [SmartDevice], scenes: [HomeScene], moods: [MoodSnapshot] = []) -> Bool {
-        switch target {
-        case .devicePower(let deviceId):
-            return devices.first(where: { $0.id == deviceId })?.isPrimaryToggleable == true
-        case .scene(let sceneId):
-            return scenes.contains(where: { $0.id == sceneId })
-        case .mood(let moodId):
-            return moods.contains { $0.id == moodId }
-        case .quickAction:
-            return !devices.isEmpty
-        }
-    }
-
-    public func resolvedDisplayName(devices: [SmartDevice], scenes: [HomeScene], moods: [MoodSnapshot] = []) -> String {
-        switch target {
-        case .devicePower(let deviceId):
-            return devices.first(where: { $0.id == deviceId })?.name ?? targetLabel
-        case .scene(let sceneId):
-            return scenes.first(where: { $0.id == sceneId })?.name ?? targetLabel
-        case .mood(let moodId):
-            return moods.first(where: { $0.id == moodId })?.name ?? targetLabel
-        case .quickAction(let action):
-            return action.title
-        }
-    }
-}
-
-public enum HotkeyConflictKind: Equatable, Sendable {
-    case invalidShortcut
-    case panelHotkey
-    case existingBinding(targetLabel: String)
-    case systemShortcut(label: String)
-    case maxBindingsReached(limit: Int)
-
-    public var userMessage: String {
-        switch self {
-        case .invalidShortcut:
-            return L10n.tr(
-                "需要至少一个 ⌘ / ⌥ / ⌃ / ⇧，或单按 F1–F20。",
-                "Use at least one of ⌘ / ⌥ / ⌃ / ⇧, or a single F1–F20 key."
-            )
-        case .panelHotkey:
-            return L10n.tr(
-                "与呼出面板的全局快捷键冲突，换一个组合。",
-                "Conflicts with the dashboard toggle shortcut. Choose another combination."
-            )
-        case .existingBinding(let label):
-            return L10n.format(
-                "已被「%@」占用，换一个组合。",
-                "Already assigned to \"%@\". Choose another combination.",
-                label
-            )
-        case .systemShortcut(let label):
-            return L10n.format(
-                "与系统快捷键（%@）冲突，换一个组合。",
-                "Conflicts with a macOS system shortcut (%@). Choose another combination.",
-                label
-            )
-        case .maxBindingsReached(let limit):
-            return L10n.tr(
-                "最多可绑定 \(limit) 组设备/场景热键。",
-                "Up to \(limit) device/scene hotkeys are supported."
-            )
-        }
-    }
-}
-
-public enum HotkeyBindingsPreferences {
-    public static let storageKey = "menubar_custom_hotkey_bindings_v1"
-    public static let maxBindings = 8
-
-    public static func load(from defaults: UserDefaults = .standard) -> [HotkeyBinding] {
-        guard let data = defaults.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode([HotkeyBinding].self, from: data) else {
-            return []
-        }
-        var seenIds = Set<String>()
-        var seenChords = Set<HotkeyChordKey>()
-        var out: [HotkeyBinding] = []
-        for item in decoded {
-            guard out.count < maxBindings,
-                  !item.id.isEmpty,
-                  seenIds.insert(item.id).inserted else { continue }
-            var normalized = item
-            normalized.shortcut.modifiers = item.shortcut.modifiers.intersection(.supported)
-            guard normalized.shortcut.isValid else { continue }
-            let chord = HotkeyChordKey(shortcut: normalized.shortcut)
-            guard seenChords.insert(chord).inserted else { continue }
-            out.append(normalized)
-        }
-        return out
-    }
-
-    public static func save(_ bindings: [HotkeyBinding], to defaults: UserDefaults = .standard) {
-        let bounded = Array(bindings.prefix(maxBindings))
-        guard let data = try? JSONEncoder().encode(bounded) else { return }
-        defaults.set(data, forKey: storageKey)
-    }
-
-    public static func validate(
-        shortcut: HotkeyShortcut,
-        excludingBindingId: String? = nil,
-        panelShortcut: HotkeyShortcut,
-        checkPanelConflict: Bool = true,
-        existingBindings: [HotkeyBinding]
-    ) -> HotkeyConflictKind? {
+    public static func validate(_ shortcut: HotkeyShortcut) -> HotkeyConflictKind? {
         let normalized = HotkeyShortcut(
             keyCode: shortcut.keyCode,
             keyLabel: shortcut.keyLabel,
             modifiers: shortcut.modifiers.intersection(.supported)
         )
         guard normalized.isValid else { return .invalidShortcut }
-
         if let systemName = knownSystemShortcutName(for: normalized) {
             return .systemShortcut(label: systemName)
         }
-
-        let candidateChord = HotkeyChordKey(shortcut: normalized)
-        if checkPanelConflict, HotkeyChordKey(shortcut: panelShortcut) == candidateChord {
-            return .panelHotkey
-        }
-
-        if let duplicate = existingBindings.first(where: {
-            $0.id != excludingBindingId && HotkeyChordKey(shortcut: $0.shortcut) == candidateChord
-        }) {
-            return .existingBinding(targetLabel: duplicate.targetLabel)
-        }
-
         return nil
     }
 
     /// Well-known macOS system & standard app shortcuts that a global hotkey must not hijack.
     public static func knownSystemShortcutName(for shortcut: HotkeyShortcut) -> String? {
-        let key = HotkeyChordKey(shortcut: shortcut)
-        return knownSystemShortcuts[key]
+        knownSystemShortcuts[HotkeyChordKey(shortcut: shortcut)]
     }
 
     private struct HotkeyChordKey: Hashable {
@@ -349,4 +158,25 @@ public enum HotkeyBindingsPreferences {
         HotkeyChordKey(keyCode: 21, modifiers: [.command, .shift]): "Screenshot Selection (⇧⌘4)",
         HotkeyChordKey(keyCode: 23, modifiers: [.command, .shift]): "Screenshot Menu (⇧⌘5)",
     ]
+}
+
+public enum HotkeyConflictKind: Equatable, Sendable {
+    case invalidShortcut
+    case systemShortcut(label: String)
+
+    public var userMessage: String {
+        switch self {
+        case .invalidShortcut:
+            return L10n.tr(
+                "需要至少一个 ⌘ / ⌥ / ⌃ / ⇧，或单按 F1–F20。",
+                "Use at least one of ⌘ / ⌥ / ⌃ / ⇧, or a single F1–F20 key."
+            )
+        case .systemShortcut(let label):
+            return L10n.format(
+                "与系统快捷键（%@）冲突，换一个组合。",
+                "Conflicts with a macOS system shortcut (%@). Choose another combination.",
+                label
+            )
+        }
+    }
 }

@@ -361,9 +361,9 @@ struct ManualControlSafetyTests {
         #expect(store.devices.first?.isActiveOn == true)
     }
 
-    @Test("Voice undo is refused while the Mac is locked and stays retryable")
+    @Test("Banner undo of an assistant action is refused while the Mac is locked and stays retryable")
     @MainActor
-    func screenLockBlocksVoiceUndo() async throws {
+    func screenLockBlocksAssistantBannerUndo() async throws {
         let onLight = SmartDevice(
             id: "dev_light_lock",
             name: "书房灯",
@@ -385,18 +385,17 @@ struct ManualControlSafetyTests {
         )
         let commandsAfterOff = await mock.executedCommands
         #expect(store.devices.first?.isActiveOn == false)
+        #expect(store.undoBanner != nil)
 
         store.setScreenLocked(true)
-        _ = await store.runAssistantCommand("撤销")
-        if case .failed(let message) = store.assistantState {
-            #expect(message == store.screenLockBlockedMessage)
-        } else {
-            Issue.record("A locked voice undo must report the lock message")
-        }
+        let lockedUndo = store.undoTurnAllOff()
+        #expect(lockedUndo == nil)
+        #expect(store.toastNotice?.message == store.screenLockBlockedMessage)
+        #expect(store.undoBanner != nil, "Locked undo must keep the banner retryable")
         #expect(await mock.executedCommands.count == commandsAfterOff.count, "No restore command while locked")
 
         store.setScreenLocked(false)
-        _ = await store.runAssistantCommand("撤销")
+        await store.undoTurnAllOff()?.value
         #expect(store.devices.first?.isActiveOn == true)
         #expect(await mock.executedCommands.count == commandsAfterOff.count + 1)
     }
@@ -451,9 +450,9 @@ struct ManualControlSafetyTests {
         ])
     }
 
-    @Test("Locking the Mac mid-voice-undo rolls back remaining devices, preserves undo entries, and retries after unlock")
+    @Test("Locking the Mac mid-undo rolls back remaining devices, preserves the undo banner, and retries after unlock")
     @MainActor
-    func screenLockDuringVoiceUndoRollsBackAndKeepsVoiceUndoRetryable() async throws {
+    func screenLockDuringBannerUndoRollsBackAndKeepsUndoRetryable() async throws {
         let studyLight = SmartDevice(
             id: "dev_light_study",
             name: "书房灯",
@@ -490,17 +489,16 @@ struct ManualControlSafetyTests {
         let startedBeforeUndo = await mock.executeStarted
         await mock.holdNextExecute()
 
-        let voiceUndoTask = Task { @MainActor in
-            await store.runAssistantCommand("撤销")
-        }
+        let undoTask = try #require(store.undoTurnAllOff())
         await waitUntil { await mock.executeStarted > startedBeforeUndo }
 
         store.setScreenLocked(true)
         await mock.releaseExecute()
-        _ = await voiceUndoTask.value
+        await undoTask.value
+        store.pauseUndoBannerCountdown()
 
         // The first restore command was already in flight before lock; the second must be refused,
-        // rolled back, and kept in lastAssistantUndo (and undoBanner) for retry after unlocking.
+        // rolled back, and kept in undoBanner for retry after unlocking.
         let executedAfterLockedUndo = await mock.executedCommands
         #expect(executedAfterLockedUndo.count == 3)
         let firstRestoredDeviceId = executedAfterLockedUndo.last == .setLightPower(entityId: "light.living", isOn: true)
@@ -512,142 +510,20 @@ struct ManualControlSafetyTests {
         #expect(store.devices.first(where: { $0.id == firstRestoredDeviceId })?.isActiveOn == true)
         #expect(store.devices.first(where: { $0.id == refusedDeviceId })?.isActiveOn == false)
         #expect(store.optimisticLockUntil[refusedDeviceId] == nil)
-        #expect(store.assistantState == .failed(store.screenLockBlockedMessage))
         #expect(store.toastNotice?.message == store.screenLockBlockedMessage)
-        #expect(store.lastAssistantUndo?.restore == [.setLightPower(entityId: refusedEntityId, isOn: true)])
         #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: refusedEntityId, isOn: true)])
 
         store.setScreenLocked(false)
-        _ = await store.runAssistantCommand("撤销")
+        let retryUndo = try #require(store.undoTurnAllOff())
+        await retryUndo.value
         #expect(store.devices.allSatisfy { $0.isActiveOn })
-        #expect(store.lastAssistantUndo == nil)
+        #expect(store.undoBanner == nil)
         #expect(await mock.executedCommands.count == 4)
     }
 
-    @Test("When banner and voice undo belong to different actions, a failed voice undo leaves the banner untouched")
+    @Test("Partial failure on banner undo keeps only failed commands and retry never resends succeeded ones")
     @MainActor
-    func failedVoiceUndoDoesNotOverwriteIndependentBannerUndo() async throws {
-        let studyLight = SmartDevice(
-            id: "dev_light_study",
-            name: "书房灯",
-            roomId: "study",
-            roomName: "书房",
-            model: "yeelink.light.lamp4",
-            isOnline: true,
-            kind: .light(LightSpec(entityId: "light.study", isOn: true))
-        )
-        let livingLight = SmartDevice(
-            id: "dev_light_living",
-            name: "客厅灯",
-            roomId: "living",
-            roomName: "客厅",
-            model: "yeelink.light.lamp4",
-            isOnline: true,
-            kind: .light(LightSpec(entityId: "light.living", isOn: true))
-        )
-        let (store, mock) = try await makeStore([studyLight, livingLight])
-        store.toastAutoDismissInterval = nil
-
-        _ = await store.executeIntentPlan(
-            IntentPlan(
-                intents: [DeviceIntent(targetId: studyLight.id, operation: .power(false))],
-                reply: "已关闭书房灯",
-                source: .local
-            ),
-            recordedUtterance: "关闭书房灯",
-            origin: .userInitiated
-        )
-        #expect(store.undoBanner == nil)
-
-        _ = await store.turnAllOff()?.value
-        store.pauseUndoBannerCountdown()
-        let bannerBefore = try #require(store.undoBanner)
-        #expect(bannerBefore.isAllOff)
-        #expect(bannerBefore.restoreCommands == [.setLightPower(entityId: "light.living", isOn: true)])
-
-        await mock.setFailingTargets(["light.study"])
-        _ = await store.runAssistantCommand("撤销")
-
-        #expect(store.lastAssistantUndo?.reply == "已关闭书房灯")
-        #expect(store.lastAssistantUndo?.restore == [.setLightPower(entityId: "light.study", isOn: true)])
-        #expect(store.undoBanner == bannerBefore)
-
-        await mock.setFailingTargets([])
-        let bannerUndo = try #require(store.undoTurnAllOff())
-        await bannerUndo.value
-        #expect(store.devices.first(where: { $0.id == livingLight.id })?.isActiveOn == true)
-        #expect(store.devices.first(where: { $0.id == studyLight.id })?.isActiveOn == false)
-        #expect(store.lastAssistantUndo?.restore == [.setLightPower(entityId: "light.study", isOn: true)])
-
-        _ = await store.runAssistantCommand("撤销")
-        #expect(store.devices.allSatisfy { $0.isActiveOn })
-        #expect(store.lastAssistantUndo == nil)
-    }
-
-    @Test("When banner and voice undo belong to different actions, a failed banner undo leaves the voice undo untouched")
-    @MainActor
-    func failedBannerUndoDoesNotOverwriteIndependentVoiceUndo() async throws {
-        let studyLight = SmartDevice(
-            id: "dev_light_study",
-            name: "书房灯",
-            roomId: "study",
-            roomName: "书房",
-            model: "yeelink.light.lamp4",
-            isOnline: true,
-            kind: .light(LightSpec(entityId: "light.study", isOn: true))
-        )
-        let livingLight = SmartDevice(
-            id: "dev_light_living",
-            name: "客厅灯",
-            roomId: "living",
-            roomName: "客厅",
-            model: "yeelink.light.lamp4",
-            isOnline: true,
-            kind: .light(LightSpec(entityId: "light.living", isOn: true))
-        )
-        let (store, mock) = try await makeStore([studyLight, livingLight])
-        store.toastAutoDismissInterval = nil
-
-        _ = await store.executeIntentPlan(
-            IntentPlan(
-                intents: [DeviceIntent(targetId: studyLight.id, operation: .power(false))],
-                reply: "已关闭书房灯",
-                source: .local
-            ),
-            recordedUtterance: "关闭书房灯",
-            origin: .userInitiated
-        )
-        let voiceAtBefore = try #require(store.lastAssistantUndo?.at)
-
-        _ = await store.turnAllOff()?.value
-        store.pauseUndoBannerCountdown()
-
-        await mock.setFailingTargets(["light.living"])
-        let failedBannerUndo = try #require(store.undoTurnAllOff())
-        await failedBannerUndo.value
-        store.pauseUndoBannerCountdown()
-
-        #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.living", isOn: true)])
-        #expect(store.undoBanner?.isAllOff == true)
-        #expect(store.lastAssistantUndo?.reply == "已关闭书房灯")
-        #expect(store.lastAssistantUndo?.restore == [.setLightPower(entityId: "light.study", isOn: true)])
-        #expect(store.lastAssistantUndo?.at == voiceAtBefore)
-
-        await mock.setFailingTargets([])
-        _ = await store.runAssistantCommand("撤销")
-        #expect(store.devices.first(where: { $0.id == studyLight.id })?.isActiveOn == true)
-        #expect(store.devices.first(where: { $0.id == livingLight.id })?.isActiveOn == false)
-        #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.living", isOn: true)])
-
-        let retryBanner = try #require(store.undoTurnAllOff())
-        await retryBanner.value
-        #expect(store.devices.allSatisfy { $0.isActiveOn })
-        #expect(store.undoBanner == nil)
-    }
-
-    @Test("Partial failure on a shared action keeps only failed commands on both entry points and never resends succeeded ones")
-    @MainActor
-    func partialUndoOfSharedActionKeepsOnlyFailedCommandsOnBothEntries() async throws {
+    func partialUndoKeepsOnlyFailedCommandsOnBanner() async throws {
         let studyLight = SmartDevice(
             id: "dev_light_study",
             name: "书房灯",
@@ -678,10 +554,8 @@ struct ManualControlSafetyTests {
             source: .local
         )
 
-        // Direction 1: Banner undo partially fails -> both entry points hold only the failed command -> voice retry finishes without resending.
         _ = await store.executeIntentPlan(turnBothOffPlan, recordedUtterance: "关灯", origin: .userInitiated)
         store.pauseUndoBannerCountdown()
-        #expect(store.undoBanner?.actionId == store.lastAssistantUndo?.actionId)
 
         await mock.setFailingTargets(["light.study"])
         let partialBannerUndo = try #require(store.undoTurnAllOff())
@@ -691,61 +565,28 @@ struct ManualControlSafetyTests {
         #expect(store.devices.first(where: { $0.id == livingLight.id })?.isActiveOn == true)
         #expect(store.devices.first(where: { $0.id == studyLight.id })?.isActiveOn == false)
         #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.study", isOn: true)])
-        #expect(store.lastAssistantUndo?.restore == [.setLightPower(entityId: "light.study", isOn: true)])
-        #expect(store.undoBanner?.actionId == store.lastAssistantUndo?.actionId)
         #expect(await mock.executedCommands == [
             .setLightPower(entityId: "light.study", isOn: false),
             .setLightPower(entityId: "light.living", isOn: false),
             .setLightPower(entityId: "light.living", isOn: true),
         ])
-
-        await mock.setFailingTargets([])
-        _ = await store.runAssistantCommand("撤销")
-        #expect(store.devices.allSatisfy { $0.isActiveOn })
-        #expect(store.lastAssistantUndo == nil)
-        #expect(store.undoBanner == nil)
-        #expect(await mock.executedCommands == [
-            .setLightPower(entityId: "light.study", isOn: false),
-            .setLightPower(entityId: "light.living", isOn: false),
-            .setLightPower(entityId: "light.living", isOn: true),
-            .setLightPower(entityId: "light.study", isOn: true),
-        ])
-
-        // Direction 2: Voice undo partially fails -> both entry points hold only the failed command -> banner retry finishes without resending.
-        _ = await store.executeIntentPlan(turnBothOffPlan, recordedUtterance: "关灯", origin: .userInitiated)
-        store.pauseUndoBannerCountdown()
-
-        await mock.setFailingTargets(["light.living"])
-        _ = await store.runAssistantCommand("撤销")
-        store.pauseUndoBannerCountdown()
-
-        #expect(store.devices.first(where: { $0.id == studyLight.id })?.isActiveOn == true)
-        #expect(store.devices.first(where: { $0.id == livingLight.id })?.isActiveOn == false)
-        #expect(store.lastAssistantUndo?.restore == [.setLightPower(entityId: "light.living", isOn: true)])
-        #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.living", isOn: true)])
-        #expect(store.undoBanner?.actionId == store.lastAssistantUndo?.actionId)
 
         await mock.setFailingTargets([])
         let retryBanner = try #require(store.undoTurnAllOff())
         await retryBanner.value
         #expect(store.devices.allSatisfy { $0.isActiveOn })
         #expect(store.undoBanner == nil)
-        #expect(store.lastAssistantUndo == nil)
         #expect(await mock.executedCommands == [
             .setLightPower(entityId: "light.study", isOn: false),
             .setLightPower(entityId: "light.living", isOn: false),
             .setLightPower(entityId: "light.living", isOn: true),
             .setLightPower(entityId: "light.study", isOn: true),
-            .setLightPower(entityId: "light.study", isOn: false),
-            .setLightPower(entityId: "light.living", isOn: false),
-            .setLightPower(entityId: "light.study", isOn: true),
-            .setLightPower(entityId: "light.living", isOn: true),
         ])
     }
 
-    @Test("Screen lock with zero commands sent restores pre-undo state and keeps both entry points retryable")
+    @Test("Screen lock with zero commands sent restores pre-undo state and keeps the undo banner retryable")
     @MainActor
-    func screenLockBeforeAnySendPreservesBothUndoEntryPointsForRetry() async throws {
+    func screenLockBeforeAnySendPreservesUndoBannerForRetry() async throws {
         let studyLight = SmartDevice(
             id: "dev_light_study",
             name: "书房灯",
@@ -774,21 +615,10 @@ struct ManualControlSafetyTests {
             kind: .plug(PlugSpec(switchEntityId: "switch.heater", isOn: true))
         )
 
-        // Case 1: Independent actions — mid-wait lock before any restore command is sent keeps both independent entries retryable.
+        // Case 1: Mid-wait lock before any restore command is sent keeps the banner retryable.
         do {
             let (store, mock) = try await makeStore([studyLight, livingLight])
             store.toastAutoDismissInterval = nil
-
-            _ = await store.executeIntentPlan(
-                IntentPlan(
-                    intents: [DeviceIntent(targetId: studyLight.id, operation: .power(false))],
-                    reply: "已关闭书房灯",
-                    source: .local
-                ),
-                recordedUtterance: "关闭书房灯",
-                origin: .userInitiated
-            )
-            let voiceBefore = try #require(store.lastAssistantUndo)
 
             let startedBeforeAllOff = await mock.executeStarted
             await mock.holdNextExecute()
@@ -805,23 +635,17 @@ struct ManualControlSafetyTests {
 
             #expect(await mock.executedCommands == [
                 .setLightPower(entityId: "light.study", isOn: false),
-                .setLightPower(entityId: "light.living", isOn: false),
             ])
-            #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.living", isOn: true)])
-            #expect(store.lastAssistantUndo == voiceBefore)
+            #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.study", isOn: true)])
 
             store.setScreenLocked(false)
             let retryBanner = try #require(store.undoTurnAllOff())
             await retryBanner.value
-            #expect(store.devices.first(where: { $0.id == livingLight.id })?.isActiveOn == true)
-            #expect(store.devices.first(where: { $0.id == studyLight.id })?.isActiveOn == false)
-
-            _ = await store.runAssistantCommand("撤销")
             #expect(store.devices.allSatisfy { $0.isActiveOn })
-            #expect(store.lastAssistantUndo == nil)
+            #expect(store.undoBanner == nil)
         }
 
-        // Case 2: Shared action — lock arriving after confirmation but before the first restore command restores both entries verbatim.
+        // Case 2: Lock arriving during confirmation modal restores the banner verbatim.
         do {
             let (store, mock) = try await makeStore([studyLight, heaterPlug])
             store.toastAutoDismissInterval = nil
@@ -839,19 +663,17 @@ struct ManualControlSafetyTests {
                 origin: .userInitiated
             )
             store.pauseUndoBannerCountdown()
-            let voiceBefore = try #require(store.lastAssistantUndo)
             let bannerBefore = try #require(store.undoBanner)
 
             store.manualControlConfirmationHandler = { _ in
                 store.setScreenLocked(true)
                 return true
             }
-            _ = await store.runAssistantCommand("撤销")
+            #expect(store.undoTurnAllOff() == nil)
             store.pauseUndoBannerCountdown()
 
             #expect(await mock.executedCommands.count == 2, "Zero restore commands may be sent once the Mac locks")
             #expect(store.devices.allSatisfy { !$0.isActiveOn })
-            #expect(store.lastAssistantUndo == voiceBefore)
             #expect(store.undoBanner?.actionId == bannerBefore.actionId)
             #expect(store.undoBanner?.restoreCommands == bannerBefore.restoreCommands)
             #expect(store.undoBanner?.previousDevices == bannerBefore.previousDevices)
@@ -863,7 +685,6 @@ struct ManualControlSafetyTests {
             await retryBanner.value
             #expect(store.devices.allSatisfy { $0.isActiveOn })
             #expect(store.undoBanner == nil)
-            #expect(store.lastAssistantUndo == nil)
             #expect(await mock.executedCommands.count == 4)
         }
     }

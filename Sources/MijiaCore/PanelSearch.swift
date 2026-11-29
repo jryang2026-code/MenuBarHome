@@ -303,7 +303,6 @@ public enum PanelSearch {
 
         if LocalIntentParser.stateQuery(in: query) != nil { return .command }
         if LocalIntentParser.parse(query, devices: devices, scenes: scenes) != nil { return .command }
-        if UndoPhrase.isUndo(query) { return .command }
 
         if startsWithCommandVerb(query) { return .command }
         if mentionsMeasurement(query) { return .command }

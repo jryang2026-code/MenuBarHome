@@ -64,7 +64,7 @@ final class PanelSearchState {
     /// Search results for the current query: hidden and (optionally) offline devices are excluded,
     /// the room filter is not applied, and ranked matches come first.
     func results(store: HomeStore) -> [SmartDevice] {
-        let aliases = GroupPrefs.map(store.userDefaults.string(forKey: GroupPrefs.aliasesKey) ?? "{}")
+        let aliases = DeviceAliasPrefs.map(store.userDefaults.string(forKey: DeviceAliasPrefs.aliasesKey) ?? "{}")
         return PanelSearch.results(
             query,
             devices: devices(store: store),

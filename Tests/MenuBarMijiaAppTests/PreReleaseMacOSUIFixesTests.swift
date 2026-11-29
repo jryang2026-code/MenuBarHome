@@ -183,8 +183,8 @@ struct PreReleaseMacOSUIFixesTests {
         #expect(unsaved.resolveBeforeLeaving(allowCancel: false) { _, _ in .discard } && discarded == 1)
     }
 
-    @Test("ActivityStackView collapse, DeviceFacetSection nil select binding, MenuBarPanelController idle timer, card context menus, stale sensor/climate a11y, and AllOffHoldLatch rehearsal lock")
-    func activityStackFacetsMenuBarTimerCardsStaleA11yAndAllOffLatch() async throws {
+    @Test("ActivityStackView collapse, DeviceFacetSection nil select binding, MenuBarPanelController idle timer, card context menus, and stale sensor/climate a11y")
+    func activityStackFacetsMenuBarTimerCardsAndStaleA11y() async throws {
         let defaults = InMemoryUserDefaults()
         let store = HomeStore(
             provider: MockHomeProvider(snapshot: DemoHomeProvider.defaultHome()),
@@ -256,17 +256,6 @@ struct PreReleaseMacOSUIFixesTests {
         #expect(spyStore.hasDetailDrawer(for: plainSwitch) && !spyStore.hasDetailDrawer(for: staleSensor))
         await spyStore.retryDeviceLAN(plainSwitch.id).value
         #expect(await spy.retriedDeviceIds == [plainSwitch.id])
-
-        spyStore.recordOnboardingMilestone(.searchedDevice)
-        #expect(spyStore.allOffLessonIsActive)
-        var latch = AllOffHoldLatch()
-        latch.pressingChanged(true) { spyStore.beginAllOffHold() }
-        #expect(latch.latchedMode == .rehearsal)
-        spyStore.localNetworkBlocks = [.xiaomiLAN]
-        spyStore.haPlaintextPrompt = .asking("http://203.0.113.5:8123")
-        latch.pressingChanged(false) { spyStore.beginAllOffHold() }
-        let confirmedMode = latch.consumeOnConfirm { spyStore.beginAllOffHold() }
-        #expect(confirmedMode == .rehearsal && spyStore.confirmAllOffHold(mode: confirmedMode) == nil)
         await spyStore.shutdown()
     }
 }

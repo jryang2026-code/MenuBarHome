@@ -298,7 +298,6 @@ struct SnapshotFixture {
     private let previousRoomOrder: String?
     private let previousRoomAliases: String?
     private let previousKindOrder: String?
-    private let previousGroups: String?
     private let previousAliases: String?
     private let previousPanelTheme: String?
     private let previousPanelHeight: String?
@@ -315,8 +314,7 @@ struct SnapshotFixture {
         previousRoomOrder = UserDefaults.standard.string(forKey: RoomPrefs.orderKey)
         previousRoomAliases = UserDefaults.standard.string(forKey: RoomPrefs.aliasesKey)
         previousKindOrder = UserDefaults.standard.string(forKey: KindOrderPrefs.orderKey)
-        previousGroups = UserDefaults.standard.string(forKey: GroupPrefs.groupsKey)
-        previousAliases = UserDefaults.standard.string(forKey: GroupPrefs.aliasesKey)
+        previousAliases = UserDefaults.standard.string(forKey: DeviceAliasPrefs.aliasesKey)
         previousPanelTheme = UserDefaults.standard.string(forKey: PanelTheme.storageKey)
         previousPanelHeight = UserDefaults.standard.string(forKey: PanelHeight.storageKey)
         previousQuickDrawerExpanded = UserDefaults.standard.object(forKey: PanelPrefs.quickDrawerExpandedKey) as? Bool
@@ -328,8 +326,7 @@ struct SnapshotFixture {
         UserDefaults.standard.removeObject(forKey: RoomPrefs.orderKey)
         UserDefaults.standard.removeObject(forKey: RoomPrefs.aliasesKey)
         UserDefaults.standard.removeObject(forKey: KindOrderPrefs.orderKey)
-        UserDefaults.standard.removeObject(forKey: GroupPrefs.groupsKey)
-        UserDefaults.standard.removeObject(forKey: GroupPrefs.aliasesKey)
+        UserDefaults.standard.removeObject(forKey: DeviceAliasPrefs.aliasesKey)
         UserDefaults.standard.removeObject(forKey: PanelPrefs.quickDrawerExpandedKey)
         PanelQuickDrawerState.shared.reloadFromDefaults()
         UserDefaults.standard.removeObject(forKey: URLDirectControl.allowDirectControlKey)
@@ -398,15 +395,10 @@ struct SnapshotFixture {
         } else {
             UserDefaults.standard.removeObject(forKey: KindOrderPrefs.orderKey)
         }
-        if let previousGroups {
-            UserDefaults.standard.set(previousGroups, forKey: GroupPrefs.groupsKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: GroupPrefs.groupsKey)
-        }
         if let previousAliases {
-            UserDefaults.standard.set(previousAliases, forKey: GroupPrefs.aliasesKey)
+            UserDefaults.standard.set(previousAliases, forKey: DeviceAliasPrefs.aliasesKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: GroupPrefs.aliasesKey)
+            UserDefaults.standard.removeObject(forKey: DeviceAliasPrefs.aliasesKey)
         }
         if let previousPanelTheme {
             UserDefaults.standard.set(previousPanelTheme, forKey: PanelTheme.storageKey)

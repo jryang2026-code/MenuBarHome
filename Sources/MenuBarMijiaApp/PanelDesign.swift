@@ -175,31 +175,6 @@ extension View {
     func panelHelp(_ text: String) -> some View { help(text) }
 }
 
-// MARK: - Hold-to-Confirm All Off
-
-/// Latches whether an All Off hold is a rehearsal or live shutdown at press-down.
-/// SwiftUI's `onLongPressGesture` can deliver `onPressingChanged(false)` immediately before
-/// `perform`, so the latch stays set until `consumeOnConfirm`, the next press, or `reset()`.
-struct AllOffHoldLatch: Equatable, Sendable {
-    private(set) var latchedMode: HomeStore.AllOffHoldMode?
-
-    mutating func pressingChanged(_ pressing: Bool, beginHold: () -> HomeStore.AllOffHoldMode) {
-        if pressing {
-            latchedMode = beginHold()
-        }
-    }
-
-    mutating func consumeOnConfirm(fallback beginHold: () -> HomeStore.AllOffHoldMode) -> HomeStore.AllOffHoldMode {
-        let mode = latchedMode ?? beginHold()
-        latchedMode = nil
-        return mode
-    }
-
-    mutating func reset() {
-        latchedMode = nil
-    }
-}
-
 // MARK: - Panel Preferences
 
 /// Storage keys that are not a user-visible choice but still persist between launches.

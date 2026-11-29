@@ -53,7 +53,6 @@ struct LaunchAtLoginTests {
         #expect(system.unregisterCalls == 0)
         #expect(checkedStore.hasAppliedLaunchAtLoginOnboardingChoice)
         #expect(checkedStore.launchAtLoginStatus == .enabled)
-        #expect(!checkedStore.shouldShowLaunchAtLoginSuggestion)
 
         let uncheckedSystem = FakeSystem()
         let uncheckedStore = Self.makeStore("unchecked")
@@ -62,7 +61,6 @@ struct LaunchAtLoginTests {
         #expect(uncheckedSystem.registerCalls == 0)
         #expect(uncheckedStore.hasAppliedLaunchAtLoginOnboardingChoice)
         #expect(uncheckedStore.launchAtLoginStatus == .notRegistered)
-        #expect(!uncheckedStore.shouldShowLaunchAtLoginSuggestion)
     }
 
     @Test("A registration failure turns into an inline hint instead of a thrown error")
@@ -77,7 +75,6 @@ struct LaunchAtLoginTests {
         #expect(system.registerCalls == 1)
         #expect(store.launchAtLoginRegistrationFailed)
         #expect(store.launchAtLoginPolicy.needsManualApproval)
-        #expect(store.shouldShowLaunchAtLoginSuggestion)
         #expect(!store.launchAtLoginPolicy.settingsToggleIsOn)
     }
 
@@ -102,26 +99,23 @@ struct LaunchAtLoginTests {
         #expect(store.launchAtLoginPolicy.needsManualApproval)
     }
 
-    @Test("The store persists the onboarding choice and dismissal but never guesses the system state")
+    @Test("The store persists the onboarding choice but never guesses the system state")
     @MainActor
-    func storePersistsChoiceAndDismissal() {
+    func storePersistsChoiceWithoutGuessingSystemState() {
         let suite = "test.launchAtLogin.persist.\(UUID().uuidString)"
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [], scenes: []))
         let first = HomeStore(provider: mock, defaultsSuiteName: suite)
         #expect(first.launchAtLoginOnboardingChoice)
         #expect(!first.hasAppliedLaunchAtLoginOnboardingChoice)
-        #expect(!first.hasDismissedLaunchAtLoginSuggestion)
         #expect(first.launchAtLoginStatus == .notRegistered)
 
         first.launchAtLoginOnboardingChoice = false
         first.markLaunchAtLoginOnboardingChoiceApplied()
-        first.dismissLaunchAtLoginSuggestion()
         first.launchAtLoginStatus = .enabled
 
         let second = HomeStore(provider: mock, defaultsSuiteName: suite)
         #expect(!second.launchAtLoginOnboardingChoice)
         #expect(second.hasAppliedLaunchAtLoginOnboardingChoice)
-        #expect(second.hasDismissedLaunchAtLoginSuggestion)
         #expect(second.launchAtLoginStatus == .notRegistered)
     }
 
@@ -253,25 +247,5 @@ struct LaunchAtLoginTests {
         let second = HomeStore(provider: mock, defaultsSuiteName: suite)
         #expect(second.launchAtLoginRegistrationFailed)
         #expect(second.launchAtLoginPolicy.needsManualApproval)
-    }
-
-    @Test("An upgraded install sees the checklist card without the guide popping open")
-    @MainActor
-    func oldInstallGetsChecklistOnly() {
-        let store = Self.makeStore("upgrade")
-        store.hasCompletedOnboarding = true
-        store.launchAtLoginStatus = .notRegistered
-
-        #expect(!store.shouldShowOnboarding)
-        #expect(!store.showsFullOnboardingGuide)
-        #expect(store.shouldShowLaunchAtLoginSuggestion)
-        #expect(store.showsOnboardingChecklistCard)
-
-        store.dismissLaunchAtLoginSuggestion()
-        #expect(!store.shouldShowLaunchAtLoginSuggestion)
-        #expect(!store.showsOnboardingChecklistCard)
-
-        store.launchAtLoginStatus = .enabled
-        #expect(!store.shouldShowLaunchAtLoginSuggestion)
     }
 }

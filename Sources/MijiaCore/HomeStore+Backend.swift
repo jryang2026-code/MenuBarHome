@@ -491,14 +491,14 @@ extension HomeStore {
             if homes != snapshot.homes { homes = snapshot.homes }
             if environmentReadings != snapshot.environmentReadings {
                 environmentReadings = snapshot.environmentReadings
-                refreshProactiveSuggestionCacheIfStale()
             }
             if pendingLegacyMenuBarTargetMigration,
                let first = snapshot.environmentReadings.first(where: { $0.temperature != nil }) {
                 self.menuBarTargetId = "temp:\(first.id)"
                 pendingLegacyMenuBarTargetMigration = false
             }
-            if scenes != snapshot.scenes { scenes = snapshot.scenes }
+            let scenesChanged = scenes != snapshot.scenes
+            if scenesChanged { scenes = snapshot.scenes }
 
             let now = optimisticNow()
             var merged: [SmartDevice] = []
@@ -516,7 +516,6 @@ extension HomeStore {
                     clearOptimisticLockEntries(for: incoming.id)
                     clearOptimisticRevisions(for: incoming.id)
                     coverCommandOrigins.removeValue(forKey: incoming.id)
-                    groupCoverIgnoreUntil.removeValue(forKey: incoming.id)
                     lastCoverPositions.removeValue(forKey: incoming.id)
                     manualWriteSessions.removeValue(forKey: incoming.id)
                     optimisticLockRevision[incoming.id, default: 0] &+= 1
@@ -568,11 +567,7 @@ extension HomeStore {
                     }
                 }
                 var lockedFields = activeLockedFields(for: incoming.id, at: now)
-                let ignoringGroupCover = isIgnoringGroupCoverUpdates(for: incoming.id, at: now)
-                if ignoringGroupCover, case .cover = incoming.kind {
-                    lockedFields.insert(.coverPosition)
-                }
-                if !ignoringGroupCover, lockedFields.contains(.coverPosition), !staleFields.contains(.coverPosition),
+                if lockedFields.contains(.coverPosition), !staleFields.contains(.coverPosition),
                    let local = existingById[incoming.id],
                    coverTravelTakesOver(deviceId: incoming.id, local: local, incoming: incoming) {
                     // The motor has confirmed the command, so its own report is authoritative.
@@ -653,6 +648,9 @@ extension HomeStore {
                 devices = nextDevices
             } else if backendsChanged || pairedChanged || facetsChanged {
                 syncIndexedDevices(from: devices)
+            }
+            if devicesChanged || scenesChanged {
+                refreshRecentSuggestions()
             }
             if isSwitchingMiHome,
                rawSnapshot.hasXiaomiSnapshotForGeneration,

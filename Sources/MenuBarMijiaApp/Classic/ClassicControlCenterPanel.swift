@@ -7,7 +7,6 @@ public struct ClassicControlCenterPanel: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PanelPrefs.climatePanelKey) var climatePanelModule: Bool = true
     @State var draggingId: String?
-    @State var activeResize: ActiveTileResize?
     @State var tileFrames: [String: CGRect] = [:]
     @State var dragLocation: CGPoint?
     @State var grabOffset: CGSize = .zero
@@ -16,10 +15,9 @@ public struct ClassicControlCenterPanel: View {
     @State var pressTask: Task<Void, Never>?
     @State var pressCancelled = false
     @State var pendingScrollToDeviceId: String?
-    @AppStorage(GroupPrefs.groupsKey) var groupsRaw: String = "[]"
-    @AppStorage(GroupPrefs.collapsedKey) var collapsedRaw: String = "[]"
+    @AppStorage(DeviceAliasPrefs.collapsedSectionsKey) var collapsedRaw: String = "[]"
     @State var hoveredHeader: String?
-    @AppStorage(GroupPrefs.aliasesKey) var aliasesRaw: String = "{}"
+    @AppStorage(DeviceAliasPrefs.aliasesKey) var aliasesRaw: String = "{}"
     // #146: room aliases and order, separate from device prefs so a room rename never touches devices.
     @AppStorage(RoomPrefs.aliasesKey) var roomAliasesRaw: String = "{}"
     @AppStorage(RoomPrefs.orderKey) var roomOrderRaw: String = "[]"
@@ -98,15 +96,11 @@ public struct ClassicControlCenterPanel: View {
         return dashboardRoot
             .frame(width: Self.panelWidth, height: panelHeight)
             .onChange(of: panelHeightRaw) { _, _ in syncMenuBarWindowSize() }
-            .onChange(of: store.lastAssistantActionAt) { _, date in
-                UndoAvailabilityTracker.shared.syncAction(at: date)
-            }
             .onChange(of: store.assistantState) { _, state in handleAssistantState(state) }
             // #45: the only place that sees every error toast is the panel root.
             .onChange(of: store.toastNotice?.id) { _, _ in handleToastNotice() }
             // Frequently opened utility: show immediately, including keyboard invocation.
             .onReceive(NotificationCenter.default.publisher(for: MenuBarPanelController.didShowNotification)) { _ in
-                UndoAvailabilityTracker.shared.syncAction(at: store.lastAssistantActionAt)
                 LaunchAtLoginCoordinator.live(store: store).refresh()
                 prioritySnapshot = .capture(from: store)
                 isPresented = true
@@ -133,9 +127,7 @@ public struct ClassicControlCenterPanel: View {
                 let ordinaryCount = ActivityStackPolicy.partition(activities: store.panelActivities, store: store).ordinary.count
                 activitiesExpanded = ordinaryCount > 0 ? activitiesExpanded : false
             }
-            // #180: typing a query — through the key monitor or the field — ticks the guide's search step.
-            .onChange(of: search.query) { _, query in handleSearchQuery(query) }
-            // Scenes and suggestions open with the field; make sure the suggestions are fresh by then.
+            // Scenes and recent items open with the field; make sure recents are fresh by then.
             .onChange(of: isSearchFieldFocused) { _, focused in handleSearchFocus(focused) }
             .transaction { if reduceMotion { $0.disablesAnimations = true } }
             .environment(\.isEditingLayout, isEditingLayout)
@@ -166,7 +158,6 @@ public struct ClassicControlCenterPanel: View {
             groupPromptOverlay
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onChange(of: store.devices.map(\.id)) { _, _ in pruneStalePrompts() }
-                .onChange(of: groupsRaw) { _, _ in pruneStalePrompts() }
 
             if store.isShowingMiReauth {
                 miReauthOverlay
@@ -202,8 +193,6 @@ public struct ClassicControlCenterPanel: View {
                 withAnimation(AppleMotion.resolve(.stack, reduceMotion: reduceMotion)) { panelLayout.setOrder(order) }
             }
         }
-        .animation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion), value: layoutUI.newGroupForDevice)
-        .animation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion), value: layoutUI.renamingGroupId)
         .animation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion), value: layoutUI.renamingDeviceId)
         .animation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion), value: layoutUI.renamingRoomId)
         // #41: the context menu's "Edit Layout" replaces the 0.6 s long-press for keyboard/VoiceOver users.
@@ -275,13 +264,12 @@ public struct ClassicControlCenterPanel: View {
     }
 
     private func handlePanelAppear() {
-        UndoAvailabilityTracker.shared.syncAction(at: store.lastAssistantActionAt)
         SettingsWindowOpener.shared.open = { openSettings() }
         syncMenuBarWindowSize()
         prioritySnapshot = .capture(from: store)
         isPresented = true
         if quickDrawerState.isExpanded {
-            store.refreshProactiveSuggestionCacheIfStale()
+            store.refreshRecentSuggestions()
         }
         registerTransientUIHandlers()
     }
@@ -293,7 +281,6 @@ public struct ClassicControlCenterPanel: View {
         pressCancelled = false
         draggingId = nil
         dragLocation = nil
-        activeResize = nil
         lastSwapTarget = nil
         isLongTailExpanded = false
         isOfflineDrawerExpanded = false
@@ -333,7 +320,6 @@ public struct ClassicControlCenterPanel: View {
         }
         layoutUI.pruneStalePrompts(
             deviceIds: Set(store.devices.map(\.id)),
-            groupIds: Set(groups.map(\.id)),
             roomIds: Set(store.rooms.map(\.id))
         )
     }
@@ -346,11 +332,7 @@ public struct ClassicControlCenterPanel: View {
     }
 
     private func handleSearchFocus(_ focused: Bool) {
-        if focused { store.refreshProactiveSuggestionCacheIfStale() }
-    }
-
-    private func handleSearchQuery(_ query: String) {
-        if !query.isEmpty { store.recordOnboardingMilestone(.searchedDevice) }
+        if focused { store.refreshRecentSuggestions() }
     }
 
     private func handleRoomIds(_ ids: [String]) {
@@ -489,13 +471,11 @@ public struct ClassicControlCenterPanel: View {
         kindChipsRevealed.toggle()
     }
 
-    private var showsLessonRow: Bool { store.showsLessonRow }
-
     private var showsHomeSummaryRow: Bool {
         store.showHomeSummaryRow && !search.isSearching && !isEditingLayout && !store.homeSummary.isEmpty
     }
 
-    private var showsScrollPreface: Bool { showsLessonRow || showsHomeSummaryRow }
+    private var showsScrollPreface: Bool { showsHomeSummaryRow }
 
     /// The toast the panel actually draws. A pinned blocked notice already carries the same
     /// message and Scan action, so #47's persistent expiry toast must not repeat it.
@@ -521,9 +501,6 @@ public struct ClassicControlCenterPanel: View {
     @ViewBuilder
     private var scrollPreface: some View {
         VStack(alignment: .leading, spacing: ClassicDesign.Space.s) {
-            if showsLessonRow {
-                OnboardingChecklistCard(store: store, onBeginSearch: { search.focus() })
-            }
             if showsHomeSummaryRow {
                 HomeSummaryRowView(
                     summary: store.homeSummary,
@@ -562,12 +539,6 @@ public struct ClassicControlCenterPanel: View {
                             } else if store.visibleDevices.isEmpty {
                                 emptyStateView
                             } else {
-                                if let roomId = store.selectedRoomId, !isEditingLayout {
-                                    let autoGroups = store.roomAutoGroups(for: roomId)
-                                    if !autoGroups.isEmpty {
-                                        RoomAutoGroupCapsulesRow(groups: autoGroups, store: store)
-                                    }
-                                }
                                 ForEach(layoutState.sections) { section in
                                     if section.title != nil {
                                         groupHeader(section)
@@ -608,7 +579,7 @@ public struct ClassicControlCenterPanel: View {
                                             count: layoutState.offlineDevices.count,
                                             summary: PanelDeviceOrganizer.offlineStackSummary(
                                                 devices: layoutState.offlineDevices,
-                                                aliases: GroupPrefs.map(aliasesRaw)
+                                                aliases: DeviceAliasPrefs.map(aliasesRaw)
                                             ),
                                             isExpanded: isOfflineDrawerExpanded
                                         ) {
@@ -688,12 +659,11 @@ public struct ClassicControlCenterPanel: View {
         PanelQuickDrawerPolicy.hasContent(
             showQuickActionsBar: store.showQuickActionsBar,
             hasScenes: !store.scenes.isEmpty,
-            proactiveEnabled: store.proactiveSuggestionsEnabled,
             suggestionCount: store.assistantSuggestions.count
         )
     }
 
-    /// Unified Quick Actions / Scenes and "For You" suggestions drawer; folded by default and
+    /// Unified Quick Actions / Scenes and recent suggestions drawer; folded by default and
     /// remembered per user so the first screen stays at ≤3 stacked layers.
     private var showsQuickDrawer: Bool {
         PanelQuickDrawerPolicy.shouldShowDrawer(
@@ -708,7 +678,7 @@ public struct ClassicControlCenterPanel: View {
         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
             let expanded = quickDrawerState.toggle()
             if expanded {
-                store.refreshProactiveSuggestionCacheIfStale()
+                store.refreshRecentSuggestions()
             }
         }
     }
@@ -717,9 +687,8 @@ public struct ClassicControlCenterPanel: View {
         VStack(alignment: .leading, spacing: 7) {
             if store.showQuickActionsBar {
                 quickActionsAndScenesBar
-                MoodActionsRow(store: store)
             }
-            if store.proactiveSuggestionsEnabled && !store.assistantSuggestions.isEmpty {
+            if !store.assistantSuggestions.isEmpty {
                 AssistantSuggestionsRow(store: store)
             }
         }

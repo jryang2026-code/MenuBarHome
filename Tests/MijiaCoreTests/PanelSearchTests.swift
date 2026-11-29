@@ -165,8 +165,6 @@ struct PanelSearchTests {
         #expect(kind("亮度 60%") == .command)
         #expect(kind("关闭空调") == .command)
         #expect(kind("把客厅灯调暗") == .command)
-        #expect(kind("undo") == .command)
-        #expect(kind("撤销") == .command)
         #expect(kind("turn on the study light") == .command)
     }
 

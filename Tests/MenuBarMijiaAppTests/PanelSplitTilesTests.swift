@@ -444,14 +444,11 @@ struct PanelSplitTilesTests {
 
         store.favoriteDeviceIds = ["dev_2"]
         store.favoriteOrder = ["dev_2"]
-        // Record dev_7 as frequently used in this time bucket.
+        // Record dev_7 as frequently used.
         var memory = store.userHabitMemory
         for _ in 0..<3 {
             _ = memory.record(
-                utterance: nil,
                 intents: [DeviceIntent(targetId: "dev_7", operation: .power(true))],
-                devices: devices,
-                scenes: [],
                 now: now
             )
         }
@@ -461,7 +458,7 @@ struct PanelSplitTilesTests {
             devices.filter(\.isOnline),
             favoriteIds: store.favoriteDeviceIds,
             favoriteOrder: store.favoriteOrder,
-            habitOrder: store.userHabitMemory.usageOrder(for: now),
+            habitOrder: store.userHabitMemory.usageOrder(),
             customOrder: [],
             isActive: { store.presentsAsActive($0) }
         )
@@ -473,7 +470,7 @@ struct PanelSplitTilesTests {
             devices.filter(\.isOnline),
             favoriteIds: store.favoriteDeviceIds,
             favoriteOrder: store.favoriteOrder,
-            habitOrder: store.userHabitMemory.usageOrder(for: now),
+            habitOrder: store.userHabitMemory.usageOrder(),
             customOrder: ["dev_10", "dev_1"],
             isActive: { store.presentsAsActive($0) }
         )

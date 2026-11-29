@@ -568,13 +568,6 @@ struct PanelConnectionFooterBar: View {
             }
 
             HStack(spacing: 2) {
-                if store.undoBanner == nil, !store.isShowingAssistantBar, UndoAvailabilityTracker.shared.isAvailable {
-                    footerIconButton("arrow.uturn.backward", label: L10n.tr("撤销上一步", "Undo last action"), help: L10n.tr("撤销上一步（10 分钟内有效）", "Undo the last assistant action (valid for 10 minutes)")) {
-                        store.presentAssistantBar()
-                        Task { await UndoAvailabilityTracker.shared.performUndo(store: store) }
-                    }
-                }
-
                 footerIconButton("arrow.clockwise", label: L10n.tr("立即同步", "Refresh now"), help: L10n.tr("立即同步最新状态", "Refresh device states now")) {
                     store.refreshNow()
                 }

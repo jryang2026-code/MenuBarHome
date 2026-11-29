@@ -22,7 +22,6 @@
     { "query": "调光灯", "kind": "filter" },
     { "query": "sfd", "kind": "filter" },
     { "query": "打开书房灯", "kind": "command" },
-    { "query": "撤销", "kind": "command" },
     { "query": "26 度", "kind": "command" },
     { "query": "请帮我开灯", "kind": "command" },
     { "query": "turn on study light", "kind": "command" },

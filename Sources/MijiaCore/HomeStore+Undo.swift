@@ -58,17 +58,13 @@ extension HomeStore {
         releaseReadBackEcho()
         undoTimerTask?.cancel()
         undoBanner = nil
-        lastAssistantUndo = nil
         setAssistantState(.idle)
         pendingDiffPreview = nil
         assistantSuggestions = []
         clearOptimisticLocks()
-        groupCoverIgnoreUntil.removeAll()
         lastCoverPositions.removeAll()
         lastHistoryRecordAt = nil
         cancelFacetWrites(for: nil)
-        // A different home is a different suggestion context even at the same ambient signature (Codex #116 review).
-        lastProactiveRefreshSignature = nil
         for task in debounceTasks.values { task.cancel() }
         debounceTasks.removeAll()
         for flight in activeSliderWrites.values { flight.task.cancel() }
@@ -489,7 +485,6 @@ extension HomeStore {
         if rejectWritesBlockedByMiSession() {
             return Task { .refusedByMiSession }
         }
-        recordOnboardingMilestone(.turnedAllOff)
 
         let previousSnapshot = devices
         var offCommands: [(deviceId: String, command: DeviceCommand)] = []
@@ -605,8 +600,8 @@ extension HomeStore {
         deviceCount: Int,
         habitReceipt: UserHabitMemory.RecordingReceipt? = nil,
         duration: TimeInterval? = nil,
-        isAllOff: Bool = false,
-        attemptedDeviceIds: Set<String>? = nil
+        attemptedDeviceIds: Set<String>? = nil,
+        isAllOff: Bool = false
     ) {
         let banner = UndoBanner(
             actionId: actionId,
@@ -616,8 +611,8 @@ extension HomeStore {
             deviceCount: deviceCount,
             habitReceipt: habitReceipt,
             duration: duration,
-            isAllOff: isAllOff,
-            attemptedDeviceIds: attemptedDeviceIds
+            attemptedDeviceIds: attemptedDeviceIds,
+            isAllOff: isAllOff
         )
         self.undoBanner = banner
         undoTimerTask?.cancel()
@@ -892,14 +887,9 @@ extension HomeStore {
         L10n.format("还有 %@ 项可撤销", "Undo items remaining: %@", String(count))
     }
 
-    func remainingAssistantUndoReply(count: Int) -> String {
-        L10n.format("剩余 %@ 项操作", "remaining actions (%@)", String(count))
-    }
-
     func capabilityUndoMessage(
         blockedCount: Int,
         reasons: [ControlTargetRejectionReason],
-        forAssistant: Bool = false,
         canRetry: Bool = true
     ) -> String {
         let summary = L10n.format("有 %@ 项未能撤销。", "Undo could not restore %@ item(s).", String(blockedCount))
@@ -925,9 +915,7 @@ extension HomeStore {
                 L10n.format("撤销受阻：%@。", "Undo is blocked: %@.", reason.userMessage)
             }
         }
-        let retry = forAssistant
-            ? L10n.tr("然后再说或输入「撤销」。", "Then say or type “Undo” again.")
-            : L10n.tr("横幅仍在时，可再次点击「撤销」。", "Click Undo again while the banner is still visible.")
+        let retry = L10n.tr("横幅仍在时，可再次点击「撤销」。", "Click Undo again while the banner is still visible.")
         var sentences = [summary]
         for instruction in instructions where !sentences.contains(instruction) {
             sentences.append(instruction)
@@ -964,9 +952,6 @@ extension HomeStore {
             return nil
         }
         if banner.restoreCommands.isEmpty {
-            if lastAssistantUndo?.actionId == banner.actionId {
-                lastAssistantUndo = nil
-            }
             undoTimerTask?.cancel()
             self.undoBanner = nil
             return nil
@@ -1017,17 +1002,12 @@ extension HomeStore {
         if !postPartition.eligibleCommands.isEmpty, rejectWritesBlockedByMiSession() {
             return nil
         }
-        let savedAssistantUndo = lastAssistantUndo?.actionId == banner.actionId ? lastAssistantUndo : nil
-        if savedAssistantUndo != nil {
-            lastAssistantUndo = nil
-        }
         undoTimerTask?.cancel()
         self.undoBanner = nil
         batch?.isStopped = true
         let batchTask = batch?.task
         let attemptedDeviceIds = batch?.attemptedDeviceIds ?? banner.attemptedDeviceIds
         let capturedBannerRevision = bannerUndoRevision
-        let capturedAssistantRevision = assistantUndoRevision
         let preUndoById = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let preUndoFacetsById = deviceFacets
         let applicable = applyUndoCommands(
@@ -1051,16 +1031,6 @@ extension HomeStore {
                     duration: banner.duration,
                     isAllOff: banner.isAllOff
                 )
-                if let savedAssistantUndo, Date().timeIntervalSince(savedAssistantUndo.at) <= Self.voiceUndoWindow {
-                    lastAssistantUndo = AssistantUndoEntry(
-                        actionId: savedAssistantUndo.actionId,
-                        reply: remainingAssistantUndoReply(count: blockedCount),
-                        restore: postPartition.blockedCommands,
-                        previous: savedAssistantUndo.previous.filter { postPartition.blockedDeviceIds.contains($0.id) },
-                        at: assistantNow(),
-                        habitReceipt: remainingReceipt
-                    )
-                }
                 showToast(capabilityUndoMessage(
                     blockedCount: blockedCount, reasons: postPartition.blockedReasons
                 ), isError: true)
@@ -1069,7 +1039,6 @@ extension HomeStore {
             showToast(L10n.tr("设备状态已变化，无法撤销", "Device state changed; cannot undo"), isError: true)
             return nil
         }
-        if !applicable.isEmpty, banner.isAllOff { recordOnboardingMilestone(.undidAllOff) }
         // The 3 s locks `applyUndoCommands` took are shorter than a stalled command can be. Hold
         // these fields/facets for as long as the wait can last, so no snapshot can overwrite the
         // restored state; the ceiling means a command that never returns still releases them.
@@ -1132,18 +1101,6 @@ extension HomeStore {
                                 isAllOff: banner.isAllOff
                             )
                         }
-                        if let savedAssistantUndo,
-                           assistantUndoRevision == capturedAssistantRevision,
-                           Date().timeIntervalSince(savedAssistantUndo.at) <= Self.voiceUndoWindow {
-                            lastAssistantUndo = AssistantUndoEntry(
-                                actionId: savedAssistantUndo.actionId,
-                                reply: remainingAssistantUndoReply(count: blockedCount),
-                                restore: postPartition.blockedCommands,
-                                previous: savedAssistantUndo.previous.filter { postPartition.blockedDeviceIds.contains($0.id) },
-                                at: assistantNow(),
-                                habitReceipt: remainingReceipt
-                            )
-                        }
                         showToast(capabilityUndoMessage(
                             blockedCount: blockedCount, reasons: postPartition.blockedReasons,
                             canRetry: undoBanner?.actionId == banner.actionId
@@ -1199,8 +1156,8 @@ extension HomeStore {
                         deviceCount: banner.deviceCount,
                         habitReceipt: banner.habitReceipt,
                         duration: banner.duration,
-                        isAllOff: banner.isAllOff,
-                        attemptedDeviceIds: banner.attemptedDeviceIds
+                        attemptedDeviceIds: banner.attemptedDeviceIds,
+                        isAllOff: banner.isAllOff
                     )
                 } else {
                     scheduleUndoBanner(
@@ -1213,23 +1170,6 @@ extension HomeStore {
                         habitReceipt: outcome.habitReceipt,
                         duration: banner.duration,
                         isAllOff: banner.isAllOff
-                    )
-                }
-            }
-            if let savedAssistantUndo,
-               assistantUndoRevision == capturedAssistantRevision,
-               Date().timeIntervalSince(savedAssistantUndo.at) <= Self.voiceUndoWindow {
-                if lockedBeforeAnySend {
-                    lastAssistantUndo = savedAssistantUndo
-                } else {
-                    lastAssistantUndo = AssistantUndoEntry(
-                        actionId: savedAssistantUndo.actionId,
-                        reply: remainingCommands.count < savedAssistantUndo.restore.count
-                            ? remainingAssistantUndoReply(count: remainingCount) : savedAssistantUndo.reply,
-                        restore: remainingCommands,
-                        previous: savedAssistantUndo.previous.filter { remainingDeviceIds.contains($0.id) },
-                        at: assistantNow(),
-                        habitReceipt: outcome.habitReceipt
                     )
                 }
             }
@@ -1325,35 +1265,6 @@ extension HomeStore {
                     if let ownerId = owningDeviceIdForCommand(command) {
                         approvedDeviceIds.remove(ownerId)
                         contextInvalidatedDeviceIds.insert(ownerId)
-                    }
-                    continue
-                }
-                if let original = previousDevices.first(where: { Self.moodCoverRestore(command, on: $0) != nil }) {
-                    guard let live = devices.first(where: { $0.id == original.id }), live.isOnline,
-                          !excludingDeviceIds.contains(live.id), !declinedDeviceIds.contains(live.id),
-                          !contextInvalidatedDeviceIds.contains(live.id),
-                          Self.moodCoverRestore(command, on: live) != nil else {
-                        contextInvalidatedDeviceIds.insert(original.id)
-                        continue
-                    }
-                    let operation = IntentOperation.power(true)
-                    if settle(
-                        live,
-                        requiresConfirmation: ManualControlPolicy.requiresConfirmation(operation, for: live),
-                        postModalValid: { current, captured in
-                            Self.moodCoverRestore(command, on: current) != nil
-                                && postModalAllowsOperation(operation, on: current, captured: captured, didPresentModal: true)
-                        },
-                        ask: {
-                            manualControlConfirmationHandler?(ManualControlConfirmation(
-                                title: L10n.tr("确认恢复位置？", "Restore cover position?"),
-                                message: live.name,
-                                confirmTitle: L10n.tr("确认执行", "Confirm"),
-                                cancelTitle: L10n.tr("取消", "Cancel")
-                            )) == true
-                        }
-                    ) {
-                        didPresentModalInPass = true
                     }
                     continue
                 }
@@ -1615,18 +1526,6 @@ extension HomeStore {
         var applicable: [UndoApplicableCommand] = []
         for command in commands {
             guard capabilityUndoRejectionReason(for: command) == nil else { continue }
-            if let original = previousDevices.first(where: { Self.moodCoverRestore(command, on: $0) != nil }) {
-                guard !excludingDeviceIds.contains(original.id),
-                      let live = devices.first(where: { $0.id == original.id && $0.isOnline }),
-                      let effect = Self.moodCoverRestore(command, on: live, reportedStart: lastCoverPositions[live.id]) else { continue }
-                let write = beginOptimisticWrite(from: live, to: effect.updated, lock: .seconds(3))
-                guard let revision = write.revision else { continue }
-                applicable.append(UndoApplicableCommand(
-                    command: command, deviceId: live.id, deviceName: live.name, lockRevision: revision,
-                    lockedFields: Set(write.fieldRevisions.keys), lockedFacetControlIds: []
-                ))
-                continue
-            }
             // A 更多设置 write has no card-state effect; undo restores the facet value it carries.
             if let target = Self.facetTarget(for: command),
                let device = devices.first(where: { device in
@@ -1809,42 +1708,8 @@ extension HomeStore {
         }
         let succeededEntries = receipt.entries.filter { !failedDeviceIds.contains($0.targetId) }
         let remainingEntries = receipt.entries.filter { failedDeviceIds.contains($0.targetId) }
-        let succeededSequences = receipt.sequences.filter { !failedDeviceIds.contains($0.targetId) }
-        let remainingSequences = receipt.sequences.filter { failedDeviceIds.contains($0.targetId) }
-
-        let lastRemainingEntry = remainingEntries.last
-        let fallbackLastAction: UserHabitMemory.LastAction? = lastRemainingEntry.flatMap { entry in
-            receipt.recordedLastAction.map { recorded in
-                UserHabitMemory.LastAction(
-                    targetId: entry.targetId,
-                    operationKey: entry.operationKey,
-                    recordedAt: recorded.recordedAt
-                )
-            }
-        }
-        let preserveOnSucceeded = lastRemainingEntry != nil && fallbackLastAction == nil
-
-        let succeeded: UserHabitMemory.RecordingReceipt? =
-            (succeededEntries.isEmpty && succeededSequences.isEmpty)
-            ? nil
-            : UserHabitMemory.RecordingReceipt(
-                entries: succeededEntries,
-                phrase: nil,
-                sequences: succeededSequences,
-                previousLastAction: lastRemainingEntry != nil ? fallbackLastAction : receipt.previousLastAction,
-                recordedLastAction: receipt.recordedLastAction,
-                preserveLastAction: preserveOnSucceeded
-            )
-        let remaining: UserHabitMemory.RecordingReceipt? =
-            (remainingEntries.isEmpty && remainingSequences.isEmpty && receipt.phrase == nil)
-            ? nil
-            : UserHabitMemory.RecordingReceipt(
-                entries: remainingEntries,
-                phrase: receipt.phrase,
-                sequences: remainingSequences,
-                previousLastAction: receipt.previousLastAction,
-                recordedLastAction: fallbackLastAction ?? receipt.recordedLastAction
-            )
+        let succeeded = succeededEntries.isEmpty ? nil : UserHabitMemory.RecordingReceipt(entries: succeededEntries)
+        let remaining = remainingEntries.isEmpty ? nil : UserHabitMemory.RecordingReceipt(entries: remainingEntries)
         return (succeeded, remaining)
     }
 }

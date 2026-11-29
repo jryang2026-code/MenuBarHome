@@ -13,8 +13,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
 
     private weak var store: HomeStore?
     private var hotKeyRef: EventHotKeyRef?
-    private var customHotKeyRefs: [UInt32: EventHotKeyRef] = [:]
-    private var customHotKeyBindings: [UInt32: HotkeyBinding] = [:]
     private var eventHandlerRef: EventHandlerRef?
     private var localKeyMonitor: Any?
     private var localFlagsMonitor: Any?
@@ -79,7 +77,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             self?.syncGlobalHotKeyRegistration(enabled: enabled)
         }
         syncGlobalHotKeyRegistration(enabled: store.enableGlobalHotkey)
-        applyCustomHotkeyBindings()
         MenuBarPanelController.shared.install(with: store)
         setupLocalKeyboardMonitors()
         setupNotificationsIfBundled()
@@ -123,68 +120,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     /// Retry button next to the registration error.
     public func retryHotkeyRegistration() {
         applyHotkeyPreference()
-        applyCustomHotkeyBindings()
-    }
-
-    private static let customHotKeyIdBase: UInt32 = 100
-
-    public func applyCustomHotkeyBindings() {
-        unregisterCustomHotKeys()
-        let bindings = HotkeyBindingsPreferences.load()
-        HotkeySettingsState.shared.reloadBindings()
-        guard !bindings.isEmpty else { return }
-        guard installHotKeyHandler() else {
-            var errors: [String: String] = [:]
-            for binding in bindings {
-                errors[binding.id] = HotkeySettingsState.message(for: OSStatus(-1))
-            }
-            HotkeySettingsState.shared.setBindingErrors(errors)
-            return
-        }
-
-        var errors: [String: String] = [:]
-        for (index, binding) in bindings.enumerated() {
-            let carbonId = Self.customHotKeyIdBase + UInt32(index)
-            var ref: EventHotKeyRef?
-            let hotKeyID = EventHotKeyID(signature: OSType(0x4D49_4A41), id: carbonId)
-            let status = RegisterEventHotKey(
-                UInt32(binding.shortcut.keyCode),
-                Self.carbonModifiers(binding.shortcut.modifiers),
-                hotKeyID,
-                GetApplicationEventTarget(),
-                0,
-                &ref
-            )
-            if status == noErr, let ref {
-                customHotKeyRefs[carbonId] = ref
-                customHotKeyBindings[carbonId] = binding
-            } else {
-                errors[binding.id] = HotkeySettingsState.message(for: status)
-            }
-        }
-        HotkeySettingsState.shared.setBindingErrors(errors)
-    }
-
-    private func unregisterCustomHotKeys() {
-        for ref in customHotKeyRefs.values {
-            UnregisterEventHotKey(ref)
-        }
-        customHotKeyRefs.removeAll()
-        customHotKeyBindings.removeAll()
-    }
-
-    func handleCustomHotKeyPressed(id: UInt32) {
-        guard let store, let binding = customHotKeyBindings[id] else { return }
-        Task { @MainActor [weak self] in
-            let outcome = await store.executeHotkeyBinding(binding)
-            guard let self,
-                  !MenuBarPanelController.shared.isPanelVisible,
-                  let body = outcome.notificationBody else { return }
-            self.deliverExternalActionNotification(
-                title: L10n.tr("快捷热键", "Global Hotkey"),
-                body: body
-            )
-        }
     }
 
     private func unregisterGlobalHotKey() {
@@ -240,27 +175,9 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
 
         let status = InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, event, _ -> OSStatus in
-                guard let event else { return noErr }
-                var hotKeyID = EventHotKeyID()
-                let paramStatus = GetEventParameter(
-                    event,
-                    EventParamName(kEventParamDirectObject),
-                    EventParamType(typeEventHotKeyID),
-                    nil,
-                    MemoryLayout<EventHotKeyID>.size,
-                    nil,
-                    &hotKeyID
-                )
-                let id = paramStatus == noErr ? hotKeyID.id : 1
-                if id == 1 {
-                    Task { @MainActor in
-                        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed()
-                    }
-                } else {
-                    Task { @MainActor in
-                        HotkeyAndNotificationManager.shared.handleCustomHotKeyPressed(id: id)
-                    }
+            { _, _, _ -> OSStatus in
+                Task { @MainActor in
+                    HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed()
                 }
                 return noErr
             },
@@ -285,11 +202,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     func handleGlobalHotKeyPressed() {
         guard let store, store.enableGlobalHotkey else { return }
         toggleMenuBarExtraWindow()
-        let isVisible = MenuBarPanelController.shared.isPanelVisible
-        HotkeyHUDController.shared.show(
-            title: L10n.tr("控制中心", "Control Center"),
-            result: isVisible ? .on : .off
-        )
     }
 
     /// Opens the control center, or closes it when it is already on screen.
@@ -513,7 +425,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         case .toggleQuickDrawer:
             let expanded = PanelQuickDrawerState.shared.toggle()
             if expanded {
-                store.refreshProactiveSuggestionCacheIfStale()
+                store.refreshRecentSuggestions()
             }
         case .moveFocus(let delta):
             PanelConnectionDetailState.shared.clearStatusControlFocus()

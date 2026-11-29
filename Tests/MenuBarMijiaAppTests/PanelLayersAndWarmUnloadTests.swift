@@ -46,30 +46,26 @@ struct PanelLayersAndWarmUnloadTests {
         #expect(PanelQuickDrawerPrefs.load(from: defaults) == false)
     }
 
-    @Test("P1-3: Quick drawer policy folds content cleanly and hides during search, edit, or dictation")
+    @Test("P1-3: Quick drawer policy folds content cleanly and hides during search or edit")
     func quickDrawerVisibilityPolicy() {
         #expect(PanelQuickDrawerPolicy.hasContent(
             showQuickActionsBar: false,
             hasScenes: false,
-            proactiveEnabled: false,
             suggestionCount: 0
         ) == false)
         #expect(PanelQuickDrawerPolicy.hasContent(
             showQuickActionsBar: true,
             hasScenes: false,
-            proactiveEnabled: false,
+            suggestionCount: 0
+        ) == true)
+        #expect(PanelQuickDrawerPolicy.hasContent(
+            showQuickActionsBar: false,
+            hasScenes: true,
             suggestionCount: 0
         ) == true)
         #expect(PanelQuickDrawerPolicy.hasContent(
             showQuickActionsBar: false,
             hasScenes: false,
-            proactiveEnabled: true,
-            suggestionCount: 0
-        ) == true)
-        #expect(PanelQuickDrawerPolicy.hasContent(
-            showQuickActionsBar: false,
-            hasScenes: false,
-            proactiveEnabled: false,
             suggestionCount: 2
         ) == true)
 

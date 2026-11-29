@@ -6,8 +6,9 @@ extension HomeStore {
     func confirmManualControl(intents: [DeviceIntent]) -> UserHabitMemory.RecordingReceipt? {
         guard isHabitLearningEnabled, !intents.isEmpty else { return nil }
         var memory = userHabitMemory
-        let receipt = memory.record(utterance: nil, intents: intents, devices: devices, scenes: scenes)
+        let receipt = memory.record(intents: intents, now: assistantNow())
         userHabitMemory = memory
+        refreshRecentSuggestions()
         return receipt
     }
 

@@ -98,17 +98,16 @@ struct HATypePruneStoreTests {
         )
         let result = await store.executeIntentPlan(plan, recordedUtterance: "关灯和取暖器", origin: .userInitiated)
         #expect(result.intents.isEmpty && result.reply == closed)
-        // Voice undo.
-        store.lastAssistantUndo = AssistantUndoEntry(
-            actionId: UUID(), reply: "已关闭取暖器",
-            restore: [.setSwitch(entityId: "switch.balcony_heater", isOn: true)],
-            previous: [Self.hiddenPlug], at: Date(), habitReceipt: nil
+        // Banner undo of a hidden device stays blocked with a localized retryable message.
+        store.undoBanner = UndoBanner(
+            title: "已关闭取暖器",
+            restoreCommands: [.setSwitch(entityId: "switch.balcony_heater", isOn: true)],
+            previousDevices: [Self.hiddenPlug],
+            deviceCount: 1
         )
-        await L10n.$overrideLanguage.withValue(.zhHant) {
-            #expect(UndoPhrase.isUndo("撤銷"))
-            _ = await store.runAssistantCommand("撤銷")
-            #expect(store.assistantState == .failed("有 1 項未能復原。\n請在設定中重新開啟「插座與開關」裝置類型。\n接著再說或輸入「撤銷」。"))
-            #expect(store.toastNotice?.message == "有 1 項未能復原。\n請在設定中重新開啟「插座與開關」裝置類型。\n接著再說或輸入「撤銷」。")
+        L10n.$overrideLanguage.withValue(.zhHant) {
+            #expect(store.undoTurnAllOff() == nil)
+            #expect(store.toastNotice?.message == "有 1 項未能復原。\n請在設定中重新開啟「插座與開關」裝置類型。\n橫幅仍顯示時，可再次點擊「復原」。")
         }
         // External URL control.
         let urlResult = await store.executeURLPower(deviceId: Self.hiddenPlug.id, isOn: false)

@@ -41,74 +41,6 @@ public enum TileSize: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Pure threshold resolver for the bottom-right corner arc resize gesture (#115).
-/// Mirrors `targetSize` in `windows/src/ui/panelPrefs.ts` on purpose (shared contract).
-public enum TileResizeGestureMath {
-    public static let stepThreshold: CGFloat = 30
-
-    private static let orderedSizes: [TileSize] = [.half, .full, .panel]
-
-    public static func targetSize(
-        startSize: TileSize,
-        translation: CGSize,
-        isCompactGrid: Bool = true
-    ) -> TileSize {
-        let resolvedStart: TileSize = startSize == .auto
-            ? (isCompactGrid ? .half : .full)
-            : startSize
-        // A 1×1 round button resizes from the capsule step; a 2×2 hero from the full-row step.
-        let gestureStart: TileSize = switch resolvedStart {
-        case .small: .half
-        case .hero: .full
-        default: resolvedStart
-        }
-        guard let startIndex = orderedSizes.firstIndex(of: gestureStart) else {
-            return resolvedStart
-        }
-        let stepDelta = axisSteps(for: translation.width) + axisSteps(for: translation.height)
-        let targetIndex = min(max(startIndex + stepDelta, 0), orderedSizes.count - 1)
-        return orderedSizes[targetIndex]
-    }
-
-    private static func axisSteps(for delta: CGFloat) -> Int {
-        if delta > stepThreshold * 2 { return 2 }
-        if delta > stepThreshold { return 1 }
-        if delta < -stepThreshold * 2 { return -2 }
-        if delta < -stepThreshold { return -1 }
-        return 0
-    }
-
-    // MARK: Flick inertia (QuotaKeeper-style release velocity)
-
-    /// One pointer position sample taken during a handle drag.
-    public struct ResizeSample: Equatable, Sendable {
-        public var offset: CGSize
-        public var time: TimeInterval
-        public init(offset: CGSize, time: TimeInterval) {
-            self.offset = offset
-            self.time = time
-        }
-    }
-
-    /// Pointer velocity in pt/s from the last 100 ms of samples; zero when the pointer rested.
-    public static func releaseVelocity(_ samples: [ResizeSample], now: TimeInterval) -> CGSize {
-        let recent = samples.filter { now - $0.time <= 0.1 }
-        guard recent.count >= 2, let first = recent.first, let last = recent.last else { return .zero }
-        let elapsed = last.time - first.time
-        guard elapsed >= 0.008, now - last.time <= 0.06 else { return .zero }
-        return CGSize(
-            width: (last.offset.width - first.offset.width) / elapsed,
-            height: (last.offset.height - first.offset.height) / elapsed
-        )
-    }
-
-    /// Flick projection (rate 0.99, as in iOS deceleration): a release flick lands at most one step.
-    public static func projectedOffset(velocity: CGSize, threshold: CGFloat = stepThreshold) -> CGSize {
-        func project(_ v: CGFloat) -> CGFloat { max(-threshold, min(threshold, v * 0.099)) }
-        return CGSize(width: project(velocity.width), height: project(velocity.height))
-    }
-}
-
 /// Stores `[deviceId: TileSize]` as JSON under one defaults key so views can observe it with `@AppStorage`.
 public enum DeviceLayoutPrefs {
     public static let storageKey = ViewPreferenceKeys.tileSizes
@@ -177,7 +109,7 @@ extension DeviceLayoutPrefs {
     }
 }
 
-// MARK: - Edit Mode (menu → still cards, drag to reorder, corner arc handle to resize)
+// MARK: - Edit Mode (drag to reorder; card size via right-click menu)
 
 private struct LayoutEditingKey: EnvironmentKey {
     static let defaultValue = false
@@ -194,14 +126,6 @@ enum TileSpace {
     static let name = "device_tiles"
 }
 
-/// Live state of one corner-handle resize gesture (#115): the size the drag started from and
-/// whether a step already fired. Velocity samples live in `ClassicLayoutEditable`'s local state.
-struct ActiveTileResize {
-    let deviceId: String
-    let startSize: TileSize
-    var didStep: Bool
-}
-
 /// Card frames in the tile coordinate space, used to find which card the pointer is over.
 struct TileFramesKey: PreferenceKey {
     static let defaultValue: [String: CGRect] = [:]
@@ -210,28 +134,12 @@ struct TileFramesKey: PreferenceKey {
     }
 }
 
-// MARK: - Custom Groups
+// MARK: - Device Display Aliases & Collapsed Sections
 
-/// A user-named section ("灯光", "电器") that cards can be filed under on every page.
-public struct DeviceGroup: Codable, Identifiable, Equatable, Sendable {
-    public var id: String
-    public var name: String
-}
-
-public enum GroupPrefs {
-    public static let groupsKey = "device_groups"
-    public static let mapKey = ViewPreferenceKeys.groupMap
-    public static let collapsedKey = "device_groups_collapsed"
+public enum DeviceAliasPrefs {
     /// `[deviceId: display name]`; local to this app, the Mi Home name is untouched.
     public static let aliasesKey = ViewPreferenceKeys.deviceAliases
-
-    public static func groups(_ raw: String) -> [DeviceGroup] {
-        (try? JSONDecoder().decode([DeviceGroup].self, from: Data(raw.utf8))) ?? []
-    }
-
-    public static func encode(_ groups: [DeviceGroup]) -> String {
-        (try? String(data: JSONEncoder().encode(groups), encoding: .utf8)) ?? "[]"
-    }
+    public static let collapsedSectionsKey = "device_groups_collapsed"
 
     public static func map(_ raw: String) -> [String: String] {
         (try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))) ?? [:]
@@ -351,10 +259,6 @@ public enum RoomPrefs {
 @Observable
 final class LayoutUIState {
     static let shared = LayoutUIState()
-    /// Non-nil while the "new group" name prompt is open; holds the device to file into it.
-    var newGroupForDevice: String?
-    /// Non-nil while renaming that group.
-    var renamingGroupId: String?
     /// Non-nil while renaming that device (local display name only).
     var renamingDeviceId: String?
     /// Non-nil while renaming that room (local display name only).

@@ -723,15 +723,6 @@ extension HomeStore {
         } else {
             nil
         }
-        let survivingAssistantUndo: AssistantUndoEntry? = if hasEnabledMiSource, let entry = lastAssistantUndo,
-            !partitionUndoCommandsByCapability(
-                entry.restore,
-                previousDevices: entry.previous
-            ).eligibleCommands.isEmpty {
-            entry
-        } else {
-            nil
-        }
         invalidateUndoContext()
         if let survivingBanner {
             scheduleUndoBanner(
@@ -742,12 +733,9 @@ extension HomeStore {
                 deviceCount: survivingBanner.deviceCount,
                 habitReceipt: survivingBanner.habitReceipt,
                 duration: survivingBanner.duration,
-                isAllOff: survivingBanner.isAllOff,
-                attemptedDeviceIds: survivingBanner.attemptedDeviceIds
+                attemptedDeviceIds: survivingBanner.attemptedDeviceIds,
+                isAllOff: survivingBanner.isAllOff
             )
-        }
-        if let survivingAssistantUndo {
-            lastAssistantUndo = survivingAssistantUndo
         }
 
         let (disabledDeviceIds, cameraTeardownIds) = collectHADisabledDeviceIds()

@@ -8,98 +8,17 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MacOSPrivacyAndHUDTests {
-    @MainActor
-    private final class HUDClock {
-        private let registrations = AsyncStream<Duration>.makeStream()
-        private var now: Duration = .zero
-        private var sleepers: [(deadline: Duration, continuation: CheckedContinuation<Void, Never>)] = []
-
-        var scheduledDurations: AsyncStream<Duration> { registrations.stream }
-
-        func sleep(for duration: Duration) async {
-            await withCheckedContinuation { continuation in
-                sleepers.append((now + duration, continuation))
-                registrations.continuation.yield(duration)
-            }
-        }
-
-        func advance(by duration: Duration) {
-            now += duration
-            let ready = sleepers.filter { $0.deadline <= now }
-            sleepers.removeAll { $0.deadline <= now }
-            for sleeper in ready {
-                sleeper.continuation.resume()
-            }
-        }
-    }
-
-    @Test
-    func hudSelectsScreenContainingMouse() {
-        let screens = [
-            CGRect(x: 0, y: 0, width: 1440, height: 900),
-            CGRect(x: 1440, y: 0, width: 1920, height: 1080),
-        ]
-        #expect(hotkeyHUDScreenIndex(mouseLocation: CGPoint(x: 100, y: 100), screenFrames: screens) == 0)
-        #expect(hotkeyHUDScreenIndex(mouseLocation: CGPoint(x: 1500, y: 100), screenFrames: screens) == 1)
-        #expect(hotkeyHUDScreenIndex(mouseLocation: CGPoint(x: -10, y: 100), screenFrames: screens) == nil)
-    }
-
-    @Test("The latest hotkey action replaces the HUD and gets its own 1.2 second timeout without taking focus")
-    func hudReplacesActionAndHidesWithoutTakingFocus() async throws {
-        _ = NSApplication.shared
-        let clock = HUDClock()
-        var durations = clock.scheduledDurations.makeAsyncIterator()
-        let hud = HotkeyHUDController(
-            sharingPrivacy: ScreenSharingPrivacy(defaults: InMemoryUserDefaults()),
-            sleep: clock.sleep(for:)
-        )
-
-        hud.show(title: "First", result: .on)
-        let firstDismissal = try #require(hud.dismissTask)
-        let panel = try #require(hud.window)
-        defer { panel.orderOut(nil) }
-        #expect(await durations.next() == .milliseconds(1_200))
-        #expect(hud.state?.title == "First")
-        #expect(panel.isVisible)
-        #expect(panel.styleMask.contains(.nonactivatingPanel))
-        #expect(!panel.canBecomeKey)
-        #expect(!panel.canBecomeMain)
-        panel.makeKey()
-        #expect(!panel.isKeyWindow)
-
-        clock.advance(by: .milliseconds(200))
-        hud.show(title: "Second", result: .off)
-        let secondDismissal = try #require(hud.dismissTask)
-        #expect(await durations.next() == .milliseconds(1_200))
-        #expect(hud.window === panel)
-        #expect(hud.state?.title == "Second")
-        #expect(hud.state?.result == .off)
-        #expect(!panel.isKeyWindow)
-
-        clock.advance(by: .milliseconds(1_000))
-        await firstDismissal.value
-        #expect(hud.state?.title == "Second")
-        #expect(panel.isVisible)
-
-        clock.advance(by: .milliseconds(200))
-        await secondDismissal.value
-        #expect(hud.state == nil)
-        #expect(!panel.isVisible)
-    }
-
     @Test("Sharing preference updates each registered window and is applied before new windows open")
     func sharingAppliesToExistingAndNewWindows() {
         _ = NSApplication.shared
         let defaults = InMemoryUserDefaults()
         let privacy = ScreenSharingPrivacy(defaults: defaults)
         let camera = CameraLivePanelController()
-        let hud = HotkeyHUDController(sharingPrivacy: privacy)
 
         func makeWindows() -> [NSWindow] {
             [
                 MenuBarPanelController.makePanel(theme: .classic, sharingPrivacy: privacy),
                 camera.makePanel(sharingPrivacy: privacy),
-                hud.makeWindow(),
             ]
         }
 

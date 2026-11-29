@@ -100,23 +100,6 @@ struct FacetUndoTests {
         #expect(await provider.executedCommands == [command])
     }
 
-    @Test("A failed voice undo restores facet values along with device rows")
-    func failedVoiceUndoRestoresFacetValue() async throws {
-        let device = light("light", entityId: "miot:light:2")
-        let target = "miot:light:3"
-        let (store, provider) = try await makeStore(
-            devices: [device], facets: [device.id: [facet(entityId: target)]]
-        )
-        let command = DeviceCommand.setMiotProperty(entityId: target, piid: 2, value: .number(0))
-        store.lastAssistantUndo = AssistantUndoEntry(
-            reply: "Updated mode", restore: [command], previous: store.devices,
-            at: Date(), habitReceipt: nil
-        )
-        await provider.setShouldFail(true)
-        _ = await store.runAssistantCommand("撤销")
-        #expect(store.deviceFacets[device.id]?.first?.value == .number(1))
-        #expect(store.lastAssistantUndo?.restore == [command])
-    }
     @Test("An offline facet owner never falls back to its online split sibling")
     func offlineSplitOwnerIsNotRetargeted() async throws {
         let first = light("100.s2", entityId: "miot:100:2")
@@ -256,21 +239,6 @@ struct FacetUndoTests {
         #expect(prompts == 1)
         #expect(store.undoBanner?.restoreCommands == [autoOff, heating], "a refused undo stays retryable")
         #expect(await provider.executedCommands.isEmpty)
-
-        let (voiceStore, voiceProvider) = try await makeStore(devices: [device], facets: facets)
-        var voicePrompts = 0
-        voiceStore.manualControlConfirmationHandler = { _ in
-            voicePrompts += 1
-            return false
-        }
-        voiceStore.lastAssistantUndo = AssistantUndoEntry(
-            reply: "Updated settings", restore: [autoOff, heating], previous: voiceStore.devices,
-            at: Date(), habitReceipt: nil
-        )
-        _ = await voiceStore.runAssistantCommand("撤销")
-        #expect(voicePrompts == 1)
-        #expect(voiceStore.lastAssistantUndo?.restore == [autoOff, heating], "voice undo stays retryable")
-        #expect(await voiceProvider.executedCommands.isEmpty)
     }
 
     @Test("A refused device does not stop another approved device from undoing")

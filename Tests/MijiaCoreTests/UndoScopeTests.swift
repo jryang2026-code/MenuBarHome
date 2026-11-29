@@ -73,26 +73,27 @@ struct UndoScopeTests {
     }
 
     @Test("Power undo preserves a later brightness change on the same device")
-    func otherFieldsSurviveVoiceUndo() async throws {
+    func otherFieldsSurviveBannerUndo() async throws {
         let (store, _, suite) = try await makeStore()
         defer { store.userDefaults.removePersistentDomain(forName: suite) }
         _ = await store.runAssistantCommand("关闭a")
+        store.pauseUndoBannerCountdown()
         store.setLightBrightness("a", percent: 33)
-        _ = await store.runAssistantCommand("撤销")
+        let undoTask = try #require(store.undoTurnAllOff())
+        await undoTask.value
         let device = try #require(store.devices.first { $0.id == "a" })
         guard case .light(let spec) = device.kind else { Issue.record("Expected a light"); return }
         #expect(spec.isOn)
         #expect(spec.brightnessPercent == 33)
     }
 
-    @Test("Connection context changes discard both undo entry points")
+    @Test("Connection context changes discard the undo banner")
     func contextChangesDiscardUndo() async throws {
         for change in 0..<4 {
             let (store, _, suite) = try await makeStore()
             defer { store.userDefaults.removePersistentDomain(forName: suite) }
             _ = await store.runAssistantCommand("关闭所有灯")
             #expect(store.undoBanner != nil)
-            #expect(store.lastAssistantActionAt != nil)
             switch change {
             case 0: store.switchBackend(.demo)
             case 1: store.selectMiHome("test-other-home")
@@ -103,7 +104,6 @@ struct UndoScopeTests {
                 store.logoutMiAccount()
             }
             #expect(store.undoBanner == nil)
-            #expect(store.lastAssistantActionAt == nil)
         }
     }
 
@@ -153,7 +153,6 @@ struct UndoScopeTests {
         _ = await request.value
         #expect(store.devices.first?.name == "new home device")
         #expect(store.undoBanner == nil)
-        #expect(store.lastAssistantActionAt == nil)
     }
 
     @Test("An in-flight undo cannot send remaining commands into a new backend")
@@ -188,13 +187,11 @@ struct UndoScopeTests {
         let newPlan = try #require(await store.runAssistantCommand("关闭所有灯"))
         let newState = store.assistantState
         let newUndoID = store.undoBanner?.id
-        let newActionAt = store.lastAssistantActionAt
         #expect(newState == .done(newPlan.reply))
         await provider.release()
         _ = await request.value
         #expect(store.assistantState == newState)
         #expect(store.undoBanner?.id == newUndoID)
-        #expect(store.lastAssistantActionAt == newActionAt)
     }
 }
 

@@ -9,23 +9,24 @@ struct PrivacyControlsTests {
         kind: .light(LightSpec(entityId: "light.study_ceiling", isOn: true))
     )
 
-    @Test("Learned habits list as readable items that can be forgotten one by one")
-    func readableItemsAndForget() {
-        var memory = UserHabitMemory()
-        memory.record(
-            utterance: "老规矩",
-            intents: [DeviceIntent(targetId: Self.ceiling.id, operation: .power(false))],
-            devices: [Self.ceiling], scenes: [],
-            now: Date(timeIntervalSince1970: 0)
-        )
-        let items = memory.readableItems(devices: [Self.ceiling], scenes: [])
-        #expect(items.count == 2)
-        #expect(items.contains { $0.text.contains("关闭书房吸顶灯") && $0.text.contains("1 次") })
-        #expect(items.contains { $0.text.hasPrefix("口头禅「老规矩」") })
-
-        for item in items { memory.forget(itemId: item.id) }
-        #expect(memory.entries.isEmpty)
-        #expect(memory.phrases.isEmpty)
+    @Test("Legacy persisted habit JSON with bucket/dayType/phrases/sequences decodes safely and merges duplicates")
+    func legacyHabitMemoryDecodesSafely() throws {
+        let legacyJSON = """
+        {
+          "entries": [
+            {"bucket": "夜晚", "dayType": "weekday", "targetId": "dev_study_ceiling", "operationKey": "power:off", "count": 2, "lastRecordedAt": 1000},
+            {"bucket": "清晨", "dayType": "weekend", "targetId": "dev_study_ceiling", "operationKey": "power:off", "count": 3, "lastRecordedAt": 2000}
+          ],
+          "phrases": [{"phrase": "老规矩", "bucket": "夜晚", "summary": "关闭书房吸顶灯", "count": 5, "targets": []}],
+          "sequences": [{"afterKey": "a|power:on", "targetId": "b", "operationKey": "power:off", "count": 2}],
+          "lastAction": {"targetId": "dev_study_ceiling", "operationKey": "power:off", "recordedAt": 2000}
+        }
+        """
+        let decoded = try JSONDecoder().decode(UserHabitMemory.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.entries.count == 1)
+        #expect(decoded.entries.first?.targetId == "dev_study_ceiling")
+        #expect(decoded.entries.first?.count == 5)
+        #expect(decoded.entries.first?.lastRecordedAt == Date(timeIntervalSinceReferenceDate: 2000))
     }
 
     @Test("Turning habit learning off stops recording")

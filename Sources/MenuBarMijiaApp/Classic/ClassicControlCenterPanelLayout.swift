@@ -8,14 +8,8 @@ extension ClassicControlCenterPanel {
     func editable(_ device: SmartDevice) -> ClassicLayoutEditable {
         ClassicLayoutEditable(
             deviceId: device.id,
-            size: tileSize(device),
             isDragging: draggingId == device.id,
-            isResizing: activeResize?.deviceId == device.id,
             dragOffset: dragOffset(for: device.id),
-            onCycleSize: { cycleSize(device) },
-            onBeginResize: { beginResizeIfNeeded(device.id) },
-            onResizeDrag: { translation in updateResize(device.id, translation: translation) },
-            onEndResize: { translation, samples in endResize(device.id, translation: translation, samples: samples) },
             onRename: { layoutUI.renamingDeviceId = device.id }
         )
     }
@@ -96,7 +90,6 @@ extension ClassicControlCenterPanel {
         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
             store.expandedDeviceId = nil
             draggingId = nil
-            activeResize = nil
             // Only reachable from browsing, but make the transition explicit so a future entry point
             // cannot leave device-layout editing half-open (§5.2).
             layoutUI.endDeviceLayoutEditing()
@@ -195,22 +188,18 @@ extension ClassicControlCenterPanel {
         }
     }
 
-    // MARK: - Page Sections (favorites, custom groups, ungrouped)
+    // MARK: - Page Sections (favorites, accounts, rest)
 
     struct PageSection: Identifiable {
         let id: String
         let title: String?
         let devices: [SmartDevice]
-        /// Custom group id when the section is a user group (enables rename / reorder / delete).
-        let groupId: String?
     }
 
-    var groups: [DeviceGroup] { GroupPrefs.groups(groupsRaw) }
-    /// Saved card order, sizes and group membership for this store's defaults.
+    /// Saved card order and sizes for this store's defaults.
     var panelLayout: PanelLayoutStore { PanelLayoutStore.shared(for: store.userDefaults) }
 
-    var groupMap: [String: String] { panelLayout.groupMap }
-    var collapsedGroups: Set<String> { GroupPrefs.set(collapsedRaw) }
+    var collapsedGroups: Set<String> { DeviceAliasPrefs.set(collapsedRaw) }
 
     /// Collapse state is per page: folding "更多设备" in All must not hide "其他" in a room.
     func collapseKey(_ section: PageSection) -> String { "\(layoutScope)|\(section.id)" }
@@ -234,11 +223,9 @@ extension ClassicControlCenterPanel {
         }
     }
 
-    /// "All": 常用 + habit-frequent first, then custom groups, then remaining online devices ranked
+    /// "All": 常用 + habit-frequent first, then remaining online devices ranked
     /// by habit & active state. Offline/unpowered devices sink into the bottom drawer outside edit mode.
     var pageSections: [PageSection] {
-        let known = Set(groups.map(\.id))
-        let map = groupMap.filter { known.contains($0.value) }
         let order = currentOrder
         let habitOrder = prioritySnapshot?.habitOrder ?? store.userHabitMemory.usageOrder()
         let activeState: (SmartDevice) -> Bool = { device in
@@ -259,15 +246,14 @@ extension ClassicControlCenterPanel {
             if store.selectedRoomId == nil {
                 if !store.favoriteDevices.isEmpty {
                     let orderedFavs = DeviceLayoutPrefs.apply(order: order, to: store.favoriteDevices)
-                    editSections.append(PageSection(id: "fav", title: L10n.tr("常用控制", "Favorites"), devices: orderedFavs, groupId: nil))
+                    editSections.append(PageSection(id: "fav", title: L10n.tr("常用控制", "Favorites"), devices: orderedFavs))
                 }
                 editPool = store.nonFavoriteDevices
             } else {
                 editPool = store.visibleDevices
             }
-            appendClassicGroupAndRestSections(
+            appendClassicRestSections(
                 from: editPool,
-                map: map,
                 orderFn: { DeviceLayoutPrefs.apply(order: order, to: $0) },
                 into: &editSections
             )
@@ -290,7 +276,7 @@ extension ClassicControlCenterPanel {
                 isActive: activeState
             )
             if !favDevices.isEmpty {
-                sections.append(PageSection(id: "fav", title: L10n.tr("常用控制", "Favorites"), devices: favDevices, groupId: nil))
+                sections.append(PageSection(id: "fav", title: L10n.tr("常用控制", "Favorites"), devices: favDevices))
             }
             pool = partition.online.filter { !starredIds.contains($0.id) }
         } else {
@@ -304,7 +290,7 @@ extension ClassicControlCenterPanel {
             )
         }
 
-        appendClassicGroupAndRestSections(from: pool, map: map, orderFn: prioritized, into: &sections)
+        appendClassicRestSections(from: pool, orderFn: prioritized, into: &sections)
         return sections
     }
 
@@ -336,8 +322,7 @@ extension ClassicControlCenterPanel {
             return PageSection(
                 id: section.id,
                 title: section.title,
-                devices: visibleDevices,
-                groupId: section.groupId
+                devices: visibleDevices
             )
         }
         return ClassicDeviceLayoutState(
@@ -348,19 +333,12 @@ extension ClassicControlCenterPanel {
         )
     }
 
-    private func appendClassicGroupAndRestSections(
+    private func appendClassicRestSections(
         from pool: [SmartDevice],
-        map: [String: String],
         orderFn: ([SmartDevice]) -> [SmartDevice],
         into sections: inout [PageSection]
     ) {
-        for group in groups {
-            let members = orderFn(pool.filter { map[$0.id] == group.id })
-            if !members.isEmpty {
-                sections.append(PageSection(id: group.id, title: group.name, devices: members, groupId: group.id))
-            }
-        }
-        let rest = orderFn(pool.filter { map[$0.id] == nil })
+        let rest = orderFn(pool)
         if !rest.isEmpty {
             // Several Mi Cloud accounts in one panel: devices stay grouped under the account that
             // owns them. Other backends have no account to group by, even when Mi accounts remain
@@ -380,8 +358,7 @@ extension ClassicControlCenterPanel {
                         sections.append(PageSection(
                             id: "account:\(account.id)",
                             title: account.displayName,
-                            devices: members,
-                            groupId: nil
+                            devices: members
                         ))
                     }
                 }
@@ -390,14 +367,14 @@ extension ClassicControlCenterPanel {
                     return !accountIds.contains(accountId)
                 }
                 if !unowned.isEmpty {
-                    sections.append(PageSection(id: "rest", title: L10n.tr("其他", "Other"), devices: unowned, groupId: nil))
+                    sections.append(PageSection(id: "rest", title: L10n.tr("其他", "Other"), devices: unowned))
                 }
             } else {
                 let titled = !sections.isEmpty
                 let title: String? = store.selectedRoomId == nil
                     ? (sections.isEmpty ? L10n.tr("全屋设备", "All Devices") : L10n.tr("更多设备", "More Devices"))
                     : (titled ? L10n.tr("其他", "Other") : nil)
-                sections.append(PageSection(id: "rest", title: title, devices: rest, groupId: nil))
+                sections.append(PageSection(id: "rest", title: title, devices: rest))
             }
         }
     }
@@ -405,21 +382,16 @@ extension ClassicControlCenterPanel {
     /// Section key used to detect a drag into a different section.
     func sectionKey(of id: String) -> String {
         if store.selectedRoomId == nil, store.favoriteDeviceIds.contains(id) { return "fav" }
-        let known = Set(groups.map(\.id))
-        if let g = groupMap[id], known.contains(g) { return g }
         return "rest"
     }
 
-    /// Files `dragged` into `target`'s section (favorites and/or custom group).
+    /// Files `dragged` into `target`'s section (favorites vs rest).
     func adoptSection(of target: String, for dragged: String) {
         let from = sectionKey(of: dragged), to = sectionKey(of: target)
         guard from != to else { return }
         withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
             if store.selectedRoomId == nil, (from == "fav") != (to == "fav") {
                 store.toggleFavorite(dragged)
-            }
-            if to != "fav" {
-                panelLayout.assign(dragged, toGroup: to == "rest" ? nil : to)
             }
         }
     }
@@ -430,7 +402,7 @@ extension ClassicControlCenterPanel {
             withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
                 var set = collapsedGroups
                 if collapsed { set.remove(collapseKey(section)) } else { set.insert(collapseKey(section)) }
-                collapsedRaw = GroupPrefs.encode(set)
+                collapsedRaw = DeviceAliasPrefs.encode(set)
             }
         } label: {
             HStack(spacing: ClassicDesign.Space.xs) {
@@ -460,75 +432,37 @@ extension ClassicControlCenterPanel {
         .animation(AppleMotion.resolve(.pressFeedback, reduceMotion: reduceMotion), value: hoveredHeader)
         .accessibilityLabel(Text(section.title ?? ""))
         .panelHelp(collapsed
-            ? L10n.tr("展开分组", "Expand group")
-            : L10n.tr("收起分组", "Collapse group"))
-        .contextMenu {
-            if let gid = section.groupId {
-                Button { layoutUI.renamingGroupId = gid } label: { Label(L10n.tr("重命名", "Rename"), systemImage: "pencil") }
-                Button { moveGroup(gid, by: -1) } label: { Label(L10n.tr("上移分组", "Move Up"), systemImage: "arrow.up") }
-                Button { moveGroup(gid, by: 1) } label: { Label(L10n.tr("下移分组", "Move Down"), systemImage: "arrow.down") }
-                Divider()
-                Button(role: .destructive) { deleteGroup(gid) } label: { Label(L10n.tr("删除分组", "Delete Group"), systemImage: "trash") }
-            }
-        }
+            ? L10n.tr("展开分组", "Expand section")
+            : L10n.tr("收起分组", "Collapse section"))
         .padding(.bottom, -ClassicDesign.Space.s)
     }
 
-    func moveGroup(_ id: String, by delta: Int) {
-        var list = groups
-        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
-        let j = i + delta
-        guard list.indices.contains(j) else { return }
-        list.swapAt(i, j)
-        withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) { groupsRaw = GroupPrefs.encode(list) }
-    }
-
-    func deleteGroup(_ id: String) {
-        withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
-            groupsRaw = GroupPrefs.encode(groups.filter { $0.id != id })
-            panelLayout.removeGroup(id)
-        }
-    }
-
-    /// Name prompt overlay for creating (and filing a device into) or renaming a group.
+    /// Name prompt overlay for renaming a device or room locally.
     @ViewBuilder
     var groupPromptOverlay: some View {
-        if let deviceId = layoutUI.newGroupForDevice {
-            promptBackdrop {
-                ClassicGroupNamePrompt(title: L10n.tr("新建分组", "New Group"), name: "") { name in
-                    let group = DeviceGroup(id: UUID().uuidString, name: name)
-                    withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
-                        groupsRaw = GroupPrefs.encode(groups + [group])
-                        panelLayout.assign(deviceId, toGroup: group.id)
-                        layoutUI.newGroupForDevice = nil
-                    }
-                } onCancel: {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { layoutUI.newGroupForDevice = nil }
-                }
-            }
-        } else if let did = layoutUI.renamingDeviceId, let dev = store.devices.first(where: { $0.id == did }) {
-            let currentAliases = GroupPrefs.map(aliasesRaw)
+        if let did = layoutUI.renamingDeviceId, let dev = store.devices.first(where: { $0.id == did }) {
+            let currentAliases = DeviceAliasPrefs.map(aliasesRaw)
             let originalName = store.originalDeviceName(for: did) ?? dev.name
             promptBackdrop {
-                ClassicGroupNamePrompt(
+                ClassicNamePrompt(
                     title: L10n.tr("重命名设备", "Rename Device"),
                     name: currentAliases[did] ?? dev.name,
                     placeholder: originalName,
                     onReset: currentAliases[did] != nil ? {
-                        var aliases = GroupPrefs.map(aliasesRaw)
+                        var aliases = DeviceAliasPrefs.map(aliasesRaw)
                         aliases.removeValue(forKey: did)
                         withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
-                            aliasesRaw = GroupPrefs.encode(aliases)
+                            aliasesRaw = DeviceAliasPrefs.encode(aliases)
                             store.applyDeviceAliases(aliases)
                             layoutUI.renamingDeviceId = nil
                         }
                     } : nil
                 ) { name in
-                    var aliases = GroupPrefs.map(aliasesRaw)
+                    var aliases = DeviceAliasPrefs.map(aliasesRaw)
                     // Saving the original Mi Home name clears the alias.
                     aliases[did] = name == originalName ? nil : name
                     withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
-                        aliasesRaw = GroupPrefs.encode(aliases)
+                        aliasesRaw = DeviceAliasPrefs.encode(aliases)
                         store.applyDeviceAliases(aliases)
                         layoutUI.renamingDeviceId = nil
                     }
@@ -541,7 +475,7 @@ extension ClassicControlCenterPanel {
             let currentAliases = roomAliases
             let originalName = room.name
             promptBackdrop {
-                ClassicGroupNamePrompt(
+                ClassicNamePrompt(
                     title: L10n.tr("重命名房间", "Rename Room"),
                     name: RoomPrefs.alias(for: rid, in: currentAliases) ?? L10n.displayRoomName(originalName),
                     placeholder: L10n.displayRoomName(originalName),
@@ -553,17 +487,6 @@ extension ClassicControlCenterPanel {
                     setRoomAlias(rid, to: name == L10n.displayRoomName(originalName) ? nil : name)
                 } onCancel: {
                     withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { layoutUI.renamingRoomId = nil }
-                }
-            }
-        } else if let gid = layoutUI.renamingGroupId, let group = groups.first(where: { $0.id == gid }) {
-            promptBackdrop {
-                ClassicGroupNamePrompt(title: L10n.tr("重命名分组", "Rename Group"), name: group.name) { name in
-                    withAnimation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion)) {
-                        groupsRaw = GroupPrefs.encode(groups.map { $0.id == gid ? DeviceGroup(id: gid, name: name) : $0 })
-                        layoutUI.renamingGroupId = nil
-                    }
-                } onCancel: {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { layoutUI.renamingGroupId = nil }
                 }
             }
         }
@@ -583,8 +506,6 @@ extension ClassicControlCenterPanel {
                         onDismiss()
                     } else {
                         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                            layoutUI.newGroupForDevice = nil
-                            layoutUI.renamingGroupId = nil
                             layoutUI.renamingDeviceId = nil
                             layoutUI.renamingRoomId = nil
                         }
@@ -607,13 +528,6 @@ extension ClassicControlCenterPanel {
                 // search result be dragged into the saved order. Cards stay tappable instead.
                 guard !search.isSearching else { return }
                 let moved = hypot(d.translation.width, d.translation.height)
-                if isEditingLayout {
-                    if let resizingId = activeResize?.deviceId ?? resizeHandleCardId(at: d.startLocation) {
-                        beginResizeIfNeeded(resizingId)
-                        updateResize(resizingId, translation: d.translation)
-                        return
-                    }
-                }
                 if draggingId == nil {
                     if isEditingLayout {
                         if moved > 3, let id = cardId(at: d.startLocation) { beginDrag(id, at: d.startLocation) }
@@ -642,15 +556,11 @@ extension ClassicControlCenterPanel {
                     swapIfNeeded(dragged: id, at: d.location)
                 }
             }
-            .onEnded { d in
+            .onEnded { _ in
                 pressTask?.cancel()
                 pressTask = nil
                 pressCancelled = false
                 lastSwapTarget = nil
-                if let resizingId = activeResize?.deviceId {
-                    endResize(resizingId, translation: d.translation, samples: [])
-                    return
-                }
                 guard draggingId != nil else { return }
                 withAnimation(AppleMotion.resolve(.reveal, reduceMotion: reduceMotion)) {
                     draggingId = nil
@@ -661,62 +571,6 @@ extension ClassicControlCenterPanel {
 
     func cardId(at point: CGPoint) -> String? {
         tileFrames.first { $0.value.contains(point) }?.key
-    }
-
-    /// Hit-tests the 28×28 bottom-right corner arc resize handle in `TileSpace.name`.
-    func resizeHandleCardId(at point: CGPoint) -> String? {
-        for (id, frame) in tileFrames {
-            let handleRect = CGRect(x: frame.maxX - 24, y: frame.maxY - 24, width: 28, height: 28)
-            if handleRect.contains(point) {
-                return id
-            }
-        }
-        return nil
-    }
-
-    func beginResizeIfNeeded(_ deviceId: String) {
-        guard activeResize == nil,
-              let device = store.devices.first(where: { $0.id == deviceId }) else { return }
-        activeResize = ActiveTileResize(deviceId: deviceId, startSize: tileSize(device), didStep: false)
-    }
-
-    func updateResize(_ deviceId: String, translation: CGSize) {
-        guard let current = activeResize,
-              current.deviceId == deviceId,
-              let device = store.devices.first(where: { $0.id == deviceId }) else { return }
-        let target = TileResizeGestureMath.targetSize(
-            startSize: current.startSize,
-            translation: translation,
-            isCompactGrid: store.isCompactGridMode
-        )
-        if target != tileSize(device) {
-            activeResize?.didStep = true
-            setTileSize(target, for: device, playHaptic: true)
-        }
-    }
-
-    func endResize(_ deviceId: String, translation: CGSize, samples: [TileResizeGestureMath.ResizeSample]) {
-        guard let current = activeResize, current.deviceId == deviceId else { return }
-        withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-            activeResize = nil
-        }
-        let moved = hypot(translation.width, translation.height)
-        guard let device = store.devices.first(where: { $0.id == deviceId }) else { return }
-        if !current.didStep, moved < 5 {
-            cycleSize(device)
-        } else if !current.didStep {
-            // QuotaKeeper-style flick: release velocity projects onto at most one step.
-            let velocity = TileResizeGestureMath.releaseVelocity(samples, now: Date.timeIntervalSinceReferenceDate)
-            let projection = TileResizeGestureMath.projectedOffset(velocity: velocity)
-            let target = TileResizeGestureMath.targetSize(
-                startSize: current.startSize,
-                translation: CGSize(width: translation.width + projection.width, height: translation.height + projection.height),
-                isCompactGrid: store.isCompactGridMode
-            )
-            if target != tileSize(device) {
-                setTileSize(target, for: device, playHaptic: true)
-            }
-        }
     }
 
     func beginDrag(_ id: String, at start: CGPoint) {
@@ -758,7 +612,7 @@ extension ClassicControlCenterPanel {
         guard slot != lastSwapTarget else { return }
         lastSwapTarget = slot
         lastSwapAt = Date()
-        // Dropping onto a card in another section (常用 / a group / ungrouped) moves the card into it.
+        // Dropping onto a card in another section (常用 vs 更多) moves the card into it.
         adoptSection(of: target, for: dragged)
         moveDevice(dragged, relativeTo: target, after: after)
     }
@@ -788,30 +642,6 @@ extension ClassicControlCenterPanel {
         }
     }
 
-    func cycleSize(_ device: SmartDevice) {
-        let next: TileSize
-        switch tileSize(device) {
-        case .half: next = .full
-        case .full: next = .panel
-        case .panel, .auto: next = .half
-        // Unreachable: `tileSize` maps the liquid grid's shapes to these two.
-        case .small: next = .full
-        case .hero: next = .panel
-        }
-        setTileSize(next, for: device, playHaptic: true)
-    }
-
-    func setTileSize(_ next: TileSize, for device: SmartDevice, playHaptic: Bool) {
-        guard tileSize(device) != next else { return }
-        if playHaptic {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-        }
-        withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-            store.expandedDeviceId = nil
-            panelLayout.setSize(next, of: device.id, scope: layoutScope)
-        }
-    }
-
     /// "完成" for either edit mode. In the room-order list Return is routed by the panel's key
     /// monitor (so it can never fall through to `toggleFocusedDevice`), which is why the default
     /// action shortcut is only attached in device-layout mode.
@@ -832,7 +662,6 @@ extension ClassicControlCenterPanel {
             }
             withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                 draggingId = nil
-                activeResize = nil
                 layoutUI.endDeviceLayoutEditing()
             }
         } label: {
@@ -892,7 +721,7 @@ extension ClassicControlCenterPanel {
         sortByUserOrder: Bool = true,
         allowsLayoutEditing: Bool = true
     ) -> some View {
-        let aliases = GroupPrefs.map(aliasesRaw)
+        let aliases = DeviceAliasPrefs.map(aliasesRaw)
         let currentRoomAliases = roomAliases
         let source = sortByUserOrder
             ? DeviceLayoutPrefs.apply(order: currentOrder, to: devices)
@@ -985,5 +814,63 @@ enum ClassicKindChipRowPolicy {
         case .all: return revealed
         case .room: return false
         }
+    }
+}
+
+/// Floating name prompt for renaming a device or room locally in the classic panel.
+struct ClassicNamePrompt: View {
+    static let overlayRadius: CGFloat = 16
+
+    let title: String
+    @State var name: String
+    var placeholder: String = ""
+    var onReset: (() -> Void)? = nil
+    let onSave: (String) -> Void
+    let onCancel: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+            TextField(placeholder, text: $name)
+                .textFieldStyle(.plain)
+                .font(.system(size: DesignTokens.TypeSize.body))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .classicAdaptiveGlass(in: RoundedRectangle(cornerRadius: DesignTokens.Radius.inset, style: .continuous))
+                .focused($focused)
+                .onSubmit(save)
+            HStack {
+                if let onReset {
+                    Button(L10n.tr("恢复原名", "Reset"), action: onReset)
+                        .buttonStyle(ClassicPillActionButtonStyle())
+                }
+                Spacer()
+                Button(L10n.tr("取消", "Cancel"), action: onCancel)
+                    .buttonStyle(ClassicPillActionButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Button(L10n.tr("保存", "Save"), action: save)
+                    .buttonStyle(ClassicPillActionButtonStyle(isSelected: true))
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+        .background {
+            RoundedRectangle(cornerRadius: Self.overlayRadius, style: .continuous)
+                .fill(.regularMaterial)
+                .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: Self.overlayRadius, style: .continuous)
+                .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+        }
+        .onAppear { focused = true }
+    }
+
+    private func save() {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        onSave(trimmed)
     }
 }

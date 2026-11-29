@@ -142,8 +142,7 @@ struct PanelHealthTests {
                 title: "已关闭 1 台",
                 restoreCommands: [.setLightPower(entityId: "light.lamp", isOn: false)],
                 previousDevices: store.devices,
-                deviceCount: 1,
-                isAllOff: true
+                deviceCount: 1
             )
             #expect(store.undoTurnAllOff() == nil)
             #expect(store.undoBanner != nil)

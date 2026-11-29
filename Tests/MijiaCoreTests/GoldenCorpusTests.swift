@@ -7,7 +7,6 @@ struct GoldenCorpusTests {
         let devices: [CorpusDevice]
         let intentCases: [IntentCase]
         let commandValidationCases: [CommandValidationCase]
-        let undoCases: [UndoCase]
         /// Extra device catalogs whose names collide with category words or whose power is read-only.
         let catalogCases: [CatalogCase]
     }
@@ -502,11 +501,6 @@ struct GoldenCorpusTests {
         let expectedFanPercent: Int?
     }
 
-    private struct UndoCase: Decodable {
-        let utterance: String
-        let isUndo: Bool
-    }
-
     private static func encodeIntent(_ intent: DeviceIntent) -> ExpectedIntent {
         switch intent.operation {
         case .power(let on):
@@ -792,7 +786,7 @@ struct GoldenCorpusTests {
         throw CocoaError(.fileNoSuchFile)
     }
 
-    @Test("Cross-platform golden JSON corpus matches MijiaCore LocalIntentParser and UndoPhrase")
+    @Test("Cross-platform golden JSON corpus matches MijiaCore LocalIntentParser")
     func goldenCorpusParity() throws {
         let fixtureURL = try Self.locateGoldenFixture("Tests/Fixtures/intent_golden.json")
         let data = try Data(contentsOf: fixtureURL)
@@ -822,10 +816,6 @@ struct GoldenCorpusTests {
             if let percent = item.expectedFanPercent, let entityId = item.expectedEntityId {
                 #expect(effect?.command == .setFanPercentage(entityId: entityId, percent: percent), "\(item.name)")
             }
-        }
-
-        for item in corpus.undoCases {
-            #expect(UndoPhrase.isUndo(item.utterance) == item.isUndo, "\(item.utterance)")
         }
     }
 
@@ -976,167 +966,58 @@ struct GoldenCorpusTests {
         #expect(Set(corpus.regions).count == corpus.regions.count, "region corpus must not repeat a server")
     }
 
-    // MARK: - Habit Memory Corpus (#113)
+    // MARK: - Recently Used Corpus (最近常用)
 
     private struct HabitCorpus: Decodable {
         let devices: [CorpusDevice]
         let scenes: [AIRequestScene]
         let memoryCases: [HabitMemoryCase]
-        let sequenceCases: [SequenceCase]
-        let topSuggestionCases: [HabitTopSuggestionCase]
+        let recentSuggestionCases: [RecentSuggestionCase]
         let usageOrderCases: [UsageOrderCase]
     }
 
-    private struct UsageOrderCase: Decodable {
-        let name: String
-        let date: String
-        let hour: Int
-        let entries: [HabitEntryInput]
-        let expected: [String]
-    }
-
-    /// Input row for `entriesBefore`; `ageDays` sets `lastRecordedAt` relative to the case date.
-    private struct HabitEntryInput: Decodable {
-        let bucket: String
-        let targetId: String
-        let operationKey: String
-        let count: Int
-        let dayType: String?
-        let ageDays: Int?
-    }
-
-    /// Output projection compared against the engine's entries (no input-only fields).
     private struct HabitEntryDTO: Decodable, Equatable {
-        let bucket: String
         let targetId: String
         let operationKey: String
         let count: Int
-        let dayType: String?
+        let lastRecordedAtSec: Int
     }
 
-    private struct HabitReceiptEntry: Decodable, Equatable {
-        let bucket: String
-        let targetId: String
-        let operationKey: String
-        let dayType: String?
-        let previousCount: Int?
-        let previousDayType: String?
-        /// Age of the pre-call `lastRecordedAt` relative to the case date, in whole days.
-        let previousLastRecordedAtAgeDays: Int?
+    private struct HabitMemoryStep: Decodable {
+        let kind: String
+        let timestampSec: Int?
+        let intents: [ExpectedIntent]?
     }
 
     private struct HabitMemoryCase: Decodable {
         let name: String
-        let date: String
-        let hour: Int
-        let entriesBefore: [HabitEntryInput]
-        let recordIntents: [ExpectedIntent]
-        let expectReceipt: [HabitReceiptEntry]?
-        let entriesAfterRecord: [HabitEntryDTO]
-        let expectUnrecord: Bool
-        let entriesAfterUnrecord: [HabitEntryDTO]
+        let seedEntries: [HabitEntryDTO]?
+        let fillToCapacity: Int?
+        let steps: [HabitMemoryStep]
+        let expectedEntries: [HabitEntryDTO]?
+        let expectEntryCount: Int?
+        let expectPresent: [String]?
+        let expectEvicted: [String]?
     }
 
-    private struct SequenceCase: Decodable {
+    private struct RecentSuggestionCase: Decodable {
         let name: String
-        let date: String
-        let hour: Int
-        let steps: [SequenceStep]
-        let expectedSequences: [HabitSequenceDTO]
-        let expectedLastAction: HabitLastActionDTO
+        let entries: [HabitEntryDTO]
+        let expectedIds: [String]
     }
 
-    private struct SequenceStep: Decodable {
-        /// Minutes after the previous step; `null` marks the first step.
-        let gapMinutes: Int?
-        let intents: [ExpectedIntent]
-        let unrecord: Bool?
-        let partialUnrecordFailedDeviceIds: [String]?
-        let unrecordStepIndex: Int?
-    }
-
-    private struct HabitSequenceDTO: Decodable, Equatable {
-        let afterKey: String
-        let targetId: String
-        let operationKey: String
-        let count: Int
-    }
-
-    private struct HabitLastActionDTO: Decodable, Equatable {
-        let targetId: String
-        let operationKey: String
-    }
-
-    private struct HabitReadingDTO: Decodable {
-        let roomName: String
-        let temperature: Double
-        let humidity: Double
-    }
-
-    private struct HabitTopSuggestionCase: Decodable {
+    private struct UsageOrderCase: Decodable {
         let name: String
-        let date: String
-        let hour: Int
-        let deviceIds: [String]
-        let entriesBefore: [HabitEntryInput]
-        let favoriteIds: [String]
-        let environment: [HabitReadingDTO]
-        let limit: Int
-        let lastAction: HabitLastActionDetails?
-        let sequencesBefore: [HabitSequenceDTO]
-        let expected: [[ExpectedIntent]]
+        let entries: [HabitEntryDTO]
+        let expectedOrder: [String]
     }
 
-    private struct HabitLastActionDetails: Decodable {
-        let targetId: String
-        let operationKey: String
-        let ageMinutes: Int
-    }
-
-    private static func habitEntry(_ entry: UserHabitMemory.HabitEntry) -> HabitEntryDTO {
-        HabitEntryDTO(
-            bucket: entry.bucket.rawValue,
-            targetId: entry.targetId,
-            operationKey: entry.operationKey,
-            count: entry.count,
-            dayType: entry.dayType?.rawValue
-        )
-    }
-
-    private static func habitReceiptChange(
-        _ change: UserHabitMemory.RecordingReceipt.EntryChange,
-        now: Date
-    ) -> HabitReceiptEntry {
-        let previousAgeDays = change.previousLastRecordedAt.map { previous in
-            Int((now.timeIntervalSince(previous) / 86_400).rounded())
-        }
-        return HabitReceiptEntry(
-            bucket: change.bucket.rawValue,
-            targetId: change.targetId,
-            operationKey: change.operationKey,
-            dayType: change.dayType?.rawValue,
-            previousCount: change.previousCount,
-            previousDayType: change.previousDayType?.rawValue,
-            previousLastRecordedAtAgeDays: previousAgeDays
-        )
-    }
-
-    /// Builds the case's local-time date from the pinned calendar day + hour.
-    private static func habitCaseDate(date: String, hour: Int) throws -> Date {
-        let parts = date.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { throw CocoaError(.coderInvalidValue) }
-        return try #require(Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: hour, minute: 30)))
-    }
-
-    private static func makeEntry(_ dto: HabitEntryInput, now: Date) throws -> UserHabitMemory.HabitEntry {
-        let bucket = try #require(UserHabitMemory.TimeBucket(rawValue: dto.bucket), "unknown bucket \(dto.bucket)")
-        return UserHabitMemory.HabitEntry(
-            bucket: bucket,
+    private static func makeEntry(_ dto: HabitEntryDTO) -> UserHabitMemory.HabitEntry {
+        UserHabitMemory.HabitEntry(
             targetId: dto.targetId,
             operationKey: dto.operationKey,
             count: dto.count,
-            dayType: dto.dayType.flatMap(UserHabitMemory.DayType.init(rawValue:)),
-            lastRecordedAt: now.addingTimeInterval(Double(-(dto.ageDays ?? 0)) * 86_400)
+            lastRecordedAt: Date(timeIntervalSince1970: TimeInterval(dto.lastRecordedAtSec))
         )
     }
 
@@ -1191,7 +1072,7 @@ struct GoldenCorpusTests {
         }
     }
 
-    @Test("Cross-platform habit memory corpus matches MijiaCore UserHabitMemory (#113, ADR-0009)")
+    @Test("Cross-platform recently-used corpus matches MijiaCore UserHabitMemory")
     func habitGoldenCorpusParity() throws {
         let fixtureURL = try Self.locateGoldenFixture("Tests/Fixtures/habit_golden.json")
         let corpus = try JSONDecoder().decode(HabitCorpus.self, from: Data(contentsOf: fixtureURL))
@@ -1199,100 +1080,65 @@ struct GoldenCorpusTests {
         let scenes = corpus.scenes.map { $0.toHomeScene() }
 
         for item in corpus.memoryCases {
-            let now = try Self.habitCaseDate(date: item.date, hour: item.hour)
-            let seedEntries = try item.entriesBefore.map { try Self.makeEntry($0, now: now) }
-            var memory = UserHabitMemory(entries: seedEntries)
-            let intents = item.recordIntents.compactMap(Self.intent(from:))
-            #expect(intents.count == item.recordIntents.count, "\(item.name): unknown operation kind")
-
-            let receipt = memory.record(utterance: nil, intents: intents, devices: allDevices, scenes: scenes, now: now)
-            #expect(receipt?.entries.map { Self.habitReceiptChange($0, now: now) } == item.expectReceipt, "\(item.name)")
-            #expect(memory.entries.map(Self.habitEntry) == item.entriesAfterRecord, "\(item.name)")
-            if item.expectUnrecord, let receipt {
-                memory.unrecord(receipt)
-                #expect(memory.entries.map(Self.habitEntry) == item.entriesAfterUnrecord, "\(item.name)")
+            var seed = (item.seedEntries ?? []).map(Self.makeEntry)
+            if let fillTo = item.fillToCapacity {
+                var idx = 0
+                while seed.count < fillTo {
+                    seed.append(UserHabitMemory.HabitEntry(
+                        targetId: "dev_fill_\(idx)",
+                        operationKey: "power:off",
+                        count: 2,
+                        lastRecordedAt: Date(timeIntervalSince1970: TimeInterval(200 + idx))
+                    ))
+                    idx += 1
+                }
             }
-        }
-
-        for item in corpus.sequenceCases {
-            let start = try Self.habitCaseDate(date: item.date, hour: item.hour)
-            var memory = UserHabitMemory()
-            var lastAt = start
-            var stepReceipts: [UserHabitMemory.RecordingReceipt?] = []
+            var memory = UserHabitMemory(entries: seed)
+            var lastReceipt: UserHabitMemory.RecordingReceipt?
             for step in item.steps {
-                let at: Date
-                if let gap = step.gapMinutes {
-                    at = lastAt.addingTimeInterval(Double(gap) * 60)
-                } else {
-                    at = start
-                }
-                lastAt = at
-                let intents = step.intents.compactMap(Self.intent(from:))
-                let receipt = memory.record(utterance: nil, intents: intents, devices: allDevices, scenes: scenes, now: at)
-                stepReceipts.append(receipt)
-                if step.unrecord == true, let receipt {
-                    memory.unrecord(receipt)
-                }
-                if let failedIds = step.partialUnrecordFailedDeviceIds, let receipt {
-                    let (succeeded, _) = HomeStore.partitionHabitReceipt(receipt, failedDeviceIds: Set(failedIds))
-                    if let succeeded {
-                        memory.unrecord(succeeded)
+                if step.kind == "record" {
+                    let intents = (step.intents ?? []).compactMap(Self.intent(from:))
+                    let ts = Date(timeIntervalSince1970: TimeInterval(step.timestampSec ?? 0))
+                    if let receipt = memory.record(intents: intents, now: ts) {
+                        lastReceipt = receipt
                     }
-                }
-                if let idx = step.unrecordStepIndex, stepReceipts.indices.contains(idx), let earlier = stepReceipts[idx] {
-                    memory.unrecord(earlier)
+                } else if step.kind == "unrecordLast", let receipt = lastReceipt {
+                    memory.unrecord(receipt)
+                    lastReceipt = nil
                 }
             }
-            #expect(
-                memory.sequences.map { HabitSequenceDTO(afterKey: $0.afterKey, targetId: $0.targetId, operationKey: $0.operationKey, count: $0.count) }
-                    == item.expectedSequences,
-                "\(item.name)"
-            )
-            #expect(
-                memory.lastAction.map { HabitLastActionDTO(targetId: $0.targetId, operationKey: $0.operationKey) } == item.expectedLastAction,
-                "\(item.name)"
-            )
-        }
-
-        for item in corpus.topSuggestionCases {
-            let now = try Self.habitCaseDate(date: item.date, hour: item.hour)
-            let seedEntries = try item.entriesBefore.map { try Self.makeEntry($0, now: now) }
-            let memory = UserHabitMemory(
-                entries: seedEntries,
-                phrases: [],
-                sequences: item.sequencesBefore.map {
-                    UserHabitMemory.SequenceEntry(afterKey: $0.afterKey, targetId: $0.targetId, operationKey: $0.operationKey, count: $0.count)
-                },
-                lastAction: item.lastAction.map {
-                    UserHabitMemory.LastAction(
+            if let expectedEntries = item.expectedEntries {
+                let actual = memory.entries.map {
+                    HabitEntryDTO(
                         targetId: $0.targetId,
                         operationKey: $0.operationKey,
-                        recordedAt: now.addingTimeInterval(Double(-$0.ageMinutes) * 60)
+                        count: $0.count,
+                        lastRecordedAtSec: Int(($0.lastRecordedAt?.timeIntervalSince1970 ?? 0).rounded())
                     )
                 }
-            )
-            let devices = try item.deviceIds.map { id in
-                try #require(allDevices.first { $0.id == id }, "\(item.name): unknown device \(id)")
+                #expect(actual == expectedEntries, "\(item.name)")
             }
-            let readings = item.environment.map {
-                EnvironmentReading(id: $0.roomName, label: $0.roomName, roomName: $0.roomName, temperature: $0.temperature, humidity: $0.humidity)
+            if let count = item.expectEntryCount {
+                #expect(memory.entries.count == count, "\(item.name)")
             }
-            let suggestions = memory.topSuggestions(
-                for: now,
-                devices: devices,
-                scenes: scenes,
-                limit: item.limit,
-                favoriteIds: item.favoriteIds,
-                environmentReadings: readings
-            )
-            let actual = suggestions.map { $0.intents.map(Self.encodeIntent) }
-            #expect(actual == item.expected, "\(item.name)")
+            let keys = Set(memory.entries.map { "\($0.targetId)|\($0.operationKey)" })
+            for present in item.expectPresent ?? [] {
+                #expect(keys.contains(present), "\(item.name): missing \(present)")
+            }
+            for evicted in item.expectEvicted ?? [] {
+                #expect(!keys.contains(evicted), "\(item.name): expected evicted \(evicted)")
+            }
+        }
+
+        for item in corpus.recentSuggestionCases {
+            let memory = UserHabitMemory(entries: item.entries.map(Self.makeEntry))
+            let suggestions = memory.topSuggestions(devices: allDevices, scenes: scenes)
+            #expect(suggestions.map(\.id) == item.expectedIds, "\(item.name)")
         }
 
         for item in corpus.usageOrderCases {
-            let now = try Self.habitCaseDate(date: item.date, hour: item.hour)
-            let memory = UserHabitMemory(entries: try item.entries.map { try Self.makeEntry($0, now: now) })
-            #expect(memory.usageOrder(for: now) == item.expected, "\(item.name)")
+            let memory = UserHabitMemory(entries: item.entries.map(Self.makeEntry))
+            #expect(memory.usageOrder() == item.expectedOrder, "\(item.name)")
         }
     }
 

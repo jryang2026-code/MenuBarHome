@@ -754,29 +754,12 @@ struct HAConnectionDisableTests {
             restoreCommands: [mixedRestoreMi, mixedRestoreHA],
             previousDevices: [miLight, haLock],
             deviceCount: 2,
-            habitReceipt: nil,
-            isAllOff: true
+            habitReceipt: nil
         )
         if let undoTask = store.undoTurnAllOff() { await undoTask.value }
         #expect(await mock.executedCommands.count == commandsBefore + 1)
         #expect(store.undoBanner?.restoreCommands == [mixedRestoreHA])
         #expect(store.undoBanner?.title == "还有 1 项可撤销" && store.undoBanner?.deviceCount == 1)
-        #expect(store.toastNotice?.message == "有 1 项未能撤销。\n请在设置中重新启用 Home Assistant 连接。\n横幅仍在时，可再次点击「撤销」。")
-
-        let voiceActionID = UUID()
-        store.lastAssistantUndo = AssistantUndoEntry(
-            actionId: voiceActionID, reply: "已关闭 2 个设备",
-            restore: [mixedRestoreMi, mixedRestoreHA], previous: [miLight, haLock], at: Date()
-        )
-        store.scheduleUndoBanner(
-            actionId: voiceActionID, title: "已关闭 2 个设备",
-            restoreCommands: [mixedRestoreMi, mixedRestoreHA], previousDevices: [miLight, haLock], deviceCount: 2
-        )
-        _ = await store.runAssistantCommand("撤销")
-        #expect(await mock.executedCommands.count == commandsBefore + 2)
-        #expect(store.lastAssistantUndo?.restore == [mixedRestoreHA] && store.lastAssistantUndo?.reply == "剩余 1 项操作")
-        #expect(store.undoBanner?.title == "还有 1 项可撤销" && store.undoBanner?.deviceCount == 1)
-        #expect(store.assistantState == .failed("有 1 项未能撤销。\n请在设置中重新启用 Home Assistant 连接。\n然后再说或输入「撤销」。"))
         #expect(store.toastNotice?.message == "有 1 项未能撤销。\n请在设置中重新启用 Home Assistant 连接。\n横幅仍在时，可再次点击「撤销」。")
 
         var bulkDevices: [SmartDevice] = []

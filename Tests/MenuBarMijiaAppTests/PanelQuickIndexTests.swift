@@ -162,9 +162,8 @@ private final class QuickIndexHarness {
 
     /// Values the panel reads through `@AppStorage` on `.standard`.
     static let isolatedStandardKeys = [
-        GroupPrefs.groupsKey,
-        GroupPrefs.mapKey,
-        GroupPrefs.aliasesKey,
+        DeviceAliasPrefs.aliasesKey,
+        DeviceAliasPrefs.collapsedSectionsKey,
         RoomPrefs.aliasesKey,
         RoomPrefs.orderKey,
         KindOrderPrefs.orderKey,
@@ -189,9 +188,8 @@ private final class QuickIndexHarness {
         }
         for key in Self.isolatedStandardKeys { UserDefaults.standard.removeObject(forKey: key) }
         UserDefaults.standard.set(true, forKey: PanelPrefs.climatePanelKey)
-        UserDefaults.standard.set("[]", forKey: GroupPrefs.groupsKey)
-        UserDefaults.standard.set("{}", forKey: GroupPrefs.mapKey)
-        UserDefaults.standard.set("{}", forKey: GroupPrefs.aliasesKey)
+        UserDefaults.standard.set("{}", forKey: DeviceAliasPrefs.aliasesKey)
+        UserDefaults.standard.set("[]", forKey: DeviceAliasPrefs.collapsedSectionsKey)
         UserDefaults.standard.set("{}", forKey: RoomPrefs.aliasesKey)
         UserDefaults.standard.set("[]", forKey: RoomPrefs.orderKey)
         UserDefaults.standard.set("[]", forKey: KindOrderPrefs.orderKey)

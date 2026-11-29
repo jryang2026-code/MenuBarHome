@@ -1723,64 +1723,6 @@ struct MenuBarPanelControllerTests {
         #expect(stopped)
     }
 
-    @Test("TileResizeGestureMath maps 30pt horizontal and vertical translations across half, full, and panel (#115)")
-    func tileResizeGestureMathThresholds() {
-        #expect(TileResizeGestureMath.targetSize(startSize: .half, translation: CGSize(width: 30, height: 30), isCompactGrid: true) == .half)
-        #expect(TileResizeGestureMath.targetSize(startSize: .full, translation: CGSize(width: -30, height: -30), isCompactGrid: true) == .full)
-
-        #expect(TileResizeGestureMath.targetSize(startSize: .half, translation: CGSize(width: 31, height: 0), isCompactGrid: true) == .full)
-        #expect(TileResizeGestureMath.targetSize(startSize: .half, translation: CGSize(width: 0, height: 31), isCompactGrid: true) == .full)
-        #expect(TileResizeGestureMath.targetSize(startSize: .half, translation: CGSize(width: 60, height: 60), isCompactGrid: true) == .panel)
-        #expect(TileResizeGestureMath.targetSize(startSize: .half, translation: CGSize(width: 65, height: 0), isCompactGrid: true) == .panel)
-        #expect(TileResizeGestureMath.targetSize(startSize: .half, translation: CGSize(width: 0, height: 65), isCompactGrid: true) == .panel)
-
-        #expect(TileResizeGestureMath.targetSize(startSize: .panel, translation: CGSize(width: -31, height: 0), isCompactGrid: true) == .full)
-        #expect(TileResizeGestureMath.targetSize(startSize: .panel, translation: CGSize(width: 0, height: -31), isCompactGrid: true) == .full)
-        #expect(TileResizeGestureMath.targetSize(startSize: .panel, translation: CGSize(width: -60, height: -60), isCompactGrid: true) == .half)
-        #expect(TileResizeGestureMath.targetSize(startSize: .panel, translation: CGSize(width: -65, height: 0), isCompactGrid: true) == .half)
-        #expect(TileResizeGestureMath.targetSize(startSize: .panel, translation: CGSize(width: 0, height: -65), isCompactGrid: true) == .half)
-
-        #expect(TileResizeGestureMath.targetSize(startSize: .auto, translation: CGSize(width: 50, height: 0), isCompactGrid: true) == .full)
-        #expect(TileResizeGestureMath.targetSize(startSize: .auto, translation: CGSize(width: 50, height: 0), isCompactGrid: false) == .panel)
-        #expect(TileResizeGestureMath.targetSize(startSize: .auto, translation: CGSize(width: -50, height: 0), isCompactGrid: false) == .half)
-    }
-
-    @Test("TileResizeGestureMath computes release velocity from the last 100ms and projects a flick onto at most one step (#115)")
-    func tileResizeGestureMathFlickProjection() {
-        let now: TimeInterval = 100
-        let fast = [
-            TileResizeGestureMath.ResizeSample(offset: .zero, time: now - 0.08),
-            TileResizeGestureMath.ResizeSample(offset: CGSize(width: 24, height: 16), time: now),
-        ]
-        let velocity = TileResizeGestureMath.releaseVelocity(fast, now: now)
-        #expect(abs(velocity.width - 300) < 1)
-        #expect(abs(velocity.height - 200) < 1)
-
-        // A rested pointer yields no velocity, so a stationary release cannot fling.
-        let rested = [
-            TileResizeGestureMath.ResizeSample(offset: CGSize(width: 20, height: 10), time: now - 0.5),
-            TileResizeGestureMath.ResizeSample(offset: CGSize(width: 20, height: 10), time: now - 0.4),
-        ]
-        #expect(TileResizeGestureMath.releaseVelocity(rested, now: now) == .zero)
-
-        // Projection clamps to the threshold per axis: a 300pt/s flick adds ~one step.
-        let projection = TileResizeGestureMath.projectedOffset(velocity: velocity)
-        #expect(abs(projection.width - 29.7) < 0.001)
-        #expect(abs(projection.height - 19.8) < 0.001)
-
-        // A short sub-threshold drag plus its flick crosses the step at release.
-        let shortDrag = TileResizeGestureMath.targetSize(
-            startSize: .half,
-            translation: CGSize(width: 20 + projection.width, height: 0),
-            isCompactGrid: true
-        )
-        #expect(shortDrag == .full)
-
-        let slow = TileResizeGestureMath.projectedOffset(velocity: CGSize(width: 100, height: -100))
-        #expect(abs(slow.width - 9.9) < 0.001)
-        #expect(abs(slow.height + 9.9) < 0.001)
-    }
-
     @Test("Typed one-line commands execute via PanelSearchKeyboard")
     func typedCommandExecutesViaSearchKeyboard() async throws {
         let (store, _) = try await makeStore()

@@ -43,14 +43,10 @@ struct AuditWave2Tests {
     func habitLearningLifecycle() async throws {
         let (store, _) = try await makeStore(devices: [Self.studyCeiling, Self.studyDesk])
         _ = await store.runAssistantCommand("打开书房灯")
-        #expect(store.userHabitMemory.entries.count == 2 && store.userHabitMemory.phrases.count == 1)
-        _ = await store.runAssistantCommand("撤销")
-        #expect(store.userHabitMemory.entries.isEmpty && store.userHabitMemory.phrases.isEmpty)
-
-        _ = await store.runAssistantCommand("打开书房灯")
+        #expect(store.userHabitMemory.entries.count == 2)
         #expect(store.undoBanner?.habitReceipt != nil)
         await store.undoTurnAllOff()?.value
-        #expect(store.userHabitMemory.entries.isEmpty && store.userHabitMemory.phrases.isEmpty)
+        #expect(store.userHabitMemory.entries.isEmpty)
 
         await store.applyAssistantSuggestion(
             AssistantSuggestion(id: "tap:1", title: "打开书房吸顶灯", intents: [DeviceIntent(targetId: Self.studyCeiling.id, operation: .power(true))])
@@ -59,10 +55,10 @@ struct AuditWave2Tests {
 
         var memory = UserHabitMemory()
         let intent = DeviceIntent(targetId: Self.studyCeiling.id, operation: .power(true))
-        memory.record(utterance: "开灯", intents: [intent], devices: [Self.studyCeiling], scenes: [])
-        let receipt = memory.record(utterance: "开灯", intents: [intent], devices: [Self.studyCeiling], scenes: [])
+        memory.record(intents: [intent])
+        let receipt = memory.record(intents: [intent])
         if let receipt { memory.unrecord(receipt) }
-        #expect(memory.entries.first?.count == 1 && memory.phrases.first?.count == 1)
+        #expect(memory.entries.first?.count == 1)
     }
 
     @Test("Safety alerts require high power on long-running plugs and persist low-battery cooldown across stores")

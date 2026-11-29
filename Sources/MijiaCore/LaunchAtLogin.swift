@@ -16,25 +16,22 @@ public enum LaunchAtLoginAction: Equatable, Sendable {
     case unregister
 }
 
-/// Pure policy for the connect-step checkbox, the dashboard checklist row and the Settings toggle (#281).
+/// Pure policy for the connect-step checkbox and the Settings toggle (#281).
 public struct LaunchAtLoginPolicy: Equatable, Sendable {
     public var status: LaunchAtLoginStatus
     public var onboardingChoice: Bool
     public var appliedOnboardingChoice: Bool
-    public var dismissedSuggestion: Bool
     public var registrationFailed: Bool
 
     public init(
         status: LaunchAtLoginStatus = .notRegistered,
         onboardingChoice: Bool = true,
         appliedOnboardingChoice: Bool = false,
-        dismissedSuggestion: Bool = false,
         registrationFailed: Bool = false
     ) {
         self.status = status
         self.onboardingChoice = onboardingChoice
         self.appliedOnboardingChoice = appliedOnboardingChoice
-        self.dismissedSuggestion = dismissedSuggestion
         self.registrationFailed = registrationFailed
     }
 
@@ -45,13 +42,6 @@ public struct LaunchAtLoginPolicy: Equatable, Sendable {
     /// Both turn into one inline sentence and the System Settings button.
     public var needsManualApproval: Bool {
         registrationFailed || status == .requiresApproval
-    }
-
-    /// Upgraded installs get one row after onboarding. A new user sees it only when applying the
-    /// checkbox failed, and clearing the checkbox suppresses it. Dismissing the row is permanent.
-    public func showsChecklistSuggestion(hasCompletedOnboarding: Bool) -> Bool {
-        guard onboardingChoice, !status.isEnabled, !dismissedSuggestion else { return false }
-        return appliedOnboardingChoice || registrationFailed || hasCompletedOnboarding
     }
 
     /// Leaving the guide's connect step applies the checkbox exactly as shown.
