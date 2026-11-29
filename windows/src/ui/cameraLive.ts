@@ -5,16 +5,6 @@ import {
   type CameraStreamQuality,
 } from "../core/cameraQuality.js";
 import {
-  genericCameraIdFromDeviceId,
-  genericCameraToSmartDevice,
-  isGenericCameraDeviceId,
-  isPrivateOrLocalCameraHost,
-  normalizeGenericCameraHost,
-  redactGenericCameraUrl,
-  type GenericCameraConfig,
-  type GenericCameraProfile,
-} from "../core/genericCameras.js";
-import {
   CameraHubCatalog,
   parsePrivateLanIpv4,
   resolveLiveCameraTarget,
@@ -26,20 +16,7 @@ import {
   type MiSession,
   type MiotSpecResolver,
 } from "../core/miCloudClient.js";
-import type { CameraLens, DeviceCommand, SmartDevice } from "../core/models.js";
-import { isActiveDevice, localizeNightShot } from "../core/models.js";
-import type { CameraEventKind } from "../core/cameraEventStore.js";
-import {
-  DEFAULT_CAMERA_PIP_AUTO_CLOSE_SECONDS,
-  isPinnableCameraSwitch,
-  isPortraitDoorbellCamera,
-  MAX_PINNED_CAMERA_SWITCHES,
-  sanitizePinnedSwitchIds,
-  shouldAutoOpenCameraPipOnEvent,
-  type CameraPipAction,
-  type CameraPipMediaKind,
-  type CameraPipSnapshot,
-} from "../core/cameraPip.js";
+import type { SmartDevice } from "../core/models.js";
 import { getCachedXiaomiTopology, miAccountId } from "../core/pollingPolicy.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { SF_ICONS } from "./appConstants.js";
@@ -194,8 +171,6 @@ interface CameraBridgeBinding {
   readonly subdid: string | null;
   /** Set when the stream is a locally registered HLS bridge rather than a Xiaomi P2P session. */
   readonly localHls?: boolean;
-  /** Set when the stream is a read-only generic camera bridge (RTSP/ONVIF/ISAPI/Dahua/Tapo). */
-  readonly genericCameraId?: string;
 }
 
 /** One cloud start. Identity is the lease, so a later start for the same device is a different entry. */
@@ -219,9 +194,6 @@ export interface CameraLiveHost {
   escapeHtml(value: string): string;
   saveSettings(): void;
   shouldKeepPopoverPinned(): boolean;
-  onCameraFrameCaptured?(cameraId: string | null, jpegBase64: string): void;
-  toggleDevice?(dev: SmartDevice): void;
-  executeSingleCommand?(dev: SmartDevice, cmd: DeviceCommand, successText: string): Promise<void>;
   readonly pipeline?: {
     readonly cameraStandby: {
       resumeFromStandby(root: HTMLElement): void;
@@ -295,20 +267,14 @@ export class CameraLiveController {
     return token === undefined ? settled.then(() => undefined) : result;
   }
 
-  public static readonly CAMERA_CHANNELS_STORAGE_KEY = "menubarmijia.cameraChannels";
   public static readonly CAMERA_ROTATIONS_STORAGE_KEY = "menubarmijia.cameraRotations";
   public static readonly CAMERA_LOCAL_IPS_STORAGE_KEY = "menubarmijia.cameraLocalIPs";
-  public static readonly CAMERA_AUTO_OPEN_STORAGE_KEY = "menubarmijia.cameraPipAutoOpen";
-  public static readonly CAMERA_PINNED_SWITCHES_STORAGE_KEY = "menubarmijia.cameraPipPinnedSwitches";
 
   constructor(public readonly host: CameraLiveHost) {
     this.cameraStreamURLs = { ...(host.settings.cameraStreamURLs ?? {}) };
     this.cameraStreamQualities = { ...(host.settings.cameraStreamQualities ?? {}) };
-    this.cameraChannels = loadPersistedCameraChannels();
     this.cameraRotations = loadPersistedCameraRotations();
     this.cameraLocalIPs = loadPersistedCameraLocalIPs();
-    this.cameraAutoOpenIds = loadPersistedCameraAutoOpenIds();
-    this.cameraPinnedSwitches = loadPersistedCameraPinnedSwitches();
   }
 
   public activeLiveCameraId: string | null = null;
@@ -347,21 +313,11 @@ export class CameraLiveController {
   public cameraStreamURLs: Record<string, string> = {};
   /** Per-camera Xiaomi stream quality; `hd` matches the macOS default (#193). */
   public cameraStreamQualities: Record<string, CameraStreamQuality> = {};
-  public cameraChannels: Record<string, number> = {};
   public cameraRotations: Record<string, CameraRotationDeg> = {};
   public cameraLocalIPs: Record<string, string> = {};
   /** The live picture arrives as MJPEG frames in a persistent `<img>`, which never restarts on re-render. */
   public liveCameraMode: "mjpeg" | null = null;
   public liveCameraMjpegSrc: string | null = null;
-  private detachedPipActive = false;
-  public cameraAutoOpenIds: Record<string, boolean> = {};
-  public cameraPinnedSwitches: Record<string, string[]> = {};
-  public autoCloseRemainingSeconds: number | null = null;
-  private autoCloseTimer: ReturnType<typeof setInterval> | null = null;
-  private autoCloseCameraId: string | null = null;
-  public get isDetachedPipActive(): boolean {
-    return this.detachedPipActive;
-  }
   /** Only a raw `<video>` element can carry audio; it starts muted like the macOS HLS player (#29). */
   public liveCameraMuted = true;
   /** Detected from active `<video>` metadata (`null` if unknown / unsupported by WebView). */
@@ -505,8 +461,6 @@ export class CameraLiveController {
     deviceId: string,
     options?: {
       readonly alreadyCountedLockBlock?: boolean;
-      readonly forceTopRight?: boolean;
-      readonly stealFocus?: boolean;
     },
   ): void {
     if (!this.categoryEnabled) {
@@ -521,7 +475,7 @@ export class CameraLiveController {
       this.host.render();
       return;
     }
-    const dev = this.allDevicesWithGeneric().find((d) => d.id === deviceId);
+    const dev = this.host.devices.find((d) => d.id === deviceId);
     if (!dev) {
       const state = resolveHostMiSelectionState(this.host);
       const disabledHaSnap = resolveDisabledHaDeviceByEntity(deviceId, state.knownDisabledHaDevices);
@@ -536,8 +490,7 @@ export class CameraLiveController {
       return;
     }
     if (dev.kind.kind !== "camera") return;
-    const genericConfig = this.findGenericCameraConfig(dev.id);
-    if (!genericConfig && this.resolveCameraSource(dev).backend === "homeAssistant" && !isHostHaEnabled(this.host)) {
+    if (this.resolveCameraSource(dev).backend === "homeAssistant" && !isHostHaEnabled(this.host)) {
       const scope = haConnectionScope(this.host.settings.haBaseURL, this.host.settings.haToken) ?? "ha:disabled";
       const msg = controlTargetRejectionMessage(
         { code: "connectionScopeDisabled", connection: "home-assistant", scope },
@@ -554,12 +507,7 @@ export class CameraLiveController {
       this.liveCameraHidden = false;
       this.clearCameraKeepAlive();
       this.syncModalEscapeListener();
-      if (this.detachedPipActive) {
-        this.requestDetachedPipWindow(dev, options);
-        this.syncCameraPipState();
-      } else {
-        invokeTauriVoid("set_pin_popover", { pin: true });
-      }
+      invokeTauriVoid("set_pin_popover", { pin: true });
       if (options?.alreadyCountedLockBlock) {
         this.liveCameraLoading = false;
         this.liveCameraError = t("屏幕已锁定，已拦截设备控制指令");
@@ -598,16 +546,9 @@ export class CameraLiveController {
       ? this.normalizeWindowsCameraStreamUrl(this.cameraStreamURLs[dev.id]!)
       : this.resolveHaCameraStreamUrl(dev);
     this.liveCameraLoading = false;
-    if (!this.detachedPipActive) {
-      invokeTauriVoid("set_pin_popover", { pin: true });
-    }
-    this.requestDetachedPipWindow(dev, options);
+    invokeTauriVoid("set_pin_popover", { pin: true });
     if (options?.alreadyCountedLockBlock) {
       this.liveCameraError = t("屏幕已锁定，已拦截设备控制指令");
-    } else if (genericConfig && window.__TAURI_INTERNALS__?.invoke) {
-      this.liveCameraQualityApplies = false;
-      this.liveCameraLoading = true;
-      void this.bridgeGenericCameraToMjpeg(dev.id, genericConfig, this.detachedPipActive ? "sub" : "main");
     } else if (dev.kind.isOn && this.liveCameraStreamURL && window.__TAURI_INTERNALS__?.invoke) {
       this.liveCameraLoading = true;
       void this.playCustomCameraUrl(dev.id, this.liveCameraStreamURL);
@@ -706,7 +647,6 @@ export class CameraLiveController {
     }
     this.reconnectingP2PSessionId = null;
     this.clearCameraKeepAlive();
-    this.cancelAutoCloseCountdown();
     this.liveCameraHidden = false;
     const wasNegotiating = this.negotiationAbort !== null;
     this.stopLiveTransport();
@@ -723,10 +663,6 @@ export class CameraLiveController {
     this.liveCameraNeedsManualIp = false;
     this.liveCameraLocalIpError = null;
     this.liveCameraDraftIp = null;
-    if (this.detachedPipActive) {
-      this.detachedPipActive = false;
-      invokeTauriVoid("close_camera_pip_window");
-    }
     if (closingId && closingIsXiaomi && closingDev) {
       const retained = this.cloudStreamSessions.get(closingId);
       if (this.categoryEnabled) {
@@ -769,11 +705,6 @@ export class CameraLiveController {
       if (value === undefined || record[toId] !== undefined) return null;
       return { ...record, [toId]: value };
     };
-    const channels = copy(this.cameraChannels);
-    if (channels) {
-      this.cameraChannels = channels;
-      savePersistedRecord(CameraLiveController.CAMERA_CHANNELS_STORAGE_KEY, channels);
-    }
     const rotations = copy(this.cameraRotations);
     if (rotations) {
       this.cameraRotations = rotations;
@@ -977,15 +908,10 @@ export class CameraLiveController {
     this.liveCameraMode = null;
     this.liveCameraMjpegSrc = null;
     if (this.activeLiveCameraId) {
-      const binding = this.cameraBridgeBindings.get(this.activeLiveCameraId);
       const stopPayload = this.buildStopBridgePayload(this.activeLiveCameraId);
       this.cameraBridgeBindings.delete(this.activeLiveCameraId);
       if (this.categoryEnabled) {
-        if (binding?.genericCameraId) {
-          void this.runNativeCameraOperation("stop_generic_camera_bridge", { id: binding.genericCameraId });
-        } else {
-          void this.runNativeCameraOperation("stop_xiaomi_camera_bridge", stopPayload);
-        }
+        void this.runNativeCameraOperation("stop_xiaomi_camera_bridge", stopPayload);
       }
     }
   }
@@ -1094,13 +1020,6 @@ export class CameraLiveController {
     this.liveCameraImgEl?.remove();
     this.liveCameraImgEl = null;
     this.liveCameraMjpegSrc = name;
-    if (this.detachedPipActive) {
-      this.liveCameraMode = "mjpeg";
-      this.liveCameraLoading = false;
-      this.liveCameraError = null;
-      this.syncCameraPipState();
-      return;
-    }
     this.liveCameraMode = null;
     this.liveCameraLoading = true;
     const img = document.createElement("img");
@@ -1182,7 +1101,6 @@ export class CameraLiveController {
           unchangedCount = 0;
           img.src = `data:image/jpeg;base64,${jpeg}`;
           lastJpeg = jpeg;
-          this.host.onCameraFrameCaptured?.(this.activeLiveCameraId, jpeg);
         } else {
           unchangedCount += 1;
         }
@@ -1378,24 +1296,6 @@ export class CameraLiveController {
     this.host.saveSettings();
   }
 
-  public selectedCameraLens(dev: SmartDevice): CameraLens | null {
-    if (dev.kind.kind !== "camera") return null;
-    const lenses = dev.kind.lenses;
-    if (!lenses || lenses.length <= 1) return null;
-    const saved = this.cameraChannels[dev.id];
-    return lenses.find((lens) => lens.channel === saved) ?? lenses[0] ?? null;
-  }
-
-  public selectedCameraChannel(dev: SmartDevice): number {
-    return this.selectedCameraLens(dev)?.channel ?? 0;
-  }
-
-  public setCameraLensChannel(deviceId: string, channel: number): void {
-    const normalized = Math.max(0, Math.trunc(channel));
-    this.cameraChannels = { ...this.cameraChannels, [deviceId]: normalized };
-    savePersistedRecord(CameraLiveController.CAMERA_CHANNELS_STORAGE_KEY, this.cameraChannels);
-  }
-
   public commitCameraLocalIp(overrideRaw?: string): void {
     const id = this.activeLiveCameraId;
     if (!id) return;
@@ -1433,134 +1333,26 @@ export class CameraLiveController {
   }
 
   public reconnectCameraLiveView(streamUrlOverride?: string | null): void {
-    const dev = this.allDevicesWithGeneric().find((d) => d.id === this.activeLiveCameraId);
+    const dev = this.host.devices.find((d) => d.id === this.activeLiveCameraId);
     if (!dev || dev.kind.kind !== "camera") return;
-    const genericConfig = this.findGenericCameraConfig(dev.id);
-    if (!genericConfig && this.resolveCameraSource(dev).backend === "xiaomiCloud") {
+    if (this.resolveCameraSource(dev).backend === "xiaomiCloud") {
       this.reconnectingP2PSessionId = this.p2pSessionKeyForDevice(dev);
     }
     this.stopLiveTransport();
-    this.liveCameraQualityApplies = !genericConfig;
+    this.liveCameraQualityApplies = true;
     const rawStreamUrl = this.cameraStreamURLs[dev.id] ?? streamUrlOverride ?? null;
-    this.liveCameraStreamURL = genericConfig
-      ? null
-      : rawStreamUrl
-        ? this.normalizeWindowsCameraStreamUrl(rawStreamUrl)
-        : this.resolveHaCameraStreamUrl(dev);
+    this.liveCameraStreamURL = rawStreamUrl
+      ? this.normalizeWindowsCameraStreamUrl(rawStreamUrl)
+      : this.resolveHaCameraStreamUrl(dev);
     this.liveCameraError = null;
     this.liveCameraLoading = false;
-    if (genericConfig && window.__TAURI_INTERNALS__?.invoke) {
-      this.liveCameraLoading = true;
-      void this.bridgeGenericCameraToMjpeg(dev.id, genericConfig, this.detachedPipActive ? "sub" : "main");
-    } else if (this.liveCameraStreamURL && window.__TAURI_INTERNALS__?.invoke) {
+    if (this.liveCameraStreamURL && window.__TAURI_INTERNALS__?.invoke) {
       this.liveCameraLoading = true;
       void this.playCustomCameraUrl(dev.id, this.liveCameraStreamURL);
     } else if (!this.liveCameraStreamURL && this.resolveCameraSource(dev).backend === "xiaomiCloud") {
       void this.resolveCloudCameraStream(dev);
     }
     this.host.render();
-  }
-
-  private allDevicesWithGeneric(): SmartDevice[] {
-    const existing = this.host.devices;
-    const generic = this.host.settings.genericCameras ?? [];
-    if (generic.length === 0) return [...existing];
-    const seen = new Set(existing.map((d) => d.id));
-    const merged = [...existing];
-    for (const cam of generic) {
-      const synth = genericCameraToSmartDevice(cam, tr3("通用摄像机", "通用攝影機", "Generic Cameras"));
-      if (!seen.has(synth.id)) {
-        seen.add(synth.id);
-        merged.push(synth);
-      }
-    }
-    return merged;
-  }
-
-  private findGenericCameraConfig(deviceId: string): GenericCameraConfig | null {
-    const id = genericCameraIdFromDeviceId(deviceId);
-    if (!id) return null;
-    return (this.host.settings.genericCameras ?? []).find((c) => c.id === id) ?? null;
-  }
-
-  public async bridgeGenericCameraToMjpeg(
-    devId: string,
-    config: GenericCameraConfig,
-    profile: GenericCameraProfile,
-  ): Promise<boolean> {
-    if (!this.categoryEnabled || !window.__TAURI_INTERNALS__?.invoke) return false;
-    const token = this.liveCameraToken;
-    this.liveCameraLoading = true;
-    this.host.render();
-    try {
-      if (this.host.settings.blockControlWhileLocked) {
-        if (
-          await rejectIfControlBlockedWhileLocked(this.host, {
-            beforeRender: () => {
-              if (this.liveCameraToken === token && this.activeLiveCameraId === devId) {
-                this.liveCameraLoading = false;
-                this.liveCameraError = t("屏幕已锁定，已拦截设备控制指令");
-              }
-            },
-          })
-        ) {
-          return false;
-        }
-        if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId) return false;
-      }
-      const allowNonLocal =
-        isPrivateOrLocalCameraHost(config.host) ||
-        (this.host.settings.genericCameraConsentHosts ?? []).includes(normalizeGenericCameraHost(config.host));
-      const mjpegName = await this.runNativeCameraOperation<string>(
-        "bridge_generic_camera_stream",
-        {
-          id: config.id,
-          kind: config.kind,
-          host: config.host,
-          port: config.port ?? null,
-          path: config.path ?? null,
-          channel: config.channel ?? 1,
-          profile,
-          customSource: (profile === "sub" ? config.subStream ?? (config.kind === "rtsp" ? config.mainStream : undefined) : config.mainStream) ?? null,
-          allowNonLocal,
-        },
-        token,
-      );
-      if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId) {
-        if (token >= this.lastDisabledToken && mjpegName && this.activeLiveCameraId !== devId) {
-          void this.runNativeCameraOperation("stop_generic_camera_bridge", { id: config.id });
-        }
-        return false;
-      }
-      if (mjpegName) {
-        this.cameraBridgeBindings.set(devId, {
-          did: `generic_${config.id}`,
-          channel: 0,
-          subdid: null,
-          localHls: true,
-          genericCameraId: config.id,
-        });
-        this.liveCameraStreamURL = mjpegName;
-        this.liveCameraError = null;
-        this.liveCameraLoading = false;
-        this.startMjpegTransport(mjpegName);
-        this.host.render();
-        this.attachLiveMedia();
-        return true;
-      }
-      this.liveCameraStreamURL = null;
-      this.liveCameraError = t("本地视频桥接未返回可用流，请检查网络后重试");
-      this.liveCameraLoading = false;
-      this.host.render();
-    } catch (err) {
-      if (this.liveCameraToken === token && this.activeLiveCameraId === devId) {
-        this.liveCameraStreamURL = null;
-        this.liveCameraError = redactGenericCameraUrl(err instanceof Error ? err.message : String(err));
-        this.liveCameraLoading = false;
-        this.host.render();
-      }
-    }
-    return false;
   }
 
   public resolveCloudCameraStream(dev: SmartDevice): Promise<void> {
@@ -1591,7 +1383,7 @@ export class CameraLiveController {
       return;
     }
 
-    const channel = this.selectedCameraChannel(dev);
+    const channel = 0;
     const requiresHub = CameraHubCatalog.hubModel(sourceDev.model) !== null;
     const retained: RetainedCloudStream = { session };
     this.cloudStreamSessions.set(dev.id, retained);
@@ -1988,18 +1780,6 @@ export class CameraLiveController {
       });
     });
 
-    this.host.root.querySelectorAll<HTMLElement>("[data-cameralens]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const deviceId = btn.dataset.cameralens ?? "";
-        const dev = this.host.devices.find((d) => d.id === deviceId);
-        if (!dev || dev.kind.kind !== "camera") return;
-        const channel = Number(btn.dataset.cameralensChannel ?? "0");
-        if (!Number.isFinite(channel) || channel === this.selectedCameraChannel(dev)) return;
-        this.setCameraLensChannel(deviceId, channel);
-        this.reconnectCameraLiveView();
-      });
-    });
-
     this.host.root.querySelectorAll<HTMLElement>("[data-cameraquality]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const deviceId = btn.dataset.cameraquality ?? "";
@@ -2039,7 +1819,6 @@ export class CameraLiveController {
           `connectionMode: ${this.host.settings.connectionMode}`,
           `hasCustomURL: ${Boolean(this.cameraStreamURLs[dev.id])}`,
           `hasManualIP: ${Boolean(this.cameraLocalIPs[dev.id])}`,
-          `channel: ${this.selectedCameraChannel(dev)}`,
           ...formatGo2RtcSupervisorDiagnostics(supervisorStatus, redact),
           `error: ${redact(this.liveCameraError ?? "none")}`,
         ].join("\n");
@@ -2119,445 +1898,6 @@ export class CameraLiveController {
     button.setAttribute("aria-pressed", String(this.liveCameraMuted));
     button.classList.toggle("is-active", !this.liveCameraMuted);
   }
-
-  private requestDetachedPipWindow(
-    dev: SmartDevice,
-    options?: { readonly forceTopRight?: boolean; readonly stealFocus?: boolean },
-  ): void {
-    const invoke = window.__TAURI_INTERNALS__?.invoke;
-    if (!invoke) return;
-    const cameraId = dev.id;
-    const token = this.liveCameraToken;
-    const rotation = this.cameraRotation(cameraId);
-    const isPortrait = isPortraitDoorbellCamera(dev, rotation);
-    void invoke<boolean>("open_camera_pip_window", {
-      cameraId,
-      title: dev.name,
-      isPortrait,
-      forceTopRight: Boolean(options?.forceTopRight),
-      stealFocus: options?.stealFocus ?? true,
-    })
-      .then((opened) => {
-        if (opened !== true) return;
-        if (this.activeLiveCameraId !== cameraId || this.liveCameraToken !== token) return;
-        const wasDetached = this.detachedPipActive;
-        this.detachedPipActive = true;
-        if (!wasDetached) {
-          // Hand MJPEG pumping over to the independent PiP window without double-polling.
-          if (this.liveCameraMjpegSrc) {
-            this.liveCameraAbort?.abort();
-            this.liveCameraAbort = null;
-            this.liveCameraImgEl?.remove();
-            this.liveCameraImgEl = null;
-            this.liveCameraMode = "mjpeg";
-            this.liveCameraLoading = false;
-          }
-          invokeTauriVoid("set_pin_popover", { pin: this.host.shouldKeepPopoverPinned() });
-          this.host.render();
-        }
-        this.syncCameraPipState();
-      })
-      .catch(() => {
-        // Keep in-panel fallback if the runtime does not expose the PiP window command.
-      });
-  }
-
-  public buildCameraPipSnapshot(): CameraPipSnapshot | null {
-    const dev = this.host.devices.find((d) => d.id === this.activeLiveCameraId);
-    if (!dev || dev.kind.kind !== "camera") return null;
-    const k = dev.kind;
-    const customURL = this.cameraStreamURLs[dev.id] ?? "";
-    const savedManualIp = this.cameraLocalIPs[dev.id] ?? "";
-    const rotation = this.cameraRotation(dev.id);
-    const isPortrait = isPortraitDoorbellCamera(dev, rotation);
-    let mediaKind: CameraPipMediaKind;
-    if (!k.isOn) {
-      mediaKind = "sleeping";
-    } else if (this.liveCameraMode || this.liveCameraMjpegSrc) {
-      mediaKind = "frames";
-    } else if (this.liveCameraLoading) {
-      mediaKind = "loading";
-    } else if (this.liveCameraError) {
-      mediaKind = "error";
-    } else if (this.liveCameraStreamURL && this.isOwnedGo2rtcApiUrl(this.liveCameraStreamURL)) {
-      mediaKind = "loading";
-    } else if (this.liveCameraStreamURL && /^https?:/i.test(this.liveCameraStreamURL)) {
-      mediaKind = /\.(jpg|jpeg|png)|snapshot|camera_proxy|frame\.jpeg|mjpeg/i.test(
-        this.liveCameraStreamURL,
-      )
-        ? "image"
-        : "video";
-    } else if (this.host.settings.connectionMode === "demo") {
-      mediaKind = "demo";
-    } else {
-      mediaKind = "error";
-    }
-    const playableCameras = this.allDevicesWithGeneric()
-      .filter((item) => item.kind.kind === "camera" && (item.id === dev.id || !CameraHubCatalog.isHub(item.model)))
-      .map((cam) => ({
-        id: cam.id,
-        name: cam.name,
-        roomName: cam.roomName,
-        isActiveOnline: cam.isOnline && cam.kind.kind === "camera" && cam.kind.isOn,
-      }));
-    const isGeneric = isGenericCameraDeviceId(dev.id);
-    const hasDualLenses =
-      !isGeneric && this.host.settings.connectionMode === "xiaomiCloud" && !customURL && (k.lenses?.length ?? 0) > 1;
-    const showManualIpFallback =
-      !isGeneric &&
-      this.host.settings.connectionMode === "xiaomiCloud" &&
-      !customURL &&
-      (this.liveCameraNeedsManualIp || Boolean(savedManualIp) || Boolean(this.liveCameraLocalIpError));
-    return {
-      cameraId: dev.id,
-      name: dev.name,
-      roomName: dev.roomName,
-      isPortrait,
-      mediaKind,
-      mjpegSrc: this.liveCameraMjpegSrc,
-      streamURL: this.liveCameraStreamURL,
-      isOn: k.isOn,
-      powerWritable: k.powerWritable !== false,
-      isNight: k.nightShot?.toLowerCase() === "on",
-      nightShot: k.nightShot,
-      availableNightShots: k.availableNightShots,
-      motionDetectionEntityId: k.motionDetectionEntityId,
-      isMotionDetectionOn: Boolean(k.isMotionDetectionOn),
-      rotation,
-      muted: this.liveCameraMuted,
-      error: this.liveCameraError,
-      showingURLInput: this.liveCameraShowingURLInput,
-      customURL,
-      showManualIpFallback,
-      savedManualIp,
-      draftManualIp: this.liveCameraDraftIp ?? savedManualIp,
-      manualIpError: this.liveCameraLocalIpError,
-      showQualityBar:
-        this.host.settings.connectionMode === "xiaomiCloud" &&
-        !customURL &&
-        this.liveCameraQualityApplies &&
-        !this.liveCameraLoading,
-      quality: this.cameraStreamQualities[dev.id] ?? DEFAULT_CAMERA_STREAM_QUALITY,
-      lenses: hasDualLenses ? (k.lenses ?? []) : [],
-      activeLensChannel: this.selectedCameraChannel(dev),
-      playableCameras,
-      autoCloseRemainingSeconds:
-        this.autoCloseCameraId === dev.id ? this.autoCloseRemainingSeconds : null,
-      autoOpenOnEvent: this.isCameraAutoOpenEnabled(dev.id),
-      pinnedSwitches: this.pinnedSwitchesForCamera(dev.id).map((sw) => ({
-        id: sw.id,
-        name: sw.name,
-        isOn: isActiveDevice(sw),
-        isOnline: sw.isOnline,
-      })),
-      availablePinSwitches: this.host.devices
-        .filter((item) => item.id !== dev.id && isPinnableCameraSwitch(item))
-        .map((sw) => ({
-          id: sw.id,
-          name: sw.name,
-          isOn: isActiveDevice(sw),
-          isOnline: sw.isOnline,
-        })),
-    };
-  }
-
-  public isCameraAutoOpenEnabled(cameraId: string): boolean {
-    return this.cameraAutoOpenIds[cameraId] === true;
-  }
-
-  public setCameraAutoOpen(cameraId: string, enabled: boolean): void {
-    if (enabled) {
-      this.cameraAutoOpenIds[cameraId] = true;
-    } else {
-      delete this.cameraAutoOpenIds[cameraId];
-    }
-    savePersistedRecord(CameraLiveController.CAMERA_AUTO_OPEN_STORAGE_KEY, this.cameraAutoOpenIds);
-  }
-
-  public pinnedSwitchesForCamera(cameraId: string): SmartDevice[] {
-    const ids = sanitizePinnedSwitchIds(this.cameraPinnedSwitches[cameraId] ?? []);
-    const out: SmartDevice[] = [];
-    for (const id of ids) {
-      const dev = this.host.devices.find((d) => d.id === id && isPinnableCameraSwitch(d));
-      if (dev) out.push(dev);
-    }
-    return out;
-  }
-
-  public toggleCameraPinnedSwitch(cameraId: string, switchId: string): void {
-    const current = sanitizePinnedSwitchIds(this.cameraPinnedSwitches[cameraId] ?? []);
-    const idx = current.indexOf(switchId);
-    let next: string[];
-    if (idx >= 0) {
-      next = current.filter((id) => id !== switchId);
-    } else if (current.length < MAX_PINNED_CAMERA_SWITCHES) {
-      next = [...current, switchId];
-    } else {
-      next = [...current.slice(1), switchId];
-    }
-    if (next.length === 0) {
-      delete this.cameraPinnedSwitches[cameraId];
-    } else {
-      this.cameraPinnedSwitches[cameraId] = next;
-    }
-    savePersistedRecord(
-      CameraLiveController.CAMERA_PINNED_SWITCHES_STORAGE_KEY,
-      this.cameraPinnedSwitches,
-    );
-  }
-
-  public cancelAutoCloseCountdown(): void {
-    if (this.autoCloseTimer !== null) {
-      clearInterval(this.autoCloseTimer);
-      this.autoCloseTimer = null;
-    }
-    const hadCountdown = this.autoCloseRemainingSeconds !== null;
-    this.autoCloseRemainingSeconds = null;
-    this.autoCloseCameraId = null;
-    if (hadCountdown) {
-      this.syncCameraPipState();
-    }
-  }
-
-  public armAutoCloseCountdown(cameraId: string, seconds = DEFAULT_CAMERA_PIP_AUTO_CLOSE_SECONDS): void {
-    this.cancelAutoCloseCountdown();
-    const clamped = Math.min(300, Math.max(1, Math.round(seconds)));
-    this.autoCloseCameraId = cameraId;
-    this.autoCloseRemainingSeconds = clamped;
-    this.syncCameraPipState();
-    const timer = setInterval(() => {
-      if (this.autoCloseCameraId !== cameraId || this.activeLiveCameraId !== cameraId) {
-        this.cancelAutoCloseCountdown();
-        return;
-      }
-      const next = (this.autoCloseRemainingSeconds ?? 1) - 1;
-      if (next <= 0) {
-        this.cancelAutoCloseCountdown();
-        this.closeCameraLiveView();
-        return;
-      }
-      this.autoCloseRemainingSeconds = next;
-      this.syncCameraPipState();
-    }, 1_000);
-    if (typeof timer === "object" && timer !== null && "unref" in timer) {
-      (timer as { unref(): void }).unref();
-    }
-    this.autoCloseTimer = timer;
-  }
-
-  /**
-   * Evaluates a doorbell/alarm camera event against per-camera opt-in (OFF by default),
-   * lock-screen block, and Focus/DND policy (#475: doorbell is never suppressed).
-   * When permitted, opens the PiP at top-right without stealing keyboard focus and starts
-   * a visible auto-close countdown.
-   */
-  public handleCameraEventForAutoOpen(args: {
-    readonly cameraId: string;
-    readonly kind: CameraEventKind;
-    readonly isLocked: boolean;
-    readonly isFocusActive: boolean;
-    readonly dismissSeconds?: number;
-  }): boolean {
-    if (
-      !shouldAutoOpenCameraPipOnEvent({
-        eventKind: args.kind,
-        cameraOptIn: this.isCameraAutoOpenEnabled(args.cameraId),
-        isLocked: args.isLocked,
-        isFocusActive: args.isFocusActive,
-      })
-    ) {
-      return false;
-    }
-    const dev = this.host.devices.find(
-      (d) => d.id === args.cameraId && d.kind.kind === "camera" && d.isOnline,
-    );
-    if (!dev) return false;
-    const seconds = args.dismissSeconds ?? DEFAULT_CAMERA_PIP_AUTO_CLOSE_SECONDS;
-    if (this.activeLiveCameraId === dev.id && !this.liveCameraHidden) {
-      if (this.autoCloseCameraId === dev.id) {
-        this.armAutoCloseCountdown(dev.id, seconds);
-      }
-      return true;
-    }
-    this.openCameraLiveView(dev.id, { forceTopRight: true, stealFocus: false });
-    this.armAutoCloseCountdown(dev.id, seconds);
-    return true;
-  }
-  public syncCameraPipState(): void {
-    if (!this.detachedPipActive) return;
-    const snap = this.buildCameraPipSnapshot();
-    if (!snap) return;
-    invokeTauriVoid("sync_camera_pip_state", { payloadJson: JSON.stringify(snap) });
-  }
-
-  public bindPipWindowEvents(ownerWin: Window): () => void {
-    const onClosed = () => {
-      if (this.activeLiveCameraId !== null || this.detachedPipActive) {
-        this.detachedPipActive = false;
-        this.closeCameraLiveView();
-      }
-    };
-    const onAction = (event: Event) => {
-      const raw = (event as CustomEvent<string>).detail;
-      if (typeof raw !== "string") return;
-      try {
-        const action = JSON.parse(raw) as CameraPipAction;
-        if (action && typeof action.type === "string") {
-          this.handlePipAction(action);
-        }
-      } catch {
-        // Ignore malformed action payloads.
-      }
-    };
-    ownerWin.addEventListener("menumijia:camera-pip-closed", onClosed);
-    ownerWin.addEventListener("menumijia:camera-pip-action", onAction);
-    return () => {
-      ownerWin.removeEventListener("menumijia:camera-pip-closed", onClosed);
-      ownerWin.removeEventListener("menumijia:camera-pip-action", onAction);
-    };
-  }
-
-  public handlePipAction(action: CameraPipAction): void {
-    if (action.type !== "frameCaptured") {
-      this.cancelAutoCloseCountdown();
-    }
-    switch (action.type) {
-      case "interact":
-        return;
-      case "close":
-        this.closeCameraLiveView();
-        return;
-      case "togglePinnedSwitch": {
-        const target = this.host.devices.find((d) => d.id === action.deviceId);
-        if (target && isPinnableCameraSwitch(target)) {
-          this.host.toggleDevice?.(target);
-        }
-        return;
-      }
-      case "setAutoOpen": {
-        const camId = this.activeLiveCameraId;
-        if (!camId) return;
-        this.setCameraAutoOpen(camId, Boolean(action.enabled));
-        this.syncCameraPipState();
-        return;
-      }
-      case "togglePinSelection": {
-        const camId = this.activeLiveCameraId;
-        if (!camId || !action.deviceId) return;
-        this.toggleCameraPinnedSwitch(camId, action.deviceId);
-        this.syncCameraPipState();
-        return;
-      }
-      case "reload":
-        this.reconnectCameraLiveView();
-        this.syncCameraPipState();
-        return;
-      case "rotate":
-        this.rotateActiveCamera();
-        this.syncCameraPipState();
-        return;
-      case "toggleMute":
-        this.liveCameraMuted = !this.liveCameraMuted;
-        this.syncCameraPipState();
-        return;
-      case "switchCamera":
-        if (action.deviceId && action.deviceId !== this.activeLiveCameraId) {
-          this.openCameraLiveView(action.deviceId);
-        }
-        return;
-      case "setLens": {
-        const dev = this.host.devices.find((d) => d.id === action.deviceId);
-        if (!dev || dev.kind.kind !== "camera") return;
-        if (action.channel !== this.selectedCameraChannel(dev)) {
-          this.setCameraLensChannel(action.deviceId, action.channel);
-          this.reconnectCameraLiveView();
-          this.syncCameraPipState();
-        }
-        return;
-      }
-      case "setQuality": {
-        const dev = this.host.devices.find((d) => d.id === action.deviceId);
-        if (!dev || dev.kind.kind !== "camera") return;
-        const q = normalizeCameraStreamQuality(action.quality);
-        if (q !== (this.cameraStreamQualities[action.deviceId] ?? DEFAULT_CAMERA_STREAM_QUALITY)) {
-          this.setCameraStreamQuality(action.deviceId, q);
-          this.reconnectCameraLiveView();
-          this.syncCameraPipState();
-        }
-        return;
-      }
-      case "togglePower": {
-        const dev = this.host.devices.find((d) => d.id === action.deviceId);
-        if (dev) this.host.toggleDevice?.(dev);
-        return;
-      }
-      case "toggleMotion": {
-        const dev = this.host.devices.find((d) => d.id === action.deviceId);
-        if (!dev || dev.kind.kind !== "camera" || !dev.kind.motionDetectionEntityId) return;
-        const nextMotion = !dev.kind.isMotionDetectionOn;
-        void this.host.executeSingleCommand?.(
-          dev,
-          { kind: "setSwitch", entityId: dev.kind.motionDetectionEntityId, isOn: nextMotion },
-          t("已{action}{name}移动侦测", { action: nextMotion ? t("开启") : t("关闭"), name: dev.name }),
-        );
-        return;
-      }
-      case "setNightShot": {
-        const dev = this.host.devices.find((d) => d.id === action.deviceId);
-        if (!dev || dev.kind.kind !== "camera" || !action.mode) return;
-        void this.host.executeSingleCommand?.(
-          dev,
-          { kind: "setSelectOption", entityId: dev.kind.entityId, option: action.mode },
-          t("已将{name}设为{mode}", { name: dev.name, mode: localizeNightShot(action.mode) }),
-        );
-        return;
-      }
-      case "toggleUrlInput":
-        this.liveCameraShowingURLInput = !this.liveCameraShowingURLInput;
-        this.syncCameraPipState();
-        return;
-      case "saveCustomUrl": {
-        const id = this.activeLiveCameraId;
-        if (!id) return;
-        const val = action.url.trim();
-        if (val) this.cameraStreamURLs[id] = val;
-        else delete this.cameraStreamURLs[id];
-        this.host.settings.cameraStreamURLs = { ...this.cameraStreamURLs };
-        this.host.saveSettings();
-        this.liveCameraShowingURLInput = false;
-        this.reconnectCameraLiveView();
-        this.syncCameraPipState();
-        return;
-      }
-      case "saveManualIp":
-        this.liveCameraDraftIp = action.ip;
-        this.commitCameraLocalIp(action.ip);
-        this.syncCameraPipState();
-        return;
-      case "clearManualIp":
-        this.clearCameraLocalIp();
-        this.syncCameraPipState();
-        return;
-      case "copyDiag": {
-        const dev = this.host.devices.find((d) => d.id === this.activeLiveCameraId);
-        if (!dev || dev.kind.kind !== "camera") return;
-        const report = [
-          "MenuBarHome Camera Diagnostics (Windows PiP)",
-          `model: ${dev.model}`,
-          `online: ${dev.isOnline}`,
-          `isOn: ${dev.kind.isOn}`,
-          `connectionMode: ${this.host.settings.connectionMode}`,
-        ].join("\n");
-        void navigator.clipboard?.writeText(report).catch(() => {});
-        return;
-      }
-      case "frameCaptured":
-        if (action.cameraId && action.jpegBase64) {
-          this.host.onCameraFrameCaptured?.(action.cameraId, action.jpegBase64);
-        }
-        return;
-    }
-  }
 }
 
 function loadRawStorageMap(key: string): Record<string, unknown> {
@@ -2581,17 +1921,6 @@ function savePersistedRecord(key: string, record: Readonly<Record<string, unknow
   }
 }
 
-function loadPersistedCameraChannels(): Record<string, number> {
-  const raw = loadRawStorageMap(CameraLiveController.CAMERA_CHANNELS_STORAGE_KEY);
-  const out: Record<string, number> = {};
-  for (const [id, value] of Object.entries(raw)) {
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-      out[id] = Math.trunc(value);
-    }
-  }
-  return out;
-}
-
 function loadPersistedCameraRotations(): Record<string, CameraRotationDeg> {
   const raw = loadRawStorageMap(CameraLiveController.CAMERA_ROTATIONS_STORAGE_KEY);
   const out: Record<string, CameraRotationDeg> = {};
@@ -2610,29 +1939,6 @@ function loadPersistedCameraLocalIPs(): Record<string, string> {
     if (typeof value === "string") {
       const valid = parsePrivateLanIpv4(value);
       if (valid) out[id] = valid;
-    }
-  }
-  return out;
-}
-
-function loadPersistedCameraAutoOpenIds(): Record<string, boolean> {
-  const raw = loadRawStorageMap(CameraLiveController.CAMERA_AUTO_OPEN_STORAGE_KEY);
-  const out: Record<string, boolean> = {};
-  for (const [id, value] of Object.entries(raw)) {
-    if (value === true) out[id] = true;
-  }
-  return out;
-}
-
-function loadPersistedCameraPinnedSwitches(): Record<string, string[]> {
-  const raw = loadRawStorageMap(CameraLiveController.CAMERA_PINNED_SWITCHES_STORAGE_KEY);
-  const out: Record<string, string[]> = {};
-  for (const [id, value] of Object.entries(raw)) {
-    if (Array.isArray(value)) {
-      const cleaned = sanitizePinnedSwitchIds(
-        value.filter((item): item is string => typeof item === "string"),
-      );
-      if (cleaned.length > 0) out[id] = cleaned;
     }
   }
   return out;

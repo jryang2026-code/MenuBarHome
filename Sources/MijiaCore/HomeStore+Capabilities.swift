@@ -1308,7 +1308,7 @@ extension HomeStore {
     func syncIndexedDevices(from currentDevices: [SmartDevice]) {
         guard !currentDevices.isEmpty else { return }
         var changed = false
-        for device in currentDevices where !device.id.hasPrefix(GenericCameraSource.devicePrefix) {
+        for device in currentDevices {
             let entry = makeIndexedDevice(from: device)
             if indexedDevicesById[device.id] != entry {
                 indexedDevicesById[device.id] = entry
@@ -1717,7 +1717,6 @@ extension HomeStore {
     }
 
     func inferSource(for device: SmartDevice) -> (ConnectionCapabilityID?, String) {
-        if device.id.hasPrefix(GenericCameraSource.devicePrefix) { return (nil, "local") }
         let haManaged = hasHASource || explicitlyDisabledConnections.contains(.homeAssistant)
         let miManaged = !miAccounts.isEmpty || hasMiSource || explicitlyDisabledConnections.contains(.xiaomiCloud)
         if homeBackend != .demo {
@@ -1818,7 +1817,7 @@ extension HomeStore {
                 enabled.insert(SafetySignalKind(sensorAlertKind: kind))
             }
         }
-        if doorbellAutoPopup || doorbellChime { enabled.insert(.doorbell) }
+        if doorbellChime { enabled.insert(.doorbell) }
         return SafetyRetentionPolicy(enabledSignals: enabled, starredDeviceIds: favoriteDeviceIds)
     }
 

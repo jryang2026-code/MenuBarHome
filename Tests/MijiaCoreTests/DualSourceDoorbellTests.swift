@@ -79,7 +79,6 @@ struct DualSourceDoorbellTests {
 
         let store = HomeStore(provider: MockHomeProvider(snapshot: result.home), defaults: InMemoryUserDefaults())
         store.enableSafetyAlerts = false
-        store.doorbellAutoPopup = false
         store.doorbellChime = true
         store.devices = result.home.devices
         let impact = store.previewDeviceCategorySelection(Set(DeviceCategoryID.allCases).subtracting([.camera]))
@@ -587,7 +586,6 @@ struct DualSourceDoorbellTests {
             store.deviceBackends[Self.haID] == .xiaomiCloud &&
             store.devices.first?.isOnline == true
         }
-        store.doorbellAutoPopup = true
         store.doorbellChime = true
         let popups = PopupLog()
         store.onDoorbellRing = { popups.items.append($0) }
@@ -615,7 +613,7 @@ struct DualSourceDoorbellTests {
             store.homes.contains { $0.id == miMarker }
         }
 
-        #expect(popups.items == [DoorbellResponse(cameraDeviceId: Self.haID, playsChime: true, dismissAfter: .seconds(60))])
+        #expect(popups.items == [DoorbellResponse(playsChime: true)])
         #expect(store.recentDoorbellRings.count == 1)
     }
 }

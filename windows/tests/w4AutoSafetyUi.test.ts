@@ -567,7 +567,7 @@ describe("Wave 4 · Active Safety Guard, Security Sensor Alerts & HA Doorbell Se
     assert.doesNotMatch(alert?.alert.title ?? "", /入户门磁/);
   });
 
-  it("persists HA doorbell auto-popup, chime, and auto-close seconds across restarts and governs live rings", async () => {
+  it("persists HA doorbell chime across restarts and governs live rings without auto-opening live video", async () => {
     const app = createCloudApp({ connectionMode: "homeAssistant", haBaseURL: "http://ha.local:8123", haToken: "tok" });
     const cam = makeCamera();
     app.devices = [cam];
@@ -580,10 +580,11 @@ describe("Wave 4 · Active Safety Guard, Security Sensor Alerts & HA Doorbell Se
     getHostActivityCenter(app, { doorbellScheduler: scheduler });
 
     app.openSettingsSheet("safety");
+    assert.equal(document.querySelector("#settings-doorbell-auto-popup"), null);
+    assert.equal(document.querySelector("#settings-doorbell-seconds"), null);
     toggleCheck("#settings-doorbell-chime", true);
-    selectValue("#settings-doorbell-seconds", "120");
-    assert.equal(loadSafetyGuardPrefs().doorbellPopupSeconds, 120);
     assert.equal(loadSafetyGuardPrefs().doorbellChime, true);
+    assert.ok(localStorage.getItem(SAFETY_GUARD_PREFS_KEY));
 
     const baseSnap = {
       entities: [{ entity_id: "event.front_doorbell", device_id: "cam_front" }, { entity_id: "camera.front_door", device_id: "cam_front" }],
@@ -597,19 +598,9 @@ describe("Wave 4 · Active Safety Guard, Security Sensor Alerts & HA Doorbell Se
     await ingestHostHASnapshotForDoorbell(app, baseSnap, { isLocked: false, nowMs: scheduler.nowMs });
     const res1 = await ingestHostHASnapshotForDoorbell(app, ringSnap1, { isLocked: false, nowMs: scheduler.nowMs + 1000 });
     assert.equal(res1.length, 1);
-    assert.equal(res1[0]?.cameraDeviceId, cam.id);
+    assert.equal(res1[0]?.cameraDeviceId, null);
     assert.equal(res1[0]?.playsChime, true);
-    assert.equal(res1[0]?.dismissAfterSeconds, 120);
-    assert.equal(app.cameraLive.activeLiveCameraId, cam.id);
-
-    scheduler.advanceBy(60_000);
-    assert.equal(app.cameraLive.liveCameraHidden, false);
-    scheduler.advanceBy(60_000);
-    assert.equal(app.cameraLive.liveCameraHidden, true);
-
-    toggleCheck("#settings-doorbell-auto-popup", false);
-    assert.equal(element<HTMLSelectElement>("#settings-doorbell-seconds").disabled, true);
-    assert.ok(localStorage.getItem(SAFETY_GUARD_PREFS_KEY));
+    assert.equal(app.cameraLive.activeLiveCameraId, null);
 
     const restartedApp = new MenuMijiaWindowsApp(element("#app"));
     restartedApp.devices = [cam];
@@ -620,6 +611,7 @@ describe("Wave 4 · Active Safety Guard, Security Sensor Alerts & HA Doorbell Se
     };
     const res2 = await ingestHostHASnapshotForDoorbell(restartedApp, ringSnap2, { isLocked: false, nowMs: 2_005_000 });
     assert.equal(res2[0]?.cameraDeviceId, null);
+    assert.equal(res2[0]?.playsChime, true);
     assert.equal(restartedApp.cameraLive.activeLiveCameraId, null);
   });
 });

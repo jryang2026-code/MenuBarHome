@@ -1245,8 +1245,7 @@ export class PanelRenderPipeline {
       expandedDeviceId: host.expandedDeviceId,
       isCameraOpen:
         host.cameraLive.activeLiveCameraId !== null &&
-        !host.cameraLive.liveCameraHidden &&
-        !host.cameraLive.isDetachedPipActive,
+        !host.cameraLive.liveCameraHidden,
       cameraDeviceId: host.cameraLive.activeLiveCameraId,
       isMenuOpen: host.isHomeMenuOpen || host.ctxMenu !== null,
       isPromptOpen: host.prompt !== null,

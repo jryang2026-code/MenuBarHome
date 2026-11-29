@@ -319,7 +319,7 @@ afterEach(async () => {
   await closeTestWindow(dom);
 });
 
-describe("CameraLiveController dual-lens, gateway, manual IP, rotation & multi-camera HUD", () => {
+describe("CameraLiveController gateway, manual IP, rotation & multi-camera HUD", () => {
   it("cancels camera standby and serializes a rapid disable and reopen with a pending bridge", async (test) => {
     let finishStart!: (result: string) => void;
     const firstStart = new Promise<string>((resolve) => { finishStart = resolve; });
@@ -382,46 +382,6 @@ describe("CameraLiveController dual-lens, gateway, manual IP, rotation & multi-c
     assert.equal(live.activeLiveCameraId, id);
     assert.equal(live.liveCameraKeepAliveTimer, null);
     live.closeCameraLiveView();
-  });
-
-  it("renders dual-lens pills, persists channel per camera, and switches channels cleanly", async () => {
-    const ctx = await mountCloudCameraApp({
-      devices: [
-        {
-          did: "cam-dual",
-          name: "客厅双摄",
-          model: "isa.camera.500dh",
-          localip: "192.168.1.50",
-        },
-      ],
-    });
-    await waitFor(() => document.querySelector('[data-body-device="cam-dual"]') !== null);
-    await click('[data-open-camera="cam-dual"]');
-    await waitFor(() => ctx.frameSrcs.includes("cam_mjpeg_camdual"));
-
-    const pills = Array.from(document.querySelectorAll<HTMLElement>("[data-cameralens]"));
-    assert.equal(pills.length, 2);
-    assert.equal(pills[0]?.textContent?.trim(), "广角");
-    assert.equal(pills[1]?.textContent?.trim(), "长焦");
-    assert.equal(pills[0]?.classList.contains("is-active"), true);
-    assert.equal("channel" in (ctx.bridgeCalls[0] ?? {}), false);
-
-    // Switch to telephoto lens (channel 1)
-    await click('[data-cameralens="cam-dual"][data-cameralens-channel="1"]');
-    await waitFor(() => ctx.bridgeCalls.length === 2 && ctx.frameSrcs.includes("cam_mjpeg_camdual_c1"));
-    assert.deepEqual(ctx.stopBridgeCalls[0], { did: "cam-dual" });
-    assert.equal(ctx.bridgeCalls[1]?.["channel"], 1);
-
-    const savedChannels = JSON.parse(
-      localStorage.getItem(CameraLiveController.CAMERA_CHANNELS_STORAGE_KEY) ?? "{}",
-    ) as Record<string, number>;
-    assert.equal(savedChannels["cam-dual"], 1);
-
-    // Switching back to wide lens (channel 0) tears down channel 1
-    await click('[data-cameralens="cam-dual"][data-cameralens-channel="0"]');
-    await waitFor(() => ctx.bridgeCalls.length === 3);
-    assert.deepEqual(ctx.stopBridgeCalls[1], { did: "cam-dual", channel: 1 });
-    assert.equal("channel" in (ctx.bridgeCalls[2] ?? {}), false);
   });
 
   it("routes battery cameras through their online indoor hub with subdid and supports manual LAN IP save & clear", async () => {
@@ -592,44 +552,6 @@ describe("CameraLiveController dual-lens, gateway, manual IP, rotation & multi-c
       element('[data-cameraswitch="cam-b"]').classList.contains("is-active"),
       true,
     );
-  });
-
-  it("guards rapid lens switches with liveCameraToken so a superseded channel negotiation cannot take over", async () => {
-    let releaseChannel1Bridge: ((val: string) => void) | null = null;
-    const ctx = await mountCloudCameraApp({
-      devices: [
-        {
-          did: "cam-race",
-          name: "门厅双摄",
-          model: "isa.camera.500dh",
-          localip: "192.168.1.70",
-        },
-      ],
-      bridgeResult: (args) => {
-        if (args["channel"] === 1) {
-          return new Promise<string>((resolve) => {
-            releaseChannel1Bridge = resolve;
-          });
-        }
-        return "cam_h264_camrace|cam_mjpeg_camrace";
-      },
-    });
-    await waitFor(() => document.querySelector('[data-body-device="cam-race"]') !== null);
-    await click('[data-open-camera="cam-race"]');
-    await waitFor(() => ctx.frameSrcs.includes("cam_mjpeg_camrace"));
-
-    // Click telephoto (channel 1), wait until start_xiaomi_camera_bridge is in-flight, then immediately switch back to wide (channel 0)
-    await click('[data-cameralens="cam-race"][data-cameralens-channel="1"]');
-    await waitFor(() => releaseChannel1Bridge !== null);
-    await click('[data-cameralens="cam-race"][data-cameralens-channel="0"]');
-    assert.equal(ctx.bridgeCalls.length, 2);
-
-    ctx.frameSrcs.length = 0;
-    releaseChannel1Bridge!("cam_h264_camrace_c1|cam_mjpeg_camrace_c1");
-    await waitFor(() => ctx.bridgeCalls.length === 3 && ctx.frameSrcs.includes("cam_mjpeg_camrace"));
-
-    assert.equal(ctx.frameSrcs.includes("cam_mjpeg_camrace_c1"), false);
-    assert.equal(ctx.app.cameraLive.liveCameraStreamURL, "cam_mjpeg_camrace");
   });
 
   it("preserves manual LAN IP draft across background renders and consumes bridge bindings when switching to custom HLS", async () => {
@@ -1024,7 +946,6 @@ describe("CameraLiveController dual-lens, gateway, manual IP, rotation & multi-c
     const customUrl = "http://192.168.50.10:1984/snapshot.jpg?src=cam";
     ctrl.activeLiveCameraId = "cam-a";
     ctrl.rotateActiveCamera();
-    ctrl.setCameraLensChannel("cam-a", 1);
     ctrl.setCameraStreamQuality("cam-a", "hd");
     ctrl.cameraLocalIPs = { ...ctrl.cameraLocalIPs, "cam-a": "192.168.50.88" };
     ctrl.cameraStreamURLs = { ...ctrl.cameraStreamURLs, "cam-a": customUrl };
@@ -1036,7 +957,6 @@ describe("CameraLiveController dual-lens, gateway, manual IP, rotation & multi-c
     assert.equal(ctrl.retargetActiveLiveCamera("ha-cam-a"), true);
 
     assert.equal(ctrl.cameraRotation("ha-cam-a"), 90, "a saved turn must survive the rename");
-    assert.equal(ctrl.cameraChannels["ha-cam-a"], 1, "the selected lens must survive the rename");
     assert.equal(ctrl.cameraLocalIPs["ha-cam-a"], "192.168.50.88");
     assert.equal(ctrl.cameraStreamQualities["ha-cam-a"], "hd");
     assert.equal(ctrl.cameraStreamURLs["ha-cam-a"], customUrl);
@@ -1050,10 +970,6 @@ describe("CameraLiveController dual-lens, gateway, manual IP, rotation & multi-c
       localStorage.getItem(CameraLiveController.CAMERA_ROTATIONS_STORAGE_KEY) ?? "{}",
     ) as Record<string, unknown>;
     assert.equal(savedRotations["ha-cam-a"], 90);
-    const savedChannels = JSON.parse(
-      localStorage.getItem(CameraLiveController.CAMERA_CHANNELS_STORAGE_KEY) ?? "{}",
-    ) as Record<string, unknown>;
-    assert.equal(savedChannels["ha-cam-a"], 1);
     const savedIPs = JSON.parse(
       localStorage.getItem(CameraLiveController.CAMERA_LOCAL_IPS_STORAGE_KEY) ?? "{}",
     ) as Record<string, unknown>;

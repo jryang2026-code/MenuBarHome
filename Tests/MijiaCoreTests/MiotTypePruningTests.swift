@@ -148,7 +148,6 @@ struct MiotTypePruningTests {
         let device = try #require(home.devices.first)
         let store = HomeStore(provider: MockHomeProvider(snapshot: home), defaults: InMemoryUserDefaults())
         store.enableSafetyAlerts = true
-        store.doorbellAutoPopup = false
         store.doorbellChime = false
         store.setSensorAlertEnabled(.motion, true)
         store.devices = home.devices

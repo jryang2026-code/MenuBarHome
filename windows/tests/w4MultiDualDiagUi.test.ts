@@ -2693,10 +2693,6 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
           availableNightShots: ["auto", "off"],
           isMotionDetectionOn: true,
           motionDetectionEntityId: null,
-          lenses: [
-            { role: "main", channel: 0, label: "全景" },
-            { role: "secondary", channel: 1, label: "特写" },
-          ],
         },
       },
       {

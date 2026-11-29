@@ -222,7 +222,7 @@ describe("Windows interactive notifications", () => {
         },
       ],
     };
-    await ingestHostHASnapshotForDoorbell(app, baseSnap, { isLocked: false, autoPopup: false });
+    await ingestHostHASnapshotForDoorbell(app, baseSnap, { isLocked: false });
     await ingestHostHASnapshotForDoorbell(
       app,
       {
@@ -235,7 +235,7 @@ describe("Windows interactive notifications", () => {
           },
         ],
       },
-      { isLocked: false, autoPopup: false },
+      { isLocked: false },
     );
     await flushAsync();
 

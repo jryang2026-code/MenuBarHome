@@ -4,7 +4,7 @@
 
 A quick lookup by device type. "Control" means the panel can switch or adjust it; "Read only" means it shows status but cannot be commanded from here. Every row names the capability it comes from in [`capabilities.json`](capabilities.json), and `scripts/check_supported_devices.py` fails the lint if this page and that file disagree.
 
-This page covers devices that reach the app through **Mi Home** (QR sign-in) or **Home Assistant**, plus optional local **read-only generic IP cameras**. Other ecosystems such as **Google Home, Apple HomeKit (HomeKit Device), Tuya, and Matter/Zigbee** are supported by aggregating them in **Home Assistant** and connecting Home Assistant here.
+This page covers devices that reach the app through **Mi Home** (QR sign-in) or **Home Assistant**. Other ecosystems such as **Google Home, Apple HomeKit (HomeKit Device), Tuya, and Matter/Zigbee** are supported by aggregating them in **Home Assistant** and connecting Home Assistant here.
 
 ## By device type
 
@@ -22,7 +22,7 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 | Fridges, kettles, cookers, ovens | Control | Temperatures and modes; start/pause where the model offers them | `fridges-kitchen` |
 | Robot vacuums | Control | Starting asks first | — |
 | Speakers | Control | Volume, mute, play state, Now Playing, and XiaoAI TTS / text directives on both platforms | `dehumidifiers-blankets-diffusers-speakers` |
-| Cameras and video doorbells | Control | Live view; dual-lens and pan-tilt on verified models; optional read-only generic RTSP/ONVIF/ISAPI/Dahua/Tapo cameras | `camera-live`, `generic-camera` |
+| Cameras and video doorbells | Control | Live view; pan-tilt on verified models | `camera-live` |
 | Fish tanks, pet feeders | Control | Through the generic card; feeding asks for the portion | `fish-tanks-pet-feeders` |
 | Smart TVs & set-top boxes | Control | HA & Xiaomi TVs with Now Playing, draggable seek (when supported), and D-pad remote | `tv-media` |
 | Door locks | Read only | Battery and, when the model reports it, locked / unlocked. Xiaomi's spec offers no remote unlock | `locks-sensors` |

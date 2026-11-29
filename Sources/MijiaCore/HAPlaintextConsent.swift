@@ -60,29 +60,6 @@ public enum HAPlaintextConsent {
         }
     }
 
-    /// Pins the numeric address passed to go2rtc, so the helper never resolves the name again.
-    static func resolveCameraAddress(_ url: URL, allowPublic: Bool) async throws -> String {
-        try Task.checkCancellation()
-        guard let host = url.host(percentEncoded: false)?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
-              !host.isEmpty else {
-            throw URLError(.badURL)
-        }
-        if let literal = EndpointAddressClass(numericAddress: host) {
-            guard literal == .lan || (allowPublic && literal == .publicNetwork) else {
-                throw HAEndpointResolutionError.prohibitedAddress
-            }
-            return host
-        }
-        let addresses = try await sharedLookup.lookup(host)
-        guard let selected = addresses.first, addresses.allSatisfy({ address in
-            guard let kind = EndpointAddressClass(numericAddress: address) else { return false }
-            return kind == .lan || (allowPublic && kind == .publicNetwork)
-        }) else {
-            throw HAEndpointResolutionError.prohibitedAddress
-        }
-        return selected
-    }
-
     private enum ValidationTarget {
         case literal
         case hostname(host: String, requiresLAN: Bool)

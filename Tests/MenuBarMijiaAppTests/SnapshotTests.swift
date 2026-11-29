@@ -188,34 +188,6 @@ struct SnapshotTests {
         }
     }
 
-    @Test("The expanded live panel shows the camera switcher and dual-lens picker")
-    func cameraSwitcherAndDualLensSnapshot() async throws {
-        let fixture = try await SnapshotFixture(includeCamera: true, includeDualLensCamera: true)
-        defer { fixture.restore() }
-        let camera = try #require(fixture.store.devices.first { device in
-            guard case .camera(let spec) = device.kind else { return false }
-            return spec.lenses.count > 1
-        })
-        let controller = CameraLivePanelController()
-        controller.isExpandedSize = true
-        controller.configurePTZPreview(
-            store: fixture.store,
-            deviceId: camera.id,
-            binding: nil,
-            stream: .demo(deviceId: camera.id),
-            notice: nil,
-            ready: false
-        )
-        defer { controller.configurePTZPreview(deviceId: nil, binding: nil, stream: nil, notice: nil, ready: false) }
-
-        assertRendered(
-            snapshotReady(CameraLivePanelView(controller: controller, store: fixture.store), scheme: .dark),
-            size: CGSize(width: CameraLivePanelController.expandedSize.width, height: CameraLivePanelController.expandedSize.height),
-            named: "camera-switcher-dual-lens-dark",
-            scheme: .dark
-        )
-    }
-
     private func themedPanel(_ theme: PanelTheme, store: HomeStore) -> AnyView {
         switch theme {
         case .classic:
@@ -339,7 +311,6 @@ struct SnapshotFixture {
     init(
         miSession: MiSession? = nil,
         includeCamera: Bool = false,
-        includeDualLensCamera: Bool = false,
         configuredHASource: Bool = true
     ) async throws {
         previousAppearance = UserDefaults.standard.string(forKey: AppAppearance.storageKey)
@@ -388,10 +359,7 @@ struct SnapshotFixture {
         }
 
         store = HomeStore(
-            provider: MockHomeProvider(snapshot: Self.home(
-                includeCamera: includeCamera,
-                includeDualLensCamera: includeDualLensCamera
-            )),
+            provider: MockHomeProvider(snapshot: DemoHomeProvider.defaultHome(includeCamera: includeCamera)),
             defaults: defaults
         )
 
@@ -410,37 +378,6 @@ struct SnapshotFixture {
         if configuredHASource {
             store.hasHASource = true
         }
-    }
-
-    private static func home(
-        includeCamera: Bool = false,
-        includeDualLensCamera: Bool = false
-    ) -> SynthesizedHome {
-        var home = DemoHomeProvider.defaultHome(includeCamera: includeCamera)
-        if includeDualLensCamera {
-            let room = home.rooms.first
-            let roomName = room?.name ?? "书房"
-            home.devices.append(
-                SmartDevice(
-                    id: "demo_study_camera",
-                    name: "书房双摄",
-                    roomId: room?.id ?? "study",
-                    roomName: roomName,
-                    model: "isa.camera.500dh",
-                    isOnline: true,
-                    kind: .camera(CameraSpec(
-                        entityId: "camera.demo_study_camera",
-                        isOn: true,
-                        streamEntityId: "camera.demo_study_camera",
-                        lenses: [
-                            CameraLens(role: .main, channel: 0),
-                            CameraLens(role: .secondary, channel: 1),
-                        ]
-                    ))
-                )
-            )
-        }
-        return home
     }
 
     func restore() {

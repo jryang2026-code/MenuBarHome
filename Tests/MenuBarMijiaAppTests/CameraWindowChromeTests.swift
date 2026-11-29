@@ -41,24 +41,6 @@ struct CameraWindowChromeTests {
         }
     }
 
-    @Test("Dual-lens cameras expose a lens menu instead of a flat row")
-    func lensMenuExposesBothLenses() {
-        L10n.$overrideLanguage.withValue(.zhHans) {
-        let spec = CameraSpec(
-            entityId: "cam",
-            isOn: true,
-            lenses: [
-                CameraLens(role: .main, channel: 0),
-                CameraLens(role: .secondary, channel: 1),
-            ]
-        )
-        let bar = CameraControlBar(spec: spec, showsQuality: false, currentQuality: .sd)
-        #expect(bar.lensMenuTitle == "主镜头 ▾")
-        #expect(bar.lensItems.map(\.title) == ["主镜头", "第二镜头"])
-        #expect(bar.lensItems.filter(\.isSelected).map(\.id) == ["lens.main"])
-        }
-    }
-
     @MainActor
     @Test("The trailing toolbar fits the half reserved at the 360 pt compact width in both languages")
     func trailingToolbarFitsCompactWidth() {

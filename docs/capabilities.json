@@ -205,13 +205,6 @@
       "windows": "supported"
     },
     {
-      "id": "generic-camera",
-      "en": "Read-Only Generic Cameras",
-      "zh": "只读通用摄像机",
-      "macos": "supported",
-      "windows": "supported"
-    },
-    {
       "id": "tv-media",
       "en": "TVs & Now Playing",
       "zh": "电视与正在播放",

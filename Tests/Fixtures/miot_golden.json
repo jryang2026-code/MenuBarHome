@@ -3922,11 +3922,7 @@
       "availableNightShots": [],
       "motionDetectionEntityId": null,
       "isMotionDetectionOn": null,
-      "streamEntityId": null,
-      "lenses": [
-        { "role": "main", "channel": 0 },
-        { "role": "secondary", "channel": 1 }
-      ]
+      "streamEntityId": null
     },
     "did_purifier": {
       "kind": "fan",

@@ -1048,12 +1048,11 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     };
     const respWhileBusy = await ingestHostHASnapshotForDoorbell(app, ring1Snapshot, {
       isLocked: false,
-      popupSeconds: 30,
     });
     assert.equal(respWhileBusy.length, 1);
     assert.equal(respWhileBusy[0]?.cameraDeviceId, null);
     assert.equal(app.cameraLive.activeLiveCameraId, backyardCam.id);
-    assert.equal(center.doorbellCoordinator.isAutoDismissArmed, false);
+    assert.equal(center.doorbellCoordinator.recentRings.length, 1);
 
     app.cameraLive.closeCameraLiveView();
     assert.equal(app.cameraLive.activeLiveCameraId, null);
@@ -1068,44 +1067,13 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
         },
       ],
     };
-    const respAuto = await ingestHostHASnapshotForDoorbell(app, ring2Snapshot, {
+    const respRing2 = await ingestHostHASnapshotForDoorbell(app, ring2Snapshot, {
       isLocked: false,
-      popupSeconds: 30,
     });
-    assert.equal(respAuto[0]?.cameraDeviceId, frontCam.id);
-    assert.equal(app.cameraLive.activeLiveCameraId, frontCam.id);
-    assert.equal(app.cameraLive.liveCameraHidden, false);
-    assert.equal(center.doorbellCoordinator.isAutoDismissArmed, true);
-
-    doorbellTimer.advanceBy(30_000);
-    assert.equal(app.cameraLive.liveCameraHidden, true);
-
-    const ring3Snapshot = {
-      ...baseSnapshot,
-      states: [
-        {
-          entity_id: "event.front_doorbell",
-          state: "2026-11-08T10:08:00.000Z",
-          attributes: { device_class: "doorbell" },
-        },
-      ],
-    };
-    await ingestHostHASnapshotForDoorbell(app, ring3Snapshot, {
-      isLocked: false,
-      popupSeconds: 30,
-    });
-    app.render();
-    assert.equal(app.cameraLive.activeLiveCameraId, frontCam.id);
-    assert.equal(app.cameraLive.liveCameraHidden, false);
-    assert.equal(center.doorbellCoordinator.isAutoDismissArmed, true);
-
-    const sheet = element(".cc-camera-live-sheet");
-    sheet.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    assert.equal(center.doorbellCoordinator.isAutoDismissArmed, false);
-
-    doorbellTimer.advanceBy(60_000);
-    assert.equal(app.cameraLive.activeLiveCameraId, frontCam.id);
-    assert.equal(app.cameraLive.liveCameraHidden, false);
+    assert.equal(respRing2.length, 1);
+    assert.equal(respRing2[0]?.cameraDeviceId, null);
+    assert.equal(app.cameraLive.activeLiveCameraId, null);
+    assert.equal(center.doorbellCoordinator.recentRings.length, 2);
 
     assert.equal(tickSafetyHealthAndAutomation({}), false);
     const standaloneEngine = new AutomationEngine(new MemoryKV());

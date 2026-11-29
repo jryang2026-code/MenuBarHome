@@ -395,15 +395,7 @@ public final class HomeStore {
         didSet { HomePreferences.enableWeeklyHealthReport.save(enableWeeklyHealthReport, to: userDefaults) }
     }
 
-    /// Open the doorbell's live camera when it rings (#308). Off by default: privacy and interruption.
-    public var doorbellAutoPopup: Bool {
-        didSet {
-            HomePreferences.doorbellAutoPopup.save(doorbellAutoPopup, to: userDefaults)
-            syncMiotTypePrunePolicy()
-        }
-    }
-
-    /// Play a chime when a doorbell popup opens (#308). Off by default.
+    /// Play a chime and post doorbell notifications when a doorbell rings (#10, #308). Off by default.
     public var doorbellChime: Bool {
         didSet {
             HomePreferences.doorbellChime.save(doorbellChime, to: userDefaults)
@@ -411,30 +403,10 @@ public final class HomeStore {
         }
     }
 
-    /// Seconds before a doorbell popup closes itself (#308).
-    public var doorbellPopupSeconds: Int {
-        didSet { HomePreferences.doorbellPopupSeconds.save(doorbellPopupSeconds, to: userDefaults) }
-    }
-
-    /// Per-camera opt-in for auto-opening PiP on doorbell/alarm events (P1-2). Off by default.
-    public var cameraPipAutoOpenDeviceIds: Set<String> {
-        didSet {
-            HomePreferences.cameraPipAutoOpenIds.save(cameraPipAutoOpenDeviceIds, to: userDefaults)
-            syncMiotTypePrunePolicy()
-        }
-    }
-
-    /// Up to 2 user-pinned related switch device IDs shown inside each camera's PiP window (P1-2).
-    public var cameraPipPinnedSwitchIds: [String: [String]] {
-        didSet { saveCameraPipPinnedSwitchIds() }
-    }
-
-    /// Recent doorbell presses, newest first, including ones that did not open a window (#308).
+    /// Recent doorbell presses, newest first (#308).
     /// Cleared by `invalidateUndoContext`; a press whose card leaves the home drops out of
     /// `panelActivities`.
     public internal(set) var recentDoorbellRings: [DoorbellRing] = []
-    public let cameraEventStore: CameraEventStore
-    public internal(set) var cameraEventRevision: UInt64 = 0
     /// Safety alerts the panel's activity stack shows, newest first, at most
     /// `recentSafetyAlertLimit`. Written by the snapshot path in `HomeStore+Backend.swift`, which is
     /// also where the notification handler fires, so the panel keeps its copy when no handler is
@@ -444,14 +416,12 @@ public final class HomeStore {
     /// Activity ids the user cleared from the stack. Ignored for the notices that cannot be cleared.
     /// In memory only, and cleared by `invalidateUndoContext` with the previous home's prompts.
     public internal(set) var dismissedActivityIds: Set<String> = []
-    /// Installed by the app to play the chime and open the live camera window for a ring.
+    /// Installed by the app to play the chime for a doorbell press.
     public var onDoorbellRing: (@MainActor (DoorbellResponse) -> Void)?
     /// Installed by the app to post the press as a macOS notification with a snapshot thumbnail
-    /// (#10). The chime and popup switches gate it through `wantsDoorbellNotification`, and
-    /// `swift test` never sets it, so no test touches the notification centre.
+    /// (#10). Gated through `wantsDoorbellNotification`, and `swift test` never sets it, so no test
+    /// touches the notification centre.
     public var onDoorbellNotification: (@MainActor (DoorbellNotification) -> Void)?
-    /// Installed by the app to capture the event still without opening a new stream.
-    public var onDoorbellSnapshot: (@MainActor (String) async -> Data?)?
 
     /// Refuse user-initiated device control while the Mac screen is locked (#143). Defaults on:
     /// the only paths that can still fire while locked are external ones (URL links, App Intents,
@@ -541,7 +511,6 @@ public final class HomeStore {
     public var hasCompletedOnboarding: Bool = false {
         didSet {
             userDefaults.set(hasCompletedOnboarding, forKey: "has_completed_onboarding")
-            if oldValue != hasCompletedOnboarding { refreshGenericCameraCards() }
         }
     }
 
@@ -940,9 +909,6 @@ public final class HomeStore {
     public var onSafetyAlert: ((SafetyAlert) -> Void)?
     public var onGlobalHotkeyPreferenceChanged: ((Bool) -> Void)?
 
-    public internal(set) var genericCameras: [GenericCameraSource] = []
-    public internal(set) var genericCameraRevision = 0
-    public var onGenericCameraChanged: ((String) -> Void)?
     public var onOpenCameraLiveView: ((SmartDevice) -> Void)?
     public internal(set) var activeLiveCameraDeviceId: String?
     public static let cameraStreamURLsKey = ViewPreferenceKeys.cameraStreamURLs
@@ -1155,7 +1121,6 @@ public final class HomeStore {
                     self.automationAvailabilityDidChange()
                 }
             }
-            defer { refreshGenericCameraCards() }
             guard oldValue.enabledCategories.contains(.camera),
                   !capabilitySelection.enabledCategories.contains(.camera) else { return }
             // The cards are still in `devices` here; the next refresh prunes them, so the stop requests
@@ -1236,11 +1201,6 @@ public final class HomeStore {
         let testEnvironment = (provider != nil || dualSource != nil || defaultsSuiteName != nil || defaults != nil)
         self.userDefaults = ud
         self.moods = MoodPreferences.load(from: ud)
-        self.cameraEventStore = CameraEventStore(
-            directory: testEnvironment
-                ? FileManager.default.temporaryDirectory.appendingPathComponent("CameraEvents-\(UUID().uuidString)", isDirectory: true)
-                : nil
-        )
         if let data = ud.data(forKey: Self.automationRunHistoryKey),
            let history = try? JSONDecoder().decode([AutomationRunEntry].self, from: data) {
             self.automationRunHistory = Array(history.prefix(Self.automationRunHistoryLimit))
@@ -1331,12 +1291,8 @@ public final class HomeStore {
         self.allowAdvancedFacetWrites = HomePreferences.allowAdvancedFacetWrites.load(from: ud)
         self.enableGlobalHotkey = HomePreferences.enableGlobalHotkey.load(from: ud)
         self.enableSafetyAlerts = HomePreferences.enableSafetyAlerts.load(from: ud)
-        self.doorbellAutoPopup = HomePreferences.doorbellAutoPopup.load(from: ud)
         self.enableWeeklyHealthReport = HomePreferences.enableWeeklyHealthReport.load(from: ud)
         self.doorbellChime = HomePreferences.doorbellChime.load(from: ud)
-        self.doorbellPopupSeconds = HomePreferences.doorbellPopupSeconds.load(from: ud)
-        self.cameraPipAutoOpenDeviceIds = HomePreferences.cameraPipAutoOpenIds.load(from: ud)
-        self.cameraPipPinnedSwitchIds = Self.loadCameraPipPinnedSwitchIds(from: ud)
         self.blockControlWhileLocked = HomePreferences.blockControlWhileLocked.load(from: ud)
         self.sensorAlertsOnlyWhenAway = HomePreferences.sensorAlertsOnlyWhenAway.load(from: ud)
         self.sensorAlertPreferences = SensorAlertKind.allCases.reduce(into: [SensorAlertKind: Bool]()) { preferences, kind in
@@ -1451,11 +1407,6 @@ public final class HomeStore {
         }
         self.provider = initialProvider
         loadPersistedCapabilityState()
-        if let data = ud.data(forKey: Self.genericCameraSourcesKey),
-           let cameras = try? JSONDecoder().decode([GenericCameraSource].self, from: data) {
-            self.genericCameras = cameras
-            refreshGenericCameraCards()
-        }
         if provider == nil, dualSource == nil, initialBackend != .demo, !isIdentityUncertain {
             self.provider = makeLiveProvider()
         }

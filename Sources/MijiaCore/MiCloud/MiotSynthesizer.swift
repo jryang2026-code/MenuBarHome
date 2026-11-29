@@ -152,7 +152,7 @@ public enum MiotSynthesizer {
             let splitPerService = plans.count > 1
 
             for (service, build) in plans {
-                let kind = Self.attachCameraLenses(build(reader, service), model: record.model, name: record.name)
+                let kind = build(reader, service)
                 var device = SmartDevice(
                     id: splitPerService ? trackID(record: record, siid: service.iid) : record.did,
                     name: splitPerService ? trackName(service: service, fallback: name) : name,
@@ -1053,14 +1053,6 @@ public enum MiotSynthesizer {
         ))
     }
 
-    static func attachCameraLenses(_ kind: DeviceKind, model: String, name: String = "") -> DeviceKind {
-        guard case .camera(var spec) = kind else { return kind }
-        let lenses = CameraLensCatalog.lenses(for: model, name: name)
-        guard !lenses.isEmpty else { return kind }
-        spec.lenses = lenses
-        return .camera(spec)
-    }
-
     static func buildFridge(_ r: MiotReader, _ s: MiotService) -> DeviceKind {
         let mode = r.ref("mode", in: s)
         let chambers = r.spec.services(named: "fridge-chamber")
@@ -1814,7 +1806,7 @@ extension MiotSynthesizer {
         let reader = MiotReader(did: record.miotDid, spec: scoped, values: [:])
         let splitPerService = plans.count > 1
         return plans.map { service, build in
-            let kind = attachCameraLenses(build(reader, service), model: record.model, name: record.name)
+            let kind = build(reader, service)
             let category = kind.capabilityCategoryID
             return MiotCardShape(
                 id: splitPerService ? trackID(record: record, siid: service.iid) : record.did,

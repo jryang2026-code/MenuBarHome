@@ -96,7 +96,6 @@ struct DeviceTypeSelectionStoreTests {
     func doorbellUsesItsOwnPreferences() async throws {
         let store = try await makeStore()
         store.enableSafetyAlerts = false
-        store.doorbellAutoPopup = false
         store.doorbellChime = true
         let (_, home, _) = try HATypePruningTests.load(
             HATypePruningTests.cameras, policy: HATypePruningTests.policy(closed: [])

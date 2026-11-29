@@ -11,7 +11,6 @@ import SwiftUI
 /// Borderless, resizable floating `NSPanel` that stays visible across Spaces and full-screen apps.
 final class CameraFloatingPanel: NSPanel {
     var onCancel: (() -> Void)?
-    var onUserInteraction: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -24,7 +23,6 @@ final class CameraFloatingPanel: NSPanel {
     /// the close button never reached the SwiftUI action.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
-            onUserInteraction?()
             if !isKeyWindow {
                 makeKey()
             }
@@ -37,14 +35,12 @@ final class CameraFloatingPanel: NSPanel {
 private final class WarmCameraPlayback {
     let playback: CameraLivePlayback
     let deviceID: String
-    let lensID: String
     let identity: CameraWarmIdentity
     var expiryTask: Task<Void, Never>?
 
-    init(playback: CameraLivePlayback, deviceID: String, lensID: String, identity: CameraWarmIdentity) {
+    init(playback: CameraLivePlayback, deviceID: String, identity: CameraWarmIdentity) {
         self.playback = playback
         self.deviceID = deviceID
-        self.lensID = lensID
         self.identity = identity
     }
 }
@@ -74,7 +70,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     private static let warmPlaybackLifetime: Duration = .seconds(15)
 
     public internal(set) var activeDeviceId: String?
-    public internal(set) var activeLensID: String?
     public internal(set) var streamSource: CameraStreamSource?
     public private(set) var isLoadingStream = false
     public private(set) var errorMessage: String?
@@ -96,12 +91,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     /// Detected from the active stream without an extra network call (`nil` while probing).
     public private(set) var detectedAudioTrack: Bool?
     public var isExpandedSize = true
-    private var isPreparingGenericPictureInPicture = false
-    private var genericStream: GenericCameraSource.Stream = .main
-
-    private var isGenericCamera: Bool {
-        activeDeviceId.flatMap { store?.genericCamera(for: $0) } != nil
-    }
     /// The window fills the screen's visible frame until the user restores it.
     public private(set) var isMaximized = false
     private var frameBeforeMaximize: NSRect?
@@ -150,13 +139,11 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     private var mjpegSession: URLSession?
     private var activePlayback: CameraLivePlayback?
     private var warmPlaybacks: [WarmCameraPlayback] = []
-    private var selectedLensByDevice: [String: CameraLens.Role] = [:]
     private var closeReleaseTask: Task<Void, Never>?
     private var closeReleaseGeneration = 0
     private var pendingStopTasks: [String: Task<Void, Never>] = [:]
     private var pendingStopGenerations: [String: Int] = [:]
     private var activeCameraEntityID: String?
-    private var doorbellDismissTask: Task<Void, Never>?
     private var pendingAudioOptInFallbackDeviceID: String?
     private var listenOnlyOptInFailed = false
     var mjpegStableWindow: Duration = .seconds(10)
@@ -182,14 +169,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     var pendingStopCount: Int { pendingStopTasks.count }
     var hasLiveOwnedProcessOverride: (() -> Bool)?
     private(set) var terminationTask: Task<Void, Never>?
-    /// The window sits where a ring put it, so closing it must not overwrite the user's saved position.
-    private(set) var isDoorbellPlacement = false
-    /// The ring still owns this window's closing; the user taking it over (moving, resizing, PiP,
-    /// interacting, reopening) ends that.
-    private(set) var doorbellOwnsClose = false
-    /// Visible countdown (in seconds) before an auto-opened PiP closes itself; nil when not armed.
-    public private(set) var autoCloseRemainingSeconds: Int?
-    var hasPendingDoorbellAutoDismiss: Bool { doorbellDismissTask != nil && doorbellOwnsClose }
     private var isClosing = false
     private(set) var streamAllowsLoopback = false
     private let mjpegSessionLock = OSAllocatedUnfairLock<URLSession?>(initialState: nil)
@@ -219,12 +198,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         self.store = store
         store.onOpenCameraLiveView = { [weak self] device in
             self?.present(device: device)
-        }
-        store.onGenericCameraChanged = { [weak self] id in
-            self?.tearDownDevices([id])
-        }
-        store.onDoorbellRing = { [weak self] response in
-            self?.respondToDoorbell(response)
         }
         store.onMiAccountDisabled = { [weak self] _, deviceIds in
             self?.tearDownDevices(deviceIds)
@@ -256,7 +229,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         pendingStopTasks.removeAll()
         pendingStopGenerations.removeAll()
         activeDeviceId = nil
-        activeLensID = nil
         activeCameraEntityID = nil
         errorMessage = nil
 
@@ -331,84 +303,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Plays the chime and opens the ringing doorbell's camera at the top right (#308). A camera
-    /// view or picture-in-picture session already on screen is left alone; a window the ring opened
-    /// closes after the user's delay unless they reopened it, switched camera or went picture-in-picture.
-    private func respondToDoorbell(_ response: DoorbellResponse) {
-        if response.playsChime { NSSound(named: "Glass")?.play() }
-        guard let store, let deviceId = response.cameraDeviceId, !isPictureInPictureActive else { return }
-        if isVisible {
-            // A later press while the ring's own window is up keeps it open for another full delay.
-            if doorbellOwnsClose, activeDeviceId == deviceId { scheduleDoorbellDismiss(deviceId, after: response.dismissAfter) }
-            return
-        }
-        store.openCameraLiveView(deviceId)
-        guard activeDeviceId == deviceId, let panel = panelWindow, panel.isVisible else { return }
-        panel.setFrame(Self.topRightFrame(for: panel.frame.size), display: true)
-        isMaximized = false
-        frameBeforeMaximize = nil
-        isDoorbellPlacement = true
-        doorbellOwnsClose = true
-        scheduleDoorbellDismiss(deviceId, after: response.dismissAfter)
-    }
-
-    private func scheduleDoorbellDismiss(_ deviceId: String, after delay: Duration) {
-        doorbellDismissTask?.cancel()
-        if delay < .seconds(1) {
-            autoCloseRemainingSeconds = 1
-            doorbellDismissTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: delay)
-                guard !Task.isCancelled, let self else { return }
-                self.doorbellDismissTask = nil
-                self.autoCloseRemainingSeconds = nil
-                guard self.isVisible, self.doorbellOwnsClose, self.activeDeviceId == deviceId, !self.isPictureInPictureActive else { return }
-                self.closePanel()
-            }
-            return
-        }
-        let totalSeconds = max(1, Int(delay.components.seconds))
-        autoCloseRemainingSeconds = totalSeconds
-        doorbellDismissTask = Task { @MainActor [weak self] in
-            var remaining = totalSeconds
-            while remaining > 0 {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, let self else { return }
-                remaining -= 1
-                self.autoCloseRemainingSeconds = remaining > 0 ? remaining : nil
-            }
-            guard !Task.isCancelled, let self else { return }
-            self.doorbellDismissTask = nil
-            self.autoCloseRemainingSeconds = nil
-            guard self.isVisible, self.doorbellOwnsClose, self.activeDeviceId == deviceId, !self.isPictureInPictureActive else { return }
-            self.closePanel()
-        }
-    }
-
-    func claimDoorbellWindowForUser(claimsPlacement: Bool) {
-        doorbellDismissTask?.cancel()
-        doorbellDismissTask = nil
-        doorbellOwnsClose = false
-        autoCloseRemainingSeconds = nil
-        if claimsPlacement {
-            isDoorbellPlacement = false
-        }
-    }
-
-    public func windowWillMove(_ notification: Notification) {
-        guard (notification.object as? NSWindow) == nil || (notification.object as? NSWindow) === panelWindow else { return }
-        claimDoorbellWindowForUser(claimsPlacement: true)
-    }
-
-    public func windowWillStartLiveResize(_ notification: Notification) {
-        guard (notification.object as? NSWindow) == nil || (notification.object as? NSWindow) === panelWindow else { return }
-        claimDoorbellWindowForUser(claimsPlacement: true)
-    }
-
-    private static func topRightFrame(for size: NSSize) -> NSRect {
-        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        return NSRect(origin: NSPoint(x: visible.maxX - size.width - 24, y: visible.maxY - size.height - 48), size: size)
-    }
-
     public var isVisible: Bool {
         panelWindow?.isVisible == true
     }
@@ -423,45 +317,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         return spec.entityId
     }
 
-    /// A backend handoff can change the entity id while the canonical device id stays the
-    /// same. Reload only when that replacement did not come from the camera switcher itself.
+    /// A backend handoff can change the entity id while the canonical device id stays the same.
     public func handleCameraEntityChange(_ entityID: String?) {
         guard let entityID, entityID != activeCameraEntityID else { return }
         reloadStream()
-    }
-
-    /// Every camera in the current home, including offline ones so a camera that drops off
-    /// the network does not disappear from the switcher while it is being watched.
-    public var cameraDevices: [SmartDevice] {
-        guard let store else { return [] }
-        return store.devices.filter {
-            guard !store.hiddenDeviceIds.contains($0.id) else { return false }
-            if case .camera = $0.kind { return true }
-            return false
-        }
-    }
-
-    public func selectedLens(for device: SmartDevice) -> CameraLens? {
-        guard case .camera(let spec) = device.kind, !spec.lenses.isEmpty else { return nil }
-        let role = selectedLensByDevice[device.id] ?? .main
-        return spec.lenses.first { $0.role == role } ?? spec.lenses.first
-    }
-
-    public func selectLens(_ lens: CameraLens, for device: SmartDevice) {
-        selectedLensByDevice[device.id] = lens.role
-        guard activeDeviceId == device.id else { return }
-        claimDoorbellWindowForUser(claimsPlacement: false)
-        reloadStream()
-    }
-
-    public func presentNextCamera() {
-        guard let store else { return }
-        let online = cameraDevices.filter(\.isOnline)
-        guard online.count > 1 else { return }
-        claimDoorbellWindowForUser(claimsPlacement: false)
-        let index = online.firstIndex { $0.id == activeDeviceId } ?? -1
-        let next = online[(index + 1) % online.count]
-        store.openCameraLiveView(next.id)
     }
 
     public func present(device: SmartDevice) {
@@ -478,35 +337,22 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         closeReleaseGeneration &+= 1
         closeReleaseTask?.cancel()
         closeReleaseTask = nil
-        doorbellDismissTask?.cancel()
-        doorbellDismissTask = nil
-        isDoorbellPlacement = false
-        doorbellOwnsClose = false
-        autoCloseRemainingSeconds = nil
         if isPictureInPictureActive {
             pictureInPicture?.stop()
         }
 
         let previousDeviceId = activeDeviceId
-        let previousLensID = activeLensID
-        if store.genericCamera(for: device.id) != nil, panelWindow?.isVisible != true {
-            isExpandedSize = false
-        }
-        let targetLens = selectedLens(for: device)
-        let targetLensID = targetLens?.id ?? "main"
         let canReuseHotStream = (
             previousDeviceId == device.id
-            && previousLensID == targetLensID
-            && (store.genericCamera(for: device.id) == nil || (genericStream == .main) == (isExpandedSize || isMaximized))
             && errorMessage == nil
             && (activePlayback != nil || streamSource != nil || isLoadingStream)
         )
         let reservedWarm = canReuseHotStream
             ? nil
-            : takeWarmPlayback(deviceID: device.id, lensID: targetLensID)
+            : takeWarmPlayback(deviceID: device.id)
         if let previousDeviceId, !canReuseHotStream {
             let oldId = previousDeviceId
-            if previousDeviceId != device.id, store.genericCamera(for: previousDeviceId) == nil,
+            if previousDeviceId != device.id,
                let playback = activePlayback,
                playback.failure == nil,
                case .liveMP4 = playback.source {
@@ -515,7 +361,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 warmActivePlayback(
                     playback,
                     deviceID: previousDeviceId,
-                    lensID: previousLensID ?? "main",
                     identity: warmIdentity(for: previousDeviceId, entityID: activeCameraEntityID)
                 )
             } else {
@@ -529,7 +374,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
 
         activeDeviceId = device.id
-        activeLensID = targetLensID
         activeCameraEntityID = Self.cameraEntityID(for: device)
         customURLInput = store.cameraCustomStreamURL(for: device.id) ?? ""
         isShowingURLConfig = false
@@ -601,15 +445,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         defer { isClosing = false }
 
         closeReleaseTask?.cancel()
-        doorbellDismissTask?.cancel()
-        doorbellDismissTask = nil
         setURLFieldActive(false)
         storePanelFrame()
         isMaximized = false
         frameBeforeMaximize = nil
-        isDoorbellPlacement = false
-        doorbellOwnsClose = false
-        autoCloseRemainingSeconds = nil
         closeReleaseGeneration &+= 1
         let releaseGeneration = closeReleaseGeneration
         let closingDeviceId = activeDeviceId
@@ -764,7 +603,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     }
 
     private func stopStreamTasks(keepingAudioOptInFallback: Bool = false, keepingListenOnlyFailed: Bool = false) {
-        isPreparingGenericPictureInPicture = false
         if !keepingAudioOptInFallback {
             pendingAudioOptInFallbackDeviceID = nil
         }
@@ -806,16 +644,13 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     /// The system PiP window is showing the same frame. Ordering the panel out
     /// does not change that rect, so the maximize flag and the saved small frame stay.
     func suspendPanelForPictureInPicture() {
-        doorbellDismissTask?.cancel()
-        doorbellDismissTask = nil
-        doorbellOwnsClose = false
         setURLFieldActive(false)
         storePanelFrame()
         panelWindow?.orderOut(nil)
     }
 
     func storePanelFrame() {
-        guard !isDoorbellPlacement, let panel = panelWindow else { return }
+        guard let panel = panelWindow else { return }
         let frame = CameraWindowFrames.frameToRemember(
             isMaximized: isMaximized,
             saved: frameBeforeMaximize.map { CameraWindowFrame($0) },
@@ -828,7 +663,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     private func warmActivePlayback(
         _ playback: CameraLivePlayback,
         deviceID: String,
-        lensID: String,
         identity: CameraWarmIdentity
     ) {
         tearDownPictureInPicture()
@@ -840,7 +674,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         errorMessage = nil
         clearPTZ()
 
-        let warm = WarmCameraPlayback(playback: playback, deviceID: deviceID, lensID: lensID, identity: identity)
+        let warm = WarmCameraPlayback(playback: playback, deviceID: deviceID, identity: identity)
         warmPlaybacks.append(warm)
         while warmPlaybacks.count > Self.maxWarmPlaybacks {
             releaseWarmPlayback(warmPlaybacks.removeFirst())
@@ -853,10 +687,8 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func takeWarmPlayback(deviceID: String, lensID: String) -> WarmCameraPlayback? {
-        guard let index = warmPlaybacks.firstIndex(where: {
-            $0.deviceID == deviceID && $0.lensID == lensID
-        }) else {
+    private func takeWarmPlayback(deviceID: String) -> WarmCameraPlayback? {
+        guard let index = warmPlaybacks.firstIndex(where: { $0.deviceID == deviceID }) else {
             return nil
         }
         let warm = warmPlaybacks.remove(at: index)
@@ -891,10 +723,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     // MARK: - Picture in Picture
 
     public func togglePictureInPicture() {
-        if isGenericCamera, !isPictureInPictureActive, genericStream == .main {
-            reloadStream(preservingMute: true, preparingGenericPictureInPicture: true)
-            return
-        }
         if pictureInPicture == nil, let player = videoPlayer {
             setUpPictureInPicture(for: player)
         }
@@ -915,21 +743,15 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             let wasActive = self.isPictureInPictureActive
             self.isPictureInPictureActive = pip.isActive
             if pip.isActive, !wasActive {
-                // The system PiP window replaces the floating panel; the stream stays live. Taking
-                // a ring's window into PiP means the user wants it, so it no longer closes itself.
+                // The system PiP window replaces the floating panel; the stream stays live.
                 self.suspendPanelForPictureInPicture()
             }
         }
         pip.onPlaybackPaused = { [weak player] paused in
             player?.setPlaybackPaused(paused)
         }
-        pip.onRestore = { [weak self, weak pip] in
-            guard let self else { return }
-            self.panelWindow?.orderFrontRegardless()
-            if pip?.isActive == false, self.isGenericCamera, self.genericStream == .sub,
-               self.isExpandedSize || self.isMaximized {
-                self.reloadStream(preservingMute: true)
-            }
+        pip.onRestore = { [weak self] in
+            self?.panelWindow?.orderFrontRegardless()
         }
         pip.onClosed = { [weak self] in
             self?.closePanel()
@@ -959,7 +781,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     }
 
     public func toggleMute() {
-        claimDoorbellWindowForUser(claimsPlacement: false)
         let nextMuted = !isMuted
         isMuted = nextMuted
         videoPlayer?.setMuted(nextMuted)
@@ -998,17 +819,14 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     }
 
     public func togglePinnedOnTop() {
-        claimDoorbellWindowForUser(claimsPlacement: false)
         isPinnedOnTop.toggle()
     }
 
     public func userReloadStream() {
-        claimDoorbellWindowForUser(claimsPlacement: false)
         reloadStream()
     }
 
     public func showVideoOnlyNotice() {
-        claimDoorbellWindowForUser(claimsPlacement: false)
         videoOnlyNotice = L10n.tr(
             "此画面流仅传输视频，没有音轨（MJPEG、抓拍及无音轨流仅支持画面）",
             "This stream is video only and has no audio track (MJPEG, snapshots, and video-only streams have no sound)"
@@ -1028,12 +846,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
     public func rotateVideo() {
         guard let deviceID = activeDeviceId else { return }
-        claimDoorbellWindowForUser(claimsPlacement: false)
         videoRotations[deviceID] = CameraVideoRotation.next(videoRotations[deviceID] ?? 0)
     }
 
     public func toggleExpandedSize() {
-        claimDoorbellWindowForUser(claimsPlacement: true)
         guard let panel = panelWindow else {
             isMaximized = false
             frameBeforeMaximize = nil
@@ -1059,18 +875,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         let clampedY = min(max(newOrigin.y, screenFrame.minY + 12), screenFrame.maxY - targetSize.height - 12)
         let nextFrame = NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: targetSize)
         panel.setFrame(nextFrame, display: true, animate: presentsActively)
-        if isGenericCamera { reloadStream(preservingMute: true) }
     }
 
     public func toggleMaximized() {
         guard let panel = panelWindow else { return }
-        claimDoorbellWindowForUser(claimsPlacement: true)
-        let wasMain = isExpandedSize || isMaximized
-        defer {
-            if isGenericCamera, wasMain != (isExpandedSize || isMaximized) {
-                reloadStream(preservingMute: true)
-            }
-        }
         if isMaximized {
             if let frameBeforeMaximize {
                 panel.setFrame(frameBeforeMaximize, display: true, animate: presentsActively)
@@ -1086,9 +894,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     }
 
     public func setURLFieldActive(_ active: Bool) {
-        if active {
-            claimDoorbellWindowForUser(claimsPlacement: false)
-        }
         if active, presentsActively {
             panelWindow?.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -1115,8 +920,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     public func reloadStream(
         preservingMute: Bool = false,
         keepingAudioOptInFallback: Bool = false,
-        keepingListenOnlyFailed: Bool = false,
-        preparingGenericPictureInPicture: Bool = false
+        keepingListenOnlyFailed: Bool = false
     ) {
         if !preservingMute {
             isMuted = true
@@ -1138,13 +942,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
         isLoadingStream = true
         let deviceId = device.id
-        let lens = selectedLens(for: device)
-        activeLensID = lens?.id ?? "main"
-        let channel = lens?.channel ?? 0
         let audioEnabled = !isMuted
-        isPreparingGenericPictureInPicture = preparingGenericPictureInPicture
-        genericStream = (isExpandedSize || isMaximized) && !preparingGenericPictureInPicture ? .main : .sub
-        let genericStream = self.genericStream
         let priorResolveTask = cancelledResolveTask
         cancelledResolveTask = nil
         resolveTask = Task { @MainActor [weak self] in
@@ -1156,7 +954,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             guard !Task.isCancelled else { return }
             do {
                 let resolved = try await store.resolveCameraStream(
-                    for: deviceId, channel: channel, audioEnabled: audioEnabled, genericStream: genericStream
+                    for: deviceId, channel: 0, audioEnabled: audioEnabled
                 )
                 guard !Task.isCancelled else { return }
                 let allowsLoopback: Bool
@@ -1176,8 +974,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 case .liveMP4:
                     self.startLiveVideo(
                         source: resolved,
-                        deviceID: deviceId,
-                        lensID: lens?.id ?? "main"
+                        deviceID: deviceId
                     )
                 case .mjpeg(let url):
                     self.startMJPEGStream(url: url)
@@ -1228,8 +1025,8 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
     /// Plays the camera's own bitstream through VideoToolbox. The playback object owns the
     /// reconnect loop so it can stay warm while another camera is on screen.
-    private func startLiveVideo(source: CameraStreamSource, deviceID: String, lensID: String) {
-        guard let playback = CameraLivePlayback(deviceID: deviceID, lensID: lensID, source: source, isMuted: isMuted) else {
+    private func startLiveVideo(source: CameraStreamSource, deviceID: String) {
+        guard let playback = CameraLivePlayback(deviceID: deviceID, lensID: "main", source: source, isMuted: isMuted) else {
             return
         }
         snapshotLoopTask?.cancel()
@@ -1248,10 +1045,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             guard let self, let playback, self.activePlayback === playback else { return }
             self.pendingAudioOptInFallbackDeviceID = nil
             self.hasLiveVideoFrame = true
-            if self.isPreparingGenericPictureInPicture {
-                self.isPreparingGenericPictureInPicture = false
-                self.togglePictureInPicture()
-            }
         }
 
         playback.onAudioAvailabilityChanged = { [weak self, weak playback] available in
@@ -1442,7 +1235,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     }
 
     public func copyDesensitizedDiagnostics() {
-        claimDoorbellWindowForUser(claimsPlacement: false)
         let report = desensitizedDiagnosticsReport()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)
@@ -1597,9 +1389,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         panel.contentView = nil
         panel.onCancel = { [weak self] in
             self?.closePanel()
-        }
-        panel.onUserInteraction = { [weak self] in
-            self?.claimDoorbellWindowForUser(claimsPlacement: false)
         }
         return panel
     }
@@ -2072,13 +1861,9 @@ struct CameraLivePanelView: View {
         return spec
     }
 
-    private var cameras: [SmartDevice] {
-        controller.cameraDevices
-    }
-
     /// HA has no video for this camera and no Mi account is signed in (#97).
     private var offersMiSignIn: Bool {
-        guard let device, let cameraSpec, store.genericCamera(for: device.id) == nil else { return false }
+        guard let device, let cameraSpec else { return false }
         return cameraSpec.offersMiSignInForVideo(
             backend: store.deviceBackend(for: device.id),
             hasMiSource: store.hasMiSource
@@ -2131,17 +1916,6 @@ struct CameraLivePanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
 
-            if controller.isExpandedSize, cameras.count > 1 {
-                cameraSwitcherRail
-            }
-
-            if let activeId = device?.id {
-                let pinned = store.pinnedSwitchDevices(forCamera: activeId)
-                if !pinned.isEmpty {
-                    pinnedSwitchesBar(pinned)
-                }
-            }
-
             if let spec = cameraSpec {
                 bottomControlsBar(spec: spec)
             }
@@ -2183,26 +1957,6 @@ struct CameraLivePanelView: View {
 
             cameraTitle
                 .layoutPriority(1)
-
-            if let remaining = controller.autoCloseRemainingSeconds, remaining > 0 {
-                Button {
-                    controller.claimDoorbellWindowForUser(claimsPlacement: false)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "timer")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("\(remaining)s")
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    }
-                    .foregroundStyle(.white.opacity(0.92))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.orange.opacity(0.35)))
-                    .overlay(Capsule().strokeBorder(Color.orange.opacity(0.55), lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .help(L10n.tr("点击取消自动关闭并保持窗口打开", "Click to cancel auto-close and keep open"))
-            }
 
             if controller.isExpandedSize, let room = device?.roomName, !room.isEmpty {
                 Text(L10n.displayRoomName(room))
@@ -2323,7 +2077,7 @@ struct CameraLivePanelView: View {
                 }
                 .disabled(!controller.hasLiveVideoFrame && !controller.isPictureInPictureActive)
             }
-            if store.supportsCustomCameraStreams, device.flatMap({ store.genericCamera(for: $0.id) }) == nil {
+            if store.supportsCustomCameraStreams {
                 Button {
                     controller.isShowingURLConfig.toggle()
                     controller.setURLFieldActive(controller.isShowingURLConfig)
@@ -2339,34 +2093,6 @@ struct CameraLivePanelView: View {
             } label: {
                 Label(L10n.tr("重新连接", "Reconnect"), systemImage: "arrow.clockwise")
             }
-            if let activeCameraId = device?.id, store.genericCamera(for: activeCameraId) == nil {
-                Divider()
-                let autoOpenOn = store.isCameraPipAutoOpenEnabled(for: activeCameraId)
-                Button {
-                    store.setCameraPipAutoOpen(!autoOpenOn, for: activeCameraId)
-                } label: {
-                    Label(
-                        L10n.tr("门铃/告警时自动弹出小窗", "Auto-open on doorbell/alarm"),
-                        systemImage: autoOpenOn ? "checkmark.circle.fill" : "circle"
-                    )
-                }
-                let pinnable = store.pinnableSwitchDevices(excludingCamera: activeCameraId)
-                if !pinnable.isEmpty {
-                    let selectedIds = Set(store.cameraPipPinnedSwitchIds[activeCameraId] ?? [])
-                    Menu(L10n.tr("钉选关联开关（最多 2 个）", "Pin related switches (max 2)")) {
-                        ForEach(pinnable) { sw in
-                            Button {
-                                store.toggleCameraPipPinnedSwitch(sw.id, forCamera: activeCameraId)
-                            } label: {
-                                Label(
-                                    sw.name,
-                                    systemImage: selectedIds.contains(sw.id) ? "checkmark" : "power"
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         } label: {
             CameraHUDGlyph(symbol: "ellipsis")
         }
@@ -2377,114 +2103,11 @@ struct CameraLivePanelView: View {
         .help(L10n.tr("画面操作", "Picture controls"))
     }
 
-    @ViewBuilder
     private var cameraTitle: some View {
-        if cameras.count > 1 {
-            Button {
-                controller.presentNextCamera()
-            } label: {
-                Text(device?.name ?? L10n.tr("智能摄像机", "Smart Camera"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .help(L10n.tr("点击切换下一台摄像机", "Click to switch to the next camera"))
-        } else {
-            Text(device?.name ?? L10n.tr("智能摄像机", "Smart Camera"))
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-        }
-    }
-
-    private func pinnedSwitchesBar(_ switches: [SmartDevice]) -> some View {
-        HStack(spacing: 6) {
-            ForEach(switches) { sw in
-                let isOn = CameraPipWatchPolicy.isSwitchOn(sw)
-                Button {
-                    controller.claimDoorbellWindowForUser(claimsPlacement: false)
-                    _ = store.togglePrimary(sw)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isOn ? "power.circle.fill" : "power.circle")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(sw.name)
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(isOn ? Color.white : Color.white.opacity(0.78))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule().fill(
-                            isOn ? Color.accentColor.opacity(0.75) : Color.white.opacity(0.10)
-                        )
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            isOn ? Color.white.opacity(0.28) : Color.white.opacity(0.14),
-                            lineWidth: 0.75
-                        )
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(!sw.isOnline)
-                .help(L10n.tr("切换关联开关", "Toggle pinned switch"))
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.32))
-    }
-
-    private var cameraSwitcherRail: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(cameras) { camera in
-                    Button {
-                        store.openCameraLiveView(camera.id)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(camera.id == device?.id ? Color.cyan : Color.white.opacity(0.45))
-                                .frame(width: 5, height: 5)
-                            Text(camera.name)
-                                .lineLimit(1)
-                            if !camera.isOnline {
-                                Text(L10n.tr("离线", "Offline"))
-                                    .foregroundStyle(.white.opacity(0.48))
-                            }
-                        }
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(camera.isOnline ? 0.92 : 0.55))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(
-                            Capsule().fill(
-                                camera.id == device?.id
-                                    ? Color.cyan.opacity(0.20)
-                                    : Color.white.opacity(0.08)
-                            )
-                        )
-                        .overlay(
-                            Capsule().strokeBorder(
-                                camera.id == device?.id
-                                    ? Color.cyan.opacity(0.55)
-                                    : Color.white.opacity(0.10),
-                                lineWidth: 1
-                            )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!camera.isOnline)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-        }
-        .background(Color.black.opacity(0.38))
+        Text(device?.name ?? L10n.tr("智能摄像机", "Smart Camera"))
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
     }
 
     private var customURLBar: some View {
@@ -2534,7 +2157,6 @@ struct CameraLivePanelView: View {
                 if spec.powerWritable {
                     Button {
                         if let dev = device {
-                            controller.claimDoorbellWindowForUser(claimsPlacement: false)
                             _ = store.togglePrimary(dev)
                         }
                     } label: {
@@ -2627,7 +2249,6 @@ struct CameraLivePanelView: View {
                 HStack(spacing: 8) {
                     if offersMiSignIn {
                         Button {
-                            controller.claimDoorbellWindowForUser(claimsPlacement: false)
                             SettingsWindowOpener.shared.show(tab: .connection)
                         } label: {
                             Label(L10n.tr("登录米家观看", "Sign in to Mi Home to Watch"), systemImage: "qrcode.viewfinder")
@@ -2635,7 +2256,7 @@ struct CameraLivePanelView: View {
                         .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .orange))
                     }
 
-                    if store.supportsCustomCameraStreams, device.flatMap({ store.genericCamera(for: $0.id) }) == nil {
+                    if store.supportsCustomCameraStreams {
                         Button {
                             controller.isShowingURLConfig = true
                             controller.setURLFieldActive(true)

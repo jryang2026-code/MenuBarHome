@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for MenuBarHome Windows tray and settings windows",
-  "windows": ["main", "settings", "camera-pip"],
+  "windows": ["main", "settings"],
   "permissions": [
     "core:default"
   ]

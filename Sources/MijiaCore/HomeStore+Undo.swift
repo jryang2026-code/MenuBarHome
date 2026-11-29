@@ -91,8 +91,6 @@ extension HomeStore {
         // already hidden in the next one (§13).
         recentSafetyAlerts = []
         recentDoorbellRings = []
-        cameraEventStore.clear()
-        cameraEventRevision &+= 1
         dismissedActivityIds = []
         corruptRemovalDiscardFailure = nil
     }

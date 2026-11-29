@@ -239,11 +239,6 @@ impl EndpointAddressPolicy {
         }
     }
 
-    pub(crate) fn without_loopback(mut self) -> Self {
-        self.explicit_loopback = false;
-        self
-    }
-
     pub(crate) fn check_loopback_port(self) -> io::Result<()> {
         if self.explicit_loopback && (crate::camera::is_camera_helper_port(self.port)
             || crate::single_instance::is_single_instance_ipc_port(self.port))
