@@ -1,5 +1,5 @@
 use crate::camera::base64_encode;
-use crate::companion::companion_local_dir;
+use crate::single_instance::app_local_data_dir;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -71,7 +71,7 @@ impl Default for StoreLimits {
 }
 
 pub(crate) fn camera_events_dir() -> Result<PathBuf, String> {
-    let base = companion_local_dir().ok_or_else(|| "应用数据目录不可用".to_string())?;
+    let base = app_local_data_dir().ok_or_else(|| "应用数据目录不可用".to_string())?;
     Ok(base.join(CAMERA_EVENTS_SUBDIR))
 }
 

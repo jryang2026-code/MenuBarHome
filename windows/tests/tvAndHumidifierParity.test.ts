@@ -33,7 +33,6 @@ import {
   type TvSpec,
 } from "../src/core/models.js";
 import { cancelDelayedReadBack } from "../src/core/optimisticLock.js";
-import { buildRaycastSnapshot } from "../src/core/raycastSnapshot.js";
 import type { KeyValueStorageLike } from "../src/core/safetyAndHealth.js";
 import { refreshHADevices } from "../src/ui/cloudRefresh.js";
 import { executeIntents } from "../src/ui/intentExecution.js";
@@ -511,27 +510,6 @@ describe("Windows TV and humidifier parity (#29)", () => {
       inverseCommands(tvOn, { kind: "setSwitch", entityId: "media_player.living_tv", isOn: false }),
       [{ kind: "pressButton", entityId: "button.living_tv_wol" }],
     );
-
-    const raySnap = buildRaycastSnapshot({
-      connectionMode: "homeAssistant",
-      selectedHomeId: "home-1",
-      connectionSummary: "Home Assistant",
-      bridgeToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      isStale: false,
-      devices: [tvOn, hum],
-      rooms: [
-        { id: "living", name: "客厅", deviceCount: 1 },
-        { id: "bed", name: "卧室", deviceCount: 1 },
-      ],
-      scenes: [],
-      environmentReadings: [],
-    });
-    const rayTv = raySnap.devices.find((d) => d.id === "tv-1");
-    const rayHum = raySnap.devices.find((d) => d.id === "hum-1");
-    assert.equal(rayTv?.category, "tv");
-    assert.equal(rayTv?.categoryTitle, "电视");
-    assert.equal(rayHum?.category, "humidifier");
-    assert.equal(rayHum?.categoryTitle, "加湿器");
   });
 
   it("disambiguates same-service MIoT TV mute vs power, preserves unobserved humidifier undo, fires humidifier temperature automations, and keeps TV WOL batch undoable", async () => {

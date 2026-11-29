@@ -525,64 +525,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.equal(app.lastUndoAction, null);
   });
 
-  it("keeps companion registration and snapshot writes on main while forwarding settings toggles", async () => {
-    const win = window as unknown as Record<string, unknown>;
-    const mainInvoked: string[] = [];
-    const settingsInvoked: string[] = [];
-    let currentInvoked = mainInvoked;
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: {
-        metadata: { currentWindow: { label: "main" } },
-        invoke: async (cmd: string) => {
-          currentInvoked.push(cmd);
-          return cmd === "set_companion_integration" ? 1 : null;
-        },
-      },
-      configurable: true,
-    });
-
-    seedSettings({ enableRaycastIntegration: true });
-    const mainContainer = document.createElement("div");
-    document.body.appendChild(mainContainer);
-    const mainApp = new MenuMijiaWindowsApp(mainContainer);
-    app = mainApp;
-    await setImmediate();
-    await setImmediate();
-    assert.equal(mainInvoked.includes("set_companion_integration"), true);
-    assert.equal(mainInvoked.includes("write_raycast_snapshot"), true);
-
-    // Opening standalone Settings must NOT re-register companion or write its own bridgeToken snapshot.
-    currentInvoked = settingsInvoked;
-    win.__MENUMIJIA_WINDOW_MODE__ = "settings";
-    const settingsContainer = document.createElement("div");
-    document.body.appendChild(settingsContainer);
-    const settingsApp = new MenuMijiaWindowsApp(settingsContainer);
-    try {
-      await setImmediate();
-      await setImmediate();
-      assert.equal(settingsInvoked.includes("set_companion_integration"), false);
-      assert.equal(settingsInvoked.includes("write_raycast_snapshot"), false);
-
-      // Settings can confirm native cleanup before showing the result.
-      settingsContainer.querySelector<HTMLElement>('[data-settings-tab="safety"]')?.click();
-      const raycastToggle = settingsContainer.querySelector<HTMLInputElement>("#settings-raycast-integration")!;
-      raycastToggle.checked = false;
-      raycastToggle.dispatchEvent(new window.Event("change"));
-      await setImmediate();
-      assert.equal(settingsInvoked.includes("set_companion_integration"), true);
-      assert.equal(settingsInvoked.includes("write_raycast_snapshot"), false);
-
-      currentInvoked = mainInvoked;
-      window.dispatchEvent(new window.CustomEvent("menumijia:settings-sync"));
-      await setImmediate();
-      assert.equal(mainInvoked.filter((call) => call === "set_companion_integration").length, 2);
-    } finally {
-      settingsApp.dispose();
-      settingsContainer.remove();
-      mainContainer.remove();
-    }
-  });
-
   it("preserves classicStatusSummaryText in .cc-subtitle after incremental patchCloudPresentation", () => {
     seedSettings({ panelTheme: "classic" });
     app = new MenuMijiaWindowsApp(element("#app"));

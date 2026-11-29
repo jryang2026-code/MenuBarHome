@@ -1,6 +1,4 @@
 import {
-  AppURLParser,
-  formatAppURLCommandLabel,
   onOpenURL,
   type AppURLCommandHost,
   type BuiltInURLSceneId,
@@ -9,19 +7,9 @@ import {
 import { allOffResultText, speechLocale, t } from "../core/i18n.js";
 import { correctSpeechTranscript } from "../core/assistant.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
-import { hasDetailDrawer, type SmartDevice } from "../core/models.js";
+import { hasDetailDrawer, isActiveDevice, type EnvironmentReading, type SmartDevice } from "../core/models.js";
 import { planQuickAction, quickActionTitle, type QuickActionId } from "../core/quickActions.js";
-import { AutomationRuleStore } from "../core/automationEngine.js";
-import { AutomationRunHistory } from "../core/automationRun.js";
-import { defaultSafetyStorage } from "../core/safetyAndHealth.js";
-import {
-  RaycastBridgeTokenManager,
-  buildRaycastSnapshot,
-  buildSanitizedAutomationStatus,
-  formatDynamicTraySummary,
-  type RaycastCommandFeedback,
-  type RaycastSnapshot,
-} from "../core/raycastSnapshot.js";
+import { formatTemperature } from "../core/temperature.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { tr3, undoBannerMs, undoDeviceCount } from "./undoTracker.js";
 import type {
@@ -34,7 +22,6 @@ import { isConnectionsAndDiagModalOpen } from "./connectionsAndDiagView.js";
 import { buildHostCapabilityContext, foldGrouped, isDualSourceEnabled, resolveHostMiSelectionState } from "./cloudRefresh.js";
 import { QUICK_ACTION_TARGET_CATEGORIES } from "../core/capabilityReferenceVerdict.js";
 import { evaluateDeviceEntityWriteGate, evaluateQuickActionSourceWriteGate, planWritableAllOff } from "../core/miAccountControl.js";
-import { resolveConnectionStatus } from "./connectionStatus.js";
 import { recordHabits } from "./intentExecution.js";
 import { filterByListCut } from "./listCut.js";
 import { bindMoodPromptEventsAfterRender } from "./moods.js";
@@ -50,7 +37,6 @@ export interface UpdateDownloadProgress {
 interface PendingUrlConfirmationEntry {
   readonly description: string;
   readonly commandLabel: string;
-  readonly requestId?: string;
   readonly sourceRevision: number;
   readonly resolve: (approved: boolean) => void;
 }
@@ -60,20 +46,10 @@ interface QueuedOpenUrl {
   readonly url: string;
   /**
    * `host.sourceRevision` when the link entered the queue. A link captured against one data source
-   * must never run against another: its `bridgeToken` and device ids belong to the old home.
+   * must never run against another: its device ids belong to the old home.
    */
   readonly sourceRevision: number;
-  /** `companionEpoch` on arrival: switching the integration off or on drops every link queued before. */
-  readonly companionEpoch: number;
   readonly done: () => void;
-}
-
-/** What 检测接入 last found, shown under the integration switch until the next check. */
-export interface CompanionNotice {
-  readonly checkedAt: number;
-  readonly lines: readonly string[];
-  readonly isError: boolean;
-  readonly retryDisconnect?: boolean;
 }
 
 interface UndoHoverPauseSnapshot {
@@ -89,22 +65,11 @@ interface HostRuntimeGuardState {
   pointerInsideBanner: boolean;
   hoverPause: UndoHoverPauseSnapshot | null;
   lastMiExpiryKind: "valid" | "expiringSoon" | "expired";
-  bridgeTokens: RaycastBridgeTokenManager;
-  snapshotExportTimer: number | null;
-  lastExportedComparableJson: string | null;
-  lastCommandFeedback: RaycastCommandFeedback | undefined;
   lastTraySummary: string | null | undefined;
   pendingUrlConfirmation: PendingUrlConfirmationEntry | null;
   urlQueue: QueuedOpenUrl[];
   isDrainingUrlQueue: boolean;
   lockBlockCount: number;
-  exportSeq: number;
-  bridgeTokenWarningShown: boolean;
-  /** Bumped by every integration switch; in-flight and queued external links of an older epoch are dropped. */
-  companionEpoch: number;
-  /** The generation the native host issued for the current switch; snapshot writes must carry it. */
-  companionGeneration: Promise<number | null>;
-  companionNotice: CompanionNotice | null;
 }
 
 export interface LockGuardHost {
@@ -152,20 +117,11 @@ function hostState(host: object): HostRuntimeGuardState {
       pointerInsideBanner: false,
       hoverPause: null,
       lastMiExpiryKind: "valid",
-      bridgeTokens: new RaycastBridgeTokenManager(),
-      snapshotExportTimer: null,
-      lastExportedComparableJson: null,
-      lastCommandFeedback: undefined,
       lastTraySummary: undefined,
       pendingUrlConfirmation: null,
       urlQueue: [],
       isDrainingUrlQueue: false,
       lockBlockCount: 0,
-      exportSeq: 0,
-      bridgeTokenWarningShown: false,
-      companionEpoch: 0,
-      companionGeneration: Promise.resolve(null),
-      companionNotice: null,
     };
     runtimeStateByHost.set(host, state);
   }
@@ -540,7 +496,6 @@ export function reconcileUndoBannerHoverAfterRender(host: MenuMijiaWindowsApp): 
   bindMoodPromptEventsAfterRender(host);
   if (!host.isStandaloneSettingsWindow) {
     syncDynamicTrayTooltip(host);
-    scheduleRaycastSnapshotExport(host);
   }
 }
 
@@ -609,7 +564,7 @@ export function bindUndoBannerHoverGuard(host: MenuMijiaWindowsApp): void {
       resumeUndoHoverPause(host);
     }
   });
-  bindCompanionAndUpdaterEvents(host);
+  bindUpdaterAndUrlEvents(host);
 }
 
 /** The panel is not on screen, so a modal confirmation would be invisible and unanswerable. */
@@ -921,381 +876,30 @@ function bindUrlConfirmationEventsAfterRender(host: MenuMijiaWindowsApp): void {
 }
 
 /**
- * The current bridge token, or `undefined` when the integration is off — or when no CSPRNG is
- * available. A weak token is never minted (see `generateRandomHexToken`); the failure surfaces
- * once through `warnBridgeTokenUnavailable` instead of throwing inside a render.
+ * Formats a concise live summary for the Windows system tray tooltip:
+ * primary environment reading (temperature / humidity) + active-on device count.
  */
-export function getActiveRaycastBridgeTokenForHost(
-  host: MenuMijiaWindowsApp,
-): string | undefined {
-  const state = hostState(host);
-  try {
-    return state.bridgeTokens.getOrCreate(host.settings.enableRaycastIntegration);
-  } catch (error) {
-    warnBridgeTokenUnavailable(host, error);
-    return undefined;
+export function formatDynamicTraySummary(
+  readings: readonly EnvironmentReading[],
+  devices: readonly SmartDevice[],
+): string | null {
+  const parts: string[] = [];
+  const primary = readings.find((r) => r.temperature !== null || r.humidity !== null);
+  if (primary) {
+    const envTokens: string[] = [];
+    if (primary.temperature !== null) envTokens.push(formatTemperature(primary.temperature, undefined, 1));
+    if (primary.humidity !== null) envTokens.push(`${Math.round(primary.humidity)}%`);
+    if (envTokens.length > 0) parts.push(envTokens.join(" "));
   }
-}
-
-function warnBridgeTokenUnavailable(host: MenuMijiaWindowsApp, error: unknown): void {
-  const state = hostState(host);
-  if (!state.bridgeTokenWarningShown) {
-    state.bridgeTokenWarningShown = true;
-    host.replyBanner = {
-      text: error instanceof Error ? error.message : String(error),
-      source: tr3("Raycast 集成", "Raycast 整合", "Raycast Integration"),
-      isError: true,
-    };
-  }
-  // Without a token nothing can be written safely, so the integration stays off until it works.
-  host.settings.enableRaycastIntegration = false;
-  host.saveSettings();
-}
-
-export function getLatestRaycastSnapshotForHost(host: MenuMijiaWindowsApp): RaycastSnapshot {
-  const state = hostState(host);
-  const token = getActiveRaycastBridgeTokenForHost(host) ?? "";
-  const visibleDevices = foldGrouped(host, host.devices);
-  const rooms = host.roomOptions.map((r) => ({
-    id: r.id,
-    name: r.name,
-    deviceCount: visibleDevices.filter((d) => d.roomId === r.id).length,
-  }));
-  const activeUndo =
-    host.lastUndoAction && host.lastUndoAction.expiresAtMs > Date.now()
-      ? {
-          title: host.lastUndoAction.summary,
-          count: undoDeviceCount(host.lastUndoAction.steps),
-        }
-      : null;
-
-  const automationEngine = host.activityCenter?.automationEngine;
-  const fallbackStorage = automationEngine ? null : defaultSafetyStorage();
-  const automationStatus = buildSanitizedAutomationStatus({
-    enabled: host.settings.eventAutomationEnabled !== false,
-    rules: automationEngine ? automationEngine.store.load() : new AutomationRuleStore(fallbackStorage!).load(),
-    history: automationEngine ? automationEngine.history.load() : new AutomationRunHistory(fallbackStorage!).load(),
-  });
-
-  return buildRaycastSnapshot({
-    connectionMode: host.settings.connectionMode,
-    selectedHomeId: host.settings.selectedHomeId,
-    // The Raycast snapshot speaks the same plain-language status as the footer: one owner, one truth.
-    connectionSummary: resolveConnectionStatus(host).text,
-    bridgeToken: token,
-    isStale: host.valuesAreStale,
-    devices: visibleDevices,
-    rooms,
-    scenes: host.scenes,
-    environmentReadings: host.computedEnvironmentReadings,
-    hideOfflineDevices: host.settings.hideOfflineDevices,
-    aliases: host.layout.aliases,
-    allOffOverrides: host.settings.allOffOverrides,
-    undoSummary: activeUndo,
-    ...(state.lastCommandFeedback ? { lastCommandFeedback: state.lastCommandFeedback } : {}),
-    ...(automationStatus ? { automationStatus } : {}),
-  });
-}
-
-async function exportRaycastSnapshotNow(
-  host: MenuMijiaWindowsApp,
-  force = false,
-): Promise<void> {
-  const state = hostState(host);
-  if (!host.settings.enableRaycastIntegration) return;
-  if (
-    host.isSyncingCloud &&
-    host.devices.length === 0 &&
-    host.scenes.length === 0 &&
-    host.computedEnvironmentReadings.length === 0 &&
-    state.lastCommandFeedback === undefined
-  ) {
-    return;
-  }
-  const ownerWin = host.root.ownerDocument?.defaultView ?? window;
-  if (state.snapshotExportTimer !== null) {
-    ownerWin.clearTimeout(state.snapshotExportTimer);
-    state.snapshotExportTimer = null;
-  }
-  const snapshot = getLatestRaycastSnapshotForHost(host);
-  const comparable = JSON.stringify({
-    ...snapshot,
-    generatedAt: "",
-    updatedAt: "",
-    environmentReadings: snapshot.environmentReadings.map((r) => ({ ...r, updatedAt: "" })),
-    climate: snapshot.climate.map((r) => ({ ...r, updatedAt: "" })),
-  });
-  if (!force && state.lastExportedComparableJson === comparable) return;
-
-  const invoke = window.__TAURI_INTERNALS__?.invoke;
-  if (!invoke) return;
-  // The dedupe stamp is only advanced by a write that actually landed. Recording it up front made
-  // one transient I/O failure permanent: every later render saw "already exported" and skipped.
-  const seq = ++state.exportSeq;
-  const generation = await state.companionGeneration;
-  if (generation === null || seq !== state.exportSeq || !host.settings.enableRaycastIntegration) return;
-  try {
-    await invoke("write_raycast_snapshot", {
-      contents: JSON.stringify(snapshot, null, 2),
-      generation,
-    });
-  } catch {
-    // Transient filesystem error: leaving `lastExportedComparableJson` stale lets the next render
-    // retry the same content.
-    return;
-  }
-  // A newer export (or the integration being switched off) owns the stamp now.
-  if (seq !== state.exportSeq || !host.settings.enableRaycastIntegration) return;
-  state.lastExportedComparableJson = comparable;
-}
-
-export function scheduleRaycastSnapshotExport(host: MenuMijiaWindowsApp): void {
-  const state = hostState(host);
-  if (!host.settings.enableRaycastIntegration) return;
-  // A missing CSPRNG disables the integration inside the getter, so stop before scheduling a write
-  // that would publish a snapshot with an empty token.
-  if (getActiveRaycastBridgeTokenForHost(host) === undefined) return;
-  const ownerWin = host.root.ownerDocument?.defaultView ?? window;
-  if (state.snapshotExportTimer !== null) {
-    ownerWin.clearTimeout(state.snapshotExportTimer);
-  }
-  state.snapshotExportTimer = ownerWin.setTimeout(() => {
-    state.snapshotExportTimer = null;
-    if (!host.root.isConnected) return;
-    void exportRaycastSnapshotNow(host, false);
-  }, 300);
-}
-
-export async function setRaycastIntegrationEnabled(
-  host: MenuMijiaWindowsApp,
-  enabled: boolean,
-  options?: {
-    readonly persistSettings?: boolean;
-    readonly render?: boolean;
-    readonly announceDisconnect?: boolean;
-  },
-): Promise<boolean> {
-  const persistSettings = options?.persistSettings ?? true;
-  const shouldRender = options?.render ?? true;
-  const state = hostState(host);
-  const changed = host.settings.enableRaycastIntegration !== enabled;
-  host.settings.enableRaycastIntegration = enabled;
-  const active = enabled && (host.isStandaloneSettingsWindow || getActiveRaycastBridgeTokenForHost(host) !== undefined);
-  if (persistSettings && active === enabled) {
-    host.saveSettings();
-  }
-  if (changed || !active) {
-    // Whatever external link is waiting belongs to the run that just ended (P6a-W).
-    state.companionEpoch += 1;
-    state.companionNotice = null;
-    state.lastCommandFeedback = undefined;
-    if (!host.isStandaloneSettingsWindow) {
-      if (!active && host.pendingHighRisk?.origin === "url") host.clearPendingHighRisk();
-      cancelPendingExternalUrlWork(host);
-    }
-  }
-  if (!active) {
-    const ownerWin = host.root.ownerDocument?.defaultView ?? window;
-    if (state.snapshotExportTimer !== null) {
-      ownerWin.clearTimeout(state.snapshotExportTimer);
-      state.snapshotExportTimer = null;
-    }
-    state.bridgeTokens.revoke();
-    state.lastExportedComparableJson = null;
-    // Any write still in flight belongs to the run that just ended; its completion must not
-    // reinstate a dedupe stamp for a snapshot that is being deleted.
-    state.exportSeq += 1;
-  }
-  // The main window owns token creation and exports. Settings can retry the atomic native
-  // disable directly even when the persisted switch is already off.
-  const registration = !host.isStandaloneSettingsWindow || (!active && persistSettings)
-    ? registerCompanionWithNativeHost(host, active)
-    : null;
-  if (active && registration) void exportRaycastSnapshotNow(host, true);
-  if (shouldRender) host.render();
-
-  const epoch = state.companionEpoch;
-  if (!registration) return true;
-  const registered = (await registration) !== null;
-  if (epoch !== state.companionEpoch) return false;
-  if (!active && (!registered || options?.announceDisconnect)) {
-    state.companionNotice = registered
-      ? {
-          checkedAt: Date.now(),
-          lines: [tr3(
-            "已断开：快照已删除，旧令牌已吊销，之前排队的外部命令不会再执行。",
-            "已中斷連線：快照已刪除，舊權杖已撤銷，之前排隊的外部命令不會再執行。",
-            "Disconnected: the snapshot is deleted, the old token is revoked and earlier queued commands will not run.",
-          )],
-          isError: false,
-        }
-      : companionDisconnectFailure();
-    if (shouldRender) host.render();
-  }
-  return registered && active === enabled;
-}
-
-/**
- * A `set_companion_integration` IPC that never settles must not park every later switch behind it:
- * a link that has not settled within this window yields `null` (a failed registration) and releases
- * the queue. A disconnect therefore still reaches the native host and revokes the token.
- */
-export const COMPANION_REGISTRATION_TIMEOUT_MS = 5_000;
-
-/** Resolves with `work`'s value, or with `fallback` once `timeoutMs` elapses. The first settlement wins, so a late result is dropped. */
-function settleWithin<T>(work: Promise<T>, fallback: T, timeoutMs: number): Promise<T> {
-  return new Promise<T>((resolve) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (value: T): void => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) clearTimeout(timer);
-      resolve(value);
-    };
-    timer = setTimeout(() => finish(fallback), timeoutMs);
-    work.then(finish, () => finish(fallback));
-  });
-}
-
-/** Moves the native registration (`companion.rs`), which only accepts writes of the generation it returns. */
-function registerCompanionWithNativeHost(host: MenuMijiaWindowsApp, enabled: boolean): Promise<number | null> {
-  const state = hostState(host);
-  const invoke = window.__TAURI_INTERNALS__?.invoke;
-  // Every link settles (a hang resolves `null` after the bounded wait), so this chain never parks.
-  state.companionGeneration = state.companionGeneration.then(async () => {
-    try {
-      const call = invoke?.<number>("set_companion_integration", { enabled });
-      if (!call) return null;
-      // A generation that arrives after the timeout belongs to a superseded run: the promise already
-      // resolved `null`, so `setRaycastIntegrationEnabled` and `exportRaycastSnapshotNow` ignore it.
-      const generation = await settleWithin(call, null, COMPANION_REGISTRATION_TIMEOUT_MS);
-      return typeof generation === "number" ? generation : null;
-    } catch {
-      return null;
-    }
-  });
-  return state.companionGeneration;
-}
-
-function companionDisconnectFailure(): CompanionNotice {
-  return {
-    checkedAt: Date.now(),
-    lines: [tr3(
-      "集成已关闭，但无法确认快照已移除。请重试删除快照。",
-      "整合已關閉，但無法確認快照已移除。請重試刪除快照。",
-      "Integration is off, but snapshot removal could not be confirmed. Retry deleting the snapshot.",
-    )],
-    isError: true,
-    retryDisconnect: true,
-  };
-}
-
-export function getCompanionNotice(host: MenuMijiaWindowsApp): CompanionNotice | null {
-  return hostState(host).companionNotice;
-}
-
-export function setCompanionNotice(host: MenuMijiaWindowsApp, lines: readonly string[], isError: boolean): void {
-  hostState(host).companionNotice = { checkedAt: Date.now(), lines, isError };
-}
-
-interface NativeCompanionStatus {
-  readonly enabled?: boolean;
-  readonly snapshotPath?: string | null;
-  readonly snapshotExists?: boolean;
-  readonly snapshotModifiedMs?: number | null;
-  readonly forwardingReady?: boolean;
-  readonly mcpScriptPath?: string | null;
-}
-
-async function readNativeCompanionStatus(): Promise<NativeCompanionStatus | null> {
-  const invoke = window.__TAURI_INTERNALS__?.invoke;
-  if (!invoke) return null;
-  try {
-    const status = await invoke<unknown>("companion_status");
-    return status && typeof status === "object" ? (status as NativeCompanionStatus) : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * MCP client config for 复制配置. Resolves the bundled or dev `mijia-mcp` path (falling back to
- * `mijia-mcp` on PATH rather than an unusable placeholder); `bridgeToken` stays in the snapshot.
- */
-export function buildCompanionConfigText(
-  snapshotPath: string | null,
-  mcpScriptPath?: string | null,
-): string {
-  const env = snapshotPath ? { MENUBARMIJIA_SNAPSHOT_PATH: snapshotPath } : {};
-  const resolved = mcpScriptPath?.trim() || "";
-  const server = !resolved
-    ? { command: "mijia-mcp", env }
-    : /\.(?:exe|cmd|bat)$/i.test(resolved)
-      ? { command: resolved, env }
-      : { command: "python", args: [resolved], env };
-  return JSON.stringify({ mcpServers: { menubarhome: server } }, null, 2);
-}
-
-export async function copyCompanionConfig(host: MenuMijiaWindowsApp): Promise<boolean> {
-  const status = await readNativeCompanionStatus();
-  const text = buildCompanionConfigText(status?.snapshotPath ?? null, status?.mcpScriptPath ?? null);
-  const nav = host.root.ownerDocument?.defaultView?.navigator ?? globalThis.navigator;
-  try {
-    if (typeof nav?.clipboard?.writeText !== "function") return false;
-    await nav.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** 检测接入: what this machine can actually confirm — the snapshot, forwarding and the last companion command. */
-export async function detectCompanionIntegration(host: MenuMijiaWindowsApp): Promise<CompanionNotice> {
-  const state = hostState(host);
-  const epoch = state.companionEpoch;
-  if (host.settings.enableRaycastIntegration && !host.isStandaloneSettingsWindow) {
-    // A write still waiting on a retry would make the first check report a missing snapshot.
-    await exportRaycastSnapshotNow(host, true);
-  }
-  const status = await readNativeCompanionStatus();
-  const lines: string[] = [];
-  let isError = false;
-  if (!host.settings.enableRaycastIntegration) {
-    if (status?.enabled !== false || status.snapshotExists !== false) {
-      const failure = companionDisconnectFailure();
-      if (epoch === state.companionEpoch) state.companionNotice = failure;
-      return failure;
-    }
-    lines.push(tr3("集成已关闭：没有快照，外部工具发来的命令会被拒绝。", "整合已關閉：沒有快照，外部工具傳來的命令會被拒絕。", "Integration is off: no snapshot, and companion commands are refused."));
-  } else if (status === null) {
-    isError = true;
-    lines.push(tr3("无法读取本机集成状态。", "無法讀取本機整合狀態。", "Could not read the local integration status."));
-  } else {
-    if (status.snapshotExists && status.enabled) {
-      const at = status.snapshotModifiedMs ? new Date(status.snapshotModifiedMs).toLocaleTimeString() : "";
-      lines.push(tr3("设备快照已导出 {at}", "裝置快照已匯出 {at}", "Device snapshot exported {at}", { at }).trim());
-    } else {
-      isError = true;
-      lines.push(tr3("设备快照未导出，外部工具读不到设备。", "裝置快照未匯出，外部工具讀不到裝置。", "The device snapshot is missing, so companions cannot see devices."));
-    }
-    lines.push(
-      status.forwardingReady
-        ? tr3("链接转发正常：外部链接会交给正在运行的这个窗口。", "連結轉發正常：外部連結會交給正在執行的這個視窗。", "Link forwarding works: links reach this running instance.")
-        : tr3("链接转发未就绪，可重启应用后再检测。", "連結轉發未就緒，可重新啟動應用程式後再檢測。", "Link forwarding is not ready; restart the app and check again."),
-    );
-    if (!status.forwardingReady) isError = true;
-    const feedback = state.lastCommandFeedback;
-    lines.push(
-      feedback?.requestId
-        ? tr3("最近一次外部命令：{time}", "最近一次外部命令：{time}", "Last companion command: {time}", { time: new Date(feedback.completedAt).toLocaleTimeString() })
-        : tr3("还没收到外部工具的命令。", "還沒收到外部工具的命令。", "No companion command received yet."),
+  if (devices.length > 0) {
+    const activeCount = devices.filter((d) => d.isOnline && isActiveDevice(d)).length;
+    parts.push(
+      activeCount > 0
+        ? tr3("{count} 台开启", "{count} 台開啟", "{count} on", { count: activeCount })
+        : tr3("全部关闭", "全部關閉", "All off"),
     );
   }
-  const detection: CompanionNotice = { checkedAt: Date.now(), lines, isError };
-  // A switch during the check makes the answer describe a run that is gone.
-  if (epoch === state.companionEpoch) state.companionNotice = detection;
-  return detection;
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function syncDynamicTrayTooltip(host: MenuMijiaWindowsApp): void {
@@ -1313,8 +917,8 @@ function syncDynamicTrayTooltip(host: MenuMijiaWindowsApp): void {
  * Wraps the app for one external link, pinned to the data source it was opened against.
  *
  * `onOpenURL` awaits a prompt, a reveal and a device write; the user can switch Mi Home, sign out,
- * or switch HA in any of those gaps. Once `host.sourceRevision` moves, the token and device ids in
- * the link describe a home that is no longer on screen, so every mutating step refuses instead of
+ * or switch HA in any of those gaps. Once `host.sourceRevision` moves, the device ids in the link
+ * describe a home that is no longer on screen, so every mutating step refuses instead of
  * controlling a same-id device in the new account.
  */
 function createUrlCommandHostAdapter(
@@ -1322,9 +926,7 @@ function createUrlCommandHostAdapter(
   expectedRevision: number,
 ): AppURLCommandHost {
   const state = hostState(host);
-  const companionEpoch = state.companionEpoch;
-  const revisionStillMatches = () =>
-    host.sourceRevision === expectedRevision && state.companionEpoch === companionEpoch;
+  const revisionStillMatches = () => host.sourceRevision === expectedRevision;
   let createdUndoAction: UndoAction | null = null;
   // Check before opening a prompt so a type closed ahead of the refresh is refused up front.
   const deviceWriteGate = (deviceId: string): string | null => {
@@ -1366,9 +968,6 @@ function createUrlCommandHostAdapter(
     get replyBanner() {
       return host.replyBanner;
     },
-    get pendingConsent() {
-      return host.pendingCloudConsent;
-    },
     get expandedDeviceId() {
       return host.expandedDeviceId;
     },
@@ -1382,10 +981,6 @@ function createUrlCommandHostAdapter(
       while (host.devices.length === 0 && host.isSyncingCloud && Date.now() < deadline) {
         await new Promise<void>((resolve) => window.setTimeout(resolve, 40));
       }
-    },
-
-    getActiveRaycastBridgeToken(): string | undefined {
-      return getActiveRaycastBridgeTokenForHost(host);
     },
 
     isControlBlockedByScreenLock(): Promise<boolean> {
@@ -1405,7 +1000,6 @@ function createUrlCommandHostAdapter(
         state.pendingUrlConfirmation = {
           description: args.description,
           commandLabel: args.commandLabel,
-          ...(args.requestId ? { requestId: args.requestId } : {}),
           sourceRevision: args.sourceRevision,
           resolve,
         };
@@ -1441,17 +1035,6 @@ function createUrlCommandHostAdapter(
       host.render();
     },
 
-    recordRaycastCommandFeedback(feedback): void {
-      if (state.companionEpoch !== companionEpoch) return;
-      state.lastCommandFeedback = {
-        ...feedback,
-        completedAt: new Date().toISOString(),
-      };
-      if (host.settings.enableRaycastIntegration) {
-        void exportRaycastSnapshotNow(host, true);
-      }
-    },
-
     async executeSingleCommand(device, command, summary, intent, readBackPower): Promise<void> {
       if (!revisionStillMatches()) return;
       const beforeUndo = host.lastUndoAction;
@@ -1475,11 +1058,6 @@ function createUrlCommandHostAdapter(
         }
       }
       recordUndoKindSnapshots(createdUndoAction, new Map([[deviceId, structuredClone(previousKind)]]));
-    },
-
-    async handleNaturalCommand(rawInput, fromScheduled): Promise<void> {
-      if (!revisionStillMatches()) return;
-      await host.handleNaturalCommand(rawInput, fromScheduled);
     },
 
     async executeBuiltInSceneFromUrl(
@@ -1600,9 +1178,8 @@ export function enqueueIncomingOpenUrl(
   const state = hostState(host);
   // The stamp is taken here, at the moment the link arrives, not when it is finally dequeued.
   const sourceRevision = host.sourceRevision;
-  const companionEpoch = state.companionEpoch;
   return new Promise<void>((done) => {
-    state.urlQueue.push({ url: rawUrl, sourceRevision, companionEpoch, done });
+    state.urlQueue.push({ url: rawUrl, sourceRevision, done });
     if (!state.isDrainingUrlQueue) {
       state.isDrainingUrlQueue = true;
       void (async () => {
@@ -1647,17 +1224,8 @@ export function enqueueIncomingOpenUrl(
                 await adapter.revealPanelForExternalUrl();
                 continue;
               }
-              if (state.companionEpoch !== item.companionEpoch) {
-                reportStaleExternalUrl(
-                  host,
-                  item.url,
-                  tr3("Raycast 与本地 CLI / MCP 集成已切换，已取消之前排队的外部链接", "Raycast 與本機 CLI / MCP 整合已切換，已取消之前排隊的外部連結", "Raycast & local CLI / MCP integration was switched; earlier queued links were cancelled"),
-                  false,
-                );
-                continue;
-              }
               if (host.sourceRevision !== item.sourceRevision) {
-                reportStaleExternalUrl(host, item.url);
+                reportStaleExternalUrl(host);
                 continue;
               }
               await onOpenURL(
@@ -1678,36 +1246,21 @@ export function enqueueIncomingOpenUrl(
 
 /**
  * Answers a link that outlived its data source. Without this the user would see nothing at all:
- * the device ids and `bridgeToken` in the link refer to the home that is no longer loaded.
+ * the device ids in the link refer to the home that is no longer loaded.
  */
 function reportStaleExternalUrl(
   host: MenuMijiaWindowsApp,
-  rawUrl: string,
   staleMessage = tr3("数据源已切换，已取消外部链接执行", "資料源已切換，已取消外部連結執行", "Data source changed; external link cancelled"),
-  recordFeedback = true,
 ): void {
   host.replyBanner = {
     text: staleMessage,
     source: t("外部链接"),
     isError: true,
   };
-  if (recordFeedback) {
-    const envelope = AppURLParser.parseEnvelope(rawUrl);
-    hostState(host).lastCommandFeedback = {
-      ...(envelope?.requestId ? { requestId: envelope.requestId } : {}),
-      command: envelope ? formatAppURLCommandLabel(envelope.command) : "invalid",
-      message: staleMessage,
-      isError: true,
-      completedAt: new Date().toISOString(),
-    };
-  }
   host.render();
-  if (recordFeedback && host.settings.enableRaycastIntegration) {
-    void exportRaycastSnapshotNow(host, true);
-  }
 }
 
-function bindCompanionAndUpdaterEvents(host: MenuMijiaWindowsApp): void {
+function bindUpdaterAndUrlEvents(host: MenuMijiaWindowsApp): void {
   const ownerWin = host.root.ownerDocument?.defaultView ?? window;
   ownerWin.addEventListener("menumijia:update-progress", (event: Event) => {
     if (!host.root.isConnected) return;
@@ -1737,8 +1290,6 @@ function bindCompanionAndUpdaterEvents(host: MenuMijiaWindowsApp): void {
       void enqueueIncomingOpenUrl(host, detail);
     }
   });
-
-  void setRaycastIntegrationEnabled(host, host.settings.enableRaycastIntegration, { persistSettings: false, render: false });
 
   const invoke = window.__TAURI_INTERNALS__?.invoke;
   if (!invoke) return;

@@ -15,7 +15,6 @@ import {
   CLOUD_REFRESH_VISIBLE_MS,
   cloudRefreshDue,
 } from "../src/core/pollingPolicy.js";
-import { buildRaycastSnapshot } from "../src/core/raycastSnapshot.js";
 import {
   normalizeCameraStreamQuality,
   normalizeCameraStreamQualityMap,
@@ -3033,26 +3032,6 @@ it("classifies switched lights on plug cards as light while excluding hazardous 
   assert.deepEqual(roomOff?.intents, [{ targetId: kitchenLight.id, operation: { kind: "power", isOn: false } }]);
   const bareOff = LocalIntentParser.parse("关灯", [kitchenLight], []);
   assert.deepEqual(bareOff?.intents, [{ targetId: kitchenLight.id, operation: { kind: "power", isOn: false } }]);
-
-  // RaycastSnapshot classifies switched lights as low-risk light, including via aliases
-  const aliasedSwitch = makePlug("sw_left_key", "左键", "lumi.switch.b1nacn02");
-  const snap = buildRaycastSnapshot({
-    connectionMode: "demo",
-    selectedHomeId: "home_1",
-    connectionSummary: "演示家庭",
-    bridgeToken: "a".repeat(64),
-    isStale: false,
-    devices: [kitchenLight, aliasedSwitch],
-    rooms: [{ id: "kitchen", name: "厨房", deviceCount: 2 }],
-    scenes: [],
-    environmentReadings: [],
-    aliases: { [aliasedSwitch.id]: "厨房灯" },
-  });
-  for (const item of snap.devices) {
-    assert.equal(item.category, "light", `snapshot category (${item.id})`);
-    assert.equal(item.categoryTitle, "照明", `snapshot categoryTitle (${item.id})`);
-    assert.equal(item.capabilities.isHighRisk, false, `snapshot isHighRisk (${item.id})`);
-  }
 
   // HA auxiliary facets: switched light has isHighRiskHADevice === false so low-risk facet writesByDefault === true
   const haHome = HomeAssistantSynthesizer.synthesize({

@@ -21,8 +21,6 @@ import type { DeviceCommand, DeviceIntent, EnvironmentReading, HomeScene, SmartD
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import {
   enqueueIncomingOpenUrl,
-  getActiveRaycastBridgeTokenForHost,
-  setRaycastIntegrationEnabled,
 } from "../src/ui/speechGuard.js";
 
 describe("AI prompt sanitization, scene policy, delayed confirmation, room filter & scene whitespace (#10/#12/#23/#24/#31f)", () => {
@@ -393,12 +391,10 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
       sentCommands.push(cmd);
       return true;
     };
-    setRaycastIntegrationEnabled(instance, true);
-    const token = getActiveRaycastBridgeTokenForHost(instance);
-    assert.ok(token);
+    instance.settings.allowDirectURLControl = true;
     await enqueueIncomingOpenUrl(
       instance,
-      `menumijia://scene?name=Movie%20Night&token=${encodeURIComponent(token)}&id=ws-1`,
+      "menumijia://scene?name=Movie%20Night",
     );
     assert.deepEqual(sentCommands, [{ kind: "activateScene", entityId: "scene.movie_night" }]);
   });

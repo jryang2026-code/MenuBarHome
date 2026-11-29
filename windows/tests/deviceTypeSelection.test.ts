@@ -37,7 +37,7 @@ import { setLanguage } from "../src/core/i18n.js";
 import type { HomeScene, ScheduledCommand, SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { buildHostCapabilityContext } from "../src/ui/cloudRefresh.js";
-import { enqueueIncomingOpenUrl, getActiveRaycastBridgeTokenForHost, setRaycastIntegrationEnabled } from "../src/ui/speechGuard.js";
+import { enqueueIncomingOpenUrl } from "../src/ui/speechGuard.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { scheduledCommandIdentity } from "../src/ui/scheduledCommands.js";
 
@@ -536,10 +536,8 @@ function startDemo(): MenuMijiaWindowsApp {
     await app.handleNaturalCommand("quick:lightsOff");
     assert.match(app.replyBanner?.text ?? "", /全屋关灯.*已暂停/);
     app.replyBanner = null;
-    setRaycastIntegrationEnabled(app, true);
-    const token = getActiveRaycastBridgeTokenForHost(app);
-    assert.ok(token);
-    await enqueueIncomingOpenUrl(app, `menumijia://scene?name=quick%3AlightsOff&token=${encodeURIComponent(token)}&id=paused-lights`);
+    app.settings.allowDirectURLControl = true;
+    await enqueueIncomingOpenUrl(app, "menumijia://scene?name=quick%3AlightsOff");
     assert.match((app.replyBanner as { text: string } | null)?.text ?? "", /全屋关灯.*已暂停/);
   });
 

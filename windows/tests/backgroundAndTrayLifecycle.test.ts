@@ -25,7 +25,7 @@ import {
 } from "../src/ui/appLifecycle.js";
 import { saveSafetyGuardPrefs } from "../src/ui/automationSettingsView.js";
 import { demoDevices } from "../src/ui/demo.js";
-import { formatDynamicTraySummary } from "../src/core/raycastSnapshot.js";
+import { formatDynamicTraySummary } from "../src/ui/speechGuard.js";
 import { SENSOR_ALERT_KINDS, saveSensorAlertPolicy, type SensorAlertKind } from "../src/core/safetyAndHealth.js";
 import { AutomationRuleStore, createAutomationRule } from "../src/core/automationEngine.js";
 import { CLOUD_REFRESH_HIDDEN_MS, CLOUD_REFRESH_VISIBLE_MS } from "../src/core/pollingPolicy.js";

@@ -6,10 +6,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const COMPANION_DIR_NAME: &str = "MenuBarMijia";
-const SNAPSHOT_FILE_NAME: &str = "raycast-snapshot.json";
+const APP_LOCAL_DIR_NAME: &str = "MenuBarMijia";
 const IPC_ENDPOINT_FILE_NAME: &str = "ipc-endpoint.json";
-const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_OPEN_URL_BYTES: usize = 4096;
 const MAX_HTTP_REQUEST_BYTES: usize = 8192;
 const MAX_PENDING_URLS: usize = 32;
@@ -36,12 +34,7 @@ const SINGLE_INSTANCE_MUTEX_NAME: &str = r"Local\MenuBarHome.SingleInstance.Mute
 #[cfg(all(windows, not(test)))]
 const WIN32_ERROR_ALREADY_EXISTS: u32 = 183;
 
-/// Serializes snapshot I/O and holds the host-owned companion registration (P6a-W). Only the
-/// explicit toggle moves the registration; a write is accepted for the generation it was issued
-/// for, so a late call from before a switch-off cannot republish a revoked token.
-static SNAPSHOT_IO_LOCK: LazyLock<Mutex<CompanionRegistration>> =
-    LazyLock::new(|| Mutex::new(CompanionRegistration::default()));
-static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static WEBVIEW_URL_LISTENER_READY: AtomicBool = AtomicBool::new(false);
 static PENDING_OPEN_URLS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static ACTIVE_IPC_OWNERSHIP: LazyLock<Mutex<Option<(u16, String)>>> =
@@ -58,40 +51,40 @@ pub(crate) struct IpcEndpoint {
     pub(crate) pid: u32,
 }
 
-pub(crate) fn companion_local_dir_from_env(
+pub(crate) fn app_local_data_dir_from_env(
     local_app_data: Option<std::ffi::OsString>,
     user_profile: Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
     if let Some(local) = local_app_data.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(local).join(COMPANION_DIR_NAME));
+        return Some(PathBuf::from(local).join(APP_LOCAL_DIR_NAME));
     }
     let home = user_profile.filter(|v| !v.is_empty())?;
     Some(
         PathBuf::from(home)
             .join("AppData")
             .join("Local")
-            .join(COMPANION_DIR_NAME),
+            .join(APP_LOCAL_DIR_NAME),
     )
 }
 
-pub(crate) fn companion_local_dir() -> Option<PathBuf> {
-    companion_local_dir_from_env(
+pub(crate) fn app_local_data_dir() -> Option<PathBuf> {
+    app_local_data_dir_from_env(
         std::env::var_os("LOCALAPPDATA"),
         std::env::var_os("USERPROFILE"),
     )
 }
 
-fn ensure_confined_companion_dir(dir: &Path) -> Result<(), String> {
-    if dir.file_name().and_then(|n| n.to_str()) != Some(COMPANION_DIR_NAME) {
-        return Err("快照目录必须位于 MenuBarMijia 下".to_string());
+fn ensure_confined_app_dir(dir: &Path) -> Result<(), String> {
+    if dir.file_name().and_then(|n| n.to_str()) != Some(APP_LOCAL_DIR_NAME) {
+        return Err("应用数据目录必须位于 MenuBarMijia 下".to_string());
     }
     Ok(())
 }
 
 pub(crate) fn write_atomic_file(dir: &Path, file_name: &str, prefix: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    ensure_confined_companion_dir(dir)?;
-    std::fs::create_dir_all(dir).map_err(|err| format!("创建伴侣目录失败：{err}"))?;
-    let seq = SNAPSHOT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    ensure_confined_app_dir(dir)?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("创建应用数据目录失败：{err}"))?;
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging = dir.join(format!(".{prefix}.tmp-{}-{seq}", std::process::id()));
     let target = dir.join(file_name);
     let write_res = (|| -> std::io::Result<()> {
@@ -108,170 +101,6 @@ pub(crate) fn write_atomic_file(dir: &Path, file_name: &str, prefix: &str, bytes
         return Err(format!("原子替换文件失败：{err}"));
     }
     Ok(target)
-}
-
-pub(crate) fn write_snapshot_in_dir(dir: &Path, contents: &str) -> Result<PathBuf, String> {
-    if contents.trim().is_empty() {
-        return Err("快照内容不能为空".to_string());
-    }
-    if contents.len() > MAX_SNAPSHOT_BYTES {
-        return Err("快照体积超出安全上限".to_string());
-    }
-    write_atomic_file(dir, SNAPSHOT_FILE_NAME, "raycast-snapshot", contents.as_bytes())
-}
-
-pub(crate) fn remove_snapshot_in_dir(dir: &Path) -> Result<(), String> {
-    ensure_confined_companion_dir(dir)?;
-    let target = dir.join(SNAPSHOT_FILE_NAME);
-    match std::fs::remove_file(&target) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("移除 Raycast 快照失败：{err}")),
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct CompanionRegistration {
-    pub(crate) enabled: bool,
-    pub(crate) generation: u64,
-}
-
-/// Every toggle starts a new generation; switching off also deletes the snapshot inside the same
-/// critical section, so no write of the ended run can land after it.
-pub(crate) fn set_companion_registration(
-    registration: &mut CompanionRegistration,
-    dir: Option<&Path>,
-    enabled: bool,
-) -> Result<u64, String> {
-    registration.generation = registration.generation.saturating_add(1);
-    registration.enabled = enabled;
-    if !enabled {
-        if let Some(dir) = dir {
-            remove_snapshot_in_dir(dir)?;
-        }
-    }
-    Ok(registration.generation)
-}
-
-pub(crate) fn write_snapshot_for_registration(
-    registration: &CompanionRegistration,
-    dir: &Path,
-    generation: Option<u64>,
-    contents: &str,
-) -> Result<PathBuf, String> {
-    if !registration.enabled || generation != Some(registration.generation) {
-        return Err("外部快捷工具联动已关闭或已重新开启，旧的快照写入已丢弃".to_string());
-    }
-    write_snapshot_in_dir(dir, contents)
-}
-
-#[tauri::command]
-pub(crate) fn set_companion_integration(enabled: bool) -> Result<u64, String> {
-    let mut registration = SNAPSHOT_IO_LOCK
-        .lock()
-        .map_err(|_| "快照写入锁不可用".to_string())?;
-    let dir = companion_local_dir();
-    set_companion_registration(&mut registration, dir.as_deref(), enabled)
-}
-
-#[tauri::command]
-pub(crate) fn write_raycast_snapshot(contents: String, generation: Option<u64>) -> Result<(), String> {
-    let registration = SNAPSHOT_IO_LOCK
-        .lock()
-        .map_err(|_| "快照写入锁不可用".to_string())?;
-    let dir = companion_local_dir().ok_or_else(|| "无法定位 LOCALAPPDATA 目录".to_string())?;
-    write_snapshot_for_registration(&registration, &dir, generation, &contents).map(|_| ())
-}
-
-#[tauri::command]
-pub(crate) fn remove_raycast_snapshot() -> Result<(), String> {
-    let _guard = SNAPSHOT_IO_LOCK
-        .lock()
-        .map_err(|_| "快照写入锁不可用".to_string())?;
-    let Some(dir) = companion_local_dir() else {
-        return Ok(());
-    };
-    remove_snapshot_in_dir(&dir)
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CompanionStatus {
-    pub(crate) enabled: bool,
-    pub(crate) snapshot_path: Option<String>,
-    pub(crate) snapshot_exists: bool,
-    pub(crate) snapshot_modified_ms: Option<u64>,
-    /// This instance published `ipc-endpoint.json` and it still points here, so second launches
-    /// and `menumijia://` links forward to it.
-    pub(crate) forwarding_ready: bool,
-    /// Resolved absolute path to the bundled or dev `mijia-mcp` entrypoint, if present on disk.
-    pub(crate) mcp_script_path: Option<String>,
-}
-
-fn clean_windows_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
-}
-
-fn has_bundled_mijia_pair(mcp_path: &Path) -> bool {
-    mcp_path.is_file() && mcp_path.with_file_name("mijia").is_file()
-}
-
-pub(crate) fn resolve_mcp_script_path(
-    resource_dir: Option<&Path>, exe_path: Option<&Path>, cwd: Option<&Path>, path_env: Option<&std::ffi::OsStr>,
-) -> Option<String> {
-    let exe_dir = exe_path.and_then(|p| p.parent());
-    for candidate in resource_dir.map(|d| d.join("cli").join("mijia-mcp")).into_iter()
-        .chain(exe_dir.into_iter().flat_map(|d| [d.join("cli").join("mijia-mcp"), d.join("resources").join("cli").join("mijia-mcp")]))
-    {
-        if has_bundled_mijia_pair(&candidate) { return Some(clean_windows_path(&candidate)); }
-    }
-    for seed in [exe_dir, cwd].into_iter().flatten() {
-        if let Some(dev) = seed.ancestors().take(7).map(|a| a.join("scripts").join("mijia-mcp")).find(|p| has_bundled_mijia_pair(p)) {
-            return Some(clean_windows_path(&dev));
-        }
-    }
-    path_env.and_then(|raw| {
-        std::env::split_paths(raw)
-            .flat_map(|dir| ["mijia-mcp", "mijia-mcp.cmd", "mijia-mcp.exe"].into_iter().map(move |n| dir.join(n)))
-            .find(|p| p.is_file()).map(|p| clean_windows_path(&p))
-    })
-}
-
-pub(crate) fn companion_status_in_dir(
-    registration: &CompanionRegistration, dir: Option<&Path>, owned_endpoint: Option<&(u16, String)>,
-) -> CompanionStatus {
-    let snapshot = dir.map(|dir| dir.join(SNAPSHOT_FILE_NAME));
-    let metadata = snapshot.as_ref().and_then(|path| std::fs::metadata(path).ok());
-    let forwarding_ready = match (dir, owned_endpoint) {
-        (Some(dir), Some((port, secret))) => read_ipc_endpoint(dir).is_some_and(|current| {
-            current.port == *port && constant_time_secret_matches(secret, &current.secret)
-        }),
-        _ => false,
-    };
-    CompanionStatus {
-        enabled: registration.enabled,
-        snapshot_path: snapshot.map(|path| path.to_string_lossy().into_owned()),
-        snapshot_exists: metadata.as_ref().is_some_and(|m| m.is_file()),
-        snapshot_modified_ms: metadata
-            .and_then(|m| m.modified().ok())
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|elapsed| elapsed.as_millis() as u64),
-        forwarding_ready,
-        mcp_script_path: None,
-    }
-}
-
-#[tauri::command]
-pub(crate) fn companion_status(app: AppHandle) -> Result<CompanionStatus, String> {
-    let registration = *SNAPSHOT_IO_LOCK.lock().map_err(|_| "快照写入锁不可用".to_string())?;
-    let owned = ACTIVE_IPC_OWNERSHIP.lock().ok().and_then(|guard| (*guard).clone());
-    let mut status = companion_status_in_dir(&registration, companion_local_dir().as_deref(), owned.as_ref());
-    status.mcp_script_path = resolve_mcp_script_path(
-        app.path().resource_dir().ok().as_deref(), std::env::current_exe().ok().as_deref(),
-        std::env::current_dir().ok().as_deref(), std::env::var_os("PATH").as_deref(),
-    );
-    Ok(status)
 }
 
 /// The schemes this app answers to: the original, and the product's current name (#166). Both run
@@ -541,9 +370,9 @@ fn claim_single_instance_or_forward(startup_url: Option<&str>, is_autostart: boo
     if !should_forward_second_instance(startup_url, is_autostart) {
         return false;
     }
-    if let Some(dir) = companion_local_dir() {
+    if let Some(dir) = app_local_data_dir() {
         // Best effort: a failed forward still exits, because a second tray instance would
-        // overwrite `ipc-endpoint.json` and race the primary on the snapshot and timers.
+        // overwrite `ipc-endpoint.json` and race the primary on timers.
         let _ = forward_to_primary_instance(
             &dir,
             startup_url,
@@ -987,7 +816,7 @@ fn register_url_scheme() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn is_companion_ipc_port(port: u16) -> bool {
+pub(crate) fn is_single_instance_ipc_port(port: u16) -> bool {
     ACTIVE_IPC_OWNERSHIP
         .lock()
         .unwrap_or_else(|err| err.into_inner())
@@ -995,11 +824,11 @@ pub(crate) fn is_companion_ipc_port(port: u16) -> bool {
         .is_some_and(|(active_port, _)| *active_port == port)
 }
 
-pub(crate) fn start_companion_runtime(app: AppHandle) {
+pub(crate) fn start_single_instance_runtime(app: AppHandle) {
     if !cfg!(test) && !cfg!(debug_assertions) {
         let _ = register_url_scheme();
     }
-    let Some(dir) = companion_local_dir() else {
+    let Some(dir) = app_local_data_dir() else {
         return;
     };
     let app_for_ipc = app.clone();
@@ -1014,12 +843,12 @@ pub(crate) fn start_companion_runtime(app: AppHandle) {
     }
 }
 
-pub(crate) fn shutdown_companion_runtime() {
+pub(crate) fn shutdown_single_instance_runtime() {
     let owned = ACTIVE_IPC_OWNERSHIP.lock().ok().and_then(|mut g| g.take());
     let Some((port, secret)) = owned else {
         return;
     };
-    let Some(dir) = companion_local_dir() else {
+    let Some(dir) = app_local_data_dir() else {
         return;
     };
     if let Some(current) = read_ipc_endpoint(&dir) {
@@ -1035,7 +864,7 @@ mod tests {
     use std::sync::Arc;
 
     fn scratch_dir(label: &str) -> PathBuf {
-        let base = std::env::temp_dir().join(format!("mbm-companion-{label}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("mbm-single-instance-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         base
     }
@@ -1077,78 +906,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_write_and_remove_stay_atomic_and_confined() {
-        let base = scratch_dir("snap");
-        let dir = base.join("MenuBarMijia");
-
-        let payload_one = r#"{"schemaVersion":1,"devices":[],"scenes":[],"quickActions":[]}"#;
-        let path = write_snapshot_in_dir(&dir, payload_one).expect("write initial snapshot");
-        assert_eq!(std::fs::read_to_string(&path).expect("read initial"), payload_one);
-
-        let payload_two = r#"{"schemaVersion":1,"bridgeToken":"tok","devices":[],"scenes":[],"quickActions":[]}"#;
-        write_snapshot_in_dir(&dir, payload_two).expect("overwrite snapshot atomically");
-        assert_eq!(std::fs::read_to_string(&path).expect("read replaced"), payload_two);
-
-        let leftovers = std::fs::read_dir(&dir)
-            .expect("list companion dir")
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
-            .count();
-        assert_eq!(leftovers, 0, "staging files must not remain after atomic write");
-
-        remove_snapshot_in_dir(&dir).expect("remove snapshot");
-        assert!(!path.exists());
-        remove_snapshot_in_dir(&dir).expect("remove missing snapshot is idempotent");
-
-        let wrong_dir = base.join("OtherFolder");
-        assert!(write_snapshot_in_dir(&wrong_dir, payload_one).is_err());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn companion_registration_rejects_writes_from_an_ended_generation() {
-        let base = scratch_dir("registration");
-        let dir = base.join("MenuBarMijia");
-        let payload = r#"{"schemaVersion":1,"bridgeToken":"old","devices":[],"scenes":[],"quickActions":[]}"#;
-        let mut registration = CompanionRegistration::default();
-
-        assert!(
-            write_snapshot_for_registration(&registration, &dir, Some(0), payload).is_err(),
-            "nothing is published before the webview registers"
-        );
-        let first = set_companion_registration(&mut registration, Some(&dir), true).expect("enable");
-        let path = write_snapshot_for_registration(&registration, &dir, Some(first), payload)
-            .expect("current generation writes");
-        assert!(path.exists());
-        assert!(write_snapshot_for_registration(&registration, &dir, None, payload).is_err());
-
-        let off = set_companion_registration(&mut registration, Some(&dir), false).expect("disable");
-        assert!(off > first);
-        assert!(!path.exists(), "switching off deletes the snapshot in the same critical section");
-        assert!(
-            write_snapshot_for_registration(&registration, &dir, Some(first), payload).is_err(),
-            "a late write of the ended run cannot republish a revoked token"
-        );
-
-        let reopened = set_companion_registration(&mut registration, Some(&dir), true).expect("re-enable");
-        assert!(write_snapshot_for_registration(&registration, &dir, Some(first), payload).is_err());
-        assert!(write_snapshot_for_registration(&registration, &dir, Some(off), payload).is_err());
-        assert!(!path.exists(), "an old IPC write never reopens the integration");
-        write_snapshot_for_registration(&registration, &dir, Some(reopened), payload).expect("new run writes");
-
-        let status = companion_status_in_dir(&registration, Some(&dir), None);
-        assert!(status.enabled && status.snapshot_exists && status.snapshot_modified_ms.is_some());
-        assert!(!status.forwarding_ready, "no owned endpoint means no forwarding");
-        let endpoint = IpcEndpoint { port: 4321, secret: "ab".repeat(32), pid: 1 };
-        write_ipc_endpoint(&dir, &endpoint).expect("publish endpoint");
-        let owned = (endpoint.port, endpoint.secret.clone());
-        assert!(companion_status_in_dir(&registration, Some(&dir), Some(&owned)).forwarding_ready);
-        let foreign = (endpoint.port, "cd".repeat(32));
-        assert!(!companion_status_in_dir(&registration, Some(&dir), Some(&foreign)).forwarding_ready);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn loopback_ipc_authenticates_secret_and_forwards_menumijia_urls() {
         let base = scratch_dir("ipc");
         let dir = base.join("MenuBarMijia");
@@ -1179,7 +936,7 @@ mod tests {
             "non-menumijia scheme must be rejected"
         );
 
-        let url = format!("menumijia://power?device=light.desk&on=true&token={}", "ab".repeat(32));
+        let url = "menumijia://power?device=light.desk&on=true".to_string();
         assert!(
             forward_url_to_endpoint(&endpoint, &url, Duration::from_millis(400)),
             "valid secret and menumijia URL must succeed"
@@ -1442,20 +1199,5 @@ mod tests {
         // Any valid non-zero primary PID gets AllowSetForegroundWindow on every forward path.
         assert!(!should_allow_set_foreground(0));
         assert!(should_allow_set_foreground(4242));
-    }
-
-    #[test]
-    fn resolve_mcp_script_path_prefers_bundled_then_dev_then_path() {
-        let root = std::env::temp_dir().join(format!("mbh-mcp-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (res_cli, dev_scripts, dev_cwd, path_bin) = (root.join("res").join("cli"), root.join("repo").join("scripts"), root.join("repo").join("windows"), root.join("bin"));
-        for d in [&res_cli, &dev_scripts, &dev_cwd, &path_bin] { std::fs::create_dir_all(d).unwrap(); }
-        for f in [res_cli.join("mijia-mcp"), dev_scripts.join("mijia-mcp"), dev_scripts.join("mijia"), path_bin.join("mijia-mcp.cmd")] { std::fs::write(f, "x").unwrap(); }
-        assert_eq!(resolve_mcp_script_path(Some(&root.join("res")), None, Some(&dev_cwd), Some(path_bin.as_os_str())), Some(clean_windows_path(&dev_scripts.join("mijia-mcp"))));
-        std::fs::write(res_cli.join("mijia"), "x").unwrap();
-        assert_eq!(resolve_mcp_script_path(Some(&root.join("res")), None, Some(&dev_cwd), Some(path_bin.as_os_str())), Some(clean_windows_path(&res_cli.join("mijia-mcp"))));
-        assert_eq!(resolve_mcp_script_path(None, None, Some(&root.join("res")), Some(path_bin.as_os_str())), Some(clean_windows_path(&path_bin.join("mijia-mcp.cmd"))));
-        assert_eq!(clean_windows_path(Path::new(r"\\?\C:\App\cli\mijia-mcp")), r"C:\App\cli\mijia-mcp");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -51,7 +51,7 @@ pub(crate) fn format_launch_at_login_value(exe_path: &Path) -> Result<String, St
     if raw.is_empty() || raw.contains('"') || raw.contains('\0') || raw.contains('\r') || raw.contains('\n') {
         return Err("可执行文件路径格式不安全".to_string());
     }
-    Ok(format!("\"{raw}\" {}", crate::companion::AUTOSTART_ARG))
+    Ok(format!("\"{raw}\" {}", crate::single_instance::AUTOSTART_ARG))
 }
 
 /// Interprets a `REG_BINARY` value from `Explorer\StartupApproved\Run`.
@@ -163,7 +163,7 @@ pub(crate) fn apply_run_registry_entry(
     if status != 0 {
         return Err(format!("打开开机自启注册表项失败（Win32 错误码 {status}）"));
     }
-    let res = crate::companion::set_reg_sz_value(hkey, Some(value_name), &formatted);
+    let res = crate::single_instance::set_reg_sz_value(hkey, Some(value_name), &formatted);
     unsafe { let _ = RegCloseKey(hkey); }
     res
 }

@@ -10,7 +10,7 @@ import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { demoDevices } from "../src/ui/demo.js";
 import { renderMoreSettings, resetMoreSettingsState, toggleMoreSettingsExpanded } from "../src/ui/facetViews.js";
 import { persistCredentials } from "../src/ui/appLifecycle.js";
-import { enqueueIncomingOpenUrl, getActiveRaycastBridgeTokenForHost } from "../src/ui/speechGuard.js";
+import { enqueueIncomingOpenUrl } from "../src/ui/speechGuard.js";
 import { setLanguage } from "../src/core/i18n.js";
 import {
   MiCloudClient,
@@ -632,12 +632,10 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
 
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, interfaceLanguage: "en", enableRaycastIntegration: true }),
+      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, interfaceLanguage: "en", allowDirectURLControl: true }),
     );
     const app = new MenuMijiaWindowsApp(element("#app"));
     await flushAsync();
-    const token = getActiveRaycastBridgeTokenForHost(app)!;
-    assert.ok(token);
 
     app.isShowingAssistantBar = false;
     app.render();
@@ -725,7 +723,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
       if (tileId) scrolledTileIds.push(tileId);
     };
     try {
-      await enqueueIncomingOpenUrl(app, `menumijia://power?device=${encodeURIComponent(plug.id)}&on=true&token=${token}`);
+      await enqueueIncomingOpenUrl(app, `menumijia://power?device=${encodeURIComponent(plug.id)}&on=true`);
       await flushAsync();
       assert.equal(app.cameraLive.activeLiveCameraId, null);
       assert.equal(app.panelSearch.query, "");
@@ -754,7 +752,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
       app.layout.tileSizes[heater.id] = "half";
       app.render();
 
-      await enqueueIncomingOpenUrl(app, `menumijia://power?device=${encodeURIComponent(heater.id)}&on=true&token=${token}`);
+      await enqueueIncomingOpenUrl(app, `menumijia://power?device=${encodeURIComponent(heater.id)}&on=true`);
       await flushAsync();
       assert.equal(app.expandedDeviceId, heater.id);
       const heaterConfirm = element(`[data-high-risk-confirm="${heater.id}"]`);

@@ -1,4 +1,4 @@
-use crate::companion::{companion_local_dir, write_atomic_file};
+use crate::single_instance::{app_local_data_dir, write_atomic_file};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -69,7 +69,7 @@ pub(crate) struct RegistryLoad {
 #[tauri::command]
 pub(crate) fn load_canonical_registry() -> Result<RegistryLoad, String> {
     let revision = REGISTRY_REVISION.lock().map_err(|err| err.to_string())?;
-    let dir = companion_local_dir().ok_or("Cannot locate the device identity registry directory")?;
+    let dir = app_local_data_dir().ok_or("Cannot locate the device identity registry directory")?;
     Ok(RegistryLoad { registry: read_registry(&dir), revision: *revision })
 }
 
@@ -86,7 +86,7 @@ pub(crate) fn save_canonical_registry(
     if revision != *current {
         return Ok(false);
     }
-    let dir = companion_local_dir().ok_or("Cannot locate the device identity registry directory")?;
+    let dir = app_local_data_dir().ok_or("Cannot locate the device identity registry directory")?;
     save_registry(&dir, &registry)?;
     Ok(true)
 }
@@ -94,7 +94,7 @@ pub(crate) fn save_canonical_registry(
 #[tauri::command]
 pub(crate) fn clear_canonical_registry() -> Result<(), String> {
     let mut revision = REGISTRY_REVISION.lock().map_err(|err| err.to_string())?;
-    let dir = companion_local_dir().ok_or("Cannot locate the device identity registry directory")?;
+    let dir = app_local_data_dir().ok_or("Cannot locate the device identity registry directory")?;
     let empty = Registry::default();
     // Fence off writes queued before the explicit reset, including those from another webview.
     *revision += 1;

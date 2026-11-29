@@ -8,7 +8,7 @@ mod ha_discovery;
 mod camera;
 mod camera_events;
 mod camera_pip;
-mod companion;
+mod single_instance;
 mod canonical_registry;
 mod desktop_shell;
 mod job_object;
@@ -30,7 +30,7 @@ mod update_manifest;
 use camera::*;
 use camera_events::*;
 use camera_pip::*;
-use companion::*;
+use single_instance::*;
 use credentials::*;
 use desktop_shell::*;
 use ha_discovery::{cancel_ha_discovery, discover_home_assistant, HaDiscoveryState};
@@ -417,13 +417,9 @@ fn main() {
             tv_bridge::tv_bridge_request,
             tv_bridge::tv_bridge_shutdown,
             set_tray_tooltip, send_desktop_notification,
-            set_companion_integration,
-            write_raycast_snapshot,
             canonical_registry::load_canonical_registry,
             canonical_registry::save_canonical_registry,
             canonical_registry::clear_canonical_registry,
-            remove_raycast_snapshot,
-            companion_status,
             drain_pending_open_urls,
             show_panel_for_url,
             open_release_page,
@@ -461,7 +457,7 @@ fn main() {
             let initial_theme = win_theme::init_win_theme(app.handle().clone());
             let _ = install_power_notifications(app.handle().clone());
             let _ = network_monitor::install_network_monitor(app.handle().clone());
-            start_companion_runtime(app.handle().clone());
+            start_single_instance_runtime(app.handle().clone());
             if let Some(path) = authorization_store_path() {
                 if let Ok(mut guard) = EXTRA_ALLOWED_ORIGINS.write() {
                     *guard = read_origin_store(&path);
@@ -528,7 +524,7 @@ fn main() {
                     "quit" => {
                         close_camera_pip_on_exit(app);
                         shutdown_system_event_watchers();
-                        shutdown_companion_runtime();
+                        shutdown_single_instance_runtime();
                         shutdown_camera_daemons();
                         app.exit(0);
                     }
@@ -577,7 +573,7 @@ fn main() {
                 let _ = tv_bridge::tv_bridge_shutdown();
                 close_camera_pip_on_exit(app);
                 shutdown_system_event_watchers();
-                shutdown_companion_runtime();
+                shutdown_single_instance_runtime();
                 shutdown_camera_daemons();
             }
         });

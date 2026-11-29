@@ -172,7 +172,7 @@ import {
 } from "./settingsViews.js";
 import {
   bindUndoBannerHoverGuard, clearUndoHoverPause, copyUndoKindSnapshots, hasPendingMiVaultDeletion, isInsideScheduledTimerTick, isUndoHoverPaused,
-  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, runScheduledCommandWithLockGuard, setRaycastIntegrationEnabled, shouldKeepPopoverPinned, syncUndoBannerClock, toggleVoiceInput, undoButtonVisible,
+  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, runScheduledCommandWithLockGuard, shouldKeepPopoverPinned, syncUndoBannerClock, toggleVoiceInput, undoButtonVisible,
 } from "./speechGuard.js";
 import { createPanelSearchState, normalizeSearch, PanelSearchIndex } from "../core/panelSearch.js";
 import { focusPanelOnActivate } from "./panelKeyboard.js";
@@ -1042,7 +1042,6 @@ export class MenuMijiaWindowsApp {
     const prevAssistantKeysByPreset = { ...this.assistantKeysByPreset };
     const prevEventAutomation = isEventAutomationEnabled(this.settings);
     const prevScheduledCommands = isScheduledCommandsEnabled(this.settings);
-    const prevRaycastIntegration = this.settings.enableRaycastIntegration;
     const sourceIdentityChanged =
       prevMode !== reloaded.settings.connectionMode ||
       prevHaBaseURL.trim() !== reloaded.settings.haBaseURL.trim() ||
@@ -1127,11 +1126,6 @@ export class MenuMijiaWindowsApp {
         if (!setScheduledCommandsRunning(this, nextScheduledCommands)) {
           this.saveSettings();
         }
-      }
-      if (this.settings.enableRaycastIntegration !== prevRaycastIntegration) {
-        const nextRaycast = this.settings.enableRaycastIntegration;
-        this.settings.enableRaycastIntegration = prevRaycastIntegration;
-        void setRaycastIntegrationEnabled(this, nextRaycast, { persistSettings: false, render: false });
       }
       syncAutomationLifecycle(this);
       if (hasAnyConnectedOrSelectedDataSource(this) || this.settings.hasCompletedOnboarding) {

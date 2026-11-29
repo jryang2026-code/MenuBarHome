@@ -60,7 +60,7 @@ import {
   type OnboardingRenderViewHost,
 } from "./onboardingGuide.js";
 import { writeAskWhenUnsure, writeSettingsForStorage } from "./settings.js";
-import { copyCompanionConfig, detectCompanionIntegration, setCompanionNotice, setPendingMiVaultDeletion, setRaycastIntegrationEnabled } from "./speechGuard.js";
+import { setPendingMiVaultDeletion } from "./speechGuard.js";
 import { switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
 import { createTransport, invokeTauriVoid } from "./transport.js";
 import { bindAutomationSettingsEvents } from "./automationSettingsView.js";
@@ -647,13 +647,11 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   const vault = (host as unknown as Partial<MenuMijiaWindowsApp>).credentialVault;
   const revokeMultiAndDualPromise = clearHostSessionAndDualSourceState(appHost, { revokeAll: true });
 
-  void setRaycastIntegrationEnabled(appHost, false, { persistSettings: false, render: false });
-
   const successBanner: ReplyBannerState = {
     text: tr3(
-      "已退出所有账号并清除全部密钥与本地桥接令牌",
-      "已登出所有帳號並清除全部金鑰與本機橋接權杖",
-      "Signed out of all accounts and revoked all API keys and local bridge tokens",
+      "已退出所有账号并清除全部密钥",
+      "已登出所有帳號並清除全部金鑰",
+      "Signed out of all accounts and revoked all API keys",
     ),
     source: tr3("安全清理", "安全清理", "Security"),
   };
@@ -1081,42 +1079,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     syncSettingsSaveHint(host, "auto-saved");
     host.saveSettings();
     host.render();
-  });
-
-  host.root.querySelector<HTMLInputElement>("#settings-raycast-integration")?.addEventListener("change", (event) => {
-    const checked = (event.target as HTMLInputElement).checked;
-    syncSettingsSaveHint(host, "auto-saved");
-    void setRaycastIntegrationEnabled(host as unknown as MenuMijiaWindowsApp, checked);
-    syncSettingsSaveHint(host, "auto-saved");
-  });
-
-  const companionHost = host as unknown as MenuMijiaWindowsApp;
-  host.root.querySelector<HTMLButtonElement>("#btn-companion-copy-config")?.addEventListener("click", () => {
-    void copyCompanionConfig(companionHost).then((copied) => {
-      setCompanionNotice(
-        companionHost,
-        [
-          copied
-            ? tr3(
-                "已复制开箱即用的 MCP 配置（不含令牌），可直接粘贴到 Claude Desktop、Cursor 等客户端。",
-                "已複製開箱即用的 MCP 設定（不含權杖），可直接貼上至 Claude Desktop、Cursor 等用戶端。",
-                "Copied ready-to-use MCP config (no token). Paste it directly into Claude Desktop, Cursor, or another MCP client.",
-              )
-            : tr3("无法写入剪贴板，请稍后重试。", "無法寫入剪貼簿，請稍後重試。", "Could not write to the clipboard; try again."),
-        ],
-        !copied,
-      );
-      host.render();
-    });
-  });
-  host.root.querySelector<HTMLButtonElement>("#btn-companion-detect")?.addEventListener("click", (event) => {
-    const button = event.currentTarget as HTMLButtonElement;
-    button.disabled = true;
-    void detectCompanionIntegration(companionHost).finally(() => host.render());
-  });
-  host.root.querySelector<HTMLButtonElement>("#btn-companion-disconnect")?.addEventListener("click", () => {
-    syncSettingsSaveHint(host, "auto-saved");
-    void setRaycastIntegrationEnabled(companionHost, false, { announceDisconnect: true });
   });
 
   host.root.querySelector<HTMLInputElement>("#settings-allow-direct-url")?.addEventListener("change", (event) => {

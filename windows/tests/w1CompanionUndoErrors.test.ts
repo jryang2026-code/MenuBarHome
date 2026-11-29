@@ -27,24 +27,17 @@ import {
 import {
   AppURLParser,
   BuiltInURLScene,
-  URLDirectControl,
   appURLCommandControlsDevice,
-  executeDirectAskPreset,
   onOpenURL,
+  retiredTokenMessage,
   snapTemperature,
   type AppURLCommandHost,
 } from "../src/core/appUrlCommand.js";
 import {
   enqueueIncomingOpenUrl,
-  getActiveRaycastBridgeTokenForHost,
   runWithScheduledTimerTickExemption,
 } from "../src/ui/speechGuard.js";
 import { processScheduledCommands } from "../src/ui/scheduledCommands.js";
-import {
-  buildRaycastSnapshot,
-  resolveRaycastVisibleDevices,
-  type RaycastCommandFeedback,
-} from "../src/core/raycastSnapshot.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
 
 function deferred<T = void>(): {
@@ -92,82 +85,6 @@ function makeLight(
   };
 }
 
-function makeVacuum(
-  id = "vac.main",
-  name = "石头扫地机",
-  status: "docked" | "cleaning" | "paused" = "docked",
-): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: "room_living",
-    roomName: "客厅",
-    model: "roborock.vacuum.a15",
-    isOnline: true,
-    kind: {
-      kind: "vacuum",
-      entityId: `vacuum.${id}`,
-      status,
-      battery: 92,
-      modeEntityId: null,
-      currentMode: "Balanced",
-      availableModes: ["Silent", "Balanced", "Turbo"],
-      actionsWritable: true,
-    },
-  };
-}
-
-function makeCover(
-  id = "cover.living",
-  name = "客厅窗帘",
-  subtype: "curtain" | "garage-door" = "curtain",
-): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: "room_living",
-    roomName: "客厅",
-    model: "lumi.curtain.v1",
-    isOnline: true,
-    kind: {
-      kind: "cover",
-      entityId: `cover.${id}`,
-      subtype,
-      positionPercent: 0,
-      positionWritable: true,
-      motion: "stopped",
-      openDescription: "Open",
-      closeDescription: "Close",
-      pauseDescription: "Pause",
-      batteryPercent: null,
-      faultText: null,
-    },
-  };
-}
-
-function makeFan(id = "fan.living", name = "客厅风扇"): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: "room_living",
-    roomName: "客厅",
-    model: "zhimi.fan.za5",
-    isOnline: true,
-    kind: {
-      kind: "fan",
-      entityId: `fan.${id}`,
-      isOn: true,
-      percentage: 30,
-      presetMode: "Auto",
-      availablePresetModes: ["Auto", "Sleep", "Favorite"],
-      isOscillating: false,
-      swingWritable: true,
-      powerWritable: true,
-      speedWritable: true,
-    },
-  };
-}
-
 function makeHighRiskHeater(id = "plug.heater", name = "卧室电暖器"): SmartDevice {
   return {
     id,
@@ -206,7 +123,7 @@ function mountApp(): MenuMijiaWindowsApp {
     JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
-      enableRaycastIntegration: true,
+      allowDirectURLControl: true,
     }),
   );
   const root = document.querySelector<HTMLElement>("#app");
@@ -860,30 +777,20 @@ describe("A11 RunningBatch mid-flight undo & preemption (#2)", () => {
   });
 });
 
-describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & Raycast Windows (#3)", () => {
+describe("External URL high-risk confirm & golden corpora (#3, #46)", () => {
   beforeEach(() => {
     setLanguage("zh-Hans");
   });
 
   function createMockUrlHost(opts: {
     devices: SmartDevice[];
-    token?: string;
-    confirmHighRiskResult?: boolean;
-    withHighRiskModal?: boolean;
   }): {
     host: AppURLCommandHost;
     executedSingle: Array<{ deviceId: string; command: DeviceCommand; summary: string }>;
     appliedCommands: DeviceCommand[];
-    naturalInputs: string[];
-    feedbacks: Array<Omit<RaycastCommandFeedback, "completedAt">>;
-    highRiskModalCalls: Array<{ deviceId: string; actionLabel: string; commandLabel: string }>;
   } {
-    const token = opts.token ?? "a".repeat(64);
     const executedSingle: Array<{ deviceId: string; command: DeviceCommand; summary: string }> = [];
     const appliedCommands: DeviceCommand[] = [];
-    const naturalInputs: string[] = [];
-    const feedbacks: Array<Omit<RaycastCommandFeedback, "completedAt">> = [];
-    const highRiskModalCalls: Array<{ deviceId: string; actionLabel: string; commandLabel: string }> = [];
 
     let pendingHighRisk: AppURLCommandHost["pendingHighRisk"] = null;
     let replyBanner: AppURLCommandHost["replyBanner"] = null;
@@ -893,8 +800,7 @@ describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & 
       scenes: [],
       sourceRevision: 1,
       settings: {
-        enableRaycastIntegration: true,
-        allowDirectURLControl: false,
+        allowDirectURLControl: true,
         blockControlWhileLocked: true,
       },
       layout: { aliases: {}, roomAliases: {} },
@@ -904,27 +810,9 @@ describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & 
       get replyBanner() {
         return replyBanner;
       },
-      pendingConsent: null,
       expandedDeviceId: null,
-      getActiveRaycastBridgeToken: () => token,
       isControlBlockedByScreenLock: async () => false,
       requestExternalUrlConfirmation: async () => false,
-      ...(opts.withHighRiskModal
-        ? {
-            openExternalUrlConfirmPrompt: async (args: {
-              device: SmartDevice;
-              actionLabel: string;
-              commandLabel: string;
-            }) => {
-              highRiskModalCalls.push({
-                deviceId: args.device.id,
-                actionLabel: args.actionLabel,
-                commandLabel: args.commandLabel,
-              });
-              return opts.confirmHighRiskResult ?? false;
-            },
-          }
-        : {}),
       revealPanelForExternalUrl: async () => {},
       setPendingHighRisk: (next) => {
         pendingHighRisk = next;
@@ -935,9 +823,6 @@ describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & 
       showExternalToast: (message, isError) => {
         replyBanner = { text: message, source: "URL", isError };
       },
-      recordRaycastCommandFeedback: (fb) => {
-        feedbacks.push(fb);
-      },
       executeSingleCommand: async (device, command, summary) => {
         executedSingle.push({ deviceId: device.id, command, summary });
         replyBanner = { text: summary, source: "实时控制", isError: false };
@@ -945,10 +830,6 @@ describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & 
       applyCommand: async (command) => {
         appliedCommands.push(command);
         return true;
-      },
-      handleNaturalCommand: async (rawInput) => {
-        naturalInputs.push(rawInput);
-        replyBanner = { text: `AI:${rawInput}`, source: "本地规则", isError: false };
       },
       executeBuiltInSceneFromUrl: async () => ({ message: "ok", isError: false }),
       focusDeviceFromUrl: (id) => {
@@ -961,326 +842,36 @@ describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & 
       host,
       executedSingle,
       appliedCommands,
-      naturalInputs,
-      feedbacks,
-      highRiskModalCalls,
     };
   }
 
-  it("opens in-panel confirm prompt for high-risk devices with valid bridgeToken (executes on confirm, cancels on reject, preserves legacy fallback)", async () => {
-    const token = "b".repeat(64);
+  it("arms high-risk confirmation on focused panel card for direct URLs and rejects retired token= fail-closed", async () => {
     const heater = makeHighRiskHeater();
+    const ctx = createMockUrlHost({ devices: [heater] });
 
-    const confirmed = createMockUrlHost({
-      devices: [heater],
-      token,
-      withHighRiskModal: true,
-      confirmHighRiskResult: true,
-    });
-    await onOpenURL(
-      `menumijia://power?device=plug.heater&on=true&id=req_ok&token=${token}`,
-      confirmed.host,
-    );
-    assert.equal(confirmed.highRiskModalCalls.length, 1);
-    assert.equal(confirmed.highRiskModalCalls[0]?.deviceId, "plug.heater");
-    assert.equal(confirmed.executedSingle.length, 1);
-    assert.deepEqual(confirmed.executedSingle[0]?.command, {
-      kind: "setSwitch",
-      entityId: "switch.plug.heater",
-      isOn: true,
-    });
-    assert.equal(confirmed.feedbacks.at(-1)?.requestId, "req_ok");
-    assert.equal(confirmed.feedbacks.at(-1)?.isError, false);
+    await onOpenURL("menumijia://power?device=plug.heater&on=true&token=deadbeef", ctx.host);
+    assert.equal(ctx.executedSingle.length, 0);
+    assert.equal(ctx.host.pendingHighRisk, null);
+    assert.equal(ctx.host.replyBanner?.isError, true);
+    assert.equal(ctx.host.replyBanner?.text, retiredTokenMessage());
 
-    const cancelled = createMockUrlHost({
-      devices: [heater],
-      token,
-      withHighRiskModal: true,
-      confirmHighRiskResult: false,
-    });
-    await onOpenURL(
-      `menumijia://power?device=plug.heater&on=true&id=req_cancel&token=${token}`,
-      cancelled.host,
-    );
-    assert.equal(cancelled.highRiskModalCalls.length, 1);
-    assert.equal(cancelled.executedSingle.length, 0);
-    assert.equal(cancelled.feedbacks.at(-1)?.requestId, "req_cancel");
-    assert.equal(cancelled.feedbacks.at(-1)?.isError, true);
-    assert.match(cancelled.feedbacks.at(-1)?.message ?? "", /已取消/);
+    await onOpenURL("menumijia://power?device=plug.heater&on=true", ctx.host);
+    assert.equal(ctx.executedSingle.length, 0);
+    assert.ok(ctx.host.pendingHighRisk);
+    assert.equal(ctx.host.replyBanner?.isError, true);
+    assert.match(ctx.host.replyBanner?.text ?? "", /高风险设备/);
 
-    const legacy = createMockUrlHost({
-      devices: [heater],
-      token,
-      withHighRiskModal: false,
-    });
-    await onOpenURL(
-      `menumijia://power?device=plug.heater&on=true&id=req_legacy&token=${token}`,
-      legacy.host,
-    );
-    assert.equal(legacy.executedSingle.length, 0);
-    assert.ok(legacy.host.pendingHighRisk);
-    assert.equal(legacy.feedbacks.at(-1)?.isError, true);
-    assert.match(legacy.feedbacks.at(-1)?.message ?? "", /高风险设备/);
-  });
-
-  it("executes Zero-AI companion ask presets locally (moonlight/night light, vacuum dock/pause/start, cover, fan) and falls back otherwise", async () => {
-    const token = "c".repeat(64);
-    const lamp = makeLight("lamp.study", "书房台灯");
-    const vac = makeVacuum("vac.robo", "石头扫地机", "cleaning");
-    const curtain = makeCover("cover.living", "客厅窗帘", "curtain");
-    const fan = makeFan("fan.living", "客厅风扇");
-
-    const ctx = createMockUrlHost({
-      devices: [lamp, vac, curtain, fan],
-      token,
-      withHighRiskModal: true,
-      confirmHighRiskResult: true,
-    });
-
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("把书房台灯设为柔和月光模式")}&id=ask_moon&token=${token}`,
-      ctx.host,
-    );
-    assert.equal(ctx.naturalInputs.length, 0);
-    assert.deepEqual(ctx.executedSingle.at(-1)?.command, {
-      kind: "setLightBrightness",
-      entityId: "light.lamp.study",
-      percent: 15,
-    });
-    assert.deepEqual(ctx.appliedCommands.at(-1), {
-      kind: "setLightColorTemp",
-      entityId: "light.lamp.study",
-      kelvin: 2700,
-    });
-    assert.equal(ctx.feedbacks.at(-1)?.isError, false);
-
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("让石头扫地机回充")}&id=ask_dock_zh&token=${token}`,
-      ctx.host,
-    );
-    assert.equal(ctx.naturalInputs.length, 0);
-    assert.deepEqual(ctx.executedSingle.at(-1)?.command, {
-      kind: "vacuumAction",
-      entityId: "vacuum.vac.robo",
-      action: "returnToBase",
-    });
-    assert.equal(ctx.feedbacks.at(-1)?.isError, false);
-
-    const enRes = await executeDirectAskPreset("dock 石头扫地机", ctx.host);
-    assert.equal(enRes.handled, true);
-    assert.equal(enRes.isError, false);
-
-    const roborockOnly = createMockUrlHost({
-      devices: [makeVacuum("vac.g20", "Roborock G20", "cleaning"), lamp],
-      token,
-    });
-    for (const phrase of ["dock", "回充", "让扫地机器人回充"]) {
-      await onOpenURL(
-        `menumijia://ask?text=${encodeURIComponent(phrase)}&id=bare_${encodeURIComponent(phrase)}&token=${token}`,
-        roborockOnly.host,
-      );
-      assert.equal(roborockOnly.naturalInputs.length, 0);
-      assert.deepEqual(roborockOnly.executedSingle.at(-1)?.command, {
-        kind: "vacuumAction",
-        entityId: "vacuum.vac.g20",
-        action: "returnToBase",
-      });
-    }
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("柔和夜灯模式")}&id=bare_moon&token=${token}`,
-      roborockOnly.host,
-    );
-    assert.equal(roborockOnly.naturalInputs.length, 0);
-    assert.equal(roborockOnly.executedSingle.at(-1)?.deviceId, "lamp.study");
-
-    const twoLights = createMockUrlHost({
-      devices: [lamp, makeLight("lamp.bed", "床头灯")],
-      token,
-    });
-    const multiLightRes = await executeDirectAskPreset("柔和夜灯模式", twoLights.host);
-    assert.equal(multiLightRes.handled, false);
-
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("暂停石头扫地机")}&id=ask_pause&token=${token}`,
-      ctx.host,
-    );
-    assert.deepEqual(ctx.executedSingle.at(-1)?.command, {
-      kind: "vacuumAction",
-      entityId: "vacuum.vac.robo",
-      action: "pause",
-    });
-
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("启动石头扫地机")}&id=ask_start&token=${token}`,
-      ctx.host,
-    );
-    assert.deepEqual(ctx.executedSingle.at(-1)?.command, {
-      kind: "vacuumAction",
-      entityId: "vacuum.vac.robo",
-      action: "start",
-    });
-
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("把客厅窗帘开到50%")}&id=ask_cover&token=${token}`,
-      ctx.host,
-    );
-    assert.deepEqual(ctx.executedSingle.at(-1)?.command, {
-      kind: "setNumberValue",
-      entityId: "cover.cover.living",
-      value: 50,
-    });
-
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("把客厅风扇设为睡眠模式")}&id=ask_fan&token=${token}`,
-      ctx.host,
-    );
-    assert.deepEqual(ctx.executedSingle.at(-1)?.command, {
-      kind: "setFanPresetMode",
-      entityId: "fan.fan.living",
-      presetMode: "Sleep",
-    });
-    assert.equal(ctx.naturalInputs.length, 0);
-
-    await onOpenURL(
-      `menumijia://ask?text=${encodeURIComponent("10分钟后关闭书房台灯")}&id=ask_timer&token=${token}`,
-      ctx.host,
-    );
-    assert.deepEqual(ctx.naturalInputs, ["10分钟后关闭书房台灯"]);
-  });
-
-  it("folds grouped member lights in buildRaycastSnapshot only when hideGroupedLights is enabled and the owning group is visible & online", () => {
-    const group = makeLight("group.living", "客厅灯组", {
-      roomId: "r_living",
-      roomName: "客厅",
-      isOnline: true,
-    });
-    const m1 = makeLight("light.m1", "筒灯左", {
-      roomId: "r_living",
-      roomName: "客厅",
-      isOnline: true,
-    });
-    const m2 = makeLight("light.m2", "筒灯右", {
-      roomId: "r_living",
-      roomName: "客厅",
-      isOnline: true,
-    });
-    const solo = makeLight("light.solo", "书房台灯", {
-      roomId: "r_study",
-      roomName: "书房",
-      isOnline: true,
-    });
-    const owners = { "light.m1": "group.living", "light.m2": "group.living" };
-    const baseInput = {
-      connectionMode: "xiaomiCloud",
-      selectedHomeId: "home_1",
-      connectionSummary: "米家已连接",
-      bridgeToken: "d".repeat(64),
-      isStale: false,
-      devices: [group, m1, m2, solo],
-      rooms: [
-        { id: "r_living", name: "客厅", deviceCount: 3 },
-        { id: "r_study", name: "书房", deviceCount: 1 },
-      ],
-      scenes: [],
-      environmentReadings: [],
-    };
-
-    const foldedSnap = buildRaycastSnapshot({
-      ...baseInput,
-      hideGroupedLights: true,
-      lightGroupOwners: owners,
-    });
-    assert.deepEqual(
-      foldedSnap.devices.map((d) => d.id),
-      ["group.living", "light.solo"],
-    );
-
-    const unfoldedSnap = buildRaycastSnapshot({
-      ...baseInput,
-      hideGroupedLights: false,
-      lightGroupOwners: owners,
-    });
-    assert.deepEqual(
-      unfoldedSnap.devices.map((d) => d.id),
-      ["group.living", "light.m1", "light.m2", "light.solo"],
-    );
-
-    const offlineGroup = { ...group, isOnline: false };
-    const offlineGroupSnap = buildRaycastSnapshot({
-      ...baseInput,
-      devices: [offlineGroup, m1, m2, solo],
-      hideGroupedLights: true,
-      lightGroupOwners: owners,
-    });
-    assert.deepEqual(
-      offlineGroupSnap.devices.map((d) => d.id),
-      ["group.living", "light.m1", "light.m2", "light.solo"],
-    );
-
-    const hiddenGroupVisible = resolveRaycastVisibleDevices({
-      devices: [group, m1, m2, solo],
-      hiddenIds: ["group.living"],
-      hideGroupedLights: true,
-      lightGroupMembers: new Map([["group.living", ["light.m1", "light.m2"]]]),
-    });
-    assert.deepEqual(
-      hiddenGroupVisible.map((d) => d.id),
-      ["light.m1", "light.m2", "light.solo"],
-    );
-  });
-
-  it("declares both macOS and Windows in raycast/package.json platforms", () => {
-    const pkgPath = fileURLToPath(new URL("../../raycast/package.json", import.meta.url));
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { platforms?: string[] };
-    assert.deepEqual(pkg.platforms, ["macOS", "Windows"]);
-  });
-
-  it("includes both brightness and colorTemperature in Moonlight undo action and restores both on performUndo", async () => {
     const app = mountApp();
-    const lamp = makeLight("lamp.study", "书房台灯");
-    app.devices = [lamp];
     const sent: DeviceCommand[] = [];
+    app.devices = [makeLight("lamp.study", "书房台灯"), makeHighRiskHeater("plug.heater", "卧室电暖器")];
     app.applyCommand = async (cmd) => {
       sent.push(cmd);
-      if (lamp.kind.kind === "light") {
-        if (cmd.kind === "setLightBrightness") lamp.kind.brightnessPercent = cmd.percent;
-        if (cmd.kind === "setLightColorTemp") lamp.kind.colorTempKelvin = cmd.kelvin;
-        if (cmd.kind === "setLightPower") lamp.kind.isOn = cmd.isOn;
-      }
       return true;
     };
-
-    const res = await executeDirectAskPreset("把书房台灯设为柔和月光模式", app as unknown as AppURLCommandHost);
-    assert.equal(res.handled, true);
-    assert.equal(res.isError, false);
-    assert.equal(lamp.kind.kind === "light" && lamp.kind.brightnessPercent, 15);
-    assert.equal(lamp.kind.kind === "light" && lamp.kind.colorTempKelvin, 2700);
-    assert.deepEqual(app.lastUndoAction?.steps[0]?.commands, [
-      { kind: "setLightBrightness", entityId: "light.lamp.study", percent: 80 },
-      { kind: "setLightColorTemp", entityId: "light.lamp.study", kelvin: 4500 },
-      { kind: "setLightPower", entityId: "light.lamp.study", isOn: true },
-    ]);
-
-    sent.length = 0;
-    await app.performUndo();
-    assert.deepEqual(sent, [
-      { kind: "setLightBrightness", entityId: "light.lamp.study", percent: 80 },
-      { kind: "setLightColorTemp", entityId: "light.lamp.study", kelvin: 4500 },
-      { kind: "setLightPower", entityId: "light.lamp.study", isOn: true },
-    ]);
-    assert.equal(lamp.kind.kind === "light" && lamp.kind.brightnessPercent, 80);
-    assert.equal(lamp.kind.kind === "light" && lamp.kind.colorTempKelvin, 4500);
-
-    const heater = makeHighRiskHeater("plug.heater", "卧室电暖器");
-    app.devices = [lamp, heater];
-    const token = getActiveRaycastBridgeTokenForHost(app)!;
-    await enqueueIncomingOpenUrl(
-      app,
-      `menumijia://power?device=plug.heater&on=true&id=req_prod_modal&token=${token}`,
-    );
+    await enqueueIncomingOpenUrl(app, "menumijia://power?device=plug.heater&on=true");
     await setImmediate();
     const confirmRunBtn = document.querySelector<HTMLButtonElement>('[data-high-risk-confirm="plug.heater"]');
-    assert.ok(confirmRunBtn, "production high-risk companion URL must render [data-high-risk-confirm] on focused card");
+    assert.ok(confirmRunBtn, "production high-risk URL must render [data-high-risk-confirm] on focused card");
     confirmRunBtn.click();
     await setImmediate();
     await setImmediate();
@@ -1288,78 +879,6 @@ describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & 
       sent.some((cmd) => cmd.kind === "setSwitch" && cmd.entityId === "switch.plug.heater" && cmd.isOn === true),
       true,
     );
-
-    const ctGate = deferred<boolean>();
-    app.applyCommand = async (cmd) => {
-      if (cmd.kind === "setLightColorTemp") {
-        return ctGate.promise;
-      }
-      if (lamp.kind.kind === "light" && cmd.kind === "setLightBrightness") {
-        lamp.kind.brightnessPercent = cmd.percent;
-      }
-      return true;
-    };
-    const moonRace = enqueueIncomingOpenUrl(
-      app,
-      `menumijia://ask?text=${encodeURIComponent("把书房台灯设为柔和月光模式")}&id=req_moon_race&token=${token}`,
-    );
-    await setImmediate();
-    await setImmediate();
-    const newerManualUndo = {
-      summary: "已将书房台灯亮度设为 90%",
-      steps: [{ deviceId: "lamp.study", commands: [{ kind: "setLightBrightness" as const, entityId: "light.lamp.study", percent: 15 }] }],
-      expiresAtMs: Date.now() + 10_000,
-    };
-    app.lastUndoAction = newerManualUndo;
-    ctGate.resolve(true);
-    await moonRace;
-    assert.equal(app.lastUndoAction, newerManualUndo);
-
-    if (lamp.kind.kind === "light") {
-      lamp.kind.isOn = false;
-      lamp.kind.brightnessPercent = 80;
-      lamp.kind.colorTempKelvin = 4500;
-    }
-    const moonMidUndoCtGate = deferred<boolean>();
-    const moonMidUndoSent: DeviceCommand[] = [];
-    app.applyCommand = async (cmd) => {
-      moonMidUndoSent.push(cmd);
-      if (cmd.kind === "setLightColorTemp" && cmd.kelvin === 2700) {
-        const ok = await moonMidUndoCtGate.promise;
-        if (ok && lamp.kind.kind === "light") {
-          lamp.kind.isOn = true;
-          lamp.kind.colorTempKelvin = 2700;
-        }
-        return ok;
-      }
-      if (lamp.kind.kind === "light") {
-        if (cmd.kind === "setLightBrightness") {
-          lamp.kind.isOn = true;
-          lamp.kind.brightnessPercent = cmd.percent;
-        }
-        if (cmd.kind === "setLightColorTemp") {
-          lamp.kind.colorTempKelvin = cmd.kelvin;
-        }
-        if (cmd.kind === "setLightPower") {
-          lamp.kind.isOn = cmd.isOn;
-        }
-      }
-      return true;
-    };
-    const moonMidRun = enqueueIncomingOpenUrl(
-      app,
-      `menumijia://ask?text=${encodeURIComponent("把书房台灯设为柔和月光模式")}&id=req_moon_mid_undo&token=${token}`,
-    );
-    await setImmediate();
-    await setImmediate();
-    const moonUndoPromise = app.performUndo();
-    await setImmediate();
-    moonMidUndoCtGate.resolve(true);
-    await Promise.all([moonMidRun, moonUndoPromise]);
-    assert.equal(lamp.kind.kind === "light" && lamp.kind.isOn, false);
-    assert.equal(lamp.kind.kind === "light" && lamp.kind.brightnessPercent, 80);
-    assert.equal(lamp.kind.kind === "light" && lamp.kind.colorTempKelvin, 4500);
-
     if (dom) {
       closeTestWindow(dom);
       dom = null;
@@ -1372,42 +891,35 @@ describe("A15 Companion URL high-risk confirm, Zero-AI presets, group folding & 
     const urlGolden = loadFixture("app_url_command_golden.json");
 
     for (const item of urlGolden.parseCases) {
-      const parsed = AppURLParser.parseEnvelope(item.url);
-      if (!item.expected) {
-        assert.equal(parsed, null, item.url);
+      const result = AppURLParser.parseResult(item.url);
+      if (item.rejectedReason === "retiredToken") {
+        assert.equal(result.kind, "retiredToken", item.url);
+        assert.equal(AppURLParser.parse(item.url), null, item.url);
         continue;
       }
-      assert.ok(parsed, item.url);
-      assert.equal(appURLCommandControlsDevice(parsed.command), item.expected.controlsDevice, item.url);
-      assert.equal(parsed.token, item.expected.token, item.url);
-      assert.equal(parsed.requestId, item.expected.requestId, item.url);
-      assert.equal(parsed.command.kind, item.expected.kind, item.url);
-      if ("deviceId" in parsed.command && item.expected.deviceId !== undefined) assert.equal(parsed.command.deviceId, item.expected.deviceId);
-      if (parsed.command.kind === "scene") assert.equal(parsed.command.name, item.expected.name);
-      if (parsed.command.kind === "ask") assert.equal(parsed.command.text, item.expected.text);
-      if (parsed.command.kind === "power") assert.equal(parsed.command.isOn, item.expected.isOn);
-      if (parsed.command.kind === "brightness") assert.equal(parsed.command.percent, item.expected.percent);
-      if (parsed.command.kind === "colorTemp") assert.equal(parsed.command.kelvin, item.expected.kelvin);
-      if (parsed.command.kind === "temperature") assert.equal(parsed.command.celsius, item.expected.celsius);
-      if (parsed.command.kind === "fan") {
-        assert.equal(parsed.command.percent, item.expected.percent ?? null);
-        assert.equal(parsed.command.preset, item.expected.preset ?? null);
+      if (!item.expected) {
+        assert.equal(result.kind, "invalid", item.url);
+        assert.equal(AppURLParser.parse(item.url), null, item.url);
+        continue;
       }
-      if (parsed.command.kind === "coverPosition" || parsed.command.kind === "volume") assert.equal(parsed.command.percent, item.expected.percent);
-      if (parsed.command.kind === "mute") assert.equal(parsed.command.isMuted, item.expected.isMuted);
+      assert.equal(result.kind, "command", item.url);
+      const command = result.command;
+      assert.equal(appURLCommandControlsDevice(command), item.expected.controlsDevice, item.url);
+      assert.equal(command.kind, item.expected.kind, item.url);
+      if ("deviceId" in command && item.expected.deviceId !== undefined) assert.equal(command.deviceId, item.expected.deviceId);
+      if (command.kind === "scene") assert.equal(command.name, item.expected.name);
+      if (command.kind === "power") assert.equal(command.isOn, item.expected.isOn);
+      if (command.kind === "brightness") assert.equal(command.percent, item.expected.percent);
+      if (command.kind === "colorTemp") assert.equal(command.kelvin, item.expected.kelvin);
+      if (command.kind === "temperature") assert.equal(command.celsius, item.expected.celsius);
+      if (command.kind === "fan") {
+        assert.equal(command.percent, item.expected.percent ?? null);
+        assert.equal(command.preset, item.expected.preset ?? null);
+      }
+      if (command.kind === "coverPosition" || command.kind === "volume") assert.equal(command.percent, item.expected.percent);
+      if (command.kind === "mute") assert.equal(command.isMuted, item.expected.isMuted);
     }
     for (const item of urlGolden.builtInSceneCases) assert.equal(BuiltInURLScene.resolve(item.raw), item.expected);
-    for (const item of urlGolden.bridgeTokenCases) {
-      assert.equal(URLDirectControl.isValidBridgeToken(item.providedToken ?? undefined, item.expectedToken ?? undefined), item.validToken);
-      assert.equal(
-        URLDirectControl.requiresConfirmation({
-          allowDirectControl: item.allowDirectControl,
-          ...(item.providedToken !== null ? { providedToken: item.providedToken } : {}),
-          ...(item.expectedToken !== null ? { expectedToken: item.expectedToken } : {}),
-        }),
-        item.requiresConfirmation,
-      );
-    }
     for (const item of urlGolden.snapTemperatureCases) {
       assert.equal(snapTemperature(item.celsius, item.min, item.max, item.step), item.expected);
     }

@@ -22,7 +22,6 @@ import {
   hasPendingMiVaultDeletion,
   isSpeechRecognitionSupported,
   isVoiceInputEnabled,
-  type CompanionNotice,
   type UpdateDownloadProgress,
 } from "./speechGuard.js";
 import { isPlainHttpRemoteEndpoint } from "./haEndpoint.js";
@@ -428,8 +427,6 @@ export interface SettingsViewContext {
    * built on demand; `key` makes an inactive-tab cache notice when the draft changed.
    */
   readonly deviceTypes?: { readonly key: string; readonly html: () => string };
-  /** The last 复制配置 / 检测接入 / 断开 result for the companion integration (P6a-W). */
-  readonly companionNotice?: CompanionNotice | null;
   escapeHtml(value: string): string;
 }
 
@@ -1325,30 +1322,7 @@ function renderAssistantPanel(ctx: SettingsViewContext): string {
   `;
 }
 
-/** 复制配置, 检测接入 and 断开 for Raycast / CLI / MCP, plus what a companion can reach on this PC (P6a-W). */
-function renderCompanionControls(ctx: SettingsViewContext): string {
-  const enabled = ctx.settings.enableRaycastIntegration;
-  const notice = ctx.companionNotice;
-  const noticeHtml = notice
-    ? `<p class="cc-field-hint" id="settings-companion-notice" role="status"${notice.isError ? ' style="color: #e74c3c;"' : ""}>${notice.lines.map((line) => ctx.escapeHtml(line)).join("<br />")}</p>`
-    : `<p class="cc-field-hint" id="settings-companion-notice" role="status" hidden></p>`;
-  return `
-        ${enabled ? `<p class="cc-field-hint">${ctx.escapeHtml(tr3(
-          "仅本机可读，不共享账号凭据",
-          "僅本機可讀，不共享帳號憑證",
-          "Readable on this PC only; account credentials are never shared",
-        ))}</p>` : ""}
-        <div class="cc-field-row" style="margin-top: 6px; gap: 6px; flex-wrap: wrap; justify-content: flex-start;">
-          <button type="button" class="cc-btn-secondary" id="btn-companion-copy-config">${ctx.escapeHtml(tr3("复制配置", "複製設定", "Copy Config"))}</button>
-          <button type="button" class="cc-btn-secondary" id="btn-companion-detect">${ctx.escapeHtml(tr3("检测接入", "檢測接入", "Check Connection"))}</button>
-          ${enabled || notice?.retryDisconnect ? `<button type="button" class="cc-btn-secondary" id="btn-companion-disconnect">${ctx.escapeHtml(enabled
-            ? tr3("断开", "中斷連線", "Disconnect")
-            : tr3("重试删除快照", "重試刪除快照", "Retry Snapshot Deletion"))}</button>` : ""}
-        </div>
-        ${noticeHtml}`;
-}
-
-/** 安全与提醒: lock-screen blocking, scheduled commands, companion links, high-risk writes, energy, automation/alerts, and All Off scope. */
+/** 安全与提醒: lock-screen blocking, scheduled commands, external URL control, high-risk writes, energy, automation/alerts, and All Off scope. */
 function renderSafetyPanel(ctx: SettingsViewContext): string {
   const allOffCandidates = ctx.devices.filter(
     (d) => d.kind.kind !== "sensor" && d.kind.kind !== "fridge" && d.kind.kind !== "cover",
@@ -1377,14 +1351,6 @@ function renderSafetyPanel(ctx: SettingsViewContext): string {
 
       <details class="cc-conn-secondary" data-conn-section="safetyAdvanced">
         <summary class="cc-conn-secondary-summary">${ctx.escapeHtml(tr3("高级", "進階", "Advanced"))}</summary>
-        <div class="cc-field" data-settings-anchor="raycast">
-          <div class="cc-field-row" style="margin-top: 8px;">
-            <label for="settings-raycast-integration">${t("Raycast / CLI / MCP 集成")}</label>
-            <input id="settings-raycast-integration" type="checkbox" ${ctx.settings.enableRaycastIntegration ? "checked" : ""} />
-          </div>
-          ${renderCompanionControls(ctx)}
-        </div>
-
         <div class="cc-field" data-settings-anchor="allowURLControl">
           <div class="cc-field-row" style="margin-top: 8px;">
             <label for="settings-allow-direct-url">${t("允许外部链接直控（跳过确认）")}</label>

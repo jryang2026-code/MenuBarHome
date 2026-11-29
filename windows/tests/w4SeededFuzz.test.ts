@@ -889,10 +889,10 @@ describe("D4 Target 2 · Home Assistant Snapshot, WebSocket projection & Entity 
   });
 });
 
-describe("D4 Target 3 · AppURLParser.parseEnvelope & URLDirectControl fuzz", () => {
+describe("D4 Target 3 · AppURLParser & URLDirectControl fuzz", () => {
   const suiteSeed = FuzzSupport.baseSeed ^ 0x00_aa11_cc22n;
   const baseUrls = [
-    "menumijia://toggle?device=dev_1&token=0123456789abcdef&id=req_1",
+    "menumijia://toggle?device=dev_1",
     "menumijia://brightness?device=dev_light&percent=55",
     "menumijia://color-temp?device=dev_light&kelvin=4000",
     "menumijia://temperature?device=dev_ac&celsius=24.5",
@@ -932,14 +932,14 @@ describe("D4 Target 3 · AppURLParser.parseEnvelope & URLDirectControl fuzz", ()
     for (let i = 0; i < adversarialUrls.length; i += 1) {
       const raw = adversarialUrls[i]!;
       FuzzSupport.runIteration(suiteSeed, i, raw, () => {
-        const env = AppURLParser.parseEnvelope(raw);
+        const res = AppURLParser.parseResult(raw);
         if (raw.endsWith("celsius=-0")) {
-          assert.equal(env?.command.kind, "temperature");
-          if (env?.command.kind === "temperature") {
-            assert.equal(Object.is(env.command.celsius, -0), false);
+          assert.equal(res.kind, "command");
+          if (res.kind === "command" && res.command.kind === "temperature") {
+            assert.equal(Object.is(res.command.celsius, -0), false);
           }
         } else {
-          assert.equal(env, null);
+          assert.notEqual(res.kind, "command");
         }
       });
     }
@@ -951,12 +951,12 @@ describe("D4 Target 3 · AppURLParser.parseEnvelope & URLDirectControl fuzz", ()
       const mutated = FuzzSupport.mutate(base, rng);
       FuzzSupport.runIteration(seed, iteration, mutated, () => {
         const rawUrl = decoder.decode(mutated);
-        const env = AppURLParser.parseEnvelope(rawUrl);
+        const res = AppURLParser.parseResult(rawUrl);
         const parsed = AppURLParser.parse(rawUrl);
-        assert.deepEqual(parsed, env?.command ?? null);
-        if (!env) return;
-        assertNoNonFiniteNumbers(env);
-        const cmd = env.command;
+        assert.deepEqual(parsed, res.kind === "command" ? res.command : null);
+        if (res.kind !== "command") return;
+        assertNoNonFiniteNumbers(res);
+        const cmd = res.command;
         if (cmd.kind === "brightness") {
           assert.ok(Number.isSafeInteger(cmd.percent) && cmd.percent >= 0 && cmd.percent <= 100);
           assert.equal(Object.is(cmd.percent, -0), false);
@@ -973,7 +973,7 @@ describe("D4 Target 3 · AppURLParser.parseEnvelope & URLDirectControl fuzz", ()
         } else if (cmd.kind === "scene") {
           void BuiltInURLScene.resolve(cmd.name);
         }
-        void URLDirectControl.isValidBridgeToken(env.token, "0123456789abcdef");
+        void URLDirectControl.requiresConfirmation({ allowDirectControl: false });
       });
     }
   });

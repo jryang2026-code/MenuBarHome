@@ -144,7 +144,6 @@ export const FEATURE_LABELS = {
   "voice-input": ["语音输入", "語音輸入", "Voice input"],
   "ai-assistant": ["AI 一句话控制", "AI 一句話控制", "AI commands"],
   "proactive-suggestions": ["主动建议", "主動建議", "Proactive suggestions"],
-  "companion-integration": ["外部快捷工具联动", "外部捷徑工具聯動", "Companion integration"],
   "event-automation": ["电脑状态自动化", "電腦狀態自動化", "Context automation"],
   "sensor-history": ["温湿度历史", "溫濕度歷史", "Sensor history"],
   "plug-energy": ["插座用电", "插座用電", "Plug energy"],
