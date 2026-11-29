@@ -341,8 +341,7 @@ pub(crate) struct ConsentStoreEntry {
     pub last_used_time_stop: Option<u64>,
 }
 
-/// Excludes MenuBarHome itself and its bundled `go2rtc` helper so viewing a home camera inside
-/// our own tray app never triggers "camera in use" automation rules.
+/// Excludes MenuBarHome itself so our own tray app never triggers "camera in use" automation rules.
 pub(crate) fn is_self_media_consumer(subkey_name: &str, self_exe_name: Option<&str>) -> bool {
     let tail = subkey_name
         .split(['#', '\\', '/'])
@@ -355,9 +354,7 @@ pub(crate) fn is_self_media_consumer(subkey_name: &str, self_exe_name: Option<&s
     }
     if matches!(
         tail.as_str(),
-        "go2rtc"
-            | "go2rtc.exe"
-            | "menubarhome"
+        "menubarhome"
             | "menubarhome.exe"
             | "menubarmijia"
             | "menubarmijia.exe"
@@ -986,11 +983,6 @@ mod tests {
             last_used_time_start: Some(133_700_000_000_000_000),
             last_used_time_stop: None,
         };
-        let own_go2rtc = ConsentStoreEntry {
-            subkey_name: "C:#Users#Alice#AppData#Local#MenuBarHome#go2rtc.exe".to_string(),
-            last_used_time_start: Some(133_700_000_000_000_000),
-            last_used_time_stop: Some(0),
-        };
         let own_app = ConsentStoreEntry {
             subkey_name: "C:#Program Files#MenuBarHome#MenuBarHome.exe".to_string(),
             last_used_time_start: Some(133_700_000_000_000_000),
@@ -1006,10 +998,9 @@ mod tests {
         assert!(!is_consent_entry_active(&zoom_stopped, Some("MenuBarHome.exe")));
         assert!(!is_consent_entry_active(&never_used, Some("MenuBarHome.exe")));
         assert!(!is_consent_entry_active(&missing_stop, Some("MenuBarHome.exe")));
-        assert!(!is_consent_entry_active(&own_go2rtc, Some("MenuBarHome.exe")));
         assert!(!is_consent_entry_active(&own_app, Some("MenuBarHome.exe")));
         assert!(!is_consent_entry_active(&renamed_self, Some("custom-tray-host.exe")));
-        assert!(!any_media_consumer_active(&[own_go2rtc, own_app, zoom_stopped], Some("MenuBarHome.exe")));
+        assert!(!any_media_consumer_active(&[own_app, zoom_stopped], Some("MenuBarHome.exe")));
         assert!(any_media_consumer_active(&[never_used, zoom_active], Some("MenuBarHome.exe")));
     }
 

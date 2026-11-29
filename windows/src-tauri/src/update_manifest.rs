@@ -314,7 +314,7 @@ mod tests {
         let rng = SystemRandom::new();
         let document = Ed25519KeyPair::generate_pkcs8(&rng).expect("ephemeral key");
         let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).expect("ephemeral key");
-        let public_key = crate::camera::base64_encode(key.public_key().as_ref());
+        let public_key = crate::network::base64_encode(key.public_key().as_ref());
         let owned_dmg = format!("MenuBarHome-{version}.dmg");
         let dmg_name = dmg_file.unwrap_or(owned_dmg.as_str());
         let digest = super::super::compute_sha256_hex(package);
@@ -325,7 +325,7 @@ mod tests {
             c = "c".repeat(64),
         );
         let bytes = body.into_bytes();
-        let signature = crate::camera::base64_encode(key.sign(&bytes).as_ref()) + "\n";
+        let signature = crate::network::base64_encode(key.sign(&bytes).as_ref()) + "\n";
         SignedManifest {
             bytes,
             signature,

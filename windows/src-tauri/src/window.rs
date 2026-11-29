@@ -737,7 +737,7 @@ pub(crate) fn finish_hide_panel(app: AppHandle, seq: u64) {
 
 #[tauri::command]
 pub(crate) fn quit_app(app: AppHandle) {
-    shutdown_camera_daemons();
+    shutdown_ha_camera_proxy();
     app.exit(0);
 }
 

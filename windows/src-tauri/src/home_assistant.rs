@@ -189,6 +189,7 @@ pub(crate) async fn ha_set_connection(
     connections: tauri::State<'_, HaConnections>,
     base_url: Option<String>,
 ) -> Result<u64, String> {
+    crate::ha_camera_proxy::shutdown_ha_camera_proxy();
     let scope = base_url.as_deref().map(connection_scope).transpose()?;
     connections.configure(scope).await
 }
@@ -400,7 +401,7 @@ pub(crate) async fn ha_media_artwork(
     )).await?;
     if !(200..300).contains(&resp.status) { return Err(format!("Home Assistant artwork HTTP {}", resp.status)); }
     let mime_type = validate_artwork_mime(resp.headers.get("content-type").map(String::as_str), &resp.body)?;
-    let artwork = HaMediaArtwork { mime_type, data_base64: crate::camera::base64_encode(&resp.body) };
+    let artwork = HaMediaArtwork { mime_type, data_base64: crate::network::base64_encode(&resp.body) };
     if let Ok(mut cache) = connections.artwork_cache.lock() { cache.insert(cache_key, artwork.clone()); }
     Ok(artwork)
 }
