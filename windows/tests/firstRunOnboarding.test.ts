@@ -8,14 +8,13 @@ import type { Window } from "happy-dom";
 import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { DUAL_SOURCE_ENABLED_STORAGE_KEY } from "../src/core/dualSourceProvider.js";
-import { loadSharedCapabilityManifest } from "../src/core/capabilityManifest.js";
+import { isHaScopeDisabledInStorage } from "../src/core/haTransportGate.js";
 import {
-  resolveCapabilityInstallSelection,
-  type CapabilityInstallEvidence,
-  type CapabilityInstallResolutionMode,
-  type CapabilitySelection,
-} from "../src/core/capabilityReferenceVerdict.js";
-import { MI_ACCOUNT_CAPABILITY_STORAGE_KEY } from "../src/core/miAccountControl.js";
+  CAPABILITY_SELECTION_STORAGE_KEY,
+  DISABLED_CONNECTIONS_STORAGE_KEY,
+  MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
+  resolveMiAccountSelectionState,
+} from "../src/core/miAccountControl.js";
 import { serializeMiSession } from "../src/core/secureStore.js";
 import { homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
@@ -68,30 +67,80 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     await closeTestWindow(dom);
   });
 
-  it("matches shared Tests/Fixtures/capability_selection_golden.json upgradeCases without altering semantics", () => {
-    const manifest = loadSharedCapabilityManifest();
-    const corpus = JSON.parse(
-      readFileSync(resolve(process.cwd(), "..", "Tests/Fixtures/capability_selection_golden.json"), "utf8"),
-    ) as {
-      upgradeCases: readonly {
-        id: string;
-        evidence: CapabilityInstallEvidence;
-        expectedMode: CapabilityInstallResolutionMode;
-        expectedPersistMigrationComplete: boolean;
-        expectedRetryDiagnostic: string | null;
-        expectedSelection: CapabilitySelection;
-      }[];
+  it("preserves disabled connections when upgrading from a 1.4.x capabilitySelection.v1 blob and fails closed on corrupt blobs", () => {
+    const legacy14x = {
+      schemaVersion: 1,
+      migrationComplete: true,
+      disabledMiAccountIds: ["cn:10086"],
+      disabledHaScopes: ["ha:http://192.168.1.9:8123"],
+      enabledCategories: ["light", "switch"],
+      enabledFeatures: ["quick-actions"],
+      pausedQuickActionIds: ["lightsOff"],
+      pendingRevalidationAccountIds: ["mi:cn:10086"],
+      knownDisabledDevices: [
+        {
+          id: "cn:10086/did-1",
+          rawDid: "did-1",
+          name: "客厅灯",
+          category: "light",
+          accountId: "mi:cn:10086",
+          entityIds: ["cn:10086/did-1", "miot:did-1:2"],
+        },
+      ],
+      knownDisabledHaDevices: [
+        {
+          id: "ha:light.hall",
+          rawHaId: "light.hall",
+          name: "玄关灯",
+          category: "light",
+          scope: "ha:http://192.168.1.9:8123",
+          entityIds: ["light.hall"],
+        },
+      ],
     };
-    assert.ok(corpus.upgradeCases.length >= 4);
-    for (const c of corpus.upgradeCases) {
-      const actual = resolveCapabilityInstallSelection(c.evidence, manifest);
-      assert.equal(actual.mode, c.expectedMode, c.id);
-      assert.equal(actual.persistMigrationComplete, c.expectedPersistMigrationComplete, c.id);
-      assert.equal(actual.retryDiagnostic, c.expectedRetryDiagnostic, c.id);
-      assert.deepEqual(actual.selection, c.expectedSelection, c.id);
-    }
+    localStorage.setItem(CAPABILITY_SELECTION_STORAGE_KEY, JSON.stringify(legacy14x));
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), null);
+    assert.equal(isHaScopeDisabledInStorage("http://192.168.1.9:8123", localStorage), true);
 
-    // Fresh install keeps all current device categories enabled by default (pending user ruling).
+    const upgraded = resolveMiAccountSelectionState({
+      storage: localStorage,
+      accounts: [],
+      haBaseURL: "http://192.168.1.9:8123",
+      haToken: "tok",
+      connectionMode: "homeAssistant",
+      hasExistingPreferences: true,
+    });
+    assert.equal(upgraded.mode, "explicit");
+    assert.equal(upgraded.disabledAccountIds.has("mi:cn:10086"), true);
+    assert.equal(upgraded.disabledHaScopes.has("ha:http://192.168.1.9:8123"), true);
+    assert.equal(upgraded.knownDisabledDevices.length, 1);
+    assert.equal(upgraded.knownDisabledDevices[0]?.deviceKind, "light");
+    assert.equal(upgraded.knownDisabledHaDevices.length, 1);
+
+    assert.equal(upgraded.persistIfMigrationReady(), true);
+    const migratedRaw = localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY);
+    assert.ok(migratedRaw, "migrates 1.4.x disabled connections into disabledConnections.v1");
+    const migrated = JSON.parse(migratedRaw!) as Record<string, unknown>;
+    assert.deepEqual(migrated["disabledMiAccountIds"], ["cn:10086"]);
+    assert.deepEqual(migrated["disabledHaScopes"], ["ha:http://192.168.1.9:8123"]);
+    assert.equal("enabledCategories" in migrated, false);
+    assert.equal("pausedQuickActionIds" in migrated, false);
+    assert.equal(isHaScopeDisabledInStorage("http://192.168.1.9:8123", localStorage), true);
+
+    // Corrupt 1.4.x blob fails closed without overwriting.
+    localStorage.clear();
+    localStorage.setItem(CAPABILITY_SELECTION_STORAGE_KEY, "{not-json");
+    const corrupt = resolveMiAccountSelectionState({
+      storage: localStorage,
+      accounts: [],
+      hasExistingPreferences: true,
+    });
+    assert.equal(corrupt.mode, "uncertainFallback");
+    assert.equal(corrupt.persistIfMigrationReady(), false);
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), null);
+
+    // Fresh install keeps empty disabled sets and does not seal migrationComplete prematurely.
+    localStorage.clear();
     const freshLoaded = loadSettings();
     assert.equal(evaluateLegacyOnboardingMigration(freshLoaded).shouldShowOnboarding, true);
     const freshState = resolveHostMiSelectionState({
@@ -100,7 +149,6 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
       timerCredentialsReady: false,
     });
     assert.equal(freshState.mode, "freshInstall");
-    assert.deepEqual(freshState.selection.enabledCategories, corpus.upgradeCases[0]!.expectedSelection.enabledCategories);
     assert.equal(readStoredMigrationComplete(), null, "fresh install must not prematurely seal migrationComplete");
   });
 
@@ -607,7 +655,6 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
       assert.equal(app.settings.hasCompletedOnboarding, true, `${scenario.label}: marks onboarding complete`);
       const state = resolveHostMiSelectionState(app);
       assert.ok(state.mode === "legacyPreserved" || state.mode === "explicit", `${scenario.label}: migrated cleanly`);
-      assert.equal(state.selection.enabledCategories.length, 14, `${scenario.label}: preserves all device categories`);
       assert.equal(readStoredMigrationComplete(), true, `${scenario.label}: seals migrationComplete`);
     }
   });

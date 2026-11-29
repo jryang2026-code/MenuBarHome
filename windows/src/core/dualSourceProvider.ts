@@ -11,15 +11,12 @@ import type { ExecuteOptions, HomeCommandProvider } from "./homeProvider.js";
 import { tr3, type LanguagePreference } from "./i18n.js";
 import { MiAccountScope, type AccountScopedHomeOption, type AccountScopedSmartDevice,
 } from "./miAccountsStore.js";
-import { miAccountScope } from "./miAccountControl.js";
 import { parseMiotActionAddress, parseMiotAddress } from "./miCloud/spec.js";
 import type { MiDeviceRecord } from "./miCloudClient.js";
 import { cameraSupportsLiveView, deviceEnvironmentReading, environmentReadingPriority, type ConnectionStatus, type DeviceCommand,
   type DeviceKind, type EnvironmentReading, type FacetControl, type HomeBackend, type HomeScene, type RoomCategory,
   type SmartDevice, type SynthesizedHome,
 } from "./models.js";
-import type { CapabilityIndexedDevice, SafetySignalKind } from "./capabilityReferenceVerdict.js";
-import type { HaTypePruneOptions } from "./haTypePruning.js";
 import { defaultStorage } from "./pollingPolicy.js";
 import { classifyControlFailure } from "./controlFailure.js";
 import { CanonicalDeviceRegistry, type NativeCanonicalRegistry } from "./canonicalDeviceRegistry.js";
@@ -360,13 +357,6 @@ export interface DualSourceInputSnapshot { readonly home: SynthesizedHome;
   readonly lightGroupOwners?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   readonly homes?: readonly AccountScopedHomeOption[];
   readonly accountStatuses?: Readonly<Record<string, ConnectionStatus>>;
-  /** Devices a turned-off category still reads for its enabled alerts; never shown as cards. */
-  readonly safetyDevices?: readonly SmartDevice[];
-  readonly safetyDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  /** Index entries of the cards the type selection withholds, for the host write gate. */
-  readonly hiddenDevices?: readonly CapabilityIndexedDevice[];
-  /** Every card's own alert signals from this source's prune plan, for the device-type preview. */
-  readonly safetySignalsByDeviceId?: Readonly<Record<string, readonly SafetySignalKind[]>>;
 }
 
 export interface DeviceMergeRoute { readonly backend: HomeBackend;
@@ -1062,15 +1052,11 @@ export async function fetchHASnapshotWithIdentities(baseURL: string, token: stri
     if (typeof window === "undefined" || !window.__TAURI_INTERNALS__?.invoke) {
       throw new Error("Home Assistant requires the Windows app");
     }
-    return window.__TAURI_INTERNALS__.invoke(command, args); }, prune: HaTypePruneOptions | null = null,
+    return window.__TAURI_INTERNALS__.invoke(command, args); },
   userInitiated = false,
 ): Promise<{ readonly rawSnapshot: unknown;
   readonly home: SynthesizedHome;
   readonly identities: Record<string, DeviceSourceIdentity>;
-  readonly safetyDevices: readonly SmartDevice[];
-  readonly safetyDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  readonly hiddenIndexedDevices: readonly CapabilityIndexedDevice[];
-  readonly safetySignalsByDeviceId: Readonly<Record<string, readonly SafetySignalKind[]>>;
 }> {
   const lease = acquireHaTransportLease(baseURL, { token: token });
   if (!lease) {
@@ -1085,19 +1071,12 @@ export async function fetchHASnapshotWithIdentities(baseURL: string, token: stri
     if (!lease.isCurrent()) {
       throw new HaBlockedRequestError(lease.scope ?? "ha:");
     }
-    const synthesized = HomeAssistantSynthesizer.synthesizeWithPrune(rawSnapshot, prune === null ? null : { prune });
-    const home = synthesized.home;
-    // Identities follow the drawn cards: a hidden card never pairs, because both sides of a pair
-    // show or hide together (architecture.md §D).
+    const home = HomeAssistantSynthesizer.synthesize(rawSnapshot);
     const identities = extractHADeviceIdentities(rawSnapshot, home);
     return {
       rawSnapshot,
       home,
       identities,
-      safetyDevices: synthesized.safetyDevices,
-      ...(synthesized.safetyDeviceFacets ? { safetyDeviceFacets: synthesized.safetyDeviceFacets } : {}),
-      hiddenIndexedDevices: synthesized.hiddenIndexedDevices,
-      safetySignalsByDeviceId: synthesized.safetySignalsByDeviceId,
     };
   } finally {
     lease.release();
@@ -1538,31 +1517,6 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
       }
     }
 
-    // The retained alert signals and hidden index entries follow the same ownership rule as cards:
-    // the removed account's half goes, the sibling accounts keep theirs (P3a-W).
-    const removedScope = miAccountScope(accountId);
-    const removedSafetyIds = new Set(
-      (this.lastMi.safetyDevices ?? [])
-        .filter((device) => isRemovedMiDevice(device.id, device.accountId))
-        .map((device) => device.id),
-    );
-    const nextSafetyDevices = this.lastMi.safetyDevices?.filter(
-      (device) => !removedSafetyIds.has(device.id),
-    );
-    let nextSafetyDeviceFacets: Record<string, readonly FacetControl[]> | undefined;
-    if (this.lastMi.safetyDeviceFacets) {
-      nextSafetyDeviceFacets = {};
-      for (const [id, controls] of Object.entries(this.lastMi.safetyDeviceFacets)) {
-        // An alert-only device is not a card, so `removedDeviceIds` never learnt its id: the
-        // retained set computed above is the only record that it belonged to this account.
-        if (removedSafetyIds.has(id) || isRemovedMiDevice(id)) continue;
-        nextSafetyDeviceFacets[id] = controls;
-      }
-    }
-    const nextHiddenDevices = this.lastMi.hiddenDevices?.filter(
-      (device) => device.sourceScope !== removedScope,
-    );
-
     const remainingStatuses = Object.values(nextAccountStatuses ?? {});
     const noRemainingAccounts =
       options.remainingEnabledCount !== undefined
@@ -1591,9 +1545,6 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
         ...(nextLightGroupOwners !== undefined ? { lightGroupOwners: nextLightGroupOwners } : {}),
         ...(nextHomes !== undefined ? { homes: nextHomes } : {}),
         ...(nextAccountStatuses !== undefined ? { accountStatuses: nextAccountStatuses } : {}),
-        ...(nextSafetyDevices !== undefined ? { safetyDevices: nextSafetyDevices } : {}),
-        ...(nextSafetyDeviceFacets !== undefined ? { safetyDeviceFacets: nextSafetyDeviceFacets } : {}),
-        ...(nextHiddenDevices !== undefined ? { hiddenDevices: nextHiddenDevices } : {}),
       };
       if (remainingStatuses.length > 0) {
         if (remainingStatuses.some((s) => s.kind === "connected")) {

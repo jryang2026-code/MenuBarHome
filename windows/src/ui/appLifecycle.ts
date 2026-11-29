@@ -18,7 +18,6 @@ import {
 } from "../core/updateChecker.js";
 import { credentialsFromSettings, hasCredentials } from "../core/secureStore.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
-import { applyFreshInstallFeatureSwitches } from "../core/freshInstallDefaults.js";
 import { setLanguage, resolveLanguage } from "../core/i18n.js";
 import { applyTemperatureUnit } from "../core/temperature.js";
 import { cloudRefreshDue, cloudRefreshIntervalMs } from "../core/pollingPolicy.js";
@@ -58,7 +57,7 @@ import {
   readAccountIndex,
 } from "../core/miAccountsStore.js";
 import type { MiSession } from "../core/miCloudClient.js";
-import { removeDisconnectedHaFromSelection, removeSignedOutMiAccountFromSelection, revalidateAfterMiAccountReenable } from "../core/miAccountControl.js";
+import { removeDisconnectedHaFromSelection, removeSignedOutMiAccountFromSelection } from "../core/miAccountControl.js";
 import { clearHaScopeLifecycle, getHaScopeLifecyclePhase, haConnectionScope, syncHaNativeConnection } from "../core/haTransportGate.js";
 import {
   haConnectionRemovalScope,
@@ -67,7 +66,6 @@ import {
 } from "../core/connectionRemoval.js";
 import { clearCachedXiaomiTopology, clearPersistedMiSessionExpired } from "../core/pollingPolicy.js";
 import {
-  buildHostCapabilityContext,
   haCacheIfEnabled,
   isDualSourceEnabled,
   isHostHaEnabled,
@@ -272,14 +270,6 @@ export async function hydrateCredentials(
         host.onboardingAwaitingCredentials = false;
         host.render();
       }
-      if (!host.identityMigrationDiagnostic && !host.loadedSettings.settingsReadError) {
-        const selection = resolveHostMiSelectionState(host);
-        // P5b-W: a brand-new install takes the switches the shared manifest asks for. P4a-W's
-        // install mode decides that — an upgrade (`legacyPreserved`/`explicit`) and an uncertain
-        // identity read keep the values they already have. The resolved values stay in memory: no
-        // extra settings write, so the fresh-install evidence is not consumed by this feature.
-        applyFreshInstallFeatureSwitches(host.settings, selection);
-      }
       if (pendingPersistDuringHydration.has(host)) {
         pendingPersistDuringHydration.delete(host);
         void persistCredentials(host);
@@ -358,19 +348,10 @@ export async function clearHostSessionAndDualSourceState(
   }
   removeSignedOutMiAccountFromSelection(null);
   if (host.connDiagSession) {
-    host.connDiagSession.pendingDisablePreview = null;
     host.connDiagSession.disableErrorByAccountId = {};
     if (options.revokeAll) {
-      host.connDiagSession.pendingHaDisablePreview = null;
       host.connDiagSession.haDisableError = null;
     }
-  }
-  const fullSettings = host.settings as MenuMijiaWindowsApp["settings"] | undefined;
-  if (fullSettings && typeof fullSettings.connectionMode === "string") {
-    const inspectableHost = host as unknown as DualSourceInspectableHost;
-    revalidateAfterMiAccountReenable({
-      context: buildHostCapabilityContext(inspectableHost, []),
-    });
   }
   let signOutError: unknown = null;
   if (store) {

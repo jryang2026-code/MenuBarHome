@@ -11,7 +11,10 @@ import {
   hasSecondaryMiAccountsInIndex,
   MI_ACCOUNTS_INDEX_STORAGE_KEY,
 } from "../core/miAccountsStore.js";
-import { MI_ACCOUNT_CAPABILITY_STORAGE_KEY } from "../core/miAccountControl.js";
+import {
+  CAPABILITY_SELECTION_STORAGE_KEY,
+  MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
+} from "../core/miAccountControl.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import type { SmartDevice } from "../core/models.js";
 import {
@@ -71,6 +74,7 @@ export function upgradeCachedDevices(devices: SmartDevice[], migrateLegacyFridge
 const AUXILIARY_LOCAL_DATA_KEYS = [
   MI_ACCOUNTS_INDEX_STORAGE_KEY,
   MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
+  CAPABILITY_SELECTION_STORAGE_KEY,
   DUAL_SOURCE_ENABLED_STORAGE_KEY,
   PINNED_DEVICE_SOURCES_STORAGE_KEY,
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,

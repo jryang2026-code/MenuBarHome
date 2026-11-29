@@ -11,7 +11,6 @@ import {
   type SafetyAlert,
   type SensorAlertKind,
 } from "../core/safetyAndHealth.js";
-import { safetyRetainedHADevices } from "./cloudRefresh.js";
 import {
   getHostActivityCenter,
   isFullPanelHost,
@@ -50,7 +49,6 @@ export interface AutoSafetySettingsHost {
   activeSheet: "none" | "onboarding" | "settings";
   replyBanner: ReplyBannerState | null;
   readonly sourceRevision?: number;
-  readonly safetyRetainedDevices?: readonly SmartDevice[];
   readonly miAccountsOverride?: readonly import("../core/miAccountsStore.js").MiAccount[] | null;
   readonly multiAccountState?: import("./cloudRefresh.js").HostMultiAccountState | null;
   readonly dualSourceEnabledOverride?: boolean | null;
@@ -229,8 +227,7 @@ export function bindSafetySettingsEvents(host: AutoSafetySettingsHost): void {
     if (Object.keys(patch).length === 0) return;
     const saved = saveSafetyGuardPrefs(patch, storage);
     if (center) {
-      const safetyDevices = [...(host.safetyRetainedDevices ?? []), ...safetyRetainedHADevices(host)];
-      pruneDisabledSafetyAlertsFromCenter(center, [...aliasedDevices, ...safetyDevices], saved);
+      pruneDisabledSafetyAlertsFromCenter(center, aliasedDevices, saved);
     }
     host.render();
   });

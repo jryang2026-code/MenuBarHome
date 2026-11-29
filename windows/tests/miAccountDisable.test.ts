@@ -8,12 +8,8 @@ import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { canRefreshDevicesInBackground, signOutXiaomiAccount } from "../src/ui/appLifecycle.js";
 import {
-  applyMiotTypePruneSnapshot,
   buildHostCapabilityContext,
-  dropMiotTypePruneSnapshotForAccount,
-  getHostDualSourceCoordinator,
   getHostMiAccountsStore,
-  hostMiotTypePruneOptions,
   recomputeHostDualSource,
   refreshDevices,
   setHostDeviceSourcePin,
@@ -22,7 +18,6 @@ import {
 } from "../src/ui/cloudRefresh.js";
 import { scheduleEchoReadBack } from "../src/ui/commandDispatch.js";
 import { addOrUpdateMiAccountOnHost, setMiAccountEnabledOnHost } from "../src/ui/connectionsAndDiagView.js";
-import { saveSafetyGuardPrefs } from "../src/ui/safetySettingsView.js";
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
 import { executeBuiltInQuickAction } from "../src/ui/speechGuard.js";
 import { signOutAndRevokeAll } from "../src/ui/settingsEvents.js";
@@ -30,19 +25,16 @@ import { filterByListCut, orderAndAliasRooms } from "../src/ui/listCut.js";
 import { onOpenURL } from "../src/core/appUrlCommand.js";
 import { DualSourceCoordinator } from "../src/core/dualSourceProvider.js";
 import { setLanguage } from "../src/core/i18n.js";
-import { makeMiAccount, mergeMiAccountSnapshots } from "../src/core/miAccountsStore.js";
-import { saveSensorAlertPolicy } from "../src/core/safetyAndHealth.js";
-import { evaluateControlTargetGate, type CapabilityIndexedDevice } from "../src/core/capabilityReferenceVerdict.js";
-import type { FacetControl, HomeScene, SmartDevice } from "../src/core/models.js";
+import { makeMiAccount } from "../src/core/miAccountsStore.js";
+import type { HomeScene } from "../src/core/models.js";
 import {
   MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
   buildIndexedCapabilityDevices,
   evaluateDeviceEntityWriteGate,
+  evaluateDeviceEntityWriteGateVerdict,
   evaluateDisabledSceneUrlGate,
   evaluateIntentsWriteGate,
   filterEnabledMiAccounts,
-  miAccountScope,
-  resolveHiddenTypeDeviceByEntity,
   resolveMiAccountSelectionState,
   writeMiAccountSelectionMutation,
 } from "../src/core/miAccountControl.js";
@@ -326,7 +318,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal(calls.some((c) => c.user === "10001"), true);
 
     await miCloudRateLimiter.recordLimit(ACC_A, "60");
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true });
+    await setMiAccountEnabledOnHost(app, ACC_A, false);
     assert.equal(getXiaomiBackoffUntilMs(SESS_A), null);
     assert.equal(canRefreshDevicesInBackground(app), false);
     calls.length = 0;
@@ -378,7 +370,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     let delayedFired = false;
     scheduleDelayedReadBack(app, "101", 20, () => { delayedFired = true; });
 
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true });
+    await setMiAccountEnabledOnHost(app, ACC_A, false);
     disabled = true;
 
     releaseRefresh();
@@ -422,15 +414,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await refreshDevices(app, false);
 
     const nowMs = 1_700_000_000_000;
-    const preview = await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
-    assert.equal(preview.status, "requiresPauseConfirmation");
-    if (preview.status === "requiresPauseConfirmation") {
-      const kinds = new Set(preview.verdict.itemsToPause.map((i) => `${i.kind}:${i.id}`));
-      assert.equal(kinds.has("quickAction:lightsOff"), true);
-    }
-    assert.equal(app.devices.length, 2);
-
-    const confirmed = await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
+    const confirmed = await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
     assert.equal(confirmed.status, "applied");
 
     await executeBuiltInQuickAction(app, "lightsOff");
@@ -439,12 +423,12 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     activeDids = ["101"];
     failMiNetwork = true;
     await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
-    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"), true);
+    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).disabledAccountIds.has(ACC_A), false);
 
     failMiNetwork = false;
     await refreshDevices(app, false);
     assert.deepEqual(writes, []);
-    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"), false);
+    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).knownDisabledDevices.length, 0);
   });
 
   it("gates control writes before confirmation, distinguishes disabled Xiaomi account from nonexistent device, and matches URL identifiers by entity id, miot form, and normalized name", async () => {
@@ -475,7 +459,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await refreshDevices(app, false);
     const light = app.devices.find((d) => d.name === "Desk 书房台灯")!;
     const lightEntityId = light.kind.kind === "light" ? light.kind.entityId : "101.2.1";
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true });
+    await setMiAccountEnabledOnHost(app, ACC_A, false);
 
     const okDisabled = await app.executeIntents(
       [{ targetId: "105", operation: { kind: "power", isOn: true } }],
@@ -516,7 +500,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.deepEqual(writes, []);
   });
 
-  it("renders minimal 连接 toggle, human-readable preview names, and gives trilingual feedback for paused quick actions", async () => {
+  it("renders minimal 连接 toggle that disables directly and gives trilingual feedback when quick actions hit a disabled account", async () => {
     const app = mountApp(makeBasicMiTransport());
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = SESS_A;
@@ -532,28 +516,14 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     toggle.dispatchEvent(new window.Event("change", { bubbles: true }));
     await new Promise((r) => setTimeout(r, 0));
 
-    const previewBox = connPanel.querySelector<HTMLElement>(`[data-mi-account-pause-preview="${ACC_A}"]`)!;
-    assert.match(previewBox.textContent ?? "", /暂停这些项并关闭/);
-    assert.doesNotMatch(previewBox.textContent ?? "", /lightsOff/);
-
-    connPanel.querySelector<HTMLButtonElement>(`[data-mi-account-cancel-disable="${ACC_A}"]`)!.click();
-    await new Promise((r) => setTimeout(r, 0));
-    assert.equal(connPanel.querySelector<HTMLInputElement>(`[data-mi-account-enabled="${ACC_A}"]`)?.checked, true);
-
-    const toggle2 = connPanel.querySelector<HTMLInputElement>(`[data-mi-account-enabled="${ACC_A}"]`)!;
-    toggle2.checked = false;
-    toggle2.dispatchEvent(new window.Event("change", { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 0));
-
-    connPanel.querySelector<HTMLButtonElement>(`[data-mi-account-confirm-disable="${ACC_A}"]`)!.click();
-    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(connPanel.querySelector<HTMLElement>(`[data-mi-account-pause-preview="${ACC_A}"]`), null);
     assert.equal(connPanel.querySelector<HTMLInputElement>(`[data-mi-account-enabled="${ACC_A}"]`)?.checked, false);
 
     const readBannerText = (): string => app.replyBanner?.text ?? "";
     for (const [lang, expected] of [
-      ["zh-Hans", /全屋关灯.*连接/],
-      ["zh-Hant", /全屋關燈.*連線/],
-      ["en", /All Lights Off.*connection/i],
+      ["zh-Hans", /该米家账号已停用/],
+      ["zh-Hant", /該米家帳號已停用|此米家帳號已停用/],
+      ["en", /This Xiaomi account is turned off/i],
     ] as const) {
       setLanguage(lang);
       app.replyBanner = null;
@@ -626,7 +596,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     const miOnlyBefore = app.devices.find((d) => d.name === "米家独占灯")!;
     assert.ok(haOnly && mergedCard && miOnlyBefore);
 
-    const disabled = await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true });
+    const disabled = await setMiAccountEnabledOnHost(app, ACC_A, false);
     assert.equal(disabled.status, "applied");
     assert.equal(app.dualSourceCoordinator?.getSourceStatuses().xiaomiCloud.kind, "disconnected");
 
@@ -688,7 +658,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     gateEnabled = true;
     const inFlight = refreshDevices(app, true);
     await new Promise((r) => setTimeout(r, 0));
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
+    await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
     assert.equal(app.devices.some((d) => d.name === "米家书房灯"), false);
 
     gateEnabled = false;
@@ -736,12 +706,12 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
       },
     });
     try {
-      const outcome = await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
+      const outcome = await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
       assert.equal(outcome.status, "blocked");
       assert.equal(app.replyBanner?.isError, true);
 
       blockedKey = null;
-      await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
+      await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
       app.openSettingsSheet("connection");
       const toggleBox = () => document.querySelector<HTMLInputElement>(`[data-mi-account-enabled="${ACC_A}"]`);
       assert.equal(toggleBox()?.checked, false);
@@ -763,8 +733,8 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
       await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
       await refreshDevices(app, false);
       assert.equal(
-        resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A), makeMiAccount(SESS_B)], hasExistingPreferences: true }).pendingRevalidationAccountIds.has(ACC_A),
-        false,
+        resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A), makeMiAccount(SESS_B)], hasExistingPreferences: true }).knownDisabledDevices.length,
+        0,
       );
     } finally {
       Object.defineProperty(localStorage, "setItem", { configurable: true, writable: true, value: origSetItem });
@@ -874,22 +844,19 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await refreshDevices(app, false);
 
     const nowMs = Date.now();
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
+    await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
     failRefresh = true;
     await addOrUpdateMiAccountOnHost(app, { ...SESS_A, serviceToken: "tok-a-rescanned" });
     const midState = resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true });
     assert.equal(midState.disabledAccountIds.has(ACC_A), false);
-    assert.equal(midState.pendingRevalidationAccountIds.has(ACC_A), true);
-    assert.equal(midState.pausedQuickActionIds.has("lightsOff"), true);
 
     failRefresh = false;
     await refreshDevices(app, false);
     assert.equal(writes.length, 0);
-    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"), false);
 
     await store.upsertAccount(SESS_B);
     await refreshDevices(app, false);
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
+    await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
     app.openSettingsSheet("connection");
     document.querySelector<HTMLButtonElement>(`[data-mi-account-signout="${ACC_A}"]`)!.click();
     for (let i = 0; i < 40 && (store.getAccounts().some((a) => a.id === ACC_A) || (app.connDiagSession?.signingOutAccountIds.size ?? 0) > 0); i += 1) {
@@ -905,7 +872,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     installSimpleHaLight(app);
     await refreshDevices(app, false);
 
-    await setMiAccountEnabledOnHost(app, ACC_B, false, { confirmPause: true, nowMs });
+    await setMiAccountEnabledOnHost(app, ACC_B, false, { nowMs });
     signOutXiaomiAccount(app);
     await new Promise((r) => setTimeout(r, 0));
 
@@ -914,7 +881,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     setHostDualSourceEnabled(app, false, { persist: true });
     await store.upsertAccount(SESS_A);
     await refreshDevices(app, false);
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs });
+    await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
 
     await signOutAndRevokeAll(app);
     assert.equal(writes.length, 0);
@@ -946,7 +913,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
 
     const miSceneId = `${ACC_A}/sc_mi_night`;
     app.scenes = [{ id: miSceneId, name: "米家晚安", entityId: "101.2.a1", accountId: ACC_A, sourceBackend: "xiaomiCloud" }];
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true })).status, "applied");
+    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false)).status, "applied");
     assert.equal(app.scenes.length, 0);
 
     assert.equal(await app.applyCommand({ kind: "activateScene", entityId: "101.2.a1" }), false);
@@ -1025,7 +992,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
       new Set(["scene.ha_movie", miSceneFromLastMi.id, miSceneFromChild.id, miSceneFromChildB.id]),
     );
 
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true })).status, "applied");
+    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false)).status, "applied");
 
     const ctx = buildHostCapabilityContext(app, [makeMiAccount(SESS_A), makeMiAccount(SESS_B)]);
     assert.match(
@@ -1036,10 +1003,8 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
       evaluateDeviceEntityWriteGate({ targetKind: "scene", targetIdOrEntityId: miSceneFromChild.id, resolvedActiveDeviceId: null, context: ctx }) ?? "",
       /该米家账号已停用/,
     );
-    const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices(ctx);
-    const controlGate = evaluateControlTargetGate({ targetKind: "scene", targetId: miSceneFromChild.id, selection: ctx.state.selection, devices: indexedDevices, scenes: sceneRefs });
-    assert.equal(controlGate.allowed, false);
-    assert.equal(controlGate.rejectionReason?.code, "connectionScopeDisabled");
+    const controlGate = evaluateDeviceEntityWriteGateVerdict({ targetKind: "scene", targetIdOrEntityId: miSceneFromChild.id, resolvedActiveDeviceId: null, context: ctx });
+    assert.equal(controlGate?.reason.code, "connectionScopeDisabled");
     assert.match(evaluateDisabledSceneUrlGate("米家晚安", app.settings) ?? "", /该米家账号已停用/);
     assert.match(evaluateDisabledSceneUrlGate(miSceneFromChild.id, app.settings) ?? "", /该米家账号已停用/);
     assert.equal(evaluateDeviceEntityWriteGate({ targetKind: "scene", targetIdOrEntityId: "scene.ha_movie", resolvedActiveDeviceId: null, context: ctx }), null);
@@ -1069,7 +1034,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await refreshDevices(app, false);
     const devBId = app.devices.find((d) => d.name === "副号台灯")!.id;
 
-    await setMiAccountEnabledOnHost(app, ACC_B, false, { confirmPause: true });
+    await setMiAccountEnabledOnHost(app, ACC_B, false);
     assert.equal(app.devices.some((d) => d.name === "副号台灯"), false);
 
     currentGate = makeGate();
@@ -1084,7 +1049,6 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
       mutate: (prev) => ({
         ...prev,
         disabledAccountIds: prev.disabledAccountIds.filter((id) => id !== ACC_B),
-        pendingRevalidationAccountIds: [...new Set([...prev.pendingRevalidationAccountIds, miAccountScope(ACC_B)])],
       }),
     });
     gateAccA = false;
@@ -1092,7 +1056,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     await stalePoll;
     assert.equal(app.devices.some((d) => d.name === "副号台灯"), true);
 
-    await setMiAccountEnabledOnHost(app, ACC_B, false, { confirmPause: true });
+    await setMiAccountEnabledOnHost(app, ACC_B, false);
     currentGate = makeGate();
     gateAccA = true;
     const inFlightBeforeToggle = refreshDevices(app, true);
@@ -1236,7 +1200,6 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     const disableA = await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs });
     assert.equal(disableA.status, "applied");
     const stateAfterA = resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A), makeMiAccount(SESS_B)], hasExistingPreferences: true });
-    assert.equal(stateAfterA.pausedQuickActionIds.has("lightsOff"), false);
     assert.equal(stateAfterA.knownDisabledDevices.some((d) => d.id === "101"), false);
     assert.equal(app.devices.some((d) => d.id === "101"), true);
     assert.equal(app.devices.some((d) => d.id === "102"), false);
@@ -1253,8 +1216,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal(cutDevices[0]?.roomName, "温馨次卧");
     assert.equal(orderAndAliasRooms([{ id: devBAfter.roomId, name: devBAfter.roomName }], app.layout)[0]?.name, "温馨次卧");
 
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_B, false, { nowMs })).status, "requiresPauseConfirmation");
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_B, false, { confirmPause: true, nowMs })).status, "applied");
+    assert.equal((await setMiAccountEnabledOnHost(app, ACC_B, false, { nowMs })).status, "applied");
 
     await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 5_000 });
     await setMiAccountEnabledOnHost(app, ACC_B, true, { nowMs: nowMs + 5_000 });
@@ -1266,247 +1228,5 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { nowMs: nowMs + 10_000 })).status, "applied");
     assert.equal(app.devices.some((d) => d.id === "101"), true);
     assert.equal(app.devices.find((d) => d.id === "202")?.roomId, scopedRoomB);
-  });
-
-  it("does not prematurely unpause lightsOff on Home Assistant refresh while Xiaomi revalidation is pending (4623387411)", async () => {
-    const writes: string[] = [];
-    const sceneId = `${ACC_A}/mi-scene:9101:sc_night`;
-    const baseTransport = makeBasicMiTransport({ name: "米家书房灯", writes });
-    const app = mountApp(async (req) => {
-      const path = reqPath(req);
-      if (path === "v2/homeroom/gethome_merged") {
-        return okMi({ homelist: [{ id: "9101", uid: "10001", name: "Home-A", roomlist: [] }] });
-      }
-      if (path.includes("GetSimpleSceneList")) {
-        return okMi({ manual_scene_info_list: [{ scene_id: "sc_night", scene_name: "米家晚安" }] });
-      }
-      return baseTransport(req);
-    });
-    app.settings.connectionMode = "xiaomiCloud";
-    app.settings.miSession = SESS_A;
-    await getHostMiAccountsStore(app).upsertAccount(SESS_A);
-    await refreshDevices(app, false);
-    assert.ok(app.scenes.some((scene) => scene.id === sceneId), "the refresh owns the cloud scene row");
-
-    const nowMs = Date.now();
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true, nowMs })).status, "applied");
-
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = "https://ha.example.test:8123";
-    app.settings.haToken = "ha-tok";
-    setHostDualSourceEnabled(app, false, { persist: true });
-    installSimpleHaLight(app);
-
-    await refreshDevices(app, false);
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, true, { nowMs: nowMs + 20_000 })).status, "applied");
-    await refreshDevices(app, false);
-
-    const stateInHa = resolveMiAccountSelectionState({
-      storage: localStorage,
-      accounts: [makeMiAccount(SESS_A)],
-      haBaseURL: app.settings.haBaseURL,
-      haToken: app.settings.haToken,
-      connectionMode: "homeAssistant",
-      dualSourceEnabled: false,
-      hasExistingPreferences: true,
-    });
-    assert.equal(stateInHa.pendingRevalidationAccountIds.has(ACC_A), true);
-    assert.equal(stateInHa.pausedQuickActionIds.has("lightsOff"), true);
-
-    app.settings.connectionMode = "xiaomiCloud";
-    await refreshDevices(app, false);
-    assert.equal(writes.length, 0);
-    assert.equal(
-      resolveMiAccountSelectionState({ storage: localStorage, accounts: [makeMiAccount(SESS_A)], hasExistingPreferences: true }).pausedQuickActionIds.has("lightsOff"),
-      false,
-    );
-  });
-});
-
-describe("P3a-W retained alert-signal cleanup, pins and per-account index entries", () => {
-  const retainedSensor = (id: string, accountId: string, name: string): SmartDevice => ({
-    id,
-    name,
-    roomId: "r1",
-    roomName: "客厅",
-    model: MOISTURE_MODEL,
-    isOnline: true,
-    accountId,
-    kind: { kind: "sensor", temperature: null, humidity: null, battery: 80, statusText: "normal" },
-  });
-  const hiddenCard = (id: string, accountId: string): CapabilityIndexedDevice => ({
-    id,
-    name: `card-${id}`,
-    category: "cover",
-    connection: "xiaomi-cloud",
-    sourceScope: miAccountScope(accountId),
-    isSourceAvailable: true,
-    upstreamHiddenOrDisabled: false,
-    participatesInAllOff: false,
-    safetySignals: [],
-    readKeys: [],
-    safetyReadKeys: [],
-  });
-  const waitFor = async (predicate: () => boolean): Promise<void> => {
-    for (let i = 0; i < 400; i += 1) {
-      if (predicate()) return;
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    assert.fail("timed out waiting for sign-out to settle");
-  };
-
-  it("drops one account's retained signals and hidden index entries while keeping sibling entries and disambiguating shared raw dids", async () => {
-    const host = { safetyRetainedDevices: [], safetyRetainedDeviceFacets: {}, hiddenMiDevices: [] } as unknown as {
-      safetyRetainedDevices: SmartDevice[];
-      safetyRetainedDeviceFacets: Readonly<Record<string, readonly FacetControl[]>>;
-      hiddenMiDevices: readonly CapabilityIndexedDevice[];
-    };
-    applyMiotTypePruneSnapshot(host, {
-      safetyDevices: [retainedSensor("101", ACC_A, "主号漏水"), retainedSensor("202", ACC_B, "副号漏水")],
-      safetyDeviceFacets: { "101": [], "202": [] },
-      hiddenDevices: [hiddenCard("101", ACC_A), hiddenCard("202", ACC_B)],
-    });
-    dropMiotTypePruneSnapshotForAccount(host, ACC_A);
-    assert.deepEqual(host.safetyRetainedDevices.map((d) => d.id), ["202"]);
-    assert.deepEqual(Object.keys(host.safetyRetainedDeviceFacets), ["202"]);
-    assert.deepEqual(host.hiddenMiDevices.map((d) => d.id), ["202"]);
-    applyMiotTypePruneSnapshot(host, null);
-    assert.deepEqual(host.safetyRetainedDevices, []);
-    assert.deepEqual(host.hiddenMiDevices, []);
-
-    const coordinator = new DualSourceCoordinator(null);
-    await coordinator.refreshParallel({
-      fetchHA: async () => null,
-      fetchMi: async () => ({
-        home: { rooms: [], devices: [retainedSensor("101", ACC_A, "主号台灯"), retainedSensor("202", ACC_B, "副号台灯")], environmentReadings: [], scenes: [] },
-        safetyDevices: [retainedSensor("s101", ACC_A, "主号漏水"), retainedSensor("s202", ACC_B, "副号漏水")],
-        safetyDeviceFacets: { s101: [], s202: [] },
-        hiddenDevices: [hiddenCard("101", ACC_A), hiddenCard("202", ACC_B)],
-        accountStatuses: { [ACC_A]: { kind: "connected" }, [ACC_B]: { kind: "connected" } },
-      }),
-    });
-    coordinator.removeXiaomiAccount(ACC_A, "zh-Hans", { remainingEnabledCount: 1, reason: "signedOut" });
-    const snapshot = coordinator.getLastMiSnapshot()!;
-    assert.deepEqual(snapshot.safetyDevices?.map((d) => d.id), ["s202"]);
-    assert.deepEqual(Object.keys(snapshot.safetyDeviceFacets ?? {}), ["s202"]);
-    assert.deepEqual(snapshot.hiddenDevices?.map((d) => d.id), ["202"]);
-
-    const accountA = makeMiAccount(SESS_A);
-    const accountB = makeMiAccount(SESS_B);
-    const emptySnap = (acc: ReturnType<typeof makeMiAccount>) => ({
-      account: acc,
-      home: { rooms: [], devices: [], environmentReadings: [], scenes: [] },
-      homes: [], rawDevices: [], allDevices: [], allRooms: [], specs: {},
-      lightGroupOwners: new Map(),
-      hiddenDevices: [hiddenCard("101", acc.id)],
-      status: { kind: "connected" as const },
-      tokenStatus: { kind: "valid" as const },
-    });
-    const merged = mergeMiAccountSnapshots([accountA, accountB], {
-      [accountA.id]: emptySnap(accountA),
-      [accountB.id]: emptySnap(accountB),
-    });
-    assert.deepEqual(
-      (merged.hiddenDevices ?? []).map((d) => `${d.sourceScope}|${d.id}`).sort(),
-      [`${miAccountScope(accountA.id)}|101`, `${miAccountScope(accountB.id)}|101`],
-    );
-
-    const entries = [hiddenCard("101", ACC_A), hiddenCard("101", ACC_B)];
-    assert.equal(resolveHiddenTypeDeviceByEntity(`${ACC_A}/101`, entries)?.sourceScope, miAccountScope(ACC_A));
-    assert.equal(resolveHiddenTypeDeviceByEntity(`${ACC_B}/101`, entries)?.sourceScope, miAccountScope(ACC_B));
-    assert.equal(resolveHiddenTypeDeviceByEntity("101", entries)?.sourceScope, miAccountScope(ACC_A));
-  });
-
-  it("clears retained signals on disable/sign-out, stops planning a disabled account on next refresh, and recomputes safety signals after 安全与提醒 changes", async () => {
-    const requests: Array<{ user: string; path: string }> = [];
-    const transport: HttpTransport = async (req) => {
-      const user = reqUser(req), path = reqPath(req);
-      requests.push({ user, path });
-      if (path === "v2/homeroom/gethome_merged" || path === "v2/homeroom/gethome") {
-        return okMi({ homelist: [{ id: user === "10001" ? "9101" : "9202", name: "Home", roomlist: [] }] });
-      }
-      if (path === "v2/home/device_list_page" || path === "home/device_list") {
-        return okMi({
-          list: user === "10001"
-            ? [{ did: "101", name: "主号台灯", model: LIGHT_MODEL, isOnline: true }]
-            : [
-                { did: "202", name: "副号台灯", model: LIGHT_MODEL, isOnline: true },
-                { did: "203", name: "副号漏水", model: MOISTURE_MODEL, isOnline: true },
-              ],
-        });
-      }
-      if (path === "miotspec/prop/get") {
-        return okMi([{ did: "203", siid: 2, piid: 1001, code: 0, value: false }]);
-      }
-      return okMi({});
-    };
-
-    const app = mountApp(transport);
-    app.settings.connectionMode = "xiaomiCloud";
-    app.settings.miSession = SESS_A;
-    const store = getHostMiAccountsStore(app);
-    await store.upsertAccount(SESS_A);
-    await store.upsertAccount(SESS_B);
-    await refreshDevices(app, false);
-    assert.deepEqual(app.devices.map((d) => d.id).sort(), ["101", "202", "203"]);
-
-    applyMiotTypePruneSnapshot(app, {
-      safetyDevices: [retainedSensor("s101", ACC_A, "主号漏水"), retainedSensor("s202", ACC_B, "副号漏水")],
-      safetyDeviceFacets: { s101: [], s202: [] },
-      hiddenDevices: [hiddenCard("101", ACC_A), hiddenCard("202", ACC_B)],
-    });
-    assert.equal((await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true })).status, "applied");
-    assert.deepEqual(app.safetyRetainedDevices?.map((d) => d.id), ["s202"]);
-    assert.deepEqual(app.hiddenMiDevices.map((d) => d.id), ["202"]);
-
-    requests.length = 0;
-    await refreshDevices(app, false);
-    assert.deepEqual([...new Set(requests.map((r) => r.user))], ["20002"]);
-    assert.ok(requests.some((r) => r.path === "miotspec/prop/get" && r.user === "20002"));
-    assert.equal((app.safetyRetainedDevices ?? []).some((d) => d.id === "s101"), false);
-    assert.equal(app.hiddenMiDevices.some((d) => d.id === "101"), false);
-
-    applyMiotTypePruneSnapshot(app, {
-      safetyDevices: [retainedSensor("s101", ACC_A, "主号漏水"), retainedSensor("s202", ACC_B, "副号漏水")],
-      safetyDeviceFacets: { s101: [], s202: [] },
-      hiddenDevices: [hiddenCard("101", ACC_A), hiddenCard("202", ACC_B)],
-    });
-    app.settings.haBaseURL = "https://ha.example.test:8123";
-    app.settings.haToken = "ha-token";
-    setHostDualSourceEnabled(app, true);
-    const coordinator = getHostDualSourceCoordinator(app);
-    await coordinator.refreshParallel({
-      fetchHA: async () => null,
-      fetchMi: async () => ({
-        home: { rooms: [], devices: [retainedSensor("101", ACC_A, "主号台灯"), retainedSensor("202", ACC_B, "副号台灯")], environmentReadings: [], scenes: [] },
-        safetyDevices: [retainedSensor("s101", ACC_A, "主号漏水"), retainedSensor("s202", ACC_B, "副号漏水")],
-        safetyDeviceFacets: { s101: [], s202: [] },
-        hiddenDevices: [hiddenCard("101", ACC_A), hiddenCard("202", ACC_B)],
-        accountStatuses: { [ACC_A]: { kind: "connected" }, [ACC_B]: { kind: "connected" } },
-      }),
-    });
-    app.refreshDevices = async () => {};
-    app.openSettingsSheet("connection");
-    document.querySelector<HTMLButtonElement>(`[data-mi-account-signout="${ACC_A}"]`)!.click();
-    await waitFor(() => !document.querySelector(`[data-mi-account-card="${ACC_A}"]`));
-    assert.deepEqual(app.safetyRetainedDevices?.map((d) => d.id), ["s202"]);
-    assert.deepEqual(Object.keys(app.safetyRetainedDeviceFacets ?? {}), ["s202"]);
-    assert.deepEqual(app.hiddenMiDevices.map((d) => d.id), ["202"]);
-
-    app.layout.pinnedDeviceIds = [`${ACC_A}/lamp`, "101"];
-    const defaults = hostMiotTypePruneOptions(app);
-    for (const kind of ["leak", "smoke", "gas", "lock", "lowBattery", "longRunningPlug", "longRunningClimate", "highPower", "starredOffline"] as const) {
-      assert.ok(defaults.safetySignals.includes(kind));
-    }
-    assert.deepEqual(defaults.starredDeviceIds, [`${ACC_A}/lamp`, "101"]);
-
-    saveSafetyGuardPrefs({
-      enableSafetyAlerts: false, longRunningPlug: false, longRunningClimate: false, lowBattery: false, favoriteOffline: false,
-    }, localStorage);
-    assert.deepEqual(hostMiotTypePruneOptions(app).safetySignals, ["leak", "smoke", "gas", "lock"]);
-
-    saveSensorAlertPolicy({ enabled: { leak: false, smoke: false, gas: false, lock: false }, onlyWhenAway: false }, localStorage);
-    assert.deepEqual(hostMiotTypePruneOptions(app).safetySignals, []);
-    assert.deepEqual(hostMiotTypePruneOptions(app).starredDeviceIds, [`${ACC_A}/lamp`, "101"]);
   });
 });

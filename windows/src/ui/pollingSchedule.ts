@@ -1,6 +1,9 @@
 import type { PollingDecayInputs } from "../core/pollingPolicy.js";
-import { loadSensorAlertPolicy } from "../core/safetyAndHealth.js";
-import { safetySignalsForPrefs } from "../core/safetySignalPolicy.js";
+import {
+  SENSOR_ALERT_KINDS,
+  loadSensorAlertPolicy,
+  sensorAlertEnabledByDefault,
+} from "../core/safetyAndHealth.js";
 import { loadSafetyGuardPrefs } from "./safetySettingsView.js";
 
 /**
@@ -31,7 +34,14 @@ export function notePanelInteraction(host: PollingDecayHost, nowMs: number = Dat
  * snapshots the poll refreshes.
  */
 export function safetyAlertsRelyOnPolling(): boolean {
-  return safetySignalsForPrefs(loadSafetyGuardPrefs(), loadSensorAlertPolicy()).length > 0;
+  const policy = loadSensorAlertPolicy();
+  if (SENSOR_ALERT_KINDS.some((kind) => policy.enabled[kind] ?? sensorAlertEnabledByDefault(kind))) {
+    return true;
+  }
+  const prefs = loadSafetyGuardPrefs();
+  return prefs.enableSafetyAlerts && (
+    prefs.longRunningPlug || prefs.longRunningClimate || prefs.lowBattery || prefs.favoriteOffline
+  );
 }
 
 /**

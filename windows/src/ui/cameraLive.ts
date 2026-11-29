@@ -1,6 +1,9 @@
-import { controlTargetRejectionMessage } from "../core/capabilityReferenceVerdict.js";
 import { t } from "../core/i18n.js";
-import { haConnectionScope, resolveDisabledHaDeviceByEntity } from "../core/miAccountControl.js";
+import {
+  controlTargetRejectionMessage,
+  haConnectionScope,
+  resolveDisabledHaDeviceByEntity,
+} from "../core/miAccountControl.js";
 import { cameraSupportsLiveView, type SmartDevice } from "../core/models.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { SF_ICONS } from "./appConstants.js";
@@ -67,7 +70,6 @@ export interface CameraLiveHost extends DualSourceInspectableHost {
 export class CameraLiveController {
   public static readonly CAMERA_ROTATIONS_STORAGE_KEY = "menubarmijia.cameraRotations";
 
-  private categoryEnabled = true;
   private activeLiveCameraSnapshot: SmartDevice | null = null;
   private proxyActive = false;
   private proxyGenerationCounter = 0;
@@ -93,20 +95,6 @@ export class CameraLiveController {
   constructor(public readonly host: CameraLiveHost) {
     this.cameraStreamURLs = { ...(host.settings.cameraStreamURLs ?? {}) };
     this.cameraRotations = loadPersistedCameraRotations();
-  }
-
-  public get cameraCategoryEnabled(): boolean {
-    return this.categoryEnabled;
-  }
-
-  public setCameraCategoryEnabled(enabled: boolean): void {
-    if (this.categoryEnabled === enabled) return;
-    this.categoryEnabled = enabled;
-    if (enabled) return;
-    const closing = this.activeLiveCameraId !== null;
-    this.closeCameraLiveView(false);
-    invokeTauriVoid("stop_ha_camera_proxy");
-    if (closing) this.host.render();
   }
 
   private resolveCameraSource(dev: SmartDevice): {
@@ -165,18 +153,6 @@ export class CameraLiveController {
     deviceId: string,
     options?: { readonly alreadyCountedLockBlock?: boolean },
   ): void {
-    if (!this.categoryEnabled) {
-      this.host.replyBanner = {
-        text: controlTargetRejectionMessage(
-          { code: "categoryDisabled", disabledCategory: "camera" },
-          this.host.settings.interfaceLanguage,
-        ),
-        source: t("控制失败"),
-        isError: true,
-      };
-      this.host.render();
-      return;
-    }
     const dev = this.host.devices.find((d) => d.id === deviceId);
     if (!dev) {
       const state = resolveHostMiSelectionState(this.host);
@@ -327,7 +303,7 @@ export class CameraLiveController {
 
   public async startHaCameraProxy(devId: string, pathOrUrl: string): Promise<boolean> {
     const invoke = window.__TAURI_INTERNALS__?.invoke;
-    if (!this.categoryEnabled || !invoke) return false;
+    if (!invoke) return false;
     const token = this.liveCameraToken;
     this.liveCameraLoading = true;
     this.liveCameraError = null;
@@ -337,7 +313,7 @@ export class CameraLiveController {
     this.host.render();
     try {
       await this.host.endpointSubmission;
-      if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId || !this.categoryEnabled) {
+      if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId) {
         return false;
       }
       const generation = ++this.proxyGenerationCounter;
@@ -349,7 +325,7 @@ export class CameraLiveController {
         token: this.host.settings.haToken || null,
         generation,
       });
-      if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId || !this.categoryEnabled) {
+      if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId) {
         const staleGeneration = typeof session?.generation === "number" ? session.generation : generation;
         invokeTauriVoid("stop_ha_camera_proxy", { generation: staleGeneration });
         return false;

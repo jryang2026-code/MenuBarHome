@@ -239,10 +239,10 @@ describe("Wave 4 · Active Safety Guard, Security Sensor Alerts & HA Doorbell Se
     assert.equal(policy.onlyWhenAway, true);
   });
 
-  it("names a retained alert-only device by its local alias in the safety alert", () => {
+  it("names a per-device hidden sensor by its local alias in the safety alert", () => {
     const app = createCloudApp();
-    app.devices = [];
-    app.safetyRetainedDevices = [makeSensor({ id: "sensor.door", name: "入户门磁", battery: 9 })];
+    app.devices = [makeSensor({ id: "sensor.door", name: "入户门磁", battery: 9 })];
+    app.layout.hiddenDeviceIds = ["sensor.door"];
     app.layout.aliases = { "sensor.door": "玄关门磁" };
 
     tickSafetyAndHealth(app, new Date(2026, 10, 14, 10, 0, 0).getTime());

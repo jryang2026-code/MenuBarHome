@@ -1,27 +1,65 @@
 import { LocalIntentParser, normalizeSceneName } from "./assistant.js";
-import { DEVICE_CATEGORY_IDS, FEATURE_IDS, deviceCategoryForDevice, loadSharedCapabilityManifest, type DeviceCategoryID } from "./capabilityManifest.js";
-import {
-  QUICK_ACTION_TARGET_CATEGORIES, SAFETY_SIGNAL_KINDS, controlTargetRejectionMessage, evaluateCapabilityDeactivation, evaluateControlTargetGate, evaluatePlanTargetsGate,
-  isValidCapabilityIndexedDevice, partitionCapabilityDevices, resolveCapabilityInstallSelection,
-  type CapabilityDeactivationVerdict, type CapabilityIndexedDevice, type CapabilityInstallResolutionMode,
-  type CapabilityReferenceGraph, type CapabilitySelection, type ControlTargetKind, type ControlTargetRejectionReason,
-  type QuickActionReference, type QuickActionReferenceKind, type SafetyRetentionPolicy, type SafetySignalKind,
-  type SceneReference,
-} from "./capabilityReferenceVerdict.js";
-import { normalizeDeviceCategorySelection } from "./deviceTypeSelection.js";
 import type { DeviceMergeRoute } from "./dualSourceProvider.js";
 import { pendingConnectionRemovalScopes } from "./connectionRemoval.js";
-import type { DeviceTypeSelectionCard, DeviceTypeSelectionPreview } from "./deviceTypeSelection.js";
-import { haCardSafetySignals } from "./haTypePruning.js";
-import { CAPABILITY_SELECTION_STORAGE_KEY, haConnectionScope } from "./haTransportGate.js";
-import type { LanguagePreference } from "./i18n.js";
+import {
+  CAPABILITY_SELECTION_STORAGE_KEY,
+  DISABLED_CONNECTIONS_STORAGE_KEY,
+  haConnectionScope,
+} from "./haTransportGate.js";
+import { tr3, type LanguagePreference } from "./i18n.js";
 import { MiAccountScope, makeMiAccount, miAccountId, type MiAccount } from "./miAccountsStore.js";
 import type { MiSession } from "./miCloudClient.js";
-import { allOffTargets, joinsAllOff, type DeviceIntent, type DeviceKind, type FacetControl, type HomeScene, type SmartDevice } from "./models.js";
-import { planQuickAction, quickActionTitle, type QuickActionId } from "./quickActions.js";
+import { allOffTargets, type DeviceIntent, type DeviceKind, type FacetControl, type HomeScene, type SmartDevice } from "./models.js";
+import { planQuickAction, type QuickActionId } from "./quickActions.js";
 
-export { haConnectionScope };
-export const MI_ACCOUNT_CAPABILITY_STORAGE_KEY = CAPABILITY_SELECTION_STORAGE_KEY;
+export { CAPABILITY_SELECTION_STORAGE_KEY, DISABLED_CONNECTIONS_STORAGE_KEY, haConnectionScope };
+export const MI_ACCOUNT_CAPABILITY_STORAGE_KEY = DISABLED_CONNECTIONS_STORAGE_KEY;
+
+export type ConnectionCapabilityID = "xiaomi-cloud" | "home-assistant";
+export type LaunchIdentityMode = "explicit" | "legacyPreserved" | "freshInstall" | "uncertainFallback";
+export type ControlTargetKind = "device" | "scene";
+export type ControlTargetRejectionReason =
+  | { readonly code: "deviceNotFound" }
+  | { readonly code: "sceneNotFound" }
+  | { readonly code: "connectionDisabled"; readonly connection: ConnectionCapabilityID | null; readonly scope?: string | null }
+  | { readonly code: "connectionScopeDisabled"; readonly connection: ConnectionCapabilityID | null; readonly scope: string }
+  | { readonly code: "connectionUnavailable"; readonly connection: ConnectionCapabilityID | null; readonly scope: string };
+
+export function controlTargetRejectionMessage(
+  reason: ControlTargetRejectionReason,
+  preference?: LanguagePreference,
+): string {
+  switch (reason.code) {
+    case "deviceNotFound":
+      return tr3("设备不存在", "裝置不存在", "Device not found", undefined, preference);
+    case "sceneNotFound":
+      return tr3("场景不存在", "場景不存在", "Scene not found", undefined, preference);
+    case "connectionDisabled":
+      if (reason.connection === "xiaomi-cloud") {
+        return tr3("米家已停用", "米家已停用", "Xiaomi Home is turned off", undefined, preference);
+      }
+      if (reason.connection === "home-assistant") {
+        return tr3("Home Assistant 已停用", "Home Assistant 已停用", "Home Assistant is turned off", undefined, preference);
+      }
+      return tr3("该连接已停用", "該連線已停用", "This connection is turned off", undefined, preference);
+    case "connectionScopeDisabled":
+      if (reason.connection === "xiaomi-cloud") {
+        return tr3("该米家账号已停用", "該米家帳號已停用", "This Xiaomi account is turned off", undefined, preference);
+      }
+      if (reason.connection === "home-assistant") {
+        return tr3("该 Home Assistant 连接已停用", "該 Home Assistant 連線已停用", "This Home Assistant connection is turned off", undefined, preference);
+      }
+      return tr3("该连接来源已停用", "該連線來源已停用", "This connection source is turned off", undefined, preference);
+    case "connectionUnavailable":
+      if (reason.connection === "xiaomi-cloud") {
+        return tr3("米家暂不可用，部分设备暂无数据", "米家暫不可用，部分裝置暫無資料", "Xiaomi Home is temporarily unavailable", undefined, preference);
+      }
+      if (reason.connection === "home-assistant") {
+        return tr3("Home Assistant 暂不可用，部分设备暂无数据", "Home Assistant 暫不可用，部分裝置暫無資料", "Home Assistant is temporarily unavailable", undefined, preference);
+      }
+      return tr3("该连接暂不可用", "該連線暫不可用", "This connection is temporarily unavailable", undefined, preference);
+  }
+}
 
 export class CapabilityGateError extends Error {
   public readonly code = "CAPABILITY_GATE_REJECTED" as const;
@@ -45,8 +83,6 @@ export function isCapabilityGateError(error: unknown): error is CapabilityGateEr
   );
 }
 
-const BUILTIN_QUICK_ACTIONS: readonly QuickActionId[] = ["lightsOff", "softNightLight", "climateSleepOff"];
-const EMPTY_SAFETY_POLICY: SafetyRetentionPolicy = { enabledSignals: [] };
 const ENTITY_FIELDS = [
   "entityId", "switchEntityId", "childLockEntityId", "motionDetectionEntityId", "modeEntityId", "fridgeTargetEntityId",
   "freezerTargetEntityId", "mediaEntityId", "muteSwitchEntityId", "sleepModeEntityId", "ttsActionId", "directiveActionId",
@@ -54,43 +90,50 @@ const ENTITY_FIELDS = [
 ] as const;
 
 export interface StorageLike { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem?(k: string): void; }
-export interface DisabledMiDeviceSnapshot { readonly id: string; readonly rawDid: string; readonly name: string; readonly category: DeviceCategoryID; readonly accountId: string; readonly entityIds: readonly string[]; }
+export interface DisabledMiDeviceSnapshot { readonly id: string; readonly rawDid: string; readonly name: string; readonly deviceKind?: string; readonly accountId: string; readonly entityIds: readonly string[]; }
 export interface DisabledMiSceneSnapshot { readonly id: string; readonly entityId?: string; readonly name: string; readonly accountId: string; }
-export interface DisabledHaDeviceSnapshot { readonly id: string; readonly rawHaId: string; readonly name: string; readonly category: DeviceCategoryID; readonly scope: string; readonly entityIds: readonly string[]; readonly aliasName?: string; }
+export interface DisabledHaDeviceSnapshot { readonly id: string; readonly rawHaId: string; readonly name: string; readonly deviceKind?: string; readonly scope: string; readonly entityIds: readonly string[]; readonly aliasName?: string; }
 export interface DisabledHaSceneSnapshot { readonly id: string; readonly entityId?: string; readonly name: string; readonly scope: string; }
 export interface ParsedCapabilityStorageRecord {
   readonly migrationComplete: boolean;
   readonly disabledAccountIds: readonly string[];
-  readonly pendingRevalidationAccountIds: readonly string[];
   readonly disabledHaScopes: readonly string[];
-  readonly pendingRevalidationHaScopes: readonly string[];
-  readonly pausedQuickActionIds: readonly string[];
   readonly knownDisabledDevices: readonly DisabledMiDeviceSnapshot[];
   readonly knownDisabledScenes: readonly DisabledMiSceneSnapshot[];
   readonly knownDisabledHaDevices: readonly DisabledHaDeviceSnapshot[];
   readonly knownDisabledHaScenes: readonly DisabledHaSceneSnapshot[];
-  readonly extraFields: Readonly<Record<string, unknown>>;
 }
 export interface ResolveMiAccountSelectionOptions { readonly storage?: StorageLike | null; readonly accounts: readonly MiAccount[]; readonly haBaseURL?: string | null; readonly haToken?: string | null; readonly connectionMode?: string; readonly dualSourceEnabled?: boolean; readonly hasExistingPreferences?: boolean; readonly hasPersistedLocalData?: boolean; readonly identityReadFailure?: string | null; }
 export interface MiAccountSelectionState {
-  readonly mode: CapabilityInstallResolutionMode;
-  readonly selection: CapabilitySelection;
+  readonly mode: LaunchIdentityMode;
   readonly disabledAccountIds: ReadonlySet<string>;
-  readonly pendingRevalidationAccountIds: ReadonlySet<string>;
   readonly disabledHaScopes: ReadonlySet<string>;
-  readonly pendingRevalidationHaScopes: ReadonlySet<string>;
-  readonly pausedQuickActionIds: ReadonlySet<string>;
   readonly knownDisabledDevices: readonly DisabledMiDeviceSnapshot[];
   readonly knownDisabledScenes: readonly DisabledMiSceneSnapshot[];
   readonly knownDisabledHaDevices: readonly DisabledHaDeviceSnapshot[];
   readonly knownDisabledHaScenes: readonly DisabledHaSceneSnapshot[];
   persistIfMigrationReady(): boolean;
 }
-export interface HostCapabilityContextInput { readonly state: MiAccountSelectionState; readonly accounts: readonly MiAccount[]; readonly devices: readonly SmartDevice[]; readonly scenes: readonly HomeScene[];
-  /** Index entries of cards a device-type selection withholds; they answer the gate, never display. */
-  readonly hiddenDevices?: readonly CapabilityIndexedDevice[];
-  /** Each card's alert signals as the last prune plan classified it, drawn or not (`safetySignalsByDeviceId`). */
-  readonly safetySignalsByDeviceId?: Readonly<Record<string, readonly SafetySignalKind[]>>; readonly haBaseURL?: string | null; readonly haToken?: string | null; readonly connectionMode: string; readonly dualSourceEnabled: boolean; readonly dualRoutes?: Readonly<Record<string, DeviceMergeRoute>>; readonly deviceOwners?: Readonly<Record<string, readonly string[]>>; readonly allOffOverrides?: Readonly<Record<string, boolean>>; readonly deviceAliases?: Readonly<Record<string, string>>; readonly disablingAccountId?: string | null; }
+export interface HostCapabilityContextInput {
+  readonly state: MiAccountSelectionState;
+  readonly accounts: readonly MiAccount[];
+  readonly devices: readonly SmartDevice[];
+  readonly scenes: readonly HomeScene[];
+  readonly haBaseURL?: string | null;
+  readonly haToken?: string | null;
+  readonly connectionMode: string;
+  readonly dualSourceEnabled: boolean;
+  readonly dualRoutes?: Readonly<Record<string, DeviceMergeRoute>>;
+  readonly deviceOwners?: Readonly<Record<string, readonly string[]>>;
+  readonly deviceAliases?: Readonly<Record<string, string>>;
+}
+export interface IndexedControlTarget {
+  readonly id: string;
+  readonly name: string;
+  readonly connection: ConnectionCapabilityID | null;
+  readonly sourceScope: string;
+  readonly isSourceAvailable: boolean;
+}
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const defaultStorage = (): StorageLike | null => { try { return typeof localStorage !== "undefined" ? localStorage : null; } catch { return null; } };
@@ -102,8 +145,21 @@ const stripHaCardPrefix = (id: string): string => (id.startsWith("ha:") ? id.sli
 function parseDisabledDevice(raw: unknown): DisabledMiDeviceSnapshot | null {
   if (!isRecord(raw) || typeof raw["id"] !== "string" || !raw["id"] || typeof raw["rawDid"] !== "string" || !raw["rawDid"] ||
       typeof raw["name"] !== "string" || !raw["name"] || typeof raw["accountId"] !== "string" || !raw["accountId"] ||
-      typeof raw["category"] !== "string" || !(DEVICE_CATEGORY_IDS as readonly string[]).includes(raw["category"]) || !Array.isArray(raw["entityIds"])) return null;
-  return { id: raw["id"], rawDid: raw["rawDid"], name: raw["name"], category: raw["category"] as DeviceCategoryID, accountId: raw["accountId"], entityIds: raw["entityIds"].filter((x): x is string => typeof x === "string" && x.length > 0) };
+      !Array.isArray(raw["entityIds"])) return null;
+  const deviceKind =
+    typeof raw["deviceKind"] === "string" && raw["deviceKind"]
+      ? raw["deviceKind"]
+      : typeof raw["category"] === "string" && raw["category"]
+        ? raw["category"]
+        : undefined;
+  return {
+    id: raw["id"],
+    rawDid: raw["rawDid"],
+    name: raw["name"],
+    ...(deviceKind !== undefined ? { deviceKind } : {}),
+    accountId: raw["accountId"],
+    entityIds: raw["entityIds"].filter((x): x is string => typeof x === "string" && x.length > 0),
+  };
 }
 
 function parseDisabledScene(raw: unknown): DisabledMiSceneSnapshot | null {
@@ -115,15 +171,20 @@ function parseDisabledScene(raw: unknown): DisabledMiSceneSnapshot | null {
 
 function parseDisabledHaDevice(raw: unknown): DisabledHaDeviceSnapshot | null {
   if (!isRecord(raw) || typeof raw["id"] !== "string" || !raw["id"] || typeof raw["name"] !== "string" || !raw["name"] ||
-      typeof raw["scope"] !== "string" || !raw["scope"] ||
-      typeof raw["category"] !== "string" || !(DEVICE_CATEGORY_IDS as readonly string[]).includes(raw["category"]) || !Array.isArray(raw["entityIds"])) return null;
+      typeof raw["scope"] !== "string" || !raw["scope"] || !Array.isArray(raw["entityIds"])) return null;
   const rawHaId = typeof raw["rawHaId"] === "string" && raw["rawHaId"].length > 0 ? raw["rawHaId"] : stripHaCardPrefix(raw["id"]);
   const aliasName = typeof raw["aliasName"] === "string" && raw["aliasName"].trim().length > 0 ? raw["aliasName"].trim() : undefined;
+  const deviceKind =
+    typeof raw["deviceKind"] === "string" && raw["deviceKind"]
+      ? raw["deviceKind"]
+      : typeof raw["category"] === "string" && raw["category"]
+        ? raw["category"]
+        : undefined;
   return {
     id: raw["id"],
     rawHaId,
     name: raw["name"],
-    category: raw["category"] as DeviceCategoryID,
+    ...(deviceKind !== undefined ? { deviceKind } : {}),
     scope: normalizeHaScopeString(raw["scope"]),
     entityIds: raw["entityIds"].filter((x): x is string => typeof x === "string" && x.length > 0),
     ...(aliasName !== undefined ? { aliasName } : {}),
@@ -142,49 +203,53 @@ function parseDisabledHaScene(raw: unknown): DisabledHaSceneSnapshot | null {
   };
 }
 
-function readCapabilityStorage(storage: StorageLike | null): { readonly parsed: ParsedCapabilityStorageRecord | null; readonly corruptRaw: string | null; readonly readError: boolean } {
-  if (!storage) return { parsed: null, corruptRaw: null, readError: false };
+function readCapabilityStorage(storage: StorageLike | null): {
+  readonly parsed: ParsedCapabilityStorageRecord | null;
+  readonly corruptRaw: string | null;
+  readonly readError: boolean;
+  readonly fromLegacy: boolean;
+} {
+  if (!storage) return { parsed: null, corruptRaw: null, readError: false, fromLegacy: false };
   let raw: string | null = null;
-  try { raw = storage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY); } catch { return { parsed: null, corruptRaw: null, readError: true }; }
-  if (raw === null) return { parsed: null, corruptRaw: null, readError: false };
+  let fromLegacy = false;
+  try {
+    raw = storage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY);
+    if (raw === null) {
+      raw = storage.getItem(CAPABILITY_SELECTION_STORAGE_KEY);
+      if (raw !== null) fromLegacy = true;
+    }
+  } catch {
+    return { parsed: null, corruptRaw: null, readError: true, fromLegacy: false };
+  }
+  if (raw === null) return { parsed: null, corruptRaw: null, readError: false, fromLegacy: false };
   try {
     const val: unknown = JSON.parse(raw);
     if (!isRecord(val) || val["schemaVersion"] !== 1 || typeof val["migrationComplete"] !== "boolean" ||
         !Array.isArray(val["disabledMiAccountIds"]) || !val["disabledMiAccountIds"].every((x) => typeof x === "string")) {
-      return { parsed: null, corruptRaw: raw, readError: false };
+      return { parsed: null, corruptRaw: raw, readError: false, fromLegacy };
     }
     if (val["disabledHaScopes"] !== undefined && (!Array.isArray(val["disabledHaScopes"]) || !val["disabledHaScopes"].every((x) => typeof x === "string"))) {
-      return { parsed: null, corruptRaw: raw, readError: false };
+      return { parsed: null, corruptRaw: raw, readError: false, fromLegacy };
     }
-    const known = new Set([
-      "schemaVersion", "migrationComplete", "disabledMiAccountIds", "pendingRevalidationAccountIds",
-      "disabledHaScopes", "pendingRevalidationHaScopes", "pausedQuickActionIds",
-      "knownDisabledDevices", "knownDisabledScenes", "knownDisabledHaDevices", "knownDisabledHaScenes",
-    ]);
-    const extraFields = Object.fromEntries(Object.entries(val).filter(([k]) => !known.has(k)));
     return {
       parsed: {
         migrationComplete: val["migrationComplete"],
         disabledAccountIds: val["disabledMiAccountIds"] as string[],
-        pendingRevalidationAccountIds: Array.isArray(val["pendingRevalidationAccountIds"])
-          ? val["pendingRevalidationAccountIds"].filter((x): x is string => typeof x === "string" && x.length > 0)
-          : [],
         disabledHaScopes: Array.isArray(val["disabledHaScopes"])
           ? val["disabledHaScopes"].filter((x): x is string => typeof x === "string" && x.length > 0).map(normalizeHaScopeString)
           : [],
-        pendingRevalidationHaScopes: Array.isArray(val["pendingRevalidationHaScopes"])
-          ? val["pendingRevalidationHaScopes"].filter((x): x is string => typeof x === "string" && x.length > 0).map(normalizeHaScopeString)
-          : [],
-        pausedQuickActionIds: Array.isArray(val["pausedQuickActionIds"]) ? val["pausedQuickActionIds"].filter((x): x is string => typeof x === "string" && x.length > 0) : [],
         knownDisabledDevices: Array.isArray(val["knownDisabledDevices"]) ? val["knownDisabledDevices"].map(parseDisabledDevice).filter((x): x is DisabledMiDeviceSnapshot => x !== null) : [],
         knownDisabledScenes: Array.isArray(val["knownDisabledScenes"]) ? val["knownDisabledScenes"].map(parseDisabledScene).filter((x): x is DisabledMiSceneSnapshot => x !== null) : [],
         knownDisabledHaDevices: Array.isArray(val["knownDisabledHaDevices"]) ? val["knownDisabledHaDevices"].map(parseDisabledHaDevice).filter((x): x is DisabledHaDeviceSnapshot => x !== null) : [],
         knownDisabledHaScenes: Array.isArray(val["knownDisabledHaScenes"]) ? val["knownDisabledHaScenes"].map(parseDisabledHaScene).filter((x): x is DisabledHaSceneSnapshot => x !== null) : [],
-        extraFields,
       },
-      corruptRaw: null, readError: false,
+      corruptRaw: null,
+      readError: false,
+      fromLegacy,
     };
-  } catch { return { parsed: null, corruptRaw: raw, readError: false }; }
+  } catch {
+    return { parsed: null, corruptRaw: raw, readError: false, fromLegacy };
+  }
 }
 
 let capabilitySelectionGeneration = 1;
@@ -197,18 +262,16 @@ function writeCapabilityStorageRecord(storage: StorageLike | null, record: Parse
   if (!storage) return false;
   try {
     if (quarantineRaw !== null) {
-      const base = `${MI_ACCOUNT_CAPABILITY_STORAGE_KEY}.unreadable`;
+      const base = `${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`;
       let key = base, suffix = 0;
       while (storage.getItem(key) !== null) key = `${base}.${++suffix}`;
       storage.setItem(key, quarantineRaw);
     }
-    storage.setItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, JSON.stringify({
-      ...record.extraFields, schemaVersion: 1, migrationComplete: record.migrationComplete,
+    storage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, JSON.stringify({
+      schemaVersion: 1,
+      migrationComplete: record.migrationComplete,
       disabledMiAccountIds: [...new Set(record.disabledAccountIds)],
-      ...(record.pendingRevalidationAccountIds.length > 0 ? { pendingRevalidationAccountIds: [...new Set(record.pendingRevalidationAccountIds.map(miAccountScope))] } : {}),
       ...(record.disabledHaScopes.length > 0 ? { disabledHaScopes: [...new Set(record.disabledHaScopes.map(normalizeHaScopeString))] } : {}),
-      ...(record.pendingRevalidationHaScopes.length > 0 ? { pendingRevalidationHaScopes: [...new Set(record.pendingRevalidationHaScopes.map(normalizeHaScopeString))] } : {}),
-      ...(record.pausedQuickActionIds.length > 0 ? { pausedQuickActionIds: [...new Set(record.pausedQuickActionIds)] } : {}),
       ...(record.knownDisabledDevices.length > 0 ? { knownDisabledDevices: record.knownDisabledDevices } : {}),
       ...(record.knownDisabledScenes.length > 0 ? { knownDisabledScenes: record.knownDisabledScenes } : {}),
       ...(record.knownDisabledHaDevices.length > 0 ? { knownDisabledHaDevices: record.knownDisabledHaDevices } : {}),
@@ -227,60 +290,39 @@ export function resolveMiAccountSelectionState(options: ResolveMiAccountSelectio
   const includeHA = Boolean(haScope && (options.dualSourceEnabled || options.connectionMode === "homeAssistant" || options.connectionMode === undefined));
   const configuredScopes = [...miScopes, ...(includeHA && haScope ? [haScope] : [])];
   const disabledSet = new Set<string>(stored.parsed?.migrationComplete ? stored.parsed.disabledAccountIds.map(miAccountScope) : []);
-  const pendingRevalidationSet = new Set<string>(stored.parsed?.migrationComplete ? stored.parsed.pendingRevalidationAccountIds.map(miAccountScope) : []);
   const disabledHaSet = new Set<string>(stored.parsed?.migrationComplete ? stored.parsed.disabledHaScopes.map(normalizeHaScopeString) : []);
-  const pendingRevalidationHaSet = new Set<string>(stored.parsed?.migrationComplete ? stored.parsed.pendingRevalidationHaScopes.map(normalizeHaScopeString) : []);
   // An unfinished connection removal keeps its scope out of the enabled set until the cleanup
   // completes, so a restart cannot reconnect the connection that is still being removed (P2c-W).
   for (const scope of pendingConnectionRemovalScopes("mi", storage)) disabledSet.add(miAccountScope(scope));
   for (const scope of pendingConnectionRemovalScopes("ha", storage)) disabledHaSet.add(normalizeHaScopeString(scope));
-  const isCurrentHaDisabled = Boolean(haScope && disabledHaSet.has(haScope));
-  const enabledConns = [
-    ...(miScopes.length > 0 || options.connectionMode === "xiaomiCloud" || (stored.parsed?.knownDisabledDevices.length ?? 0) > 0 || (stored.parsed?.knownDisabledScenes.length ?? 0) > 0 ? (["xiaomi-cloud"] as const) : []),
-    ...(includeHA && !isCurrentHaDisabled ? (["home-assistant"] as const) : []),
-  ];
-  const explicitSelection: CapabilitySelection | null = stored.parsed?.migrationComplete
-    ? {
-        enabledConnections: enabledConns,
-        enabledConnectionScopes: configuredScopes.filter((s) => !disabledSet.has(s) && !disabledHaSet.has(s)),
-        enabledFeatures: [...FEATURE_IDS],
-        // A stored list that cannot be read keeps every type instead of hiding the whole home
-        // (P4b-W fail-closed). An absent list is the pre-P4b-W state and also means "all types".
-        enabledCategories: normalizeDeviceCategorySelection(stored.parsed.extraFields.enabledCategories)
-          ?? [...DEVICE_CATEGORY_IDS],
-      }
-    : null;
   const failure = options.identityReadFailure?.trim() || (stored.readError ? "capability_selection_read_error" : stored.corruptRaw !== null ? "corrupt_capability_selection_storage" : "");
-  const resolution = resolveCapabilityInstallSelection({
-    explicitSelection, configuredConnectionScopes: configuredScopes,
-    hasLegacySettingsOrOnboarding: options.hasExistingPreferences ?? false,
-    hasPersistedLocalData: options.hasPersistedLocalData ?? false,
-    identityReadFailure: failure || null,
-  }, loadSharedCapabilityManifest());
+  const mode: LaunchIdentityMode =
+    failure.length > 0
+      ? "uncertainFallback"
+      : stored.parsed?.migrationComplete
+        ? "explicit"
+        : Boolean(options.hasExistingPreferences) || configuredScopes.length > 0 || Boolean(options.hasPersistedLocalData)
+          ? "legacyPreserved"
+          : "freshInstall";
   return {
-    mode: resolution.mode, selection: resolution.selection, disabledAccountIds: disabledSet,
-    pendingRevalidationAccountIds: pendingRevalidationSet,
+    mode,
+    disabledAccountIds: disabledSet,
     disabledHaScopes: disabledHaSet,
-    pendingRevalidationHaScopes: pendingRevalidationHaSet,
-    pausedQuickActionIds: new Set(stored.parsed?.pausedQuickActionIds ?? []),
     knownDisabledDevices: stored.parsed?.knownDisabledDevices ?? [],
     knownDisabledScenes: stored.parsed?.knownDisabledScenes ?? [],
     knownDisabledHaDevices: stored.parsed?.knownDisabledHaDevices ?? [],
     knownDisabledHaScenes: stored.parsed?.knownDisabledHaScenes ?? [],
     persistIfMigrationReady(): boolean {
-      if (!resolution.persistMigrationComplete || stored.corruptRaw !== null || stored.readError) return false;
-      if (stored.parsed?.migrationComplete) return true;
+      if (mode === "uncertainFallback" || stored.corruptRaw !== null || stored.readError) return false;
+      if (stored.parsed?.migrationComplete && !stored.fromLegacy) return true;
       return writeCapabilityStorageRecord(storage, {
-        migrationComplete: true, disabledAccountIds: stored.parsed?.disabledAccountIds ?? [],
-        pendingRevalidationAccountIds: stored.parsed?.pendingRevalidationAccountIds ?? [],
+        migrationComplete: true,
+        disabledAccountIds: stored.parsed?.disabledAccountIds ?? [],
         disabledHaScopes: stored.parsed?.disabledHaScopes ?? [],
-        pendingRevalidationHaScopes: stored.parsed?.pendingRevalidationHaScopes ?? [],
-        pausedQuickActionIds: stored.parsed?.pausedQuickActionIds ?? [],
         knownDisabledDevices: stored.parsed?.knownDisabledDevices ?? [],
         knownDisabledScenes: stored.parsed?.knownDisabledScenes ?? [],
         knownDisabledHaDevices: stored.parsed?.knownDisabledHaDevices ?? [],
         knownDisabledHaScenes: stored.parsed?.knownDisabledHaScenes ?? [],
-        extraFields: stored.parsed?.extraFields ?? {},
       }, null);
     },
   };
@@ -300,15 +342,11 @@ export function writeMiAccountSelectionMutation(options: { readonly storage?: St
   const base: ParsedCapabilityStorageRecord = current.parsed ?? {
     migrationComplete: true,
     disabledAccountIds: [],
-    pendingRevalidationAccountIds: [],
     disabledHaScopes: [],
-    pendingRevalidationHaScopes: [],
-    pausedQuickActionIds: [],
     knownDisabledDevices: [],
     knownDisabledScenes: [],
     knownDisabledHaDevices: [],
     knownDisabledHaScenes: [],
-    extraFields: {},
   };
   return writeCapabilityStorageRecord(storage, options.mutate({ ...base, migrationComplete: true }), current.corruptRaw);
 }
@@ -318,8 +356,6 @@ export function removeSignedOutMiAccountFromSelection(accountId: string | null, 
   writeMiAccountSelectionMutation({ storage, mutate: (prev) => ({
     ...prev,
     disabledAccountIds: target === null ? [] : prev.disabledAccountIds.filter((id) => miAccountScope(id) !== target),
-    pendingRevalidationAccountIds: target === null ? [] : prev.pendingRevalidationAccountIds.filter((id) => miAccountScope(id) !== target),
-    pausedQuickActionIds: target === null && prev.disabledHaScopes.length === 0 ? [] : prev.pausedQuickActionIds,
     knownDisabledDevices: target === null ? [] : prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== target),
     knownDisabledScenes: target === null ? [] : prev.knownDisabledScenes.filter((s) => miAccountScope(s.accountId) !== target),
   }) });
@@ -332,11 +368,6 @@ export function removeDisconnectedHaFromSelection(haScope?: string | null, stora
     mutate: (prev) => ({
       ...prev,
       disabledHaScopes: target === null ? [] : prev.disabledHaScopes.filter((s) => normalizeHaScopeString(s) !== target),
-      pendingRevalidationHaScopes: target === null ? [] : prev.pendingRevalidationHaScopes.filter((s) => normalizeHaScopeString(s) !== target),
-      pausedQuickActionIds:
-        target === null && prev.disabledAccountIds.length === 0
-          ? []
-          : prev.pausedQuickActionIds,
       knownDisabledHaDevices: target === null ? [] : prev.knownDisabledHaDevices.filter((d) => normalizeHaScopeString(d.scope) !== target),
       knownDisabledHaScenes: target === null ? [] : prev.knownDisabledHaScenes.filter((s) => normalizeHaScopeString(s.scope) !== target),
     }),
@@ -345,28 +376,49 @@ export function removeDisconnectedHaFromSelection(haScope?: string | null, stora
 
 export function queueMiAccountReenableFromLogin(
   accountId: string,
-  options: {
-    readonly storage?: StorageLike | null;
-  } = {},
+  options: { readonly storage?: StorageLike | null } = {},
 ): void {
   const targetScope = miAccountScope(accountId);
   writeMiAccountSelectionMutation({
     storage: options.storage,
-    mutate: (prev) => {
-      const needsRevalidation =
-        prev.disabledAccountIds.some((id) => miAccountScope(id) === targetScope) ||
-        prev.pendingRevalidationAccountIds.some((id) => miAccountScope(id) === targetScope) ||
-        prev.knownDisabledDevices.some((d) => miAccountScope(d.accountId) === targetScope) ||
-        prev.knownDisabledScenes.some((s) => miAccountScope(s.accountId) === targetScope) ||
-        prev.pausedQuickActionIds.length > 0;
-      return {
-        ...prev,
-        disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
-        pendingRevalidationAccountIds: needsRevalidation
-          ? [...new Set([...prev.pendingRevalidationAccountIds, targetScope])]
-          : prev.pendingRevalidationAccountIds,
-      };
-    },
+    mutate: (prev) => ({
+      ...prev,
+      disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
+      knownDisabledDevices: prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== targetScope),
+      knownDisabledScenes: prev.knownDisabledScenes.filter((s) => miAccountScope(s.accountId) !== targetScope),
+    }),
+  });
+}
+
+export function clearDisabledConnectionSnapshots(options: {
+  readonly completedMiScopes?: ReadonlySet<string>;
+  readonly completedHaScopes?: ReadonlySet<string>;
+  readonly storage?: StorageLike | null;
+}): boolean {
+  const miScopes = new Set([...(options.completedMiScopes ?? [])].map(miAccountScope));
+  const haScopes = new Set([...(options.completedHaScopes ?? [])].map(normalizeHaScopeString));
+  if (miScopes.size === 0 && haScopes.size === 0) return true;
+  return writeMiAccountSelectionMutation({
+    storage: options.storage,
+    mutate: (prev) => ({
+      ...prev,
+      knownDisabledDevices:
+        miScopes.size > 0
+          ? prev.knownDisabledDevices.filter((d) => !miScopes.has(miAccountScope(d.accountId)))
+          : prev.knownDisabledDevices,
+      knownDisabledScenes:
+        miScopes.size > 0
+          ? prev.knownDisabledScenes.filter((s) => !miScopes.has(miAccountScope(s.accountId)))
+          : prev.knownDisabledScenes,
+      knownDisabledHaDevices:
+        haScopes.size > 0
+          ? prev.knownDisabledHaDevices.filter((d) => !haScopes.has(normalizeHaScopeString(d.scope)))
+          : prev.knownDisabledHaDevices,
+      knownDisabledHaScenes:
+        haScopes.size > 0
+          ? prev.knownDisabledHaScenes.filter((s) => !haScopes.has(normalizeHaScopeString(s.scope)))
+          : prev.knownDisabledHaScenes,
+    }),
   });
 }
 
@@ -380,8 +432,12 @@ export function collectEntityIdsForDevice(device: SmartDevice, facets: readonly 
 }
 
 export const snapshotDisabledMiDevice = (device: SmartDevice, accountId: string, facets: readonly FacetControl[] = []): DisabledMiDeviceSnapshot => ({
-  id: device.id, rawDid: MiAccountScope.localId(device.id), name: device.name,
-  category: deviceCategoryForDevice(device), accountId: miAccountScope(accountId), entityIds: collectEntityIdsForDevice(device, facets),
+  id: device.id,
+  rawDid: MiAccountScope.localId(device.id),
+  name: device.name,
+  deviceKind: device.kind.kind,
+  accountId: miAccountScope(accountId),
+  entityIds: collectEntityIdsForDevice(device, facets),
 });
 
 export const snapshotDisabledMiScene = (scene: HomeScene, accountId: string): DisabledMiSceneSnapshot => ({
@@ -402,7 +458,7 @@ export const snapshotDisabledHaDevice = (
     id: device.id,
     rawHaId: stripHaCardPrefix(device.id),
     name: device.name,
-    category: deviceCategoryForDevice(device),
+    deviceKind: device.kind.kind,
     scope: normalizeHaScopeString(haScope),
     entityIds: collectEntityIdsForDevice(device, facets),
     ...(trimmedAlias !== undefined ? { aliasName: trimmedAlias } : {}),
@@ -523,24 +579,19 @@ export function resolveSceneMiAccountOwner(options: {
   return explicitMiOwner ?? options.accounts[0]?.id ?? null;
 }
 
-export function buildIndexedCapabilityDevices(input: HostCapabilityContextInput): { readonly indexedDevices: CapabilityIndexedDevice[]; readonly sceneRefs: SceneReference[] } {
+export function buildIndexedCapabilityDevices(input: HostCapabilityContextInput): {
+  readonly indexedDevices: IndexedControlTarget[];
+  readonly sceneRefs: IndexedControlTarget[];
+} {
   const haScope = haConnectionScope(input.haBaseURL, input.haToken);
-  const disablingScope = input.disablingAccountId ? miAccountScope(input.disablingAccountId) : null;
   const isCurrentHaDisabled = Boolean(haScope && input.state.disabledHaScopes.has(haScope));
-  const indexedDevices: CapabilityIndexedDevice[] = [];
+  const indexedDevices: IndexedControlTarget[] = [];
   const seenIds = new Set<string>();
   for (const dev of input.devices) {
     if (seenIds.has(dev.id)) continue;
     if (dev.id.startsWith("adapter:")) {
-      // Optional out-of-process adapter rows (ADR-0026) are a local source: no Mi account or HA
-      // scope owns them, but a closed device type still blocks them.
       seenIds.add(dev.id);
-      indexedDevices.push({
-        id: dev.id, name: dev.name, category: deviceCategoryForDevice(dev), connection: null, sourceScope: "local",
-        isSourceAvailable: true,
-        upstreamHiddenOrDisabled: false, participatesInAllOff: joinsAllOff(dev, input.allOffOverrides ?? {}),
-        safetySignals: [], readKeys: [dev.id], safetyReadKeys: [],
-      });
+      indexedDevices.push({ id: dev.id, name: dev.name, connection: null, sourceScope: "local", isSourceAvailable: true });
       continue;
     }
     const route = input.dualRoutes?.[dev.id];
@@ -550,7 +601,6 @@ export function buildIndexedCapabilityDevices(input: HostCapabilityContextInput)
       connectionMode: input.connectionMode,
       dualSourceEnabled: input.dualSourceEnabled,
       disabledAccountIds: input.state.disabledAccountIds,
-      disablingAccountId: input.disablingAccountId ?? null,
       ...(input.deviceOwners ? { deviceOwners: input.deviceOwners } : {}),
       ...(route ? { dualRoute: route } : {}),
     });
@@ -573,7 +623,7 @@ export function buildIndexedCapabilityDevices(input: HostCapabilityContextInput)
       ? true
       : isPureHaDevice ||
         (hasEnabledHaFallback &&
-          (!miOwner || miAccountScope(miOwner) === disablingScope || input.state.disabledAccountIds.has(miAccountScope(miOwner))));
+          (!miOwner || input.state.disabledAccountIds.has(miAccountScope(miOwner))));
     const ownerId = miOwner ?? input.accounts[0]?.id ?? null;
     const connection = input.connectionMode === "demo" && !input.dualSourceEnabled ? null : useHa ? (haScope ? ("home-assistant" as const) : null) : (ownerId ? ("xiaomi-cloud" as const) : null);
     const sourceScope = connection === null ? "demo" : connection === "home-assistant" ? haScope! : miAccountScope(ownerId!);
@@ -584,44 +634,22 @@ export function buildIndexedCapabilityDevices(input: HostCapabilityContextInput)
           ? !input.state.disabledHaScopes.has(haScope)
           : true;
     seenIds.add(dev.id);
-    indexedDevices.push({
-      id: dev.id, name: dev.name, category: deviceCategoryForDevice(dev), connection, sourceScope,
-      isSourceAvailable,
-      upstreamHiddenOrDisabled: false, participatesInAllOff: joinsAllOff(dev, input.allOffOverrides ?? {}),
-      safetySignals: [], readKeys: [dev.id], safetyReadKeys: [],
-    });
-  }
-  // A closed device type stays in the identity index so the gate can name it instead of claiming
-  // the device never existed (architecture.md §D). Availability still comes from the live account.
-  for (const hidden of input.hiddenDevices ?? []) {
-    if (!isValidCapabilityIndexedDevice(hidden) || seenIds.has(hidden.id)) continue;
-    seenIds.add(hidden.id);
-    indexedDevices.push({
-      ...hidden,
-      isSourceAvailable: input.state.disabledAccountIds.has(hidden.sourceScope) ? false : hidden.isSourceAvailable,
-    });
+    indexedDevices.push({ id: dev.id, name: dev.name, connection, sourceScope, isSourceAvailable });
   }
   for (const snap of input.state.knownDisabledDevices) {
-    if (seenIds.has(snap.id)) continue;
+    const scope = miAccountScope(snap.accountId);
+    if (!input.state.disabledAccountIds.has(scope) || seenIds.has(snap.id)) continue;
     seenIds.add(snap.id);
-    indexedDevices.push({
-      id: snap.id, name: snap.name, category: snap.category, connection: "xiaomi-cloud",
-      sourceScope: miAccountScope(snap.accountId), isSourceAvailable: false, upstreamHiddenOrDisabled: false,
-      participatesInAllOff: false, safetySignals: [], readKeys: [snap.id], safetyReadKeys: [],
-    });
+    indexedDevices.push({ id: snap.id, name: snap.name, connection: "xiaomi-cloud", sourceScope: scope, isSourceAvailable: false });
   }
   for (const snap of input.state.knownDisabledHaDevices) {
     const scope = normalizeHaScopeString(snap.scope);
     if (!input.state.disabledHaScopes.has(scope) || seenIds.has(snap.id)) continue;
     seenIds.add(snap.id);
-    indexedDevices.push({
-      id: snap.id, name: snap.name, category: snap.category, connection: "home-assistant",
-      sourceScope: scope, isSourceAvailable: false, upstreamHiddenOrDisabled: false,
-      participatesInAllOff: false, safetySignals: [], readKeys: [snap.id], safetyReadKeys: [],
-    });
+    indexedDevices.push({ id: snap.id, name: snap.name, connection: "home-assistant", sourceScope: scope, isSourceAvailable: false });
   }
   const seenSceneIds = new Set<string>();
-  const sceneRefs: SceneReference[] = [];
+  const sceneRefs: IndexedControlTarget[] = [];
   for (const sc of input.scenes) {
     if (seenSceneIds.has(sc.id)) continue;
     seenSceneIds.add(sc.id);
@@ -654,337 +682,35 @@ export function buildIndexedCapabilityDevices(input: HostCapabilityContextInput)
     const scope = miAccountScope(snap.accountId);
     if (!input.state.disabledAccountIds.has(scope) || seenSceneIds.has(snap.id)) continue;
     seenSceneIds.add(snap.id);
-    sceneRefs.push({
-      id: snap.id,
-      name: snap.name,
-      connection: "xiaomi-cloud",
-      sourceScope: scope,
-      isSourceAvailable: false,
-    });
+    sceneRefs.push({ id: snap.id, name: snap.name, connection: "xiaomi-cloud", sourceScope: scope, isSourceAvailable: false });
   }
   for (const snap of input.state.knownDisabledHaScenes) {
     const scope = normalizeHaScopeString(snap.scope);
     if (!input.state.disabledHaScopes.has(scope) || seenSceneIds.has(snap.id)) continue;
     seenSceneIds.add(snap.id);
-    sceneRefs.push({
-      id: snap.id,
-      name: snap.name,
-      connection: "home-assistant",
-      sourceScope: scope,
-      isSourceAvailable: false,
-    });
+    sceneRefs.push({ id: snap.id, name: snap.name, connection: "home-assistant", sourceScope: scope, isSourceAvailable: false });
   }
   return { indexedDevices, sceneRefs };
 }
 
-export function previewMiAccountDisable(options: {
-  readonly accountId: string; readonly context: HostCapabilityContextInput; readonly preferences?: CapabilityReferenceGraph["preferences"];
-  readonly expectedGeneration?: number | null; readonly currentGeneration?: number | null; readonly languagePreference?: LanguagePreference;
-}): CapabilityDeactivationVerdict {
-  const pref = effectivePref(options.languagePreference);
-  const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices({ ...options.context, disablingAccountId: options.accountId });
-  const targetScope = miAccountScope(options.accountId);
-  const proposed: CapabilitySelection = { ...options.context.state.selection, enabledConnectionScopes: options.context.state.selection.enabledConnectionScopes.filter((s) => s !== targetScope) };
-  return evaluateCapabilityDeactivation(
-    options.context.state.selection, proposed, loadSharedCapabilityManifest(), indexedDevices, EMPTY_SAFETY_POLICY,
-    {
-      quickActions: BUILTIN_QUICK_ACTIONS.map((id): QuickActionReference => ({ id, name: quickActionTitle(id, pref), kind: id, isEnabled: !options.context.state.pausedQuickActionIds.has(id) })),
-      scenes: sceneRefs, ...(options.preferences ? { preferences: options.preferences } : {}),
-      expectedGeneration: options.expectedGeneration ?? null, currentGeneration: options.currentGeneration ?? null,
-    },
-  );
-}
-
-export function previewHaConnectionDisable(options: {
-  readonly haScope?: string | null;
-  readonly context: HostCapabilityContextInput;
-  readonly preferences?: CapabilityReferenceGraph["preferences"];
-  readonly expectedGeneration?: number | null;
-  readonly currentGeneration?: number | null;
-  readonly languagePreference?: LanguagePreference;
-}): CapabilityDeactivationVerdict {
-  const pref = effectivePref(options.languagePreference);
-  const resolvedScope =
-    (options.haScope ? normalizeHaScopeString(options.haScope) : null) ??
-    haConnectionScope(options.context.haBaseURL, options.context.haToken);
-  const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices(options.context);
-  const proposed: CapabilitySelection = {
-    ...options.context.state.selection,
-    enabledConnections: options.context.state.selection.enabledConnections.filter((c) => c !== "home-assistant"),
-    enabledConnectionScopes: options.context.state.selection.enabledConnectionScopes.filter(
-      (s) => !s.startsWith("ha:") && (resolvedScope === null || s !== resolvedScope),
-    ),
-  };
-  return evaluateCapabilityDeactivation(
-    options.context.state.selection,
-    proposed,
-    loadSharedCapabilityManifest(),
-    indexedDevices,
-    EMPTY_SAFETY_POLICY,
-    {
-      quickActions: BUILTIN_QUICK_ACTIONS.map((id): QuickActionReference => ({
-        id,
-        name: quickActionTitle(id, pref),
-        kind: id,
-        isEnabled: !options.context.state.pausedQuickActionIds.has(id),
-      })),
-      scenes: sceneRefs,
-      ...(options.preferences ? { preferences: options.preferences } : {}),
-      expectedGeneration: options.expectedGeneration ?? null,
-      currentGeneration: options.currentGeneration ?? null,
-    },
-  );
-}
-
-function previewSafetySignals(
-  device: SmartDevice,
-  planned: readonly SafetySignalKind[] | undefined,
-  starredOffline: boolean,
-): SafetySignalKind[] {
-  if (planned === undefined) return haCardSafetySignals(device, [], starredOffline);
-  return SAFETY_SIGNAL_KINDS.filter((kind) =>
-    kind === "starredOffline" ? starredOffline : planned.includes(kind));
-}
-
-export function previewDeviceCategorySelection(options: {
-  readonly proposedCategories: readonly DeviceCategoryID[];
-  readonly context: HostCapabilityContextInput;
-  readonly safetyPolicy: SafetyRetentionPolicy;
-  readonly preferences?: CapabilityReferenceGraph["preferences"];
-  readonly expectedGeneration?: string;
-  readonly languagePreference?: LanguagePreference;
-}): DeviceTypeSelectionPreview {
-  const pref = effectivePref(options.languagePreference);
-  const current = options.context.state.selection;
-  const proposedCategories = [...new Set(options.proposedCategories)];
-  const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices(options.context);
-  const deviceById = new Map(options.context.devices.map((device) => [device.id, device] as const));
-  const starred = new Set(options.safetyPolicy.starredDeviceIds ?? []);
-  const index = indexedDevices.map((entry) => {
-    if (entry.safetySignals.length > 0) return entry;
-    const device = deviceById.get(entry.id);
-    if (!device) return entry;
-    return { ...entry, safetySignals: previewSafetySignals(device, options.context.safetySignalsByDeviceId?.[entry.id], starred.has(entry.id)) };
-  });
-  const quickActions = BUILTIN_QUICK_ACTIONS.map((id): QuickActionReference => ({
-    id, name: quickActionTitle(id, pref), kind: id, isEnabled: !options.context.state.pausedQuickActionIds.has(id),
-  }));
-  const generation = JSON.stringify([
-    current, proposedCategories, index, options.safetyPolicy, options.preferences, sceneRefs, quickActions,
-  ]);
-  const verdict = evaluateCapabilityDeactivation(
-    current,
-    { ...current, enabledCategories: proposedCategories },
-    loadSharedCapabilityManifest(),
-    index,
-    options.safetyPolicy,
-    {
-      quickActions,
-      scenes: sceneRefs,
-      ...(options.preferences ? { preferences: options.preferences } : {}),
-      expectedGeneration: options.expectedGeneration ?? null,
-      currentGeneration: generation,
-    },
-  );
-
-  const proposedSet = new Set(proposedCategories);
-  const hiddenCards: DeviceTypeSelectionCard[] = [];
-  for (const device of options.context.devices) {
-    const category = deviceCategoryForDevice(device);
-    if (!proposedSet.has(category)) hiddenCards.push({ id: device.id, name: device.name, category });
+function evaluateTargetConnectionGate(
+  kind: ControlTargetKind,
+  targetId: string,
+  state: MiAccountSelectionState,
+  targets: readonly IndexedControlTarget[],
+): ControlTargetRejectionReason | null {
+  const target = targets.find((t) => t.id === targetId);
+  if (!target) return kind === "scene" ? { code: "sceneNotFound" } : { code: "deviceNotFound" };
+  if (target.connection === "home-assistant" && state.disabledHaScopes.has(target.sourceScope)) {
+    return { code: "connectionDisabled", connection: "home-assistant", scope: target.sourceScope };
   }
-  const retainedIds = new Set(verdict.partition.hiddenSafetyRetainedDeviceIds);
-  const retainedSignals = new Set<SafetySignalKind>();
-  const enabledSignals = new Set(options.safetyPolicy.enabledSignals);
-  const retainedSafetyCards: DeviceTypeSelectionCard[] = [];
-  for (const entry of index) {
-    if (!retainedIds.has(entry.id)) continue;
-    for (const signal of entry.safetySignals) if (enabledSignals.has(signal)) retainedSignals.add(signal);
-    retainedSafetyCards.push({ id: entry.id, name: deviceById.get(entry.id)?.name ?? entry.name, category: entry.category });
+  if (target.connection === "xiaomi-cloud" && state.disabledAccountIds.has(target.sourceScope)) {
+    return { code: "connectionScopeDisabled", connection: "xiaomi-cloud", scope: target.sourceScope };
   }
-  return {
-    generation,
-    currentCategories: DEVICE_CATEGORY_IDS.filter((id) => current.enabledCategories.includes(id)),
-    proposedCategories: DEVICE_CATEGORY_IDS.filter((id) => proposedSet.has(id)),
-    hiddenCards,
-    retainedSafetyCards,
-    retainedSafetySignals: SAFETY_SIGNAL_KINDS.filter((kind) => retainedSignals.has(kind)),
-    affectedReferences: verdict.itemsToPause,
-    verdict,
-  };
-}
-
-export function applyPauseItemsFromVerdict(options: {
-  readonly verdict: CapabilityDeactivationVerdict;
-}): { readonly ok: boolean; readonly pausedQuickActionIds: readonly string[] } {
-  return {
-    ok: true,
-    pausedQuickActionIds: options.verdict.itemsToPause.filter((i) => i.kind === "quickAction").map((i) => i.id),
-  };
-}
-
-export function revalidateAfterMiAccountReenable(options: {
-  readonly context: HostCapabilityContextInput;
-  readonly storage?: StorageLike | null;
-  readonly completedScopes?: ReadonlySet<string>;
-  readonly completedHaScopes?: ReadonlySet<string>;
-  readonly hasLiveHaSnapshot?: boolean;
-}): boolean {
-  const completedMiScopes = new Set<string>();
-  const completedHaScopes = new Set<string>();
-  for (const raw of options.completedScopes ?? []) {
-    if (raw.startsWith("ha:")) completedHaScopes.add(normalizeHaScopeString(raw));
-    else completedMiScopes.add(miAccountScope(raw));
+  if (!target.isSourceAvailable) {
+    return { code: "connectionUnavailable", connection: target.connection, scope: target.sourceScope };
   }
-  for (const raw of options.completedHaScopes ?? []) {
-    completedHaScopes.add(normalizeHaScopeString(raw));
-  }
-  const effectiveKnownDisabled =
-    completedMiScopes.size > 0
-      ? options.context.state.knownDisabledDevices.filter((d) => !completedMiScopes.has(miAccountScope(d.accountId)))
-      : options.context.state.knownDisabledDevices;
-  const effectiveKnownDisabledScenes =
-    completedMiScopes.size > 0
-      ? options.context.state.knownDisabledScenes.filter((s) => !completedMiScopes.has(miAccountScope(s.accountId)))
-      : options.context.state.knownDisabledScenes;
-  const effectivePendingScopes =
-    completedMiScopes.size > 0
-      ? new Set([...options.context.state.pendingRevalidationAccountIds].filter((s) => !completedMiScopes.has(miAccountScope(s))))
-      : options.context.state.pendingRevalidationAccountIds;
-  const effectiveKnownDisabledHa =
-    completedHaScopes.size > 0
-      ? options.context.state.knownDisabledHaDevices.filter((d) => !completedHaScopes.has(normalizeHaScopeString(d.scope)))
-      : options.context.state.knownDisabledHaDevices;
-  const effectiveKnownDisabledHaScenes =
-    completedHaScopes.size > 0
-      ? options.context.state.knownDisabledHaScenes.filter((s) => !completedHaScopes.has(normalizeHaScopeString(s.scope)))
-      : options.context.state.knownDisabledHaScenes;
-  const effectivePendingHaScopes =
-    completedHaScopes.size > 0
-      ? new Set([...options.context.state.pendingRevalidationHaScopes].filter((s) => !completedHaScopes.has(normalizeHaScopeString(s))))
-      : options.context.state.pendingRevalidationHaScopes;
-
-  const hasLiveXiaomiSnapshot =
-    options.context.connectionMode === "xiaomiCloud" ||
-    options.context.dualSourceEnabled ||
-    options.context.connectionMode === "demo";
-  const configuredMiScopes = options.context.accounts.map((acc) => miAccountScope(acc.id));
-  const currentHaScope = haConnectionScope(options.context.haBaseURL, options.context.haToken);
-  const haModeActive =
-    Boolean(currentHaScope) &&
-    (options.context.connectionMode === "homeAssistant" || options.context.dualSourceEnabled);
-  const hasLiveHaSnapshot =
-    options.hasLiveHaSnapshot !== undefined
-      ? options.hasLiveHaSnapshot
-      : haModeActive || options.context.connectionMode === "demo";
-  const unverifiedMiScopes = new Set<string>([
-    ...options.context.state.disabledAccountIds,
-    ...effectivePendingScopes,
-    ...(!hasLiveXiaomiSnapshot ? configuredMiScopes : []),
-  ]);
-  const unverifiedHaScopes = new Set<string>([
-    ...options.context.state.disabledHaScopes,
-    ...effectivePendingHaScopes,
-    ...(!hasLiveHaSnapshot && currentHaScope ? [currentHaScope] : []),
-  ]);
-
-  const effectiveEnabledScopes = options.context.state.selection.enabledConnectionScopes.filter(
-    (s) => !unverifiedMiScopes.has(s) && !unverifiedHaScopes.has(s),
-  );
-  const effectiveSelection: CapabilitySelection = {
-    ...options.context.state.selection,
-    enabledConnections: options.context.state.selection.enabledConnections.filter((c) => {
-      if (c === "xiaomi-cloud") {
-        return effectiveEnabledScopes.some((s) => s.startsWith("mi:")) || options.context.connectionMode === "demo";
-      }
-      if (c === "home-assistant") {
-        return effectiveEnabledScopes.some((s) => s.startsWith("ha:")) || options.context.connectionMode === "demo";
-      }
-      return true;
-    }),
-    enabledConnectionScopes: effectiveEnabledScopes,
-  };
-  const effectiveState: MiAccountSelectionState = {
-    ...options.context.state,
-    selection: effectiveSelection,
-    disabledAccountIds: unverifiedMiScopes,
-    disabledHaScopes: unverifiedHaScopes,
-    knownDisabledDevices: effectiveKnownDisabled,
-    knownDisabledScenes: effectiveKnownDisabledScenes,
-    knownDisabledHaDevices: effectiveKnownDisabledHa,
-    knownDisabledHaScenes: effectiveKnownDisabledHaScenes,
-    pendingRevalidationAccountIds: effectivePendingScopes,
-    pendingRevalidationHaScopes: effectivePendingHaScopes,
-  };
-  const effectiveContext: HostCapabilityContextInput = {
-    ...options.context,
-    state: effectiveState,
-  };
-  const { indexedDevices } = buildIndexedCapabilityDevices(effectiveContext);
-  const selection = effectiveState.selection;
-  const availSet = new Set(partitionCapabilityDevices(indexedDevices, selection, EMPTY_SAFETY_POLICY).availableDeviceIds);
-  const devById = new Map(indexedDevices.map((d) => [d.id, d] as const));
-
-  const restoredQa = new Set<string>();
-  if (effectivePendingScopes.size === 0 && effectivePendingHaScopes.size === 0) {
-    for (const qaId of effectiveState.pausedQuickActionIds) {
-      const cats: readonly DeviceCategoryID[] = QUICK_ACTION_TARGET_CATEGORIES[qaId as QuickActionReferenceKind] ?? [];
-      if (cats.some((cat) => !selection.enabledCategories.includes(cat))) continue;
-      const availHasCategory = [...availSet].some((id) => {
-        const dev = devById.get(id);
-        return (
-          dev !== undefined &&
-          cats.includes(dev.category) &&
-          (dev.connection !== "xiaomi-cloud" || hasLiveXiaomiSnapshot) &&
-          (dev.connection !== "home-assistant" || hasLiveHaSnapshot)
-        );
-      });
-      const remainingDisabledHasCategory =
-        effectiveKnownDisabled.some((d) => cats.includes(d.category)) ||
-        effectiveKnownDisabledHa.some((d) => cats.includes(d.category)) ||
-        (!hasLiveXiaomiSnapshot && options.context.state.disabledAccountIds.size > 0) ||
-        (!hasLiveHaSnapshot && options.context.state.disabledHaScopes.size > 0);
-      if (availHasCategory || !remainingDisabledHasCategory) restoredQa.add(qaId);
-    }
-  }
-  if (completedMiScopes.size > 0 || completedHaScopes.size > 0 || restoredQa.size > 0) {
-    const wroteSelection = writeMiAccountSelectionMutation({
-      storage: options.storage,
-      mutate: (prev) => ({
-        ...prev,
-        pendingRevalidationAccountIds:
-          completedMiScopes.size > 0
-            ? prev.pendingRevalidationAccountIds.filter((id) => !completedMiScopes.has(miAccountScope(id)))
-            : prev.pendingRevalidationAccountIds,
-        knownDisabledDevices:
-          completedMiScopes.size > 0
-            ? prev.knownDisabledDevices.filter((d) => !completedMiScopes.has(miAccountScope(d.accountId)))
-            : prev.knownDisabledDevices,
-        knownDisabledScenes:
-          completedMiScopes.size > 0
-            ? prev.knownDisabledScenes.filter((s) => !completedMiScopes.has(miAccountScope(s.accountId)))
-            : prev.knownDisabledScenes,
-        pendingRevalidationHaScopes:
-          completedHaScopes.size > 0
-            ? prev.pendingRevalidationHaScopes.filter((s) => !completedHaScopes.has(normalizeHaScopeString(s)))
-            : prev.pendingRevalidationHaScopes,
-        knownDisabledHaDevices:
-          completedHaScopes.size > 0
-            ? prev.knownDisabledHaDevices.filter((d) => !completedHaScopes.has(normalizeHaScopeString(d.scope)))
-            : prev.knownDisabledHaDevices,
-        knownDisabledHaScenes:
-          completedHaScopes.size > 0
-            ? prev.knownDisabledHaScenes.filter((s) => !completedHaScopes.has(normalizeHaScopeString(s.scope)))
-            : prev.knownDisabledHaScenes,
-        pausedQuickActionIds:
-          restoredQa.size > 0
-            ? prev.pausedQuickActionIds.filter((id) => !restoredQa.has(id))
-            : prev.pausedQuickActionIds,
-      }),
-    });
-    if (!wroteSelection) return false;
-  }
-  return true;
+  return null;
 }
 
 /**
@@ -1033,39 +759,6 @@ function disabledHaDeviceIdentifierMatches(rec: DisabledHaDeviceSnapshot, target
 
 export function resolveDisabledDeviceByEntity(entityId: string, knownDisabledDevices: readonly DisabledMiDeviceSnapshot[]): DisabledMiDeviceSnapshot | null {
   return knownDisabledDevices.find((rec) => disabledDeviceIdentifierMatches(rec, entityId)) ?? null;
-}
-
-function hiddenTypeDeviceIdentifierMatches(rec: CapabilityIndexedDevice, targetIdOrEntityId: string): boolean {
-  const base = targetIdOrEntityId.split("#")[0] ?? targetIdOrEntityId;
-  // A multi-account card is `<accountId>/<raw did>`; the index entry keeps the raw did. The
-  // namespace owner is the account, so the same raw did on another account is a different device and
-  // its closed type must not answer for this one.
-  const owner = MiAccountScope.owner(base);
-  if (owner !== null && miAccountScope(owner) !== rec.sourceScope) return false;
-  const wanted = [base, MiAccountScope.localId(base)];
-  // `readKeys` names what the card is keyed by on its own source. A Home Assistant card's key is
-  // its entity id, and an old link or AI intent may still spell the entity rather than the card id
-  // (P3b-W); a Mi card's prop keys are not addresses, so they stay out of the match.
-  const ids = [
-    rec.id, MiAccountScope.localId(rec.id),
-    ...(rec.connection === "home-assistant" ? rec.readKeys : []),
-  ];
-  return wanted.some(
-    (target) =>
-      ids.includes(target) ||
-      ids.some((id) => target.startsWith(`${id}.`) || target.startsWith(`miot:${id}:`) || target.startsWith(`miot-action:${id}:`)),
-  );
-}
-
-/**
- * A device whose type is turned off. It is still in the identity index, so the host must answer
- * "该设备类型已关闭" rather than "设备不存在" for an old link, timer or AI intent (architecture.md §D).
- */
-export function resolveHiddenTypeDeviceByEntity(
-  entityId: string,
-  hiddenDevices: readonly CapabilityIndexedDevice[] | undefined,
-): CapabilityIndexedDevice | null {
-  return hiddenDevices?.find((rec) => hiddenTypeDeviceIdentifierMatches(rec, entityId)) ?? null;
 }
 
 export function resolveDisabledHaDeviceByEntity(
@@ -1215,8 +908,10 @@ export function evaluateDeviceEntityWriteGateVerdict(options: {
       }
       return options.rejectUnknown ? toWriteGateVerdict({ code: "sceneNotFound" }, pref) : null;
     }
-    const v = evaluateControlTargetGate({ targetKind: "scene", targetId: targetSceneId, selection: options.context.state.selection, devices: indexedDevices, scenes: sceneRefs });
-    return v.allowed ? null : toWriteGateVerdict(v.rejectionReason, pref);
+    return toWriteGateVerdict(
+      evaluateTargetConnectionGate("scene", targetSceneId, options.context.state, sceneRefs),
+      pref,
+    );
   }
   const disabledMatch =
     options.resolvedActiveDeviceId === null
@@ -1230,12 +925,8 @@ export function evaluateDeviceEntityWriteGateVerdict(options: {
           options.context.state.disabledHaScopes,
         )
       : null;
-  const hiddenTypeMatch =
-    options.resolvedActiveDeviceId === null && disabledMatch === null && disabledHaMatch === null
-      ? resolveHiddenTypeDeviceByEntity(options.targetIdOrEntityId, options.context.hiddenDevices)
-      : null;
   const targetId =
-    options.resolvedActiveDeviceId ?? disabledMatch?.id ?? disabledHaMatch?.id ?? hiddenTypeMatch?.id ?? null;
+    options.resolvedActiveDeviceId ?? disabledMatch?.id ?? disabledHaMatch?.id ?? null;
   if (targetId === null) {
     const scopedOwner = MiAccountScope.owner(options.targetIdOrEntityId);
     if (scopedOwner && options.context.state.disabledAccountIds.has(miAccountScope(scopedOwner))) {
@@ -1246,14 +937,16 @@ export function evaluateDeviceEntityWriteGateVerdict(options: {
     }
     if (isCurrentHaDisabled && hasNoHaSnapshotsForScope && looksLikeUnattributedHaTarget(options.targetIdOrEntityId)) {
       return toWriteGateVerdict(
-        { code: "connectionScopeDisabled", connection: "home-assistant", scope: currentHaScope! },
+        { code: "connectionDisabled", connection: "home-assistant", scope: currentHaScope! },
         pref,
       );
     }
     return options.rejectUnknown ? toWriteGateVerdict({ code: "deviceNotFound" }, pref) : null;
   }
-  const v = evaluateControlTargetGate({ targetKind: "device", targetId, selection: options.context.state.selection, devices: indexedDevices, scenes: sceneRefs });
-  return v.allowed ? null : toWriteGateVerdict(v.rejectionReason, pref);
+  return toWriteGateVerdict(
+    evaluateTargetConnectionGate("device", targetId, options.context.state, indexedDevices),
+    pref,
+  );
 }
 
 export function evaluateDeviceEntityWriteGate(options: {
@@ -1279,12 +972,8 @@ export function planWritableAllOff(
   const activeIds = new Set(context.devices.map((device) => device.id));
   const targets = candidates.filter(({ id }) => {
     const device = byId.get(id);
-    return activeIds.has(id) && device !== undefined && evaluateControlTargetGate({
-      targetKind: "device",
-      targetId: id,
-      selection: context.state.selection,
-      devices: [device],
-    }).allowed;
+    return activeIds.has(id) && device !== undefined &&
+      evaluateTargetConnectionGate("device", id, context.state, [device]) === null;
   });
   return { targets, skipped: candidates.length - targets.length };
 }
@@ -1328,7 +1017,7 @@ export function evaluateIntentsWriteGateVerdict(options: {
         }
         if (isCurrentHaDisabled && hasNoHaSnapshotsForScope && looksLikeUnattributedHaTarget(i.targetId)) {
           return toWriteGateVerdict(
-            { code: "connectionScopeDisabled", connection: "home-assistant", scope: currentHaScope! },
+            { code: "connectionDisabled", connection: "home-assistant", scope: currentHaScope! },
             pref,
           );
         }
@@ -1342,11 +1031,7 @@ export function evaluateIntentsWriteGateVerdict(options: {
       activeDev || disabledDev
         ? null
         : resolveDisabledHaDeviceByEntity(i.targetId, options.context.state.knownDisabledHaDevices, options.context.state.disabledHaScopes);
-    const hiddenTypeDev =
-      activeDev || disabledDev || disabledHaDev
-        ? null
-        : resolveHiddenTypeDeviceByEntity(i.targetId, options.context.hiddenDevices);
-    const resolvedId = activeDev?.id ?? disabledDev?.id ?? disabledHaDev?.id ?? hiddenTypeDev?.id ?? null;
+    const resolvedId = activeDev?.id ?? disabledDev?.id ?? disabledHaDev?.id ?? null;
     if (resolvedId === null) {
       const scopedOwner = MiAccountScope.owner(i.targetId);
       if (scopedOwner && options.context.state.disabledAccountIds.has(miAccountScope(scopedOwner))) {
@@ -1357,23 +1042,31 @@ export function evaluateIntentsWriteGateVerdict(options: {
       }
       if (isCurrentHaDisabled && hasNoHaSnapshotsForScope && looksLikeUnattributedHaTarget(i.targetId)) {
         return toWriteGateVerdict(
-          { code: "connectionScopeDisabled", connection: "home-assistant", scope: currentHaScope! },
+          { code: "connectionDisabled", connection: "home-assistant", scope: currentHaScope! },
           pref,
         );
       }
     }
     targets.push({ kind: "device", id: resolvedId ?? i.targetId });
   }
-  const v = evaluatePlanTargetsGate({ targets, selection: options.context.state.selection, devices: indexedDevices, scenes: sceneRefs });
-  return v.allowed ? null : toWriteGateVerdict(v.rejectionReason, pref);
+  for (const t of targets) {
+    const reason = evaluateTargetConnectionGate(
+      t.kind,
+      t.id,
+      options.context.state,
+      t.kind === "scene" ? sceneRefs : indexedDevices,
+    );
+    if (reason) return toWriteGateVerdict(reason, pref);
+  }
+  return null;
 }
 
 export function evaluateIntentsWriteGate(options: { readonly intents: readonly DeviceIntent[]; readonly context: HostCapabilityContextInput; readonly languagePreference?: LanguagePreference }): string | null {
   return evaluateIntentsWriteGateVerdict(options)?.message ?? null;
 }
 
-function stubKindForDisabledCategory(category: DeviceCategoryID, entityId: string): DeviceKind {
-  switch (category) {
+function stubKindForDisabledDeviceKind(kind: string | undefined, entityId: string): DeviceKind {
+  switch (kind) {
     case "light":
       return {
         kind: "light",
@@ -1484,7 +1177,7 @@ export function evaluateDisabledUtteranceGate(options: {
         roomName: "",
         model: "disabled.mi",
         isOnline: true,
-        kind: stubKindForDisabledCategory(snap.category, snap.entityIds[0] ?? snap.id),
+        kind: stubKindForDisabledDeviceKind(snap.deviceKind, snap.entityIds[0] ?? snap.id),
       });
     }
     for (const snap of state.knownDisabledHaDevices) {
@@ -1501,23 +1194,7 @@ export function evaluateDisabledUtteranceGate(options: {
         roomName: "",
         model: "disabled.ha",
         isOnline: true,
-        kind: stubKindForDisabledCategory(snap.category, snap.entityIds[0] ?? snap.id),
-      });
-    }
-    // A closed device type stays resolvable by voice so the answer names the type instead of
-    // claiming the device never existed (architecture.md §D).
-    for (const hidden of options.context.hiddenDevices ?? []) {
-      if (seen.has(hidden.id)) continue;
-      seen.add(hidden.id);
-      const displayName = useAliases ? (aliases[hidden.id]?.trim() || hidden.name) : hidden.name;
-      out.push({
-        id: hidden.id,
-        name: displayName,
-        roomId: "disabled",
-        roomName: "",
-        model: "disabled.mi",
-        isOnline: true,
-        kind: stubKindForDisabledCategory(hidden.category, hidden.id),
+        kind: stubKindForDisabledDeviceKind(snap.deviceKind, snap.entityIds[0] ?? snap.id),
       });
     }
     return out;
@@ -1601,8 +1278,6 @@ export function evaluateDisabledDeviceUrlGate(
     readonly dualSourceEnabled?: boolean;
     readonly interfaceLanguage?: LanguagePreference;
     readonly deviceAliases?: Readonly<Record<string, string>>;
-    /** The identity index of the cards the type selection withholds (P3a-W). */
-    readonly hiddenDevices?: readonly CapabilityIndexedDevice[];
   },
   storage?: StorageLike | null,
 ): string | null {
@@ -1638,22 +1313,7 @@ export function evaluateDisabledDeviceUrlGate(
               deviceIdOrName,
             )),
       );
-  const hiddenHit = miHit || haHit
-    ? null
-    : (settings.hiddenDevices ?? []).find(
-        (d) =>
-          hiddenTypeDeviceIdentifierMatches(d, deviceIdOrName) ||
-          disabledDeviceNameMatches(
-            { name: d.name, ...(aliases[d.id] ? { aliasName: aliases[d.id] } : {}) },
-            deviceIdOrName,
-          ),
-      );
   const pref = effectivePref(settings.interfaceLanguage);
-  // A URL arrives without a host context, but the hidden index only ever holds cards the current
-  // device-type selection withholds, so its category is the answer (architecture.md §D).
-  if (hiddenHit) {
-    return controlTargetRejectionMessage({ code: "categoryDisabled", disabledCategory: hiddenHit.category }, pref);
-  }
   const hitId = miHit?.id ?? haHit?.id ?? null;
   if (!hitId) return null;
   const { indexedDevices } = buildIndexedCapabilityDevices({
@@ -1661,8 +1321,8 @@ export function evaluateDisabledDeviceUrlGate(
     haBaseURL: settings.haBaseURL ?? null, haToken: settings.haToken ?? null,
     connectionMode: mode, dualSourceEnabled: Boolean(settings.dualSourceEnabled),
   });
-  const v = evaluateControlTargetGate({ targetKind: "device", targetId: hitId, selection: state.selection, devices: indexedDevices });
-  return v.allowed || !v.rejectionReason ? null : controlTargetRejectionMessage(v.rejectionReason, pref);
+  const reason = evaluateTargetConnectionGate("device", hitId, state, indexedDevices);
+  return reason ? controlTargetRejectionMessage(reason, pref) : null;
 }
 
 export function evaluateDisabledSceneUrlGate(
@@ -1701,7 +1361,7 @@ export function evaluateDisabledSceneUrlGate(
       );
   const hitId = miHit?.id ?? haHit?.id ?? null;
   if (!hitId) return null;
-  const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices({
+  const { sceneRefs } = buildIndexedCapabilityDevices({
     state,
     accounts,
     devices: [],
@@ -1711,7 +1371,7 @@ export function evaluateDisabledSceneUrlGate(
     connectionMode: mode,
     dualSourceEnabled: Boolean(settings.dualSourceEnabled),
   });
-  const v = evaluateControlTargetGate({ targetKind: "scene", targetId: hitId, selection: state.selection, devices: indexedDevices, scenes: sceneRefs });
-  return v.allowed || !v.rejectionReason ? null : controlTargetRejectionMessage(v.rejectionReason, effectivePref(settings.interfaceLanguage));
+  const reason = evaluateTargetConnectionGate("scene", hitId, state, sceneRefs);
+  return reason ? controlTargetRejectionMessage(reason, effectivePref(settings.interfaceLanguage)) : null;
 }
 

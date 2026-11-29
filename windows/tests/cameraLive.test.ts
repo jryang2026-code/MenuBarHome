@@ -8,7 +8,6 @@ import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { CameraLiveController } from "../src/ui/cameraLive.js";
-import { DEVICE_CATEGORY_IDS } from "../src/core/capabilityManifest.js";
 import type { SmartDevice } from "../src/core/models.js";
 
 let dom: Window;
@@ -105,7 +104,7 @@ afterEach(async () => {
 });
 
 describe("CameraLiveController HA loopback proxy, rotation, HUD & B3 degrade", () => {
-  it("tears down HA proxy on modal close, hide, and camera category disable", async () => {
+  it("tears down HA proxy on modal close and hide", async () => {
     const ctx = await mountHaCameraApp({
       cameras: [{ id: "cam-a", entityId: "camera.living", name: "客厅摄像机" }],
     });
@@ -121,16 +120,6 @@ describe("CameraLiveController HA loopback proxy, rotation, HUD & B3 degrade", (
     live.hideCameraLiveView();
     assert.equal(live.activeLiveCameraId, null);
     assert.equal(ctx.getProxyStops(), 1);
-
-    // Reopen, then disable camera category -> closes live view and stops proxy.
-    live.openCameraLiveView("cam-a");
-    await waitFor(() => ctx.proxyStarts.length === 2);
-    const withoutCamera = DEVICE_CATEGORY_IDS.filter((c) => c !== "camera");
-    assert.equal(ctx.app.setEnabledDeviceCategories(withoutCamera), true);
-    assert.equal(live.activeLiveCameraId, null);
-    assert.ok(ctx.getProxyStops() >= 2);
-    live.openCameraLiveView("cam-a");
-    assert.equal(ctx.app.replyBanner?.text, "该设备类型已关闭");
   });
 
   it("refuses live view for Xiaomi cloud cameras without supportsLiveView (B3)", async () => {

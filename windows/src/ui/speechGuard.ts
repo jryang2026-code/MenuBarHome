@@ -7,7 +7,7 @@ import {
 import { allOffResultText, t, tr3 } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { cameraSupportsLiveView, hasDetailDrawer, isActiveDevice, type EnvironmentReading, type SmartDevice } from "../core/models.js";
-import { planQuickAction, quickActionTitle, type QuickActionId } from "../core/quickActions.js";
+import { planQuickAction, type QuickActionId } from "../core/quickActions.js";
 import { formatTemperature } from "../core/temperature.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { UNDO_BANNER_MULTI_DEVICE_THRESHOLD, UNDO_BANNER_SECONDS, UNDO_BANNER_SECONDS_MULTI } from "./appConstants.js";
@@ -17,8 +17,7 @@ import type {
   UndoStep,
 } from "./appTypes.js";
 import { isConnectionsAndDiagModalOpen } from "./connectionsAndDiagView.js";
-import { buildHostCapabilityContext, foldGrouped, isDualSourceEnabled, resolveHostMiSelectionState } from "./cloudRefresh.js";
-import { QUICK_ACTION_TARGET_CATEGORIES } from "../core/capabilityReferenceVerdict.js";
+import { buildHostCapabilityContext, foldGrouped, isDualSourceEnabled } from "./cloudRefresh.js";
 import { evaluateDeviceEntityWriteGate, evaluateQuickActionSourceWriteGate, planWritableAllOff } from "../core/miAccountControl.js";
 import { recordHabits } from "./intentExecution.js";
 import { filterByListCut } from "./listCut.js";
@@ -436,30 +435,6 @@ export async function executeBuiltInQuickAction(
   host: MenuMijiaWindowsApp,
   actionId: QuickActionId,
 ): Promise<void> {
-  const state = resolveHostMiSelectionState(host);
-  if (state.pausedQuickActionIds.has(actionId)) {
-    const categoryDisabled = QUICK_ACTION_TARGET_CATEGORIES[actionId].some(
-      (id) => !state.selection.enabledCategories.includes(id),
-    );
-    const title = quickActionTitle(actionId);
-    host.replyBanner = {
-      text: categoryDisabled
-        ? tr3(
-            `「${title}」已暂停，请重新开启关联的设备类型。`,
-            `「${title}」已暫停，請重新開啟關聯的裝置類型。`,
-            `"${title}" is paused. Re-enable the linked device types.`,
-          )
-        : tr3(
-            `「${title}」功能已随关联连接停用而暂停，重新开启对应连接后即可恢复`,
-            `「${title}」功能已隨關聯連線停用而暫停，重新開啟對應連線後即可恢復`,
-            `"${title}" is paused because its linked connection is turned off; turn the connection back on to resume`,
-          ),
-      source: tr3("快捷功能", "捷徑功能", "Quick Actions"),
-      isError: true,
-    };
-    host.render();
-    return;
-  }
   const scopeDevices = quickActionScopeDevices(host);
   if (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)) {
     const gateMsg = evaluateQuickActionSourceWriteGate({
@@ -729,11 +704,6 @@ function createUrlCommandHostAdapter(
     },
     get sourceRevision() {
       return host.sourceRevision;
-    },
-    // The queued-link path is a production write entry, so it needs the same hidden index the panel
-    // and voice gates get; without it a closed type answers "missing device" (P3a-W, P3b-W).
-    get hiddenDevices() {
-      return host.hiddenDevices;
     },
     get settings() {
       return host.settings;

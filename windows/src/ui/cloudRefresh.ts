@@ -2,7 +2,6 @@ import { nativeCanonicalRegistry } from "../core/canonicalDeviceRegistry.js";
 import { miSceneRows, refreshMiScenes, type MiSceneSnapshot } from "../core/miCloud/scenes.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { t } from "../core/i18n.js";
-import { deviceCategoryForDevice } from "../core/capabilityManifest.js";
 import { MiCloudClient, MiCloudError, MiotSynthesizer, normalizeMiCloudRegion, type MiDeviceRecord, type MiRoom, type MiSession, type MiotDeviceSpec } from "../core/miCloudClient.js";
 import { discoverMiHome } from "../core/miCloud/discovery.js";
 import { HomeAssistantClient, homeAssistantIdentity, type HAInvoke } from "../core/homeAssistant.js";
@@ -10,7 +9,7 @@ import { adoptPairedDevicePreferences, applyOrder, homeOptions, scopedKey, spans
 import { filterByListCut, foldGroupedLights, kindChips, memberGroupOwners, showsKindRow } from "./listCut.js";
 import { hasMatchingDomShape, morphMatchingDom, parseSingleElement } from "./dom.js";
 import { hasPendingMiVaultDeletion } from "./speechGuard.js";
-import { environmentReadingPriority, type FacetControl, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
+import { environmentReadingPriority, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
 import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import {
   DUAL_SOURCE_ENABLED_STORAGE_KEY,
@@ -22,6 +21,7 @@ import {
 } from "../core/dualSourceProvider.js";
 import {
   MiAccountsStore,
+  collectAccountMiotPropKeys,
   hasCorruptMiAccountIndex,
   hasSecondaryMiAccountsInIndex,
   makeMiAccount,
@@ -53,23 +53,16 @@ import {
   takeCachedXiaomiTopologyForPoll,
 } from "../core/pollingPolicy.js";
 import {
+  clearDisabledConnectionSnapshots,
   filterEnabledMiAccounts,
   haConnectionScope,
   isHaScopeEnabledInState,
   isMiSessionEnabledInState,
   miAccountScope,
   resolveMiAccountSelectionState,
-  revalidateAfterMiAccountReenable,
   type HostCapabilityContextInput,
   type MiAccountSelectionState,
 } from "../core/miAccountControl.js";
-import { buildMiotTypePrunePlan, miotRoundClosesCategory } from "../core/miotTypePruning.js";
-import type { HaTypePruneOptions } from "../core/haTypePruning.js";
-import { safetySignalsForPrefs } from "../core/safetySignalPolicy.js";
-import { loadSensorAlertPolicy } from "../core/safetyAndHealth.js";
-import { loadSafetyGuardPrefs } from "./safetySettingsView.js";
-import { buildIndexedCapabilityDevices } from "../core/miAccountControl.js";
-import type { CapabilityIndexedDevice, CapabilitySelection, SafetySignalKind } from "../core/capabilityReferenceVerdict.js";
 import {
   getHaScopeLifecyclePhase,
   isHaBlockedRequestError,
@@ -129,213 +122,6 @@ export const resolveEnabledMiAccountsForHost = (host: MiSelectionHost, accounts?
   const resolved = hostKnownMiAccounts(host, accounts);
   return filterEnabledMiAccounts(resolved, resolveHostMiSelectionState(host, resolved));
 };
-
-/**
- * Device-type pruning inputs for one Mi refresh round (P3a-W): the host selection plus every safety
- * signal that is currently on, so a closed category keeps exactly the reads its alerts need.
- */
-export interface HostMiotTypePruneOptions {
-  readonly selection: CapabilitySelection;
-  readonly safetySignals: readonly SafetySignalKind[];
-  /** Pinned cards, whose offline alert keeps only their topology record. */
-  readonly starredDeviceIds: readonly string[];
-}
-
-export function hostMiotTypePruneOptions(
-  host: MiSelectionHost & {
-    readonly layout?: { readonly pinnedDeviceIds?: readonly string[] } | null;
-    readonly settings: DualSourceInspectableHost["settings"] & {
-      readonly layout?: { readonly pinnedDeviceIds?: readonly string[] } | null;
-    };
-  },
-): HostMiotTypePruneOptions {
-  return {
-    selection: resolveHostMiSelectionState(host).selection,
-    // "安全与提醒" owns these: the master switch drops the long-run, battery and pinned-offline
-    // alerts, and each keeps only its own signal. The sensor alerts have their own switches below
-    // it, so they stay on (architecture.md §D, ruling 3).
-    safetySignals: safetySignalsForPrefs(loadSafetyGuardPrefs(), loadSensorAlertPolicy()),
-    starredDeviceIds: [...new Set([
-      ...(host.layout?.pinnedDeviceIds ?? []),
-      ...(host.settings.layout?.pinnedDeviceIds ?? []),
-    ])],
-  };
-}
-
-/**
- * The off-panel half of a Mi snapshot. `safetyDevices` are read and synthesized only so enabled
- * alerts keep their signal; `hiddenDevices` let the host write gate answer "该设备类型已关闭"
- * instead of "设备不存在" for a closed type. Neither ever becomes a card, search hit, AI target or
- * control entry (architecture.md §D, ruling 3).
- */
-export interface HostMiotTypePruneSnapshot {
-  readonly safetyDevices?: readonly SmartDevice[];
-  readonly safetyDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  readonly hiddenDevices?: readonly CapabilityIndexedDevice[];
-  /** The plan's own per-card signals, so the device-type preview names what pruning keeps. */
-  readonly safetySignalsByDeviceId?: Readonly<Record<string, readonly SafetySignalKind[]>>;
-}
-
-/** The host fields the Mi prune snapshot owns. */
-export interface MiotTypePruneHostSlice {
-  safetyRetainedDevices?: SmartDevice[];
-  safetyRetainedDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  hiddenMiDevices?: readonly CapabilityIndexedDevice[];
-  miTypeSafetySignals?: Readonly<Record<string, readonly SafetySignalKind[]>>;
-}
-
-export function applyMiotTypePruneSnapshot(
-  host: MiotTypePruneHostSlice,
-  snapshot: HostMiotTypePruneSnapshot | null | undefined,
-): void {
-  host.safetyRetainedDevices = snapshot?.safetyDevices ? [...snapshot.safetyDevices] : [];
-  host.safetyRetainedDeviceFacets = snapshot?.safetyDeviceFacets ?? {};
-  host.hiddenMiDevices = snapshot?.hiddenDevices ? [...snapshot.hiddenDevices] : [];
-  host.miTypeSafetySignals = snapshot?.safetySignalsByDeviceId ?? {};
-}
-
-/**
- * Drops one Mi account's off-panel devices right after it is disabled: until the next refresh
- * rewrites the snapshot, its retained sensors would otherwise keep evaluating (P3a-W).
- */
-export function dropMiotTypePruneSnapshotForAccount(
-  host: MiotTypePruneHostSlice & { readonly devices?: readonly SmartDevice[] },
-  accountId: string,
-): void {
-  const scope = miAccountScope(accountId);
-  const ownedByAccount = (device: { readonly id: string; readonly accountId?: string }): boolean =>
-    device.accountId === accountId || device.id.startsWith(`${accountId}/`);
-  const retained = host.safetyRetainedDevices ?? [];
-  const dropped = new Set(retained.filter(ownedByAccount).map((device) => device.id));
-  const facets: Record<string, readonly FacetControl[]> = { ...(host.safetyRetainedDeviceFacets ?? {}) };
-  for (const id of dropped) delete facets[id];
-  const droppedSignalIds = new Set([
-    ...dropped,
-    ...(host.devices ?? []).filter(ownedByAccount).map((device) => device.id),
-    ...(host.hiddenMiDevices ?? []).filter((device) => device.sourceScope === scope).map((device) => device.id),
-  ]);
-  applyMiotTypePruneSnapshot(host, {
-    safetyDevices: retained.filter((device) => !dropped.has(device.id)),
-    safetyDeviceFacets: facets,
-    hiddenDevices: (host.hiddenMiDevices ?? []).filter((device) => device.sourceScope !== scope),
-    safetySignalsByDeviceId: Object.fromEntries(
-      Object.entries(host.miTypeSafetySignals ?? {}).filter(([id]) => !droppedSignalIds.has(id)),
-    ),
-  });
-}
-
-/**
- * Device-type pruning inputs for one Home Assistant round (P3b-W). The selection is the host's own —
- * the same one the Mi refresh uses — because a turned-off type is turned off on both sources.
- */
-function hostHaTypePruneOptions(
-  host: MiSelectionHost & {
-    readonly layout?: { readonly pinnedDeviceIds?: readonly string[] } | null;
-    readonly settings: DualSourceInspectableHost["settings"] & {
-      readonly layout?: { readonly pinnedDeviceIds?: readonly string[] } | null;
-      readonly allOffOverrides?: Readonly<Record<string, boolean>>;
-    };
-  },
-): HaTypePruneOptions | null {
-  const scope = haConnectionScope(host.settings.haBaseURL ?? null, host.settings.haToken ?? null);
-  if (!scope) return null;
-  return {
-    selection: resolveHostMiSelectionState(host).selection,
-    connectionScope: scope,
-    safetySignals: safetySignalsForPrefs(loadSafetyGuardPrefs(), loadSensorAlertPolicy()),
-    starredDeviceIds: [...new Set([
-      ...(host.layout?.pinnedDeviceIds ?? []),
-      ...(host.settings.layout?.pinnedDeviceIds ?? []),
-    ])],
-    ...(host.settings.allOffOverrides ? { allOffOverrides: host.settings.allOffOverrides } : {}),
-  };
-}
-
-/**
- * The off-panel half of a Home Assistant snapshot. `safetyDevices` are synthesized only so enabled
- * alerts keep their signal; `hiddenDevices` let the host write gate answer "该设备类型已关闭"
- * instead of "设备不存在" for a closed type. Neither ever becomes a card, search hit, AI target or
- * control entry (architecture.md §D).
- */
-export interface HostHaTypePruneSnapshot {
-  /** The `ha:` scope these entries belong to; a different endpoint makes them stale. */
-  readonly scope: string;
-  readonly safetyDevices?: readonly SmartDevice[];
-  readonly safetyDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  readonly hiddenDevices?: readonly CapabilityIndexedDevice[];
-  /** Every card's own signals (`haCardSafetySignals`), kept even when this round pruned nothing. */
-  readonly safetySignalsByDeviceId?: Readonly<Record<string, readonly SafetySignalKind[]>>;
-}
-
-/** The host fields the off-panel Home Assistant snapshot owns; every production host is wider. */
-export interface HaTypePruneHostSlice {
-  haTypePruneScope?: string | null;
-  safetyRetainedHADevices?: SmartDevice[];
-  safetyRetainedHADeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  hiddenHADevices?: readonly CapabilityIndexedDevice[];
-  haTypeSafetySignals?: Readonly<Record<string, readonly SafetySignalKind[]>>;
-}
-
-export function applyHaTypePruneSnapshot(
-  host: HaTypePruneHostSlice,
-  snapshot: HostHaTypePruneSnapshot | null | undefined,
-): void {
-  host.haTypePruneScope = snapshot?.scope ?? null;
-  host.safetyRetainedHADevices = snapshot?.safetyDevices ? [...snapshot.safetyDevices] : [];
-  host.safetyRetainedHADeviceFacets = snapshot?.safetyDeviceFacets ?? {};
-  host.hiddenHADevices = snapshot?.hiddenDevices ? [...snapshot.hiddenDevices] : [];
-  host.haTypeSafetySignals = snapshot?.safetySignalsByDeviceId ?? {};
-}
-
-/**
- * The retained and hidden halves belong to one endpoint. Turning the connection off, removing it or
- * pointing the app at another Home Assistant leaves them behind, so every reader asks whether the
- * scope that wrote them is still the current one.
- */
-export interface HaTypePruneHostFields extends HaTypePruneHostSlice {
-  readonly settings: {
-    readonly haBaseURL?: string | null;
-    readonly haToken?: string | null;
-    readonly connectionMode?: string;
-    readonly dualSourceEnabled?: boolean;
-  };
-  readonly dualSourceEnabledOverride?: boolean | null;
-  readonly miSession?: unknown;
-}
-
-export function haTypePruneSnapshotIsCurrent(host: HaTypePruneHostFields): boolean {
-  // The slice is only live while Home Assistant is an active source: a host that switched back to
-  // Mi must not answer for, or alert from, a connection it is no longer reading.
-  if (host.settings.connectionMode !== "homeAssistant" && !isDualSourceEnabled(host as DualSourceInspectableHost)) {
-    return false;
-  }
-  const scope = haConnectionScope(host.settings.haBaseURL ?? null, host.settings.haToken ?? null);
-  return scope !== null && (host.haTypePruneScope ?? null) === scope;
-}
-
-/** Home Assistant cards a closed type keeps only for enabled alerts, scoped to the live endpoint. */
-export function safetyRetainedHADevices(host: HaTypePruneHostFields): readonly SmartDevice[] {
-  return haTypePruneSnapshotIsCurrent(host) ? host.safetyRetainedHADevices ?? [] : [];
-}
-
-/** Facet rows of `safetyRetainedHADevices`; a retained generic card's alert labels live here. */
-export function safetyRetainedHADeviceFacets(
-  host: HaTypePruneHostFields,
-): Readonly<Record<string, readonly FacetControl[]>> {
-  return haTypePruneSnapshotIsCurrent(host) ? host.safetyRetainedHADeviceFacets ?? {} : {};
-}
-
-/**
- * Every identity entry the device-type selection withholds, from both sources, for the host write
- * gate and the voice/AI resolution stub (P3a-W, P3b-W).
- */
-export function hiddenTypeDevices(
-  host: HaTypePruneHostFields & { readonly hiddenMiDevices?: readonly CapabilityIndexedDevice[] },
-): readonly CapabilityIndexedDevice[] {
-  const mi = host.hiddenMiDevices ?? [];
-  const ha = haTypePruneSnapshotIsCurrent(host) ? host.hiddenHADevices ?? [] : [];
-  return ha.length === 0 ? mi : [...mi, ...ha];
-}
 
 export const isHostMiSessionEnabled = (host: MiSelectionHost, session: MiSession | null | undefined): boolean =>
   Boolean(session && isMiSessionEnabledInState(session, resolveHostMiSelectionState(host, [makeMiAccount(session)])));
@@ -420,49 +206,20 @@ export function collectHostKnownScenes(
 }
 
 export function buildHostCapabilityContext(
-  host: MiSelectionHost & { readonly devices?: readonly SmartDevice[]; readonly unprunedCameraDevices?: readonly SmartDevice[]; readonly multiAccountState?: HostMultiAccountState | null; readonly dualSourceCoordinator?: DualSourceCoordinator | null; readonly hiddenMiDevices?: readonly CapabilityIndexedDevice[]; readonly miTypeSafetySignals?: Readonly<Record<string, readonly SafetySignalKind[]>>; readonly haTypePruneScope?: string | null; readonly hiddenHADevices?: readonly CapabilityIndexedDevice[]; readonly haTypeSafetySignals?: Readonly<Record<string, readonly SafetySignalKind[]>>; readonly settings: DualSourceInspectableHost["settings"] & { readonly allOffOverrides?: Readonly<Record<string, boolean>> } } & HostSceneSource,
+  host: MiSelectionHost & { readonly devices?: readonly SmartDevice[]; readonly multiAccountState?: HostMultiAccountState | null; readonly dualSourceCoordinator?: DualSourceCoordinator | null; readonly settings: DualSourceInspectableHost["settings"] } & HostSceneSource,
   accountsOverride?: readonly MiAccount[],
 ): HostCapabilityContextInput {
   const accounts = hostKnownMiAccounts(host, accountsOverride);
   const state = resolveHostMiSelectionState(host, accounts), dualEnabled = isDualSourceEnabled(host);
   const dualRoutes = dualEnabled ? host.dualSourceCoordinator?.getLastMerged?.()?.routes : undefined;
-  const hidden = hiddenTypeDevices(host);
-  const haSignals = haTypePruneSnapshotIsCurrent(host) ? host.haTypeSafetySignals ?? {} : {};
-  const miSignals = host.settings.connectionMode === "xiaomiCloud" || dualEnabled ? host.miTypeSafetySignals ?? {} : {};
-  const signals: Record<string, readonly SafetySignalKind[]> = Object.create(null);
-  const getSignals = (id: string, isHA: boolean) => {
-    const byId = isHA ? haSignals : miSignals;
-    return Object.hasOwn(byId, id) ? byId[id] : undefined;
-  };
-  for (const device of host.devices ?? []) {
-    const route = dualRoutes?.[device.id];
-    if (route) {
-      const winnerIsHA = route.backend === "homeAssistant";
-      const winner = getSignals(route.sourceDeviceId, winnerIsHA);
-      const alternate = route.alternateDevice;
-      const other = alternate && deviceCategoryForDevice(alternate) === deviceCategoryForDevice(device)
-        ? getSignals(alternate.id, !winnerIsHA) : undefined;
-      if (winner || other) signals[device.id] = [...new Set([...(winner ?? []), ...(other ?? [])])];
-    } else {
-      const own = getSignals(device.id, device.sourceBackend === "homeAssistant" || host.settings.connectionMode === "homeAssistant");
-      if (own) signals[device.id] = own;
-    }
-  }
-  const context: HostCapabilityContextInput = {
+  return {
     state, accounts, devices: host.devices ?? [], scenes: collectHostKnownScenes(host),
-    ...(hidden.length ? { hiddenDevices: hidden } : {}),
-    ...(Object.keys(signals).length ? { safetySignalsByDeviceId: signals } : {}),
     ...(host.multiAccountState?.merged?.deviceOwners ? { deviceOwners: host.multiAccountState.merged.deviceOwners } : {}),
     ...(dualRoutes ? { dualRoutes } : {}),
     haBaseURL: host.settings.haBaseURL ?? "", haToken: host.settings.haToken ?? "",
     connectionMode: (host.settings.connectionMode as HomeBackend | undefined) ?? "demo",
-    dualSourceEnabled: dualEnabled, ...(host.settings.allOffOverrides ? { allOffOverrides: host.settings.allOffOverrides } : {}),
+    dualSourceEnabled: dualEnabled,
   };
-  const cameras = host.unprunedCameraDevices ?? [];
-  if (cameras.length === 0) return context;
-  const { indexedDevices } = buildIndexedCapabilityDevices({ ...context, devices: cameras, hiddenDevices: [] });
-  const cameraIds = new Set(cameras.map((device) => device.id));
-  return { ...context, hiddenDevices: [...hidden, ...indexedDevices.filter((device) => cameraIds.has(device.id))] };
 }
 
 function markLiveSnapshotReady(host: MenuMijiaWindowsApp): void {
@@ -488,14 +245,12 @@ function completePendingMiRevalidation(
 ): boolean {
   if (syncedAccountIds.length === 0) return false;
   const state = resolveHostMiSelectionState(host, accountsOverride);
-  const matchedScopes = new Set(
-    syncedAccountIds.map(miAccountScope).filter((s) => state.pendingRevalidationAccountIds.has(s)),
-  );
-  if (matchedScopes.size === 0) return false;
-  return revalidateAfterMiAccountReenable({
-    context: buildHostCapabilityContext(host, accountsOverride),
-    completedScopes: matchedScopes,
-  });
+  const syncedScopes = new Set(syncedAccountIds.map(miAccountScope));
+  const hasStale =
+    state.knownDisabledDevices.some((d) => syncedScopes.has(miAccountScope(d.accountId))) ||
+    state.knownDisabledScenes.some((s) => syncedScopes.has(miAccountScope(s.accountId)));
+  if (!hasStale) return false;
+  return clearDisabledConnectionSnapshots({ completedMiScopes: syncedScopes });
 }
 
 function completePendingHaRevalidation(
@@ -507,12 +262,11 @@ function completePendingHaRevalidation(
   const scope = haConnectionScope(endpoint, token);
   if (!scope) return false;
   const state = resolveHostMiSelectionState(host, accountsOverride);
-  if (!state.pendingRevalidationHaScopes.has(scope)) return false;
-  return revalidateAfterMiAccountReenable({
-    context: buildHostCapabilityContext(host, accountsOverride),
-    completedHaScopes: new Set([scope]),
-    hasLiveHaSnapshot: true,
-  });
+  const hasStale =
+    state.knownDisabledHaDevices.some((d) => (haConnectionScope(d.scope) ?? d.scope) === scope) ||
+    state.knownDisabledHaScenes.some((s) => (haConnectionScope(s.scope) ?? s.scope) === scope);
+  if (!hasStale) return false;
+  return clearDisabledConnectionSnapshots({ completedHaScopes: new Set([scope]) });
 }
 
 export function foldGrouped(host: MenuMijiaWindowsApp, devices: readonly SmartDevice[]): SmartDevice[] {
@@ -532,15 +286,6 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
       const store = getHostMiAccountsStore(host);
       const storeAccounts = host.miAccountsOverride ?? (await store.load().catch(() => []));
       if ((await storeToken.guard(adoptRecoveredPrimarySession(host, store, storeAccounts))) === STALE) return;
-      // A host whose every Mi account is turned off or signed out must not keep evaluating the alert
-      // signals it left behind. A multi-account host with any enabled account keeps its snapshot:
-      // its own refresh rewrites the per-account retained set, so clearing here would drop the
-      // sibling accounts' sensors until that refresh returns (P3a-W). The verdict needs the loaded
-      // list: judging it before `store.load()` would clear a multi-account host's snapshot.
-      const knownAccounts = hostKnownMiAccounts(host, storeAccounts);
-      if (knownAccounts.length > 0 && resolveEnabledMiAccountsForHost(host, storeAccounts).length === 0) {
-        applyMiotTypePruneSnapshot(host, null);
-      }
       if (storeAccounts.length > 1 || hasMultipleMiAccountsForHost(host)) {
         return refreshMultiAccountXiaomiDevices(host, silent);
       }
@@ -607,20 +352,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
     const previousPresentation = cloudPresentationFingerprint(host);
     const previousStructure = cloudPanelStructureFingerprint(host);
     const staleBefore = host.cloudValuesStale;
-    // Device-type pruning inputs for this round (P3a-W). One plan feeds the early paint, the cloud
-    // read batch and the final synthesis, so a turned-off type costs no reads anywhere.
-    const pruneOptions = hostMiotTypePruneOptions(host);
     const accountId = miAccountId(session);
-    const scope = miAccountScope(accountId);
-    const prunePlanFor = (records: readonly MiDeviceRecord[], planSpecs: Readonly<Record<string, MiotDeviceSpec>>) =>
-      buildMiotTypePrunePlan({
-        rawDevices: records,
-        specs: planSpecs,
-        selection: pruneOptions.selection,
-        connectionScope: scope,
-        safetySignals: pruneOptions.safetySignals,
-        starredDeviceIds: pruneOptions.starredDeviceIds,
-      });
     const stateToken = host.sourceEpoch.capture();
     const selectedHomeAtStart = host.settings.selectedHomeId;
     const sourceRevisionAtStart = host.sourceRevision;
@@ -635,16 +367,13 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
 
     try {
       const client = new MiCloudClient(session, host.transport);
-      // A closed `light` type draws no group card, so its membership query is a wasted request per
-      // group (P2-10). The scope is this round's own, so the same fail-closed rule as the read plan.
-      const skipLightGroupMembers = miotRoundClosesCategory(pruneOptions.selection, scope, "light");
       const cachedTopology = takeCachedXiaomiTopologyForPoll(
         host,
         session,
         sourceRevisionAtStart,
         selectedHomeAtStart ?? null,
         silent,
-        !skipLightGroupMembers,
+        true,
       );
 
       const previousSceneEntry = singleAccountSceneSnapshots.get(host);
@@ -704,14 +433,13 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
         allDevicesForCache = allDevices;
         allRoomsForCache = allRooms;
         const groupDids = rawDevices.map((device) => device.did).filter((did) => did.startsWith("group."));
-        // Skipped while `light` is off: no group card is drawn, so the membership read is waste.
-        const membershipPromise = groupDids.length > 0 && !skipLightGroupMembers
+        const membershipPromise = groupDids.length > 0
           ? client.lightGroupMembers(groupDids).catch(() => new Map<string, string[]>())
           : Promise.resolve(new Map<string, string[]>());
 
         const stage1Specs = host.specResolver.exportCachedSpecs();
         const stage1Home = MiotSynthesizer.synthesize(
-          prunePlanFor(rawDevices, stage1Specs).visibleRecords,
+          rawDevices,
           rooms,
           stage1Specs,
           new Map<string, unknown>(),
@@ -736,14 +464,11 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
         if (cloudSnapshotIsStale(host, session, stateToken, syncRun, selectedHomeAtStart)) return;
       }
 
-      // Card properties plus the 更多设置 rows (#5), deduped so one snapshot covers both, and minus
-      // the keys of a turned-off device type that no consumer reads any more (architecture.md §D).
-      const prunePlan = prunePlanFor(rawDevices, specs);
-      const propKeys = prunePlan.readKeys;
+      const propKeys = collectAccountMiotPropKeys(rawDevices, specs);
 
       if (host.devices.length === 0 || host.isSwitchingHome) {
         const stage1Resolved = MiotSynthesizer.synthesize(
-          prunePlan.visibleRecords,
+          rawDevices,
           rooms,
           specs,
           new Map<string, unknown>(),
@@ -773,12 +498,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
       }
       sceneSnapshot = await scenePromise;
 
-      const home = MiotSynthesizer.synthesize(prunePlan.visibleRecords, rooms, specs, values);
-      // A closed category still evaluates its enabled alerts, but only as the minimal shape those
-      // alerts read; these devices never join `host.devices`, so no card or control can reach them.
-      const safetyHome = prunePlan.safetyRecords.length > 0
-        ? MiotSynthesizer.synthesize(prunePlan.safetyRecords, rooms, specs, values)
-        : null;
+      const home = MiotSynthesizer.synthesize(rawDevices, rooms, specs, values);
       if (cloudSnapshotIsStale(host, session, stateToken, syncRun, selectedHomeAtStart)) return;
       if (allDevicesForCache !== null && allRoomsForCache !== null) {
         storeCachedXiaomiTopology(host, {
@@ -791,7 +511,6 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
           rooms,
           specs,
           membersByGroup,
-          ...(skipLightGroupMembers ? { skippedLightGroupMembers: true } : {}),
         });
       }
       // The setter clears only this session's own rejection key, so other accounts' records survive.
@@ -836,14 +555,6 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
       presentationChanged =
         presentationChanged || cloudPresentationFingerprint(host) !== previousPresentation;
 
-      applyMiotTypePruneSnapshot(host, {
-        // Stamp the owning account like `stampAccountSnapshot` does, so disabling or signing this
-        // account out drops exactly its retained sensors (`dropMiotTypePruneSnapshotForAccount`).
-        safetyDevices: safetyHome?.devices.map((device) => ({ ...device, accountId })),
-        safetyDeviceFacets: safetyHome?.deviceFacets,
-        hiddenDevices: prunePlan.hiddenIndexedDevices.filter((device) => device.sourceScope === scope),
-        safetySignalsByDeviceId: prunePlan.safetySignalsByDeviceId,
-      });
       markLiveSnapshotReady(host);
       if (completePendingMiRevalidation(host, [miAccountId(session)])) {
         presentationChanged = true;
@@ -966,10 +677,8 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
         return;
       }
       const haClient = new HomeAssistantClient(endpoint, token, host.haInvokeOverride ?? undefined);
-      const prune = hostHaTypePruneOptions(host);
       const { pollCapturedEpoch } = host.sourceEpoch.capture();
-      const synthesized = await haClient.snapshotWithPrune(prune, userInitiated);
-      const home = synthesized.home;
+      const home = await haClient.snapshot(userInitiated);
       const identity = homeAssistantIdentity(endpoint, token);
       if (!identity) throw new Error("Invalid Home Assistant URL");
       if (
@@ -989,20 +698,6 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
       );
       host.devices = applyOrder(host.devices.map((device) => device.id), merged.devices);
       host.deviceFacets = merged.deviceFacets;
-      applyMiotTypePruneSnapshot(host, null);
-      // A closed type contributes nothing to the panel, search, the AI directory, the companion
-      // export or a control entry; only its enabled alerts still read it (architecture.md §D).
-      // An unpruned round still records each card's signals, so the device-type preview can say
-      // which cards closing a type would keep reading.
-      applyHaTypePruneSnapshot(host, prune === null
-        ? null
-        : {
-            scope: prune.connectionScope,
-            safetyDevices: synthesized.safetyDevices,
-            ...(synthesized.safetyDeviceFacets ? { safetyDeviceFacets: synthesized.safetyDeviceFacets } : {}),
-            hiddenDevices: synthesized.hiddenIndexedDevices,
-            safetySignalsByDeviceId: synthesized.safetySignalsByDeviceId,
-          });
       // An HA snapshot owns every platform scene and script row (`scene.*` and `script.*`), so
       // replace them instead of keeping the previous list: retaining by id prefix duplicated
       // `script.*` rows on every poll and kept deleted scripts startable.
@@ -1604,7 +1299,6 @@ async function refreshMultiAccountXiaomiDevices(
       selectedHomeId: selectedHomeAtStart,
       silent,
       previousSnapshots: prevState?.children,
-      prune: hostMiotTypePruneOptions(host),
       isStale: isMultiAccountRefreshStale,
       onDeviceListReady: ({ merged: stage1Merged }) => {
         if (isMultiAccountRefreshStale()) return;
@@ -1649,12 +1343,6 @@ async function refreshMultiAccountXiaomiDevices(
     }
 
     host.multiAccountState = { accounts, merged, children };
-    applyMiotTypePruneSnapshot(host, {
-      safetyDevices: merged.safetyDevices,
-      safetyDeviceFacets: merged.safetyDeviceFacets,
-      hiddenDevices: merged.hiddenDevices,
-      ...(merged.safetySignalsByDeviceId ? { safetySignalsByDeviceId: merged.safetySignalsByDeviceId } : {}),
-    });
     if (merged.resetSelectedHome) {
       host.settings.selectedHomeId = null;
     }
@@ -1940,9 +1628,8 @@ async function refreshDualSourceDevices(
       },
       fetchHA: haEnabledAtStart
         ? async (): Promise<DualSourceInputSnapshot> => {
-            const haPrune = hostHaTypePruneOptions(host);
             const { pollCapturedEpoch } = host.sourceEpoch.capture();
-            const res = await fetchHASnapshotWithIdentities(endpoint, token, haInvoke, haPrune, userInitiated);
+            const res = await fetchHASnapshotWithIdentities(endpoint, token, haInvoke, userInitiated);
             haRawSnapshot = res.rawSnapshot;
             return {
               home: res.home,
@@ -1950,14 +1637,6 @@ async function refreshDualSourceDevices(
               identity: homeAssistantIdentity(endpoint, token),
               haScope: haConnectionScope(endpoint),
               identities: res.identities,
-              safetySignalsByDeviceId: res.safetySignalsByDeviceId,
-              ...(haPrune !== null
-                ? {
-                    safetyDevices: res.safetyDevices,
-                    ...(res.safetyDeviceFacets ? { safetyDeviceFacets: res.safetyDeviceFacets } : {}),
-                    hiddenDevices: res.hiddenIndexedDevices,
-                  }
-                : {}),
             };
           }
         : async (): Promise<DualSourceInputSnapshot | null> => null,
@@ -1982,7 +1661,6 @@ async function refreshDualSourceDevices(
           selectedHomeId: selectedHomeAtStart,
           silent,
           previousSnapshots: prevMiState?.children,
-          prune: hostMiotTypePruneOptions(host),
           isStale: isDualMiStale,
           onDeviceListReady: ({ merged: stage1Merged }) => {
             if (isDualMiStale() || !host.isSwitchingHome) return;
@@ -2042,10 +1720,6 @@ async function refreshDualSourceDevices(
           lightGroupOwners: merged.lightGroupOwners,
           homes: merged.homes,
           accountStatuses: merged.accountStatuses,
-          safetyDevices: merged.safetyDevices ?? [],
-          safetyDeviceFacets: merged.safetyDeviceFacets ?? {},
-          hiddenDevices: merged.hiddenDevices ?? [],
-          ...(merged.safetySignalsByDeviceId ? { safetySignalsByDeviceId: merged.safetySignalsByDeviceId } : {}),
         };
       },
     });
@@ -2087,24 +1761,6 @@ async function refreshDualSourceDevices(
     host.lastMiCloudSyncFailed = Boolean(outcome.miError);
     host.markCloudValuesFresh();
     applyDualSourceMergeToHost(host, outcome.merged);
-    const lastMiSnapshot = coordinator.getLastMiSnapshot();
-    applyMiotTypePruneSnapshot(host, {
-      safetyDevices: lastMiSnapshot?.safetyDevices,
-      safetyDeviceFacets: lastMiSnapshot?.safetyDeviceFacets,
-      hiddenDevices: lastMiSnapshot?.hiddenDevices,
-      ...(lastMiSnapshot?.safetySignalsByDeviceId ? { safetySignalsByDeviceId: lastMiSnapshot.safetySignalsByDeviceId } : {}),
-    });
-    const lastHaSnapshot = coordinator.getLastHASnapshot();
-    const haPruneScope = haConnectionScope(endpoint, token);
-    applyHaTypePruneSnapshot(host, haEnabledAtStart && haPruneScope !== null && lastHaSnapshot
-      ? {
-          scope: haPruneScope,
-          safetyDevices: lastHaSnapshot.safetyDevices,
-          ...(lastHaSnapshot.safetyDeviceFacets ? { safetyDeviceFacets: lastHaSnapshot.safetyDeviceFacets } : {}),
-          hiddenDevices: lastHaSnapshot.hiddenDevices,
-          ...(lastHaSnapshot.safetySignalsByDeviceId ? { safetySignalsByDeviceId: lastHaSnapshot.safetySignalsByDeviceId } : {}),
-        }
-      : null);
     if (haEnabledAtStart && haRawSnapshot && typeof haRawSnapshot === "object") {
       void ingestHostHASnapshotForDoorbell(host, haRawSnapshot as HASnapshotLike);
     }

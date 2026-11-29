@@ -374,8 +374,6 @@ export interface AppURLCommandHost {
   readonly devices: SmartDevice[];
   readonly scenes: HomeScene[];
   readonly sourceRevision: number;
-  /** Identity index of every card the device-type selection withholds, both sources (P3a-W, P3b-W). */
-  readonly hiddenDevices?: readonly import("./capabilityReferenceVerdict.js").CapabilityIndexedDevice[];
   readonly settings: {
     readonly allowDirectURLControl: boolean;
     readonly blockControlWhileLocked: boolean;
@@ -749,7 +747,6 @@ export async function onOpenURL(rawUrl: string, host: AppURLCommandHost): Promis
   const urlSettingsWithAliases = () => ({
     ...host.settings,
     deviceAliases: host.layout.aliases,
-    hiddenDevices: host.hiddenDevices,
   });
   const checkUrlDisabledGate = (): string | null => {
     if ("deviceId" in command) {

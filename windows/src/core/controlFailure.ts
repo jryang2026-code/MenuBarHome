@@ -1,7 +1,6 @@
-import { controlTargetRejectionMessage } from "./capabilityReferenceVerdict.js";
 import { isHaBlockedRequestError } from "./haTransportGate.js";
 import type { LanguagePreference } from "./i18n.js";
-import { isCapabilityGateError } from "./miAccountControl.js";
+import { controlTargetRejectionMessage, isCapabilityGateError } from "./miAccountControl.js";
 import { isCloudRateLimitError } from "./miCloud/client.js";
 import { MiCloudError } from "./miCloud/session.js";
 import { trText } from "./quickActions.js";

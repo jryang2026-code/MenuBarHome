@@ -1,25 +1,19 @@
-import type { CapabilityDeactivationVerdict } from "../core/capabilityReferenceVerdict.js";
 import { currentLanguage, resolveLanguage, t, tr3 as coreTr3, type AppLanguage, type LanguagePreference } from "../core/i18n.js";
 import {
   MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
-  applyPauseItemsFromVerdict,
   filterEnabledMiAccounts,
   haConnectionScope,
   miAccountScope,
-  previewHaConnectionDisable,
-  previewMiAccountDisable,
   queueMiAccountReenableFromLogin,
   removeDisconnectedHaFromSelection,
   removeSignedOutMiAccountFromSelection,
   resolveDeviceMiAccountOwner,
   resolveSceneMiAccountOwner,
-  revalidateAfterMiAccountReenable,
   snapshotDisabledHaDevice,
   snapshotDisabledHaScene,
   snapshotDisabledMiDevice,
   snapshotDisabledMiScene,
   writeMiAccountSelectionMutation,
-  type HostCapabilityContextInput,
 } from "../core/miAccountControl.js";
 import {
   abandonHungHaScopeInFlight,
@@ -58,8 +52,7 @@ import type { MenuMijiaWindowsApp } from "./app.js";
 import { clearHostActivitiesOnSignOut, isFullPanelHost } from "./activityStackView.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
 import type { PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
-import type { CapabilityIndexedDevice } from "../core/capabilityReferenceVerdict.js";
-import { adoptRecoveredPrimarySession, buildHostCapabilityContext, canUseDualSource, collectHostKnownScenes, dropMiotTypePruneSnapshotForAccount, applyMiotTypePruneSnapshot, applyHaTypePruneSnapshot, getHostDualSourceState, getHostHaLifecyclePhase, getHostMiAccountsState, getHostMiAccountsStore, isDualSourceEnabled, isHostHaEnabled, recomputeHostDualSource, resolveHostMiSelectionState, setHostDeviceSourcePin, setHostDualSourceEnabled, setHostMiAccounts, type HostMultiAccountState } from "./cloudRefresh.js";
+import { adoptRecoveredPrimarySession, buildHostCapabilityContext, canUseDualSource, collectHostKnownScenes, getHostDualSourceState, getHostHaLifecyclePhase, getHostMiAccountsState, getHostMiAccountsStore, isDualSourceEnabled, isHostHaEnabled, recomputeHostDualSource, resolveHostMiSelectionState, setHostDeviceSourcePin, setHostDualSourceEnabled, setHostMiAccounts, type HostMultiAccountState } from "./cloudRefresh.js";
 import { cancelEchoReadBack } from "./commandDispatch.js";
 import { applyOrder, type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
 import { switchHome, switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
@@ -121,17 +114,7 @@ export interface HostConnDiagSession {
   readonly signingOutAccountIds: Set<string>;
   signOutChain: Promise<boolean>;
   readonly addQr: AddAccountQrState;
-  pendingDisablePreview: {
-    readonly accountId: string;
-    readonly verdict: CapabilityDeactivationVerdict;
-    readonly generation: number;
-  } | null;
   disableErrorByAccountId: Record<string, string>;
-  pendingHaDisablePreview: {
-    readonly scope: string;
-    readonly verdict: CapabilityDeactivationVerdict;
-    readonly generation: number;
-  } | null;
   haDisableError: string | null;
 }
 
@@ -147,15 +130,6 @@ export interface ConnectionsAndDiagHost extends SourceSwitchHost {
   settingsTab: SettingsTab;
   cloudValuesStale: boolean;
   deviceFacets: Readonly<Record<string, readonly FacetControl[]>>;
-  /** Off-panel Mi devices of the current snapshot, kept only for enabled safety alerts (P3a-W). */
-  safetyRetainedDevices?: SmartDevice[];
-  safetyRetainedDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  hiddenMiDevices?: readonly CapabilityIndexedDevice[];
-  /** The Home Assistant half of the same snapshot (P3b-W); see `applyHaTypePruneSnapshot`. */
-  haTypePruneScope?: string | null;
-  safetyRetainedHADevices?: SmartDevice[];
-  safetyRetainedHADeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  hiddenHADevices?: readonly CapabilityIndexedDevice[];
   /** A high-risk write armed by its first tap; a backend switch disarms it. */
   pendingHighRisk: PendingHighRiskConfirmation | null;
   groupOwnerByMemberDid: Map<string, string>;
@@ -223,9 +197,7 @@ export function createDefaultHostConnDiagSession(region?: string): HostConnDiagS
       statusText: "",
       generation: 0,
     },
-    pendingDisablePreview: null,
     disableErrorByAccountId: {},
-    pendingHaDisablePreview: null,
     haDisableError: null,
   };
 }
@@ -344,15 +316,6 @@ async function ensureHostMiAccountsHydrated(host: ConnectionsAndDiagHost): Promi
   }
 }
 
-function revalidateHostAfterAccountRemoval(
-  host: ConnectionsAndDiagHost,
-  remainingAccounts: readonly MiAccount[],
-): void {
-  revalidateAfterMiAccountReenable({
-    context: buildHostCapabilityContext(host, remainingAccounts),
-  });
-}
-
 export async function addOrUpdateMiAccountOnHost(
   host: ConnectionsAndDiagHost,
   rawSession: MiSession,
@@ -368,7 +331,6 @@ export async function addOrUpdateMiAccountOnHost(
   const result = await store.upsertAccount(cleanSession);
   setHostMiAccounts(host, null);
   queueMiAccountReenableFromLogin(miAccountId(cleanSession));
-  getHostConnDiagSession(host).pendingDisablePreview = null;
   delete getHostConnDiagSession(host).disableErrorByAccountId[miAccountId(cleanSession)];
 
   setPendingMiVaultDeletion(false);
@@ -407,48 +369,13 @@ export async function addOrUpdateMiAccountOnHost(
 
 export type SetMiAccountEnabledOutcome =
   | { readonly status: "applied" }
-  | { readonly status: "requiresPauseConfirmation"; readonly verdict: CapabilityDeactivationVerdict }
-  | { readonly status: "blocked"; readonly verdict: CapabilityDeactivationVerdict | null };
+  | { readonly status: "blocked" };
 
-function computeDisablePreviewGeneration(
-  context: HostCapabilityContextInput,
-): number {
-  const parts: string[] = [
-    [...context.state.selection.enabledConnectionScopes].sort().join(","),
-    [...context.state.pausedQuickActionIds].sort().join(","),
-    context.devices.map((d) => `${d.id}:${d.name}:${d.sourceBackend ?? ""}`).join("|"),
-    context.scenes.map((s) => `${s.id}:${s.name}:${s.accountId ?? ""}:${s.sourceBackend ?? ""}`).join("|"),
-  ];
-  const raw = parts.join("\n");
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < raw.length; i += 1) {
-    hash ^= raw.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
-}
-
-function formatDisableBlockedMessage(verdict: CapabilityDeactivationVerdict | null, lang: AppLanguage): string {
-  if (verdict?.blockingReasons.some((r) => r.kind === "unresolvedReferenceOwnership")) {
-    return tr3(
-      "部分快捷动作关联的设备归属尚未确认，暂无法停用此连接。请先刷新同步设备后再试。",
-      "部分捷徑動作關聯的裝置歸屬尚未確認，暫無法停用此連線。請先重新整理同步裝置後再試。",
-      "Some quick actions reference devices whose connection is not yet confirmed. Refresh to sync devices and try again.",
-      lang,
-    );
-  }
-  if (verdict?.blockingReasons.some((r) => r.kind === "stalePreviewGeneration")) {
-    return tr3(
-      "待暂停的快捷动作刚刚发生变化，请重新确认下方预览后再停用此连接。",
-      "待暫停的捷徑動作剛剛發生變化，請重新確認下方預覽後再停用此連線。",
-      "Affected quick actions changed; please review the updated preview below and confirm again.",
-      lang,
-    );
-  }
+function formatDisablePersistErrorMessage(lang: AppLanguage): string {
   return tr3(
     "本地连接或功能设置暂时无法保存，未停用此连接。请检查磁盘空间或重启应用后再试。",
     "本地連線或功能設定暫時無法儲存，未停用此連線。請檢查磁碟空間或重啟應用後再試。",
-    "Could not save connection or feature settings; nothing was paused or turned off. Check disk space or restart the app and try again.",
+    "Could not save connection or feature settings; this connection stays on. Check disk space or restart the app and try again.",
     lang,
   );
 }
@@ -483,7 +410,7 @@ export async function setMiAccountEnabledOnHost(
   host: ConnectionsAndDiagHost,
   accountId: string,
   enabled: boolean,
-  options: { readonly confirmPause?: boolean; readonly expectedGeneration?: number; readonly currentGeneration?: number; readonly nowMs?: number } = {},
+  options: { readonly nowMs?: number } = {},
 ): Promise<SetMiAccountEnabledOutcome> {
   const session = getHostConnDiagSession(host), store = getHostMiAccountsStore(host);
   let allAccounts = resolveHostMiAccounts(host);
@@ -493,14 +420,12 @@ export async function setMiAccountEnabledOnHost(
   }
 
   if (enabled) {
-    session.pendingDisablePreview = null;
     delete session.disableErrorByAccountId[accountId];
     const targetScope = miAccountScope(accountId);
     if (host.settings.connectionMode === "demo") {
       const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
         ...prev,
         disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
-        pendingRevalidationAccountIds: prev.pendingRevalidationAccountIds.filter((id) => miAccountScope(id) !== targetScope),
         knownDisabledDevices: prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== targetScope),
         knownDisabledScenes: prev.knownDisabledScenes.filter((s) => miAccountScope(s.accountId) !== targetScope),
       }) });
@@ -510,19 +435,15 @@ export async function setMiAccountEnabledOnHost(
         session.disableErrorByAccountId[accountId] = msg;
         host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
         host.render();
-        return { status: "blocked", verdict: null };
+        return { status: "blocked" };
       }
       clearDiagnosticsCopiedState(host);
-      revalidateAfterMiAccountReenable({
-        context: buildHostCapabilityContext(host, resolveHostMiAccounts(host)),
-      });
       host.render();
       return { status: "applied" };
     }
     const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
       ...prev,
       disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
-      pendingRevalidationAccountIds: [...new Set([...prev.pendingRevalidationAccountIds, targetScope])],
     }) });
     if (!wrote) {
       const lang = activeLanguage(host.settings.interfaceLanguage);
@@ -530,7 +451,7 @@ export async function setMiAccountEnabledOnHost(
       session.disableErrorByAccountId[accountId] = msg;
       host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
       host.render();
-      return { status: "blocked", verdict: null };
+      return { status: "blocked" };
     }
     clearDiagnosticsCopiedState(host);
     if (isDualSourceEnabled(host) || host.settings.connectionMode === "xiaomiCloud") {
@@ -550,64 +471,11 @@ export async function setMiAccountEnabledOnHost(
 
   const context = buildHostCapabilityContext(host, allAccounts);
   if (context.state.disabledAccountIds.has(miAccountScope(accountId))) {
-    session.pendingDisablePreview = null;
     delete session.disableErrorByAccountId[accountId];
     host.render();
     return { status: "applied" };
   }
-  const currentGen = options.currentGeneration ?? computeDisablePreviewGeneration(context);
-  const expectedGen = options.expectedGeneration !== undefined
-    ? options.expectedGeneration
-    : options.confirmPause && session.pendingDisablePreview?.accountId === accountId
-      ? session.pendingDisablePreview.generation
-      : null;
-  let verdict = previewMiAccountDisable({
-    accountId, context, expectedGeneration: expectedGen, currentGeneration: currentGen,
-    languagePreference: host.settings.interfaceLanguage,
-  });
-  if (
-    options.confirmPause &&
-    options.expectedGeneration === undefined &&
-    verdict.blockingReasons.some((r) => r.kind === "stalePreviewGeneration")
-  ) {
-    const freshVerdict = previewMiAccountDisable({
-      accountId, context, currentGeneration: currentGen, languagePreference: host.settings.interfaceLanguage,
-    });
-    if (freshVerdict.disposition === "requiresPauseConfirmation") {
-      session.pendingDisablePreview = { accountId, verdict: freshVerdict, generation: currentGen };
-      delete session.disableErrorByAccountId[accountId];
-      const lang = activeLanguage(host.settings.interfaceLanguage);
-      host.replyBanner = {
-        text: formatDisableBlockedMessage(verdict, lang),
-        source: tr3("连接管理", "連線管理", "Connections", lang),
-        isError: true,
-      };
-      host.render();
-      return { status: "requiresPauseConfirmation", verdict: freshVerdict };
-    }
-    verdict = freshVerdict;
-  }
-  if (verdict.disposition === "blocked") {
-    session.pendingDisablePreview = null;
-    const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisableBlockedMessage(verdict, lang);
-    session.disableErrorByAccountId[accountId] = msg;
-    host.replyBanner = {
-      text: msg,
-      source: tr3("连接管理", "連線管理", "Connections", lang),
-      isError: true,
-    };
-    host.render();
-    return { status: "blocked", verdict };
-  }
-  if (verdict.disposition === "requiresPauseConfirmation" && !options.confirmPause) {
-    session.pendingDisablePreview = { accountId, verdict, generation: currentGen };
-    delete session.disableErrorByAccountId[accountId];
-    host.render();
-    return { status: "requiresPauseConfirmation", verdict };
-  }
 
-  session.pendingDisablePreview = null;
   const wasDualSource = isDualSourceEnabled(host);
   const isXiaomiSnapshot = wasDualSource || host.settings.connectionMode === "xiaomiCloud";
   const dualRoutes = wasDualSource ? host.dualSourceCoordinator?.getLastMerged()?.routes : undefined;
@@ -676,35 +544,21 @@ export async function setMiAccountEnabledOnHost(
     ? collectHostKnownScenes(host).filter((s) => sceneOwnerOf(s) === accountId && !(survivingSceneIds?.has(s.id)))
     : [];
   const sceneSnapshots = ownedScenes.map((s) => snapshotDisabledMiScene(s, accountId));
-  const newlyPausedQaIds = verdict.itemsToPause.filter((i) => i.kind === "quickAction").map((i) => i.id);
-  const prevRawSelection = readRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
   const targetScope = miAccountScope(accountId);
 
   const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
     ...prev,
     disabledAccountIds: [...new Set([...prev.disabledAccountIds, accountId])],
-    pendingRevalidationAccountIds: prev.pendingRevalidationAccountIds.filter((id) => miAccountScope(id) !== targetScope),
-    pausedQuickActionIds: [...new Set([...prev.pausedQuickActionIds, ...newlyPausedQaIds])],
     knownDisabledDevices: [...prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== targetScope && !snapshots.some((s) => s.id === d.id)), ...snapshots],
     knownDisabledScenes: [...prev.knownDisabledScenes.filter((s) => miAccountScope(s.accountId) !== targetScope && !sceneSnapshots.some((snap) => snap.id === s.id)), ...sceneSnapshots],
   }) });
   if (!wrote) {
     const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisableBlockedMessage(null, lang);
+    const msg = formatDisablePersistErrorMessage(lang);
     session.disableErrorByAccountId[accountId] = msg;
     host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
     host.render();
-    return { status: "blocked", verdict };
-  }
-  const pauseRes = applyPauseItemsFromVerdict({ verdict });
-  if (!pauseRes.ok) {
-    restoreRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, prevRawSelection);
-    const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisableBlockedMessage(null, lang);
-    session.disableErrorByAccountId[accountId] = msg;
-    host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-    host.render();
-    return { status: "blocked", verdict };
+    return { status: "blocked" };
   }
   delete session.disableErrorByAccountId[accountId];
 
@@ -723,10 +577,6 @@ export async function setMiAccountEnabledOnHost(
 
   clearAccountRateLimitBackoff(accountId);
   const enabledAfter = filterEnabledMiAccounts(allAccounts, resolveHostMiSelectionState(host, allAccounts));
-  // Disabling an account drops the alert-only devices and hidden index entries it owned; with no
-  // enabled account left there is nothing to evaluate, so the whole retained set goes (P3a-W).
-  if (enabledAfter.length === 0) applyMiotTypePruneSnapshot(host, null);
-  else dropMiotTypePruneSnapshotForAccount(host, accountId);
   if (enabledAfter.length === 0 || (host.settings.miSession && miAccountId(host.settings.miSession) === accountId)) {
     clearCachedXiaomiTopology(host);
   }
@@ -841,12 +691,11 @@ export function retryTimedOutHaStopOnHost(host: ConnectionsAndDiagHost): void {
 export async function setHaConnectionEnabledOnHost(
   host: ConnectionsAndDiagHost,
   enabled: boolean,
-  options: { readonly confirmPause?: boolean; readonly expectedGeneration?: number; readonly currentGeneration?: number; readonly nowMs?: number } = {},
+  options: { readonly nowMs?: number } = {},
 ): Promise<SetHaConnectionEnabledOutcome> {
   const session = getHostConnDiagSession(host);
   const haScope = haConnectionScope(host.settings.haBaseURL, host.settings.haToken);
   if (!haScope) {
-    session.pendingHaDisablePreview = null;
     session.haDisableError = null;
     host.render();
     return { status: "applied" };
@@ -854,7 +703,6 @@ export async function setHaConnectionEnabledOnHost(
   const allAccounts = resolveHostMiAccounts(host);
 
   if (enabled) {
-    session.pendingHaDisablePreview = null;
     session.haDisableError = null;
     if (isHaScopeStopTimedOut(haScope)) {
       abandonHungHaScopeInFlight(haScope);
@@ -872,13 +720,12 @@ export async function setHaConnectionEnabledOnHost(
       session.haDisableError = msg;
       host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
       host.render();
-      return { status: "blocked", verdict: null };
+      return { status: "blocked" };
     };
     if (host.settings.connectionMode === "demo" && !isDualSourceEnabled(host)) {
       const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
         ...prev,
         disabledHaScopes: prev.disabledHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
-        pendingRevalidationHaScopes: prev.pendingRevalidationHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
         knownDisabledHaDevices: prev.knownDisabledHaDevices.filter((d) => d.scope !== haScope),
         knownDisabledHaScenes: prev.knownDisabledHaScenes.filter((s) => s.scope !== haScope),
       }) });
@@ -888,7 +735,7 @@ export async function setHaConnectionEnabledOnHost(
         session.haDisableError = msg;
         host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
         host.render();
-        return { status: "blocked", verdict: null };
+        return { status: "blocked" };
       }
       clearDiagnosticsCopiedState(host);
       const drainRes = await new Promise<{ readonly ready: boolean; readonly timedOut: boolean }>((resolve) => {
@@ -900,9 +747,6 @@ export async function setHaConnectionEnabledOnHost(
       if (drainRes.ready && isHostHaEnabled(host)) {
         (host as Partial<MenuMijiaWindowsApp>).submitServiceEndpoints?.();
       }
-      revalidateAfterMiAccountReenable({
-        context: buildHostCapabilityContext(host, resolveHostMiAccounts(host)),
-      });
       host.render();
       return { status: "applied" };
     }
@@ -910,7 +754,6 @@ export async function setHaConnectionEnabledOnHost(
     const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
       ...prev,
       disabledHaScopes: prev.disabledHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
-      pendingRevalidationHaScopes: [...new Set([...prev.pendingRevalidationHaScopes, haScope])],
     }) });
     if (!wrote) {
       const lang = activeLanguage(host.settings.interfaceLanguage);
@@ -918,7 +761,7 @@ export async function setHaConnectionEnabledOnHost(
       session.haDisableError = msg;
       host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
       host.render();
-      return { status: "blocked", verdict: null };
+      return { status: "blocked" };
     }
     clearDiagnosticsCopiedState(host);
     host.render();
@@ -961,70 +804,11 @@ export async function setHaConnectionEnabledOnHost(
 
   const context = buildHostCapabilityContext(host, allAccounts);
   if (context.state.disabledHaScopes.has(haScope)) {
-    session.pendingHaDisablePreview = null;
     session.haDisableError = null;
     host.render();
     return { status: "applied" };
   }
-  const currentGen = options.currentGeneration ?? computeDisablePreviewGeneration(context);
-  const expectedGen = options.expectedGeneration !== undefined
-    ? options.expectedGeneration
-    : options.confirmPause && session.pendingHaDisablePreview?.scope === haScope
-      ? session.pendingHaDisablePreview.generation
-      : null;
-  let verdict = previewHaConnectionDisable({
-    haScope,
-    context,
-    expectedGeneration: expectedGen,
-    currentGeneration: currentGen,
-    languagePreference: host.settings.interfaceLanguage,
-  });
-  if (
-    options.confirmPause &&
-    options.expectedGeneration === undefined &&
-    verdict.blockingReasons.some((r) => r.kind === "stalePreviewGeneration")
-  ) {
-    const freshVerdict = previewHaConnectionDisable({
-      haScope,
-      context,
-      currentGeneration: currentGen,
-      languagePreference: host.settings.interfaceLanguage,
-    });
-    if (freshVerdict.disposition === "requiresPauseConfirmation") {
-      session.pendingHaDisablePreview = { scope: haScope, verdict: freshVerdict, generation: currentGen };
-      session.haDisableError = null;
-      const lang = activeLanguage(host.settings.interfaceLanguage);
-      host.replyBanner = {
-        text: formatDisableBlockedMessage(verdict, lang),
-        source: tr3("连接管理", "連線管理", "Connections", lang),
-        isError: true,
-      };
-      host.render();
-      return { status: "requiresPauseConfirmation", verdict: freshVerdict };
-    }
-    verdict = freshVerdict;
-  }
-  if (verdict.disposition === "blocked") {
-    session.pendingHaDisablePreview = null;
-    const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisableBlockedMessage(verdict, lang);
-    session.haDisableError = msg;
-    host.replyBanner = {
-      text: msg,
-      source: tr3("连接管理", "連線管理", "Connections", lang),
-      isError: true,
-    };
-    host.render();
-    return { status: "blocked", verdict };
-  }
-  if (verdict.disposition === "requiresPauseConfirmation" && !options.confirmPause) {
-    session.pendingHaDisablePreview = { scope: haScope, verdict, generation: currentGen };
-    session.haDisableError = null;
-    host.render();
-    return { status: "requiresPauseConfirmation", verdict };
-  }
 
-  session.pendingHaDisablePreview = null;
   const wasDualSource = isDualSourceEnabled(host);
   const isHaActiveMode = wasDualSource || host.settings.connectionMode === "homeAssistant";
   const dualRoutes = wasDualSource ? host.dualSourceCoordinator?.getLastMerged()?.routes : undefined;
@@ -1098,14 +882,10 @@ export async function setHaConnectionEnabledOnHost(
       ? collectHostKnownScenes(host)
       : [...(matchedCachedHa?.home.scenes ?? [])];
   const haSceneSnapshots = ownedHaScenes.map((s) => snapshotDisabledHaScene(s, haScope));
-  const newlyPausedQaIds = verdict.itemsToPause.filter((i) => i.kind === "quickAction").map((i) => i.id);
-  const prevRawSelection = readRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
 
   const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
     ...prev,
     disabledHaScopes: [...new Set([...prev.disabledHaScopes, haScope])],
-    pendingRevalidationHaScopes: prev.pendingRevalidationHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
-    pausedQuickActionIds: [...new Set([...prev.pausedQuickActionIds, ...newlyPausedQaIds])],
     knownDisabledHaDevices: [
       ...prev.knownDisabledHaDevices.filter((d) => d.scope !== haScope && !haDeviceSnapshots.some((s) => s.id === d.id)),
       ...haDeviceSnapshots,
@@ -1117,21 +897,11 @@ export async function setHaConnectionEnabledOnHost(
   }) });
   if (!wrote) {
     const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisableBlockedMessage(null, lang);
+    const msg = formatDisablePersistErrorMessage(lang);
     session.haDisableError = msg;
     host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
     host.render();
-    return { status: "blocked", verdict };
-  }
-  const pauseRes = applyPauseItemsFromVerdict({ verdict });
-  if (!pauseRes.ok) {
-    restoreRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, prevRawSelection);
-    const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisableBlockedMessage(null, lang);
-    session.haDisableError = msg;
-    host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-    host.render();
-    return { status: "blocked", verdict };
+    return { status: "blocked" };
   }
   session.haDisableError = null;
 
@@ -1162,9 +932,6 @@ export async function setHaConnectionEnabledOnHost(
   }
   clearDiagnosticsCopiedState(host);
   host.haConnectionError = null;
-  // A disabled connection keeps no alert-only cards: its sensors were read for that endpoint, and
-  // the identity entries would otherwise answer for a connection that is off (P3b-W).
-  applyHaTypePruneSnapshot(host, null);
 
   const enabledMiAfter = filterEnabledMiAccounts(allAccounts, resolveHostMiSelectionState(host, allAccounts));
   const nextDual = wasDualSource
@@ -1458,9 +1225,6 @@ async function performSignOutSingleMiAccountOnHost(
     };
     removeSignedOutMiAccountFromSelection(accountId);
     delete session.disableErrorByAccountId[accountId];
-    if (session.pendingDisablePreview?.accountId === accountId) {
-      session.pendingDisablePreview = null;
-    }
     clearAccountRateLimitBackoff(accountId);
 
     const isXiaomiSnapshot = wasDualSource || host.settings.connectionMode === "xiaomiCloud";
@@ -1533,13 +1297,6 @@ async function performSignOutSingleMiAccountOnHost(
             reason: enabledRemaining.length === 0 ? "disabled" : "signedOut",
           }) ?? null)
         : null;
-
-    // A signed-out account's retained sensors and hidden cards must go whether or not the dual-source
-    // coordinator rewrites the merged snapshot (P3a-W); the last account takes the whole set with it.
-    if (isXiaomiSnapshot) {
-      if (enabledRemaining.length === 0) applyMiotTypePruneSnapshot(host, null);
-      else dropMiotTypePruneSnapshotForAccount(host, accountId);
-    }
 
     if (isXiaomiSnapshot && host.waitingDeviceIds) {
       for (const id of removedIds) host.waitingDeviceIds.delete(id);
@@ -1663,7 +1420,6 @@ async function performSignOutSingleMiAccountOnHost(
       return reportRemoval();
     }
 
-    revalidateHostAfterAccountRemoval(host, removal.accounts);
     const rem = removal.accounts.length;
     host.saveSettings();
     host.replyBanner = {
@@ -1805,7 +1561,6 @@ export function finishAllMiAccountsSignedOutOnHost(
     clearDiagnosticsCopiedState(host);
     host.waitingDeviceIds?.clear();
   }
-  applyMiotTypePruneSnapshot(host, null);
   host.settings.cachedXiaomiDevices = [];
   host.miSessionExpired = false;
   host.cloudValuesStale = false;
@@ -1813,7 +1568,6 @@ export function finishAllMiAccountsSignedOutOnHost(
   clearAccountRateLimitBackoff();
   removeSignedOutMiAccountFromSelection(null);
   if (host.connDiagSession) {
-    host.connDiagSession.pendingDisablePreview = null;
     host.connDiagSession.disableErrorByAccountId = {};
   }
 
@@ -1849,7 +1603,6 @@ export function finishAllMiAccountsSignedOutOnHost(
       if (host.cameraLive?.activeLiveCameraId) {
         host.cameraLive.closeCameraLiveView();
       }
-      revalidateHostAfterAccountRemoval(host, []);
       return { transitionedToHASingleSource: false };
     }
     if (wasDualSource) {
@@ -1896,7 +1649,6 @@ export function finishAllMiAccountsSignedOutOnHost(
       }
       reconcileActiveCameraAfterDeviceRestore(host, dualRoutes);
     }
-    revalidateHostAfterAccountRemoval(host, []);
     return { transitionedToHASingleSource: wasDualSource };
   }
 
@@ -1912,7 +1664,6 @@ export function finishAllMiAccountsSignedOutOnHost(
     if (isFullPanelHost(host)) clearHostActivitiesOnSignOut(host);
     reconcileActiveCameraAfterDeviceRestore(host, dualRoutes);
   }
-  revalidateHostAfterAccountRemoval(host, []);
   return { transitionedToHASingleSource: false };
 }
 
@@ -1964,15 +1715,9 @@ export async function disconnectHomeAssistantOnHost(host: ConnectionsAndDiagHost
   host.settings.haToken = "";
   host.settings.cachedHAHome = null;
   host.haConnectionError = null;
-  // The retained sensors and hidden index entries belong to the endpoint just removed; nobody may
-  // keep alerting from them or answer "该设备类型已关闭" for another connection (P3b-W).
-  applyHaTypePruneSnapshot(host, null);
   setHostDualSourceEnabled(host, false, { persist: true });
   clearDiagnosticsCopiedState(host);
 
-  // Delete exactly this connection's credential slot, then drop the record. Doing it before the
-  // selection cleanup keeps the finished removal from looking like a still-disabled connection
-  // while paused items are released.
   if (removalRecord !== null) {
     haRemovalExecution = await executeConnectionRemoval(
       removalRecord,
@@ -1982,10 +1727,8 @@ export async function disconnectHomeAssistantOnHost(host: ConnectionsAndDiagHost
   clearHaScopeLifecycle(oldHaScope);
   removeDisconnectedHaFromSelection(oldHaScope);
   if (host.connDiagSession) {
-    host.connDiagSession.pendingHaDisablePreview = null;
     host.connDiagSession.haDisableError = null;
   }
-  revalidateHostAfterAccountRemoval(host, resolveHostMiAccounts(host));
 
   const tokenField = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
   if (tokenField) {
@@ -2104,7 +1847,6 @@ export async function retryConnectionRemovalOnHost(
     host.settings.haToken = "";
     host.settings.cachedHAHome = null;
     host.haConnectionError = null;
-    applyHaTypePruneSnapshot(host, null);
     clearHaScopeLifecycle(record.scope);
     removeDisconnectedHaFromSelection(record.scope);
     const tokenField = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
@@ -2561,26 +2303,9 @@ export function renderConnectionsAndDiagSection(
             const badgeHtml = isEnabled
               ? activeBadgeHtml
               : `<span class="cc-inline-pill" data-mi-account-status="disabled" style="font-size:11px;padding:2px 7px;color:#8a8f98;background:rgba(128,128,128,0.16);border:1px solid rgba(128,128,128,0.28);">${esc(tr3("已停用", "已停用", "Turned Off", lang))}</span>`;
-            const preview = session?.pendingDisablePreview?.accountId === acc.id ? session.pendingDisablePreview.verdict : null;
-            const previewSep = lang === "en" ? ", " : "、";
-            const previewShown = preview
-              ? preview.itemsToPause.slice(0, 4).map((item) => item.name).join(previewSep)
-              : "";
-            const previewSummary = preview && preview.itemsToPause.length > 4
-              ? tr3(`${previewShown} 等`, `${previewShown} 等`, `${previewShown}, etc.`, lang)
-              : previewShown;
             const disableErr = session?.disableErrorByAccountId[acc.id] ?? null;
             const disableErrHtml = disableErr
               ? `<p class="cc-field-hint" data-mi-account-disable-error="${esc(acc.id)}" style="margin:6px 0 0;color:#e74c3c;">${esc(disableErr)}</p>`
-              : "";
-            const previewHtml = preview
-              ? `<div data-mi-account-pause-preview="${esc(acc.id)}" style="margin-top:8px;padding:8px;border-radius:8px;background:rgba(230,126,34,0.12);border:1px solid rgba(230,126,34,0.28);">
-                  <p class="cc-field-hint" style="margin:0 0 6px;">${esc(tr3(`停用此账号会影响 ${preview.itemsToPause.length} 项快捷动作（${previewSummary}）。暂停后不会执行，重新启用时恢复重验。`, `停用此帳號會影響 ${preview.itemsToPause.length} 項捷徑動作（${previewSummary}）。暫停後不會執行，重新啟用時恢復重驗。`, `Turning off this account affects ${preview.itemsToPause.length} quick action(s) (${previewSummary}). They stay paused until re-enabled.`, lang))}</p>
-                  <div style="display:flex;gap:6px;justify-content:flex-end;">
-                    <button type="button" class="cc-btn-secondary" data-mi-account-cancel-disable="${esc(acc.id)}" style="padding:3px 9px;font-size:11.5px;">${esc(tr3("保持开启", "保持開啟", "Keep On", lang))}</button>
-                    <button type="button" class="cc-btn-primary" data-mi-account-confirm-disable="${esc(acc.id)}" style="padding:3px 9px;font-size:11.5px;">${esc(tr3("暂停这些项并关闭", "暫停這些項並關閉", "Pause & Turn Off", lang))}</button>
-                  </div>
-                </div>`
               : "";
             return `<div class="cc-settings-account-card" data-mi-account-card="${esc(acc.id)}" style="padding:8px 10px;margin-bottom:6px;border-radius:10px;background:rgba(128,128,128,0.08);border:1px solid rgba(128,128,128,0.14);">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -2590,7 +2315,7 @@ export function renderConnectionsAndDiagSection(
                 <div style="margin-left:auto;display:flex;gap:8px;align-items:center;">
                   <label style="display:inline-flex;align-items:center;gap:4px;margin:0;font-size:11.5px;cursor:pointer;">
                     <span>${esc(tr3("连接", "連線", "Connected", lang))}</span>
-                    <input type="checkbox" data-mi-account-enabled="${esc(acc.id)}" ${isEnabled && !preview ? "checked" : ""} />
+                    <input type="checkbox" data-mi-account-enabled="${esc(acc.id)}" ${isEnabled ? "checked" : ""} />
                   </label>
                   ${isEnabled && needsRescan ? `<button type="button" class="cc-inline-pill" data-mi-account-rescan="${esc(acc.id)}" data-mi-account-region="${esc(acc.region)}">${esc(tr3("重新扫码", "重新掃碼", "Rescan", lang))}</button>` : ""}
                   <button type="button" class="cc-btn-danger" data-mi-account-signout="${esc(acc.id)}"${session && session.signingOutAccountIds.size > 0 ? " disabled" : ""} style="padding:3px 9px;font-size:11.5px;">${esc(tr3("退出", "登出", "Sign Out", lang))}</button>
@@ -2598,7 +2323,6 @@ export function renderConnectionsAndDiagSection(
               </div>
               ${noticeHtml}
               ${disableErrHtml}
-              ${previewHtml}
             </div>`;
           })
           .join("");
@@ -2724,18 +2448,6 @@ function renderHaDisconnectRowHtml(
   const currentHaScope = haConnectionScope(ctx.settings.haBaseURL, ctx.settings.haToken);
   const haPhase = host ? getHostHaLifecyclePhase(host) : getHaScopeLifecyclePhase(currentHaScope);
   const haEnabled = host ? isHostHaEnabled(host) : !isHaScopeDisabledInStorage(currentHaScope);
-  const haPreview =
-    currentHaScope && session?.pendingHaDisablePreview?.scope === currentHaScope
-      ? session.pendingHaDisablePreview.verdict
-      : null;
-  const haPreviewSep = lang === "en" ? ", " : "、";
-  const haPreviewShown = haPreview
-    ? haPreview.itemsToPause.slice(0, 4).map((item) => item.name).join(haPreviewSep)
-    : "";
-  const haPreviewSummary =
-    haPreview && haPreview.itemsToPause.length > 4
-      ? tr3(`${haPreviewShown} 等`, `${haPreviewShown} 等`, `${haPreviewShown}, etc.`, lang)
-      : haPreviewShown;
   const haDisableErr = session?.haDisableError ?? null;
   const haDisableUiEnabled = isHostHaDisableUiEnabled(host);
   const haCheckboxBusy = haPhase === "stopping" || haPhase === "stop_timeout";
@@ -2751,15 +2463,6 @@ function renderHaDisconnectRowHtml(
     : "";
   const haDisableErrHtml = haDisableErr
     ? `<p class="cc-field-hint" data-ha-disable-error style="margin:6px 0 0;width:100%;color:#e74c3c;">${esc(haDisableErr)}</p>`
-    : "";
-  const haPreviewHtml = haPreview
-    ? `<div data-ha-pause-preview style="margin-top:8px;width:100%;padding:8px;border-radius:8px;background:rgba(230,126,34,0.12);border:1px solid rgba(230,126,34,0.28);">
-        <p class="cc-field-hint" style="margin:0 0 6px;">${esc(tr3(`停用 Home Assistant 会影响 ${haPreview.itemsToPause.length} 项快捷动作（${haPreviewSummary}）。暂停后不会执行，重新启用时恢复重验。`, `停用 Home Assistant 會影響 ${haPreview.itemsToPause.length} 項捷徑動作（${haPreviewSummary}）。暫停後不會執行，重新啟用時恢復重驗。`, `Turning off Home Assistant affects ${haPreview.itemsToPause.length} quick action(s) (${haPreviewSummary}). They stay paused until re-enabled.`, lang))}</p>
-        <div style="display:flex;gap:6px;justify-content:flex-end;">
-          <button type="button" class="cc-btn-secondary" data-ha-cancel-disable style="padding:3px 9px;font-size:11.5px;">${esc(tr3("保持开启", "保持開啟", "Keep On", lang))}</button>
-          <button type="button" class="cc-btn-primary" data-ha-confirm-disable style="padding:3px 9px;font-size:11.5px;">${esc(tr3("暂停这些项并关闭", "暫停這些項並關閉", "Pause & Turn Off", lang))}</button>
-        </div>
-      </div>`
     : "";
   const haDisconnectHint = hasHAToken
     ? haPhase === "stop_timeout"
@@ -2819,12 +2522,10 @@ function renderHaDisconnectRowHtml(
           <button type="button" class="cc-btn-danger" id="btn-disconnect-ha" ${hasHAToken || ctx.settings.connectionMode === "homeAssistant" || dualChecked ? "" : "disabled"}>${esc(tr3("断开连接", "中斷連線", "Disconnect", lang))}</button>
         </div>
         ${haDisableErrHtml}
-        ${haPreviewHtml}
       </div>`;
 }
 
 function bindHaDisconnectRowScope(host: ConnectionsAndDiagHost, scopeRoot: ParentNode): void {
-  const session = getHostConnDiagSession(host);
   const onClick = (sel: string, fn: () => void) =>
     bindElementListener(scopeRoot.querySelector<HTMLButtonElement>(sel), "click", () => fn());
 
@@ -2841,13 +2542,6 @@ function bindHaDisconnectRowScope(host: ConnectionsAndDiagHost, scopeRoot: Paren
   });
   onClick("[data-ha-reenable]", () => {
     void setHaConnectionEnabledOnHost(host, true);
-  });
-  onClick("[data-ha-confirm-disable]", () => {
-    void setHaConnectionEnabledOnHost(host, false, { confirmPause: true });
-  });
-  onClick("[data-ha-cancel-disable]", () => {
-    session.pendingHaDisablePreview = null;
-    host.render();
   });
   onClick("#btn-disconnect-ha", () => void disconnectHomeAssistantOnHost(host));
 }
@@ -2891,23 +2585,6 @@ export function bindConnectionsAndDiagEvents(host: ConnectionsAndDiagHost): void
       const targetAccountId = el.dataset.miAccountEnabled;
       if (!targetAccountId) return;
       void setMiAccountEnabledOnHost(host, targetAccountId, el.checked);
-    });
-  });
-  host.root.querySelectorAll<HTMLButtonElement>("[data-mi-account-confirm-disable]").forEach((btn) => {
-    bindElementListener(btn, "click", (el) => {
-      const targetAccountId = el.dataset.miAccountConfirmDisable;
-      if (!targetAccountId) return;
-      void setMiAccountEnabledOnHost(host, targetAccountId, false, { confirmPause: true });
-    });
-  });
-  host.root.querySelectorAll<HTMLButtonElement>("[data-mi-account-cancel-disable]").forEach((btn) => {
-    bindElementListener(btn, "click", (el) => {
-      const targetAccountId = el.dataset.miAccountCancelDisable;
-      if (!targetAccountId) return;
-      if (session.pendingDisablePreview?.accountId === targetAccountId) {
-        session.pendingDisablePreview = null;
-      }
-      host.render();
     });
   });
   host.root.querySelectorAll<HTMLButtonElement>("[data-connection-removal-retry]").forEach((btn) => {

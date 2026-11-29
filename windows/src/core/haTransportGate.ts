@@ -35,6 +35,7 @@ export function isHaBlockedRequestError(error: unknown): error is HaBlockedReque
   );
 }
 
+export const DISABLED_CONNECTIONS_STORAGE_KEY = "menumijia.windows.disabledConnections.v1";
 export const CAPABILITY_SELECTION_STORAGE_KEY = "menumijia.windows.capabilitySelection.v1";
 
 const HA_NATIVE_CANCEL_READY = true;
@@ -107,7 +108,9 @@ export function isHaScopeDisabledInStorage(
   const backing = storage === undefined ? defaultStorage() : storage;
   if (!backing) return false;
   try {
-    const raw = backing.getItem(CAPABILITY_SELECTION_STORAGE_KEY);
+    const raw =
+      backing.getItem(DISABLED_CONNECTIONS_STORAGE_KEY) ??
+      backing.getItem(CAPABILITY_SELECTION_STORAGE_KEY);
     if (!raw) return false;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;

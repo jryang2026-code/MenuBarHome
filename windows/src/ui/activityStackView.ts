@@ -33,7 +33,7 @@ import type { MenuMijiaWindowsApp } from "./app.js";
 import type { ReplyBannerState } from "./appTypes.js";
 import { SF_ICONS } from "./appConstants.js";
 import { filterSafetyAlertsByGuardPrefs, loadSafetyGuardPrefs } from "./safetySettingsView.js";
-import { getHostDualSourceState, getHostMiAccountsState, haCacheIfEnabled, isDualSourceEnabled, safetyRetainedHADeviceFacets, safetyRetainedHADevices } from "./cloudRefresh.js";
+import { getHostDualSourceState, getHostMiAccountsState, haCacheIfEnabled, isDualSourceEnabled } from "./cloudRefresh.js";
 import { withAliases } from "./panelPrefs.js";
 import { resetPanelSplitTransientState } from "./panelSplitTiles.js";
 import {
@@ -146,48 +146,15 @@ function aliasedHostDevices(host: MenuMijiaWindowsApp): SmartDevice[] {
  * that is no longer live drops them, so a signed-out account or a removed Home Assistant connection
  * cannot keep alerting from stale data.
  */
-function safetyRetainedDeviceIds(host: MenuMijiaWindowsApp): Set<string> {
-  const mi = host.safetyRetainedDevices ?? [];
-  const ha = host.safetyRetainedHADevices ?? [];
-  // Nothing retained at all is the common case: skip the scope checks that prove it is still live.
-  if (mi.length === 0 && ha.length === 0) return new Set<string>();
-  const ids = new Set<string>();
-  if (host.settings.connectionMode === "xiaomiCloud" || isDualSourceEnabled(host)) {
-    for (const device of mi) ids.add(device.id);
-  }
-  // The Home Assistant half already answers for its own connection: an endpoint or mode change
-  // drops it, so a removed connection cannot keep alerting from its last snapshot (P3b-W).
-  for (const device of safetyRetainedHADevices(host)) ids.add(device.id);
-  return ids;
-}
-
-/** Cards plus the alert-only devices, and the facets of both, for `SafetyMonitor` only. */
 function safetyEvaluationDevices(host: MenuMijiaWindowsApp, cards: readonly SmartDevice[]): {
   readonly devices: SmartDevice[];
   readonly facets: Readonly<Record<string, readonly FacetControl[]>>;
 } {
-  const retainedIds = safetyRetainedDeviceIds(host);
-  if (retainedIds.size === 0) return { devices: [...cards], facets: host.deviceFacets };
-  const retained = [
-    ...(host.safetyRetainedDevices ?? []),
-    ...safetyRetainedHADevices(host),
-  ].filter((device) => retainedIds.has(device.id));
-  const prefs = host.layout ?? host.settings?.layout;
-  return {
-    devices: [...cards, ...(prefs ? withAliases(prefs, retained) : retained)],
-    facets: {
-      ...host.deviceFacets,
-      ...(host.safetyRetainedDeviceFacets ?? {}),
-      ...safetyRetainedHADeviceFacets(host),
-    },
-  };
+  return { devices: [...cards], facets: host.deviceFacets };
 }
 
-/** Ids the alert feed may still show: the visible cards plus their alert-only siblings. */
-function alertDeviceIds(host: MenuMijiaWindowsApp, devices: readonly SmartDevice[]): Set<string> {
-  const ids = new Set(devices.map((device) => device.id));
-  for (const id of safetyRetainedDeviceIds(host)) ids.add(id);
-  return ids;
+function alertDeviceIds(_host: MenuMijiaWindowsApp, devices: readonly SmartDevice[]): Set<string> {
+  return new Set(devices.map((device) => device.id));
 }
 
 function deviceTelemetrySignature(devices: readonly SmartDevice[]): string {
@@ -199,9 +166,7 @@ function deviceTelemetrySignature(devices: readonly SmartDevice[]): string {
 function isLiveSnapshotReadyForTelemetry(host: MenuMijiaWindowsApp): boolean {
   const mode = host.settings.connectionMode;
   if (mode === "demo") return false;
-  // A home whose kept types are all turned off has no cards left, yet its retained sensors must
-  // still be evaluated, so an alert-only snapshot counts as live (P3a-W).
-  if (host.devices.length === 0 && safetyRetainedDeviceIds(host).size === 0) return false;
+  if (host.devices.length === 0) return false;
   if (host.valuesAreStale) return false;
   if (mode === "homeAssistant" && Boolean(host.haConnectionError)) return false;
   if (mode === "xiaomiCloud" && Boolean(host.miSessionExpired)) return false;

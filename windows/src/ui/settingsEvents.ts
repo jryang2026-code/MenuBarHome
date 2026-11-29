@@ -21,9 +21,8 @@ import { type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
 import type { ConnectionMode, PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
 import { demoDevices, demoScenes } from "./demo.js";
 import { clearHostSessionAndDualSourceState, submitServiceEndpoints } from "./appLifecycle.js";
-import type { CapabilityIndexedDevice } from "../core/capabilityReferenceVerdict.js";
-import { applyHaTypePruneSnapshot, applyMiotTypePruneSnapshot, buildHostCapabilityContext, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled } from "./cloudRefresh.js";
-import { haConnectionScope, removeDisconnectedHaFromSelection, revalidateAfterMiAccountReenable } from "../core/miAccountControl.js";
+import { haCacheIfEnabled, isHostHaEnabled } from "./cloudRefresh.js";
+import { haConnectionScope, removeDisconnectedHaFromSelection } from "../core/miAccountControl.js";
 import { clearConnectionRemovals, pendingConnectionRemovalScopes } from "../core/connectionRemoval.js";
 import { clearHaScopeLifecycle } from "../core/haTransportGate.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
@@ -37,7 +36,6 @@ import { switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
 import { invokeTauriVoid } from "./transport.js";
 import { bindSafetySettingsEvents } from "./safetySettingsView.js";
 import { bindConnectionsAndDiagEvents, copyDiagnosticsReportOnHost, type ConnectionsAndDiagHost } from "./connectionsAndDiagView.js";
-import { bindDeviceTypeSelectionEvents, clearDeviceTypeSelectionSession } from "./deviceTypeSelectionView.js";
 import {
   clearSettingsHighlight,
   getSettingsTabSpec,
@@ -66,15 +64,6 @@ export interface SettingsEventsHost extends SourceSwitchHost {
     closeCameraLiveView(): void;
   };
   devices: SmartDevice[];
-  /** Off-panel Mi devices of the current snapshot, kept only for enabled safety alerts (P3a-W). */
-  safetyRetainedDevices?: SmartDevice[];
-  safetyRetainedDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  hiddenMiDevices?: readonly CapabilityIndexedDevice[];
-  /** The Home Assistant half of the same snapshot (P3b-W); see `applyHaTypePruneSnapshot`. */
-  haTypePruneScope?: string | null;
-  safetyRetainedHADevices?: SmartDevice[];
-  safetyRetainedHADeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  hiddenHADevices?: readonly CapabilityIndexedDevice[];
   scenes: HomeScene[];
   environmentReadings: EnvironmentReading[];
   homes: HomeOption[];
@@ -107,8 +96,6 @@ export interface SettingsEventsHost extends SourceSwitchHost {
   startUpdateInstall(): Promise<void>;
   startXiaomiQRLogin(): Promise<void>;
   escapeHtml?(value: string): string;
-  /** Demo sample cards for the stored device types; falls back to the full sample home (P4b-W). */
-  demoDevicesForEnabledTypes?(): SmartDevice[];
   /** False while startup credential hydration is still reading the vault. */
   readonly timerCredentialsReady?: boolean;
 }
@@ -253,7 +240,6 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   switchSource(host, "settings-sign-out-revoke-all");
   host.clearPendingHighRisk();
 
-  applyMiotTypePruneSnapshot(host, null);
   host.settings.miSession = null;
   host.settings.cachedXiaomiDevices = [];
   host.settings.selectedHomeId = null;
@@ -277,13 +263,12 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   host.settings.haBaseURL = "";
   host.settings.haToken = "";
   host.settings.cachedHAHome = null;
-  applyHaTypePruneSnapshot(host, null);
 
   const session = getSettingsSession(host);
   cancelSettingsHaDiscovery(session, true);
 
   host.settings.connectionMode = "demo";
-  host.devices = host.demoDevicesForEnabledTypes?.() ?? demoDevices();
+  host.devices = demoDevices();
   host.scenes = demoScenes();
   host.environmentReadings = [];
   host.homes = [];
@@ -451,14 +436,10 @@ function commitSettingsSave(host: SettingsEventsHost): void {
   if (prevHaScope && (prevHaScope !== nextHaScope || nextHaToken === "")) {
     clearHaScopeLifecycle(prevHaScope);
     removeDisconnectedHaFromSelection(prevHaScope);
-    const maybeConnSession = (host as { connDiagSession?: { pendingHaDisablePreview: unknown; haDisableError: unknown } }).connDiagSession;
+    const maybeConnSession = (host as { connDiagSession?: { haDisableError: unknown } }).connDiagSession;
     if (maybeConnSession) {
-      maybeConnSession.pendingHaDisablePreview = null;
       maybeConnSession.haDisableError = null;
     }
-    revalidateAfterMiAccountReenable({
-      context: buildHostCapabilityContext(appHost),
-    });
   }
 
   host.saveSettings(true);
@@ -519,9 +500,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
   }
 
   syncSettingsSaveHint(host);
-  // A closed sheet ends the device-type draft (CODING_STANDARDS §13): reopening Settings starts from
-  // the stored selection, not from an abandoned preview.
-  if (host.activeSheet === "none") clearDeviceTypeSelectionSession(host);
 
   if (host.activeSheet === "onboarding") {
     bindSafetySettingsEvents(host);
@@ -753,15 +731,9 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
       host.replyBanner = null;
       host.settings.connectionMode = mode;
       if (mode !== "xiaomiCloud") host.cloudValuesStale = false;
-      // Leaving Mi behind must also drop the alert-only devices and hidden index entries it left in
-      // the panel; the refresh paths only rewrite them while a Mi source is still selected (P3a-W).
-      if (mode !== "xiaomiCloud" && !isDualSourceEnabled(host)) applyMiotTypePruneSnapshot(host, null);
-      // Symmetrically, the Home Assistant alert-only cards and hidden entries belong to the endpoint
-      // this switch is leaving (P3b-W).
-      if (mode !== "homeAssistant" && !isDualSourceEnabled(host)) applyHaTypePruneSnapshot(host, null);
       host.selectRoom(null);
       if (mode === "demo") {
-        host.devices = host.demoDevicesForEnabledTypes?.() ?? demoDevices();
+        host.devices = demoDevices();
         host.scenes = demoScenes();
       } else if (mode === "xiaomiCloud") {
         host.devices = structuredClone(host.settings.cachedXiaomiDevices);
@@ -794,7 +766,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
 
   bindSafetySettingsEvents(host);
   bindConnectionsAndDiagEvents(host);
-  bindDeviceTypeSelectionEvents(host);
 
   syncSettingsHaDiscoveryUi(host, session);
 

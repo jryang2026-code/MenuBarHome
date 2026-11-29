@@ -7,7 +7,6 @@ import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { createTransport } from "../src/ui/transport.js";
 import {
-  buildHostCapabilityContext,
   getHostHaLifecyclePhase,
   getHostMiAccountsStore,
   haCacheIfEnabled,
@@ -25,11 +24,8 @@ import {
 } from "../src/ui/connectionsAndDiagView.js";
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
 import {
-  enqueueIncomingOpenUrl,
   executeBuiltInQuickAction,
-  hasPendingUrlConfirmation,
 } from "../src/ui/speechGuard.js";
-import { DEVICE_CATEGORY_IDS } from "../src/core/capabilityManifest.js";
 import { onOpenURL, type AppURLCommandHost } from "../src/core/appUrlCommand.js";
 import {
   tickSafetyAndHealth,
@@ -61,7 +57,6 @@ import { makeMiAccount } from "../src/core/miAccountsStore.js";
 import {
   MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
   haConnectionScope,
-  previewHaConnectionDisable,
   resolveMiAccountSelectionState,
   writeMiAccountSelectionMutation,
 } from "../src/core/miAccountControl.js";
@@ -331,14 +326,11 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       hasExistingPreferences: true,
     });
     initialState.persistIfMigrationReady();
-    const seededRaw = JSON.parse(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY)!) as Record<string, unknown>;
-    seededRaw["futureCapabilityField"] = { keep: 42 };
-    localStorage.setItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, JSON.stringify(seededRaw));
 
     const stripId = app.devices.find((d) => d.name === "HA灯带")!.id;
     const nowMs = 1_760_000_000_000;
 
-    const dis = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
+    const dis = await setHaConnectionEnabledOnHost(app, false, { nowMs });
     assert.equal(dis.status, "applied");
     assert.equal(app.devices.length, 0);
     assert.equal(app.scenes.length, 0);
@@ -347,7 +339,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
 
     const savedAfterDisable = JSON.parse(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY)!) as Record<string, unknown>;
     assert.equal(savedAfterDisable["schemaVersion"], 1);
-    assert.deepEqual(savedAfterDisable["futureCapabilityField"], { keep: 42 });
     assert.deepEqual(savedAfterDisable["disabledHaScopes"], [HA_SCOPE]);
 
     app.settings.haBaseURL = `${HA_URL}/api`;
@@ -362,8 +353,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     });
     assert.equal(haConnectionScope(app.settings.haBaseURL, app.settings.haToken), HA_SCOPE);
     assert.equal(rotated.disabledHaScopes.has(HA_SCOPE), true);
-    assert.equal(rotated.selection.enabledConnections.includes("home-assistant"), false);
-    assert.equal(rotated.selection.enabledConnectionScopes.includes(HA_SCOPE), false);
     assert.equal(rotated.knownDisabledHaDevices.some((d) => d.rawHaId === stripId && d.entityIds.includes("light.ha_strip")), true);
     assert.equal(rotated.knownDisabledHaScenes.some((s) => s.entityId === "scene.ha_movie"), true);
 
@@ -378,7 +367,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       hasExistingPreferences: true,
     });
     assert.equal(afterDisconnect.disabledHaScopes.size, 0);
-    assert.equal(afterDisconnect.pendingRevalidationHaScopes.size, 0);
     assert.equal(afterDisconnect.knownDisabledHaDevices.length, 0);
     assert.equal(afterDisconnect.knownDisabledHaScenes.length, 0);
   });
@@ -414,7 +402,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     app.openSettingsSheet("connection");
     assert.ok(document.querySelector<HTMLInputElement>("[data-ha-connection-enabled]"));
 
-    const disOutcome = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    const disOutcome = await setHaConnectionEnabledOnHost(app, false);
     assert.equal(disOutcome.status, "applied");
     assert.equal(getHostHaLifecyclePhase(app), "stopping");
     assert.match(document.body.textContent ?? "", /正在停止/);
@@ -483,7 +471,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     const snapsWhenGen1Started = h.countCmd("ha_snapshot");
     assert.equal(snapsWhenGen1Started, beforeGen1 + 1);
 
-    await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    await setHaConnectionEnabledOnHost(app, false);
     assert.equal(getHostHaLifecyclePhase(app), "stopping");
 
     useDeferred = false;
@@ -507,7 +495,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(app.devices.some((d) => d.name === "HA灯带"), true);
   });
 
-  it("previews affected quickActions, supports cancel & atomic rollback, and revalidates only after fresh HA snapshot on re-enable", async () => {
+  it("supports atomic rollback on storage failure and clears disabled HA snapshots after fresh HA snapshot on re-enable", async () => {
     let failNextSnapshot = false;
     const h = makeHarness({
       onHaSnapshot: async () => {
@@ -524,21 +512,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
 
     const nowMs = 1_760_500_000_000;
 
-    const directPreview = previewHaConnectionDisable({
-      haScope: HA_SCOPE,
-      context: buildHostCapabilityContext(app),
-    });
-    assert.equal(directPreview.disposition, "requiresPauseConfirmation");
-    const previewIds = new Set(directPreview.itemsToPause.map((i) => `${i.kind}:${i.id}`));
-    assert.equal(previewIds.has("quickAction:lightsOff"), true);
-
     app.openSettingsSheet("connection");
-    const firstAsk = await setHaConnectionEnabledOnHost(app, false, { nowMs });
-    assert.equal(firstAsk.status, "requiresPauseConfirmation");
-    assert.equal(document.querySelector<HTMLInputElement>("[data-ha-connection-enabled]")?.checked, true);
-    document.querySelector<HTMLButtonElement>("[data-ha-cancel-disable]")!.click();
-    assert.equal(isHostHaEnabled(app), true);
-
     const rawSelectionBefore = localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
     const origSetItem = localStorage.setItem.bind(localStorage);
     let activeFail = true;
@@ -551,7 +525,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       },
     });
     try {
-      const failedCommit = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
+      const failedCommit = await setHaConnectionEnabledOnHost(app, false, { nowMs });
       assert.equal(failedCommit.status, "blocked");
     } finally {
       activeFail = false;
@@ -560,7 +534,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(isHostHaEnabled(app), true);
     assert.equal(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY), rawSelectionBefore);
 
-    const committed = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
+    const committed = await setHaConnectionEnabledOnHost(app, false, { nowMs });
     assert.equal(committed.status, "applied");
     assert.equal(isHostHaEnabled(app), false);
 
@@ -575,8 +549,8 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       connectionMode: "homeAssistant",
       hasExistingPreferences: true,
     });
-    assert.equal(stateAfterFailedSnap.pendingRevalidationHaScopes.has(HA_SCOPE), true);
-    assert.equal(stateAfterFailedSnap.pausedQuickActionIds.has("lightsOff"), true);
+    assert.equal(stateAfterFailedSnap.disabledHaScopes.has(HA_SCOPE), false);
+    assert.ok(stateAfterFailedSnap.knownDisabledHaDevices.length > 0);
     assert.equal(h.countCmd("ha_execute"), execBeforeReenable);
 
     failNextSnapshot = false;
@@ -590,8 +564,8 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       connectionMode: "homeAssistant",
       hasExistingPreferences: true,
     });
-    assert.equal(stateAfterGoodSnap.pendingRevalidationHaScopes.has(HA_SCOPE), false);
-    assert.equal(stateAfterGoodSnap.pausedQuickActionIds.has("lightsOff"), false);
+    assert.equal(stateAfterGoodSnap.knownDisabledHaDevices.length, 0);
+    assert.equal(stateAfterGoodSnap.knownDisabledHaScenes.length, 0);
   });
 
   it("isolates dual-source HA disable: keeps paired Xiaomi+HA device online via Xiaomi with 0 HA calls, snapshots only pure-HA items, preserves Xiaomi camera live, and reports accurate footer status", async () => {
@@ -633,13 +607,13 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
 
     setHostDeviceSourcePin(app, pairedBefore.id, "homeAssistant");
     app.cameraLive.activeLiveCameraId = haCam.id;
-    await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    await setHaConnectionEnabledOnHost(app, false);
     assert.equal(app.cameraLive.activeLiveCameraId, null);
 
     await setHaConnectionEnabledOnHost(app, true);
     const miCamAfterReenable = app.devices.find((d) => d.name === "客厅摄像机")!;
     app.cameraLive.activeLiveCameraId = miCamAfterReenable.id;
-    await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    await setHaConnectionEnabledOnHost(app, false);
     assert.equal(app.cameraLive.activeLiveCameraId, miCamAfterReenable.id);
 
     assert.equal(app.devices.some((d) => d.name === "HA灯带"), false);
@@ -678,7 +652,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(dualHealthyMiStatus.tone, "online");
     assert.match(dualHealthyMiStatus.sources.find((s) => s.id === "ha")?.statusText ?? dualHealthyMiStatus.text, /已停用/);
 
-    await setMiAccountEnabledOnHost(app, ACC_A, false, { confirmPause: true });
+    await setMiAccountEnabledOnHost(app, ACC_A, false);
     assert.match(resolveConnectionStatus(app).text, /已停用/);
 
     setHostDualSourceEnabled(app, false, { persist: true });
@@ -734,7 +708,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     app.render();
     assert.ok(document.querySelector<HTMLElement>(`[data-high-risk-confirm="${heaterDev.id}"]`));
 
-    const dis = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    const dis = await setHaConnectionEnabledOnHost(app, false);
     assert.equal(dis.status, "applied");
     assert.equal(app.pendingHighRisk, null);
     assert.equal(app.pendingSuggestions.length, 0);
@@ -820,7 +794,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.match(bannerText(), /Home Assistant 已停用/);
     assert.equal(app.pendingHighRisk, null);
     await setHaConnectionEnabledOnHost(app, true);
-    await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    await setHaConnectionEnabledOnHost(app, false);
 
     const urlToasts: string[] = [];
     let urlConfirmHandler: () => Promise<boolean> = async () => true;
@@ -866,7 +840,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     urlConfirmHandler = () => urlConfirmDeferred.promise;
     const inFlightUrl = onOpenURL(`menumijia://power?device=${encodeURIComponent(stripDev.id)}&state=off`, makeUrlHost());
     await new Promise((r) => setTimeout(r, 0));
-    await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    await setHaConnectionEnabledOnHost(app, false);
     urlConfirmDeferred.resolve(true);
     await inFlightUrl;
     assert.match(urlToasts.at(-1) ?? "", /Home Assistant 已停用/);
@@ -1039,7 +1013,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     );
     assert.equal(h.countCmd("ha_http"), haHttpCallsBefore);
 
-    await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    await setHaConnectionEnabledOnHost(app, false);
     assert.equal(getHostHaLifecyclePhase(app), "stopping");
     const stop = h.tauriCalls.find((call) => call.cmd === "ha_set_connection" && call.args["baseUrl"] === null)!;
     assert.equal("generation" in stop.args, false);
@@ -1061,7 +1035,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.ok(Number(last.args["generation"]) > Number(stop.result));
 
     app.settings.connectionMode = "demo";
-    await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    await setHaConnectionEnabledOnHost(app, false);
     await app.endpointSubmission;
     await setHaConnectionEnabledOnHost(app, true);
     await app.endpointSubmission;
@@ -1076,7 +1050,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     await app.endpointSubmission;
     rejectStop = true;
     const nextScope = haConnectionScope(HA_URL, app.settings.haToken)!;
-    const disReject = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    const disReject = await setHaConnectionEnabledOnHost(app, false);
     assert.equal(disReject.status, "applied");
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(getHaScopeInFlightCount(nextScope), 0);
@@ -1110,7 +1084,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     app.submitServiceEndpoints();
     await app.endpointSubmission;
 
-    const dis = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    const dis = await setHaConnectionEnabledOnHost(app, false);
     assert.equal(dis.status, "applied");
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(isHaScopeStopTimedOut(HA_SCOPE), true);
@@ -1208,7 +1182,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     const inFlightRefresh = app.refreshHADevices(false);
     await new Promise((r) => setTimeout(r, 0));
 
-    const dis = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true });
+    const dis = await setHaConnectionEnabledOnHost(app, false);
     assert.equal(dis.status, "applied");
     assert.equal(getHostHaLifecyclePhase(app), "stopping");
 
@@ -1329,116 +1303,5 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       }) ?? "";
     assert.match(offlineBanner, /Home Assistant.*已停用/);
     assert.doesNotMatch(offlineBanner, /离线|turned off/i);
-  });
-
-  it("refuses closed HA device types before link prompts, excludes them from 全关, and rejects queued companion links with zero writes (#346 / P3b-W)", async () => {
-    const h = makeHarness();
-    const { app } = h;
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = HA_URL;
-    app.settings.haToken = "{{SECRET_7swvbi2f}}";
-    app.settings.allowDirectURLControl = false;
-    await app.refreshHADevices(false);
-    const strip = app.devices.find((d) => d.name === "HA灯带")!;
-    assert.ok(strip && app.allOffTargets.some((d) => d.id === strip.id));
-
-    assert.equal(app.setEnabledDeviceCategories(DEVICE_CATEGORY_IDS.filter((c) => c !== "light")), true);
-    assert.ok(app.devices.some((d) => d.id === strip.id));
-    const writesBefore = h.countCmd("ha_execute");
-
-    await enqueueIncomingOpenUrl(app, `menumijia://power?device=${encodeURIComponent(strip.id)}&on=false`);
-    assert.equal(hasPendingUrlConfirmation(app), false);
-    assert.match(app.replyBanner?.text ?? "", /该设备类型已关闭/);
-
-    assert.equal(app.allOffTargets.some((d) => d.id === strip.id), false);
-    app.settings.allowDirectURLControl = true;
-    await enqueueIncomingOpenUrl(app, "menumijia://scene?name=allOff");
-    assert.doesNotMatch(app.replyBanner?.text ?? "", /该设备类型已关闭/);
-    assert.equal(h.countCmd("ha_execute"), writesBefore);
-
-    app.devices = app.devices.filter((d) => d.id !== strip.id);
-    app.haTypePruneScope = HA_SCOPE;
-    app.hiddenHADevices = [{
-      id: strip.id,
-      name: strip.name,
-      category: "light",
-      connection: "home-assistant",
-      sourceScope: HA_SCOPE,
-      isSourceAvailable: true,
-      upstreamHiddenOrDisabled: false,
-      participatesInAllOff: true,
-      safetySignals: [],
-      readKeys: ["light.ha_strip"],
-      safetyReadKeys: [],
-    }];
-    app.replyBanner = null;
-    await enqueueIncomingOpenUrl(app, `menumijia://power?device=${encodeURIComponent(strip.id)}&on=true`);
-    const readBannerText = (): string => app.replyBanner?.text ?? "";
-    assert.match(readBannerText(), /该设备类型已关闭/);
-    assert.equal(h.countCmd("ha_execute"), writesBefore);
-  });
-
-  it("filters a batch of closed devices without reloading capabilities for every URL all-off candidate", async (test) => {
-    const h = makeHarness();
-    const { app } = h;
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = HA_URL;
-    app.settings.haToken = "{{SECRET_7swvbi2f}}";
-    await app.refreshHADevices(false);
-    const strip = app.devices.find((d) => d.name === "HA灯带")!;
-    const candidateCount = 24;
-    app.devices = Array.from({ length: candidateCount }, (_, index) => ({
-      ...strip,
-      id: `${strip.id}-${index}`,
-    }));
-    assert.equal(app.setEnabledDeviceCategories(DEVICE_CATEGORY_IDS.filter((c) => c !== "light")), true);
-    app.settings.allowDirectURLControl = true;
-    const readStorage = test.mock.method(localStorage, "getItem");
-
-    await enqueueIncomingOpenUrl(app, "menumijia://scene?name=allOff");
-    const selectionReads = readStorage.mock.calls.filter(({ arguments: [key] }) => key === MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
-    assert.ok(selectionReads.length < candidateCount, `loaded capabilities ${selectionReads.length} times for ${candidateCount} candidates`);
-    assert.equal(h.countCmd("ha_execute"), 0);
-    assert.match(app.replyBanner?.text ?? "", /已关闭 0 台.*另有 24 台已跳过/);
-  });
-
-  it("reports all-off skips in the panel and URL replies in all supported languages", async () => {
-    const h = makeHarness({
-      onHaSnapshot: async () => {
-        const snapshot = makeHaSnapshotPayload();
-        return {
-          ...snapshot,
-          entities: [...snapshot.entities as unknown[], { entity_id: "fan.ha_fan", device_id: "ha-dev-heater" }],
-          states: [...snapshot.states as unknown[], { entity_id: "fan.ha_fan", state: "on", attributes: { friendly_name: "HA风扇", percentage: 50 } }],
-        };
-      },
-    });
-    const { app } = h;
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = HA_URL;
-    app.settings.haToken = "{{SECRET_7swvbi2f}}";
-    await app.refreshHADevices(false);
-    const devices = structuredClone(app.devices);
-    assert.equal(app.setEnabledDeviceCategories(DEVICE_CATEGORY_IDS.filter((c) => c !== "light")), true);
-    app.settings.allowDirectURLControl = true;
-
-    for (const [language, expected] of [
-      ["zh-Hans", /已关闭 1 台.*另有 1 台已跳过/],
-      ["zh-Hant", /已關閉 1 台.*另有 1 台已跳過/],
-      ["en", /Switched off 1 devices\. Skipped 1 other devices\./],
-    ] as const) {
-      setLanguage(language);
-      for (const source of ["panel", "url"] as const) {
-        app.devices = structuredClone(devices);
-        const before = h.countCmd("ha_execute");
-        if (source === "panel") {
-          await (app as unknown as { turnAllOff(): Promise<void> }).turnAllOff();
-        } else {
-          await enqueueIncomingOpenUrl(app, "menumijia://scene?name=allOff");
-        }
-        assert.match(app.replyBanner?.text ?? "", expected, `${language} ${source}`);
-        assert.equal(h.countCmd("ha_execute") - before, 1);
-      }
-    }
   });
 });

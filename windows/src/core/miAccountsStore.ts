@@ -41,8 +41,6 @@ import { environmentReadingPriority,
   type SmartDevice,
   type SynthesizedHome,
 } from "./models.js";
-import { buildMiotTypePrunePlan, miotRoundClosesCategory } from "./miotTypePruning.js";
-import type { CapabilityIndexedDevice, CapabilitySelection, SafetySignalKind } from "./capabilityReferenceVerdict.js";
 import { clearPersistedMiSessionExpired,
   clearPersistedMiSessionExpiredFor,
   defaultStorage,
@@ -726,13 +724,6 @@ export interface AccountChildSnapshot { readonly account: MiAccount;
   readonly propValues?: ReadonlyMap<string, unknown>;
   readonly specs: Readonly<Record<string, MiotDeviceSpec>>;
   readonly lightGroupOwners: ReadonlyMap<string, string>;
-  /** Devices of a turned-off category whose enabled alerts still need their signal (P3a-W). */
-  readonly safetyDevices?: readonly AccountScopedSmartDevice[];
-  readonly safetyDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  /** Index entries of the cards the type selection withholds, for the host write gate. */
-  readonly hiddenDevices?: readonly CapabilityIndexedDevice[];
-  /** The prune plan's per-card signals, drawn or not, for the device-type preview. */
-  readonly safetySignalsByDeviceId?: Readonly<Record<string, readonly SafetySignalKind[]>>;
   readonly status: ConnectionStatus;
   readonly tokenStatus: MiAccountTokenStatus;
   readonly error?: unknown;
@@ -752,13 +743,6 @@ export interface MergedMiAccountsSnapshot {
   readonly lightGroupOwners: Map<string, string>;
   readonly resetSelectedHome: boolean;
   readonly staleDeviceIds: ReadonlySet<string>;
-  /** Union of the children's alert-only devices and their facets; never shown as cards. */
-  readonly safetyDevices?: readonly AccountScopedSmartDevice[];
-  readonly safetyDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
-  /** Union of the children's withheld index entries, for the host write gate. */
-  readonly hiddenDevices?: readonly CapabilityIndexedDevice[];
-  /** First-seen union of the connected children's per-card signals. */
-  readonly safetySignalsByDeviceId?: Readonly<Record<string, readonly SafetySignalKind[]>>;
 }
 
 export function buildHomeOptionsFromMiRooms(rooms: readonly MiRoom[],
@@ -932,12 +916,6 @@ export function mergeMiAccountSnapshots(accounts: readonly MiAccount[],
   const allDevicesByAccount: Record<string, readonly MiDeviceRecord[]> = {};
   const allRoomsByAccount: Record<string, readonly MiRoom[]> = {};
   const specsByModel: Record<string, MiotDeviceSpec> = {};
-  const safetyDevices: AccountScopedSmartDevice[] = [];
-  const safetyDeviceFacets: Record<string, readonly FacetControl[]> = {};
-  const safetyDeviceIds = new Set<string>();
-  const hiddenDevices: CapabilityIndexedDevice[] = [];
-  const hiddenDeviceIds = new Set<string>();
-  const safetySignalsByDeviceId: Record<string, readonly SafetySignalKind[]> = Object.create(null);
 
   for (const account of accounts) { const child = children[account.id];
     if (!child) continue;
@@ -948,28 +926,6 @@ export function mergeMiAccountSnapshots(accounts: readonly MiAccount[],
     allDevicesByAccount[account.id] = child.allDevices;
     allRoomsByAccount[account.id] = child.allRooms;
     for (const [model, spec] of Object.entries(child.specs)) { if (!specsByModel[model]) specsByModel[model] = spec;
-    }
-
-    // Alert-only devices stay off the panel but still feed evaluation, so a connected account's
-    // retained sensors merge first-seen like cards do. Two accounts can hold the same raw did, and
-    // their index entries are only the same device when the source scope matches too.
-    if (isConnected) { for (const device of child.safetyDevices ?? []) { if (safetyDeviceIds.has(device.id)) continue;
-        safetyDeviceIds.add(device.id);
-        safetyDevices.push(device);
-        const facets = child.safetyDeviceFacets?.[device.id];
-        if (facets && facets.length > 0) safetyDeviceFacets[device.id] = facets;
-      }
-      for (const [id, signals] of Object.entries(child.safetySignalsByDeviceId ?? {})) {
-        if (!(id in safetySignalsByDeviceId)) safetySignalsByDeviceId[id] = signals;
-      }
-    }
-    // The identity index is not an alert: a round that failed keeps drawing the account's last
-    // cards, so it must keep naming their closed types too. Availability drops instead, so a stale
-    // entry can never authorize a write while the account is not answering.
-    for (const hidden of child.hiddenDevices ?? []) { const key = `${hidden.sourceScope}|${hidden.id}`;
-      if (hiddenDeviceIds.has(key)) continue;
-      hiddenDeviceIds.add(key);
-      hiddenDevices.push(isConnected ? hidden : { ...hidden, isSourceAvailable: false });
     }
 
     const childFacets = child.home.deviceFacets ?? {};
@@ -1092,14 +1048,10 @@ export function mergeMiAccountSnapshots(accounts: readonly MiAccount[],
     lightGroupOwners: filteredGroupOwners,
     resetSelectedHome,
     staleDeviceIds,
-    safetyDevices,
-    safetyDeviceFacets,
-    hiddenDevices,
-    safetySignalsByDeviceId,
   };
 }
 
-function collectAccountMiotPropKeys(
+export function collectAccountMiotPropKeys(
   rawDevices: readonly MiDeviceRecord[],
   specs: Readonly<Record<string, MiotDeviceSpec>>,
 ): MiotPropKey[] {
@@ -1180,8 +1132,6 @@ interface RefreshMiAccountsOptions {
   readonly namespaceSingleAccount?: boolean;
   readonly previousSnapshots?: Readonly<Record<string, AccountChildSnapshot>>;
   readonly clientFactory?: (session: MiSession, transport: HttpTransport) => MiCloudClient;
-  /** Device-type pruning inputs; absent means every card is synthesized and read as before. */
-  readonly prune?: MiotAccountPruneOptions;
   /** Called as soon as a Stage-1 device list (topology + specs) is ready, before property reads finish. */
   readonly onDeviceListReady?: (snapshot: {
     readonly merged: MergedMiAccountsSnapshot;
@@ -1190,16 +1140,6 @@ interface RefreshMiAccountsOptions {
   /** Optional staleness probe so a superseded home switch skips property/scene fetches. */
   readonly isStale?: () => boolean;
 }
-
-export interface MiotAccountPruneOptions {
-  readonly selection: CapabilitySelection;
-  readonly safetySignals: readonly SafetySignalKind[];
-  /** Pinned cards, whose offline alert keeps only their topology record (P3a-W). */
-  readonly starredDeviceIds?: readonly string[];
-}
-
-/** Connection scope of a Mi account, in the vocabulary the host selection stores. */
-const miAccountScopeOf = (accountId: string): string => (accountId.startsWith("mi:") ? accountId : `mi:${accountId}`);
 
 export async function discoverMiAccountDevicesAndRooms(
   client: MiCloudClient,
@@ -1305,36 +1245,20 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
       const groupDids = filtered.devices
         .map((d) => d.did)
         .filter((did) => did.startsWith("group."));
-      // No group card is drawn while `light` is off, so the per-group membership read is waste (P2-10).
-      const skipLightGroupMembers =
-        options.prune !== undefined &&
-        miotRoundClosesCategory(options.prune.selection, miAccountScopeOf(account.id), "light");
       const [specs, lightGroupOwners] = readPaused
         ? [previous?.specs ?? {}, previous?.lightGroupOwners ?? new Map<string, string>()]
         : await Promise.all([
             specResolver.resolveForDevices(filtered.devices),
-            groupDids.length > 0 && !skipLightGroupMembers
+            groupDids.length > 0
               ? client.lightGroupMembers(groupDids).then(buildMemberGroupOwners, () => new Map<string, string>())
               : Promise.resolve(new Map<string, string>()),
           ]);
 
-      const prune = options.prune
-        ? buildMiotTypePrunePlan({
-            rawDevices: filtered.devices,
-            specs,
-            selection: options.prune.selection,
-            connectionScope: miAccountScopeOf(account.id),
-            safetySignals: options.prune.safetySignals,
-            ...(options.prune.starredDeviceIds ? { starredDeviceIds: options.prune.starredDeviceIds } : {}),
-          })
-        : null;
-      // One plan per round: the same keys feed LAN/cloud batching, single source, dual source and
-      // every account, and a closed category's alert-only devices keep just the reads they need.
-      const propKeys = prune ? [...prune.readKeys] : collectAccountMiotPropKeys(filtered.devices, specs);
+      const propKeys = collectAccountMiotPropKeys(filtered.devices, specs);
       const rawHomes = buildHomeOptionsFromMiRooms(discovered.rooms);
       if (options.onDeviceListReady && !options.isStale?.()) {
         const stage1RawHome = MiotSynthesizer.synthesize(
-          prune ? prune.visibleRecords : filtered.devices,
+          filtered.devices,
           filtered.rooms,
           specs,
           new Map<string, unknown>(),
@@ -1398,17 +1322,13 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
       const sceneSnapshot = readPaused ? previous?.sceneSnapshot : await refreshMiScenes(
         client, discovered.rooms, account.session.userId, previous?.sceneSnapshot, nowMs,
       );
-      const rawHome = MiotSynthesizer.synthesize(prune ? prune.visibleRecords : filtered.devices,
+      const rawHome = MiotSynthesizer.synthesize(filtered.devices,
         filtered.rooms,
         specs,
         values,
       );
-      const safetyHome = prune && prune.safetyRecords.length > 0
-        ? MiotSynthesizer.synthesize(prune.safetyRecords, filtered.rooms, specs, values)
-        : null;
       rawHome.scenes.push(...miSceneRows(sceneSnapshot, filtered.rooms, account.id));
       const stamped = stampAccountSnapshot(rawHome, rawHomes, account, namespaceIds);
-      const stampedSafety = safetyHome ? stampAccountSnapshot(safetyHome, [], account, namespaceIds) : null;
 
       if (!readPaused) markAccountSessionRejected(account.session, false, { isPrimary, storage, nowMs });
       const freshTokenStatus = getAccountTokenStatus(account, nowMs, storage);
@@ -1423,11 +1343,6 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
         propValues: values,
         specs,
         lightGroupOwners,
-        ...(stampedSafety
-          ? { safetyDevices: stampedSafety.home.devices, safetyDeviceFacets: stampedSafety.home.deviceFacets ?? {} }
-          : {}),
-        ...(prune && prune.hiddenIndexedDevices.length > 0 ? { hiddenDevices: prune.hiddenIndexedDevices } : {}),
-        ...(prune ? { safetySignalsByDeviceId: prune.safetySignalsByDeviceId } : {}),
         status: readPaused ? previous?.status ?? { kind: "connecting" } : { kind: "connected" },
         tokenStatus: freshTokenStatus,
       };
@@ -1480,12 +1395,6 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
         propValues: previous?.propValues,
         specs: previous?.specs ?? {},
         lightGroupOwners: previous?.lightGroupOwners ?? new Map(),
-        // The panel keeps drawing this account's last snapshot, so it must keep answering
-        // "该设备类型已关闭" for the same closed-type devices instead of "设备不存在" until the
-        // account answers again (Nit-12).
-        ...(previous?.hiddenDevices && previous.hiddenDevices.length > 0
-          ? { hiddenDevices: previous.hiddenDevices }
-          : {}),
         status: { kind: "disconnected", reason },
         tokenStatus: getAccountTokenStatus(account, nowMs, storage),
         error,

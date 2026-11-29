@@ -1,4 +1,3 @@
-import { DEVICE_CATEGORY_IDS, deviceCategoryForDevice, type DeviceCategoryID } from "../core/capabilityManifest.js";
 import {
   diagnoseEmptyPanel,
   suggestedActionForEmptyPanelReason,
@@ -6,10 +5,8 @@ import {
   type EmptyPanelSyncOutcome,
   type MiAccountSessionState,
 } from "../core/emptyPanelDiagnosis.js";
-import { normalizeDeviceCategorySelection } from "../core/deviceTypeSelection.js";
 import { type HAInvoke } from "../core/homeAssistant.js";
 import { DualSourceCoordinator } from "../core/dualSourceProvider.js";
-import type { CapabilityIndexedDevice, SafetySignalKind } from "../core/capabilityReferenceVerdict.js";
 import {
   MiAccountsStore,
   type MiAccount,
@@ -122,9 +119,9 @@ import { getHostApplyCommand, getUnsupportedLightEffects, markCloudValuesFresh, 
 import { getSpeakerDrawerItemState } from "./detailDrawers.js";
 import { disposeTvMediaEvents } from "./tvMediaDrawer.js";
 import { activeRoomOptions } from "./roomOrderEditor.js";
-import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveHostMiSelectionState } from "./cloudRefresh.js";
+import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices } from "./cloudRefresh.js";
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
-import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin, writeMiAccountSelectionMutation } from "../core/miAccountControl.js";
+import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin } from "../core/miAccountControl.js";
 import { subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
 import { executeIntents, executeSingleCommand, getRunningBatch, getUndoActionBatch, unrecordHabits, type ExecuteIntentsOptions } from "./intentExecution.js";
 import { registerUndoActionBatch } from "../core/optimisticLock.js";
@@ -198,13 +195,6 @@ export class MenuMijiaWindowsApp {
   // Assigned in the constructor, after the interface language is resolved: the demo home is
   // generated per language (#52), so a field initializer would freeze the module default.
   private _devices: SmartDevice[] = [];
-  // Reading `devices` must return the same array until `_devices` or the camera flag changes, so
-  // identity checks such as the energy-history clear marker hold while cameras are filtered (#330).
-  private filteredDevicesCache: {
-    readonly source: SmartDevice[];
-    readonly camerasOn: boolean;
-    readonly devices: SmartDevice[];
-  } | null = null;
   private devicesMutationScheduled = false;
   public connDiagSession: HostConnDiagSession = createDefaultHostConnDiagSession(
     this.settings.miCloudRegion,
@@ -228,17 +218,7 @@ export class MenuMijiaWindowsApp {
   public lockProbeInFlight = false;
   public lastSessionFingerprint: string | null = null;
   public get devices(): SmartDevice[] {
-    const camerasOn = this.cameraLive?.cameraCategoryEnabled !== false;
-    if (camerasOn) return this._devices;
-    const cache = this.filteredDevicesCache;
-    if (cache?.source !== this._devices || cache.camerasOn !== camerasOn) {
-      this.filteredDevicesCache = {
-        source: this._devices,
-        camerasOn,
-        devices: this._devices.filter((device) => device.kind.kind !== "camera"),
-      };
-    }
-    return this.filteredDevicesCache!.devices;
+    return this._devices;
   }
   public set devices(next: SmartDevice[]) {
     this._devices = next;
@@ -255,105 +235,6 @@ export class MenuMijiaWindowsApp {
   public winThemeSnapshot: WinThemeSnapshot | null = null;
   /** Device id → 更多设置 rows from the latest snapshot (#5); empty until one arrives. */
   public deviceFacets: Readonly<Record<string, readonly FacetControl[]>> = {};
-  /**
-   * Devices whose category is turned off but whose enabled alerts still need their signal: kept out
-   * of `devices` so no card, search hit, AI target or control entry can reach them, and read only for
-   * `safetyAndHealth` evaluation (architecture.md §D, P3a-W).
-   */
-  public safetyRetainedDevices: SmartDevice[] = [];
-  /** Facet rows of `safetyRetainedDevices`; a retained generic card's alert labels live here. */
-  public safetyRetainedDeviceFacets: Readonly<Record<string, readonly FacetControl[]>> = {};
-  /**
-   * Index entries for Mi cards the current type selection does not draw. They are not devices to
-   * show or control; the host write gate reads them to answer "该设备类型已关闭" (P3a-W).
-   */
-  public hiddenMiDevices: readonly CapabilityIndexedDevice[] = [];
-  /**
-   * The Home Assistant half of the same index (P3b-W), plus the endpoint it belongs to: a card kept
-   * from an endpoint the app has since left must not answer for the current connection.
-   */
-  public haTypePruneScope: string | null = null;
-  public hiddenHADevices: readonly CapabilityIndexedDevice[] = [];
-  /** Each source's per-card alert signals from its last round, for the device-type preview. */
-  public miTypeSafetySignals: Readonly<Record<string, readonly SafetySignalKind[]>> = {};
-  public haTypeSafetySignals: Readonly<Record<string, readonly SafetySignalKind[]>> = {};
-  /** Home Assistant cards a closed type keeps only so enabled alerts still read their signal. */
-  public safetyRetainedHADevices: SmartDevice[] = [];
-  public safetyRetainedHADeviceFacets: Readonly<Record<string, readonly FacetControl[]>> = {};
-  /**
-   * Every card the type selection withholds, from both sources, for the URL / companion write gate
-   * (P3a-W, P3b-W). Each source's own half is scoped to its connection, so this drops the half that
-   * belongs to an endpoint or account the host has since left.
-   */
-  public get hiddenDevices(): readonly CapabilityIndexedDevice[] {
-    return buildHostCapabilityContext(this).hiddenDevices ?? [];
-  }
-
-  public get unprunedCameraDevices(): readonly SmartDevice[] {
-    return this.cameraLive?.cameraCategoryEnabled === false
-      ? this._devices.filter((device) => device.kind.kind === "camera")
-      : [];
-  }
-
-  /**
-   * Persists one device-type choice (P4b-W). The record keeps the semantic value only: choosing every
-   * type removes the key, so "no explicit choice" stays readable and an upgrade keeps its own default.
-   *
-   * When a type is added, enabled scopes are marked for revalidation so the next snapshot restores
-   * the paused timers and automations whose device types are back (the revalidation keeps the rest
-   * paused). The caller pauses affected references before saving and refreshes after success.
-   */
-  public setEnabledDeviceCategories(
-    categories: readonly DeviceCategoryID[],
-    pausedQuickActionIds: readonly string[] = [],
-  ): boolean {
-    const normalized = normalizeDeviceCategorySelection(categories);
-    if (normalized === null) return false;
-    const keepsEveryType = DEVICE_CATEGORY_IDS.every((id) => normalized.includes(id));
-    const selection = resolveHostMiSelectionState(this).selection;
-    const addsCategory = normalized.some((id) => !selection.enabledCategories.includes(id));
-    const scopes = addsCategory ? selection.enabledConnectionScopes : [];
-    if (!writeMiAccountSelectionMutation({
-      mutate: (previous) => {
-        const extraFields: Record<string, unknown> = { ...previous.extraFields };
-        if (keepsEveryType) delete extraFields.enabledCategories;
-        else extraFields.enabledCategories = [...normalized];
-        return {
-          ...previous,
-          extraFields,
-          pausedQuickActionIds: [...new Set([...previous.pausedQuickActionIds, ...pausedQuickActionIds])],
-          pendingRevalidationAccountIds: [...new Set([
-            ...previous.pendingRevalidationAccountIds,
-            ...scopes.filter((scope) => scope.startsWith("mi:")),
-          ])],
-          pendingRevalidationHaScopes: [...new Set([
-            ...previous.pendingRevalidationHaScopes,
-            ...scopes.filter((scope) => scope.startsWith("ha:")),
-          ])],
-        };
-      },
-    })) return false;
-    this.cameraLive.setCameraCategoryEnabled(normalized.includes("camera"));
-    // The demo home is synthesized locally, so nothing prunes it on refresh: it is rebuilt here.
-    // Real sources refresh after the caller finishes pausing.
-    if (this.settings.connectionMode === "demo" && !isDualSourceEnabled(this)) {
-      this.devices = this.demoDevicesForEnabledTypes();
-    }
-    this.render();
-    return true;
-  }
-
-  /**
-   * Sample cards for the demo home, minus the device types the user turned off. Nothing prunes the
-   * demo snapshot on a refresh, so the stored selection has to be applied wherever it is built
-   * (P4b-W): here, and at the demo entry points in settings and the first-run guide.
-   */
-  public demoDevicesForEnabledTypes(): SmartDevice[] {
-    const devices = demoDevices();
-    if (this.settings.connectionMode !== "demo" || isDualSourceEnabled(this)) return devices;
-    const enabled = new Set(resolveHostMiSelectionState(this).selection.enabledCategories);
-    return devices.filter((device) => enabled.has(deviceCategoryForDevice(device)));
-  }
 
   public scenes: HomeScene[];
   public environmentReadings: EnvironmentReading[] = [];
@@ -592,10 +473,6 @@ export class MenuMijiaWindowsApp {
       this.settings.cachedModelTypes,
     );
     this.cameraLive = new CameraLiveController(this);
-    const initialSelection = resolveHostMiSelectionState(this);
-    if (initialSelection.mode !== "freshInstall") {
-      this.cameraLive.setCameraCategoryEnabled(initialSelection.selection.enabledCategories.includes("camera"));
-    }
 
     this.applyInterfaceLanguage();
     this.qrStatusText = t("点击下方按钮获取安全二维码，用手机「米家 App → 扫一扫」即可同步真实全屋设备。");
@@ -607,7 +484,7 @@ export class MenuMijiaWindowsApp {
       !hasSecondaryMiAccountsInIndex();
     this.devices = this.settings.connectionMode === "xiaomiCloud"
       ? (primaryDisabledOnly ? [] : structuredClone(this.settings.cachedXiaomiDevices))
-      : this.settings.connectionMode === "homeAssistant" ? structuredClone(haCache?.devices ?? []) : this.demoDevicesForEnabledTypes();
+      : this.settings.connectionMode === "homeAssistant" ? structuredClone(haCache?.devices ?? []) : demoDevices();
     this.scenes = this.settings.connectionMode === "homeAssistant" ? structuredClone(haCache?.scenes ?? []) : this.settings.connectionMode === "demo" ? demoScenes() : [];
     this.environmentReadings = this.settings.connectionMode === "homeAssistant" ? structuredClone(haCache?.environmentReadings ?? []) : [];
     // 更多设置 rows come back with the cached cards: without them the restored panel shows every
@@ -845,7 +722,7 @@ export class MenuMijiaWindowsApp {
     this.applyInterfaceLanguage();
     this.applyTemperatureSetting();
     if (this.settings.connectionMode === "demo" && !isDualSourceEnabled(this)) {
-      this.devices = this.demoDevicesForEnabledTypes();
+      this.devices = demoDevices();
       this.scenes = demoScenes();
     } else if (
       prevMode !== this.settings.connectionMode ||
