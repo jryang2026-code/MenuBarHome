@@ -23,7 +23,6 @@ struct StatusItemEventDecision: Equatable {
 
     struct State: Equatable {
         var isContextMenuDismissalEvent = false
-        var pressTriggered = false
         var isPressActive = false
         var acceptsStandalonePostMenuMouseUp = false
         var suppressReleaseUntil: TimeInterval = 0
@@ -50,9 +49,6 @@ struct StatusItemEventDecision: Equatable {
         case .leftMouseDown?:
             if state.isContextMenuDismissalEvent {
                 return .init(step: .none, trace: "guard=contextMenuDismissalEvent", restoresHighlight: true)
-            }
-            if state.pressTriggered {
-                return .init(step: .none, trace: "guard=pressTriggered")
             }
             var cancels = false
             if now < state.suppressReleaseUntil {
@@ -98,18 +94,13 @@ struct StatusItemEventDecision: Equatable {
             let clearsStale = state.acceptsStandalonePostMenuMouseUp && now >= state.suppressContextMenuUntil
             let accepts = state.acceptsStandalonePostMenuMouseUp && !clearsStale
             let restores = pressedMouseButtons == 0
-            if !accepts, !state.pressTriggered, now >= state.suppressReleaseUntil {
+            if !accepts, now >= state.suppressReleaseUntil {
                 return .init(step: .toggle, trace: "decision=defaultToggle",
                              restoresHighlight: restores, clearsPostMenuMouseUp: clearsStale)
             }
-            let reason: String
-            if state.pressTriggered {
-                reason = "guard=pressTriggered"
-            } else if now < state.suppressReleaseUntil {
-                reason = "guard=suppressReleaseUntil"
-            } else {
-                reason = "guard=postMenuAwaitingMouseUp"
-            }
+            let reason = now < state.suppressReleaseUntil
+                ? "guard=suppressReleaseUntil"
+                : "guard=postMenuAwaitingMouseUp"
             return .init(step: .none, trace: reason, restoresHighlight: restores, clearsPostMenuMouseUp: clearsStale)
         }
     }

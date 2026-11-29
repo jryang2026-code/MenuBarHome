@@ -237,7 +237,7 @@ struct ManualControlSafetyTests {
         }
     }
 
-    @Test("Sign out and revoke clears Mi sessions, the HA token, AI keys and cloud consent")
+    @Test("Sign out and revoke clears Mi sessions and the HA token")
     @MainActor
     func revokeAllClearsCredentials() async throws {
         let defaults = InMemoryUserDefaults()
@@ -247,13 +247,7 @@ struct ManualControlSafetyTests {
         )
         #expect(MiSessionStore.save(session, defaults: defaults))
         KeychainHelper.saveToken("ha-token", defaults: defaults)
-        AssistantConfig(
-            baseURL: AssistantConfig.defaultBaseURL,
-            model: AssistantConfig.defaultModel,
-            apiKey: "sk-secret"
-        ).save(to: defaults)
         #expect(!KeychainHelper.loadToken(defaults: defaults).isEmpty)
-        #expect(!AssistantConfig.load(from: defaults).apiKey.isEmpty)
 
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [Self.light]))
         let store = HomeStore(provider: mock, defaults: defaults)
@@ -263,8 +257,6 @@ struct ManualControlSafetyTests {
 
         #expect(store.miAccounts.isEmpty)
         #expect(KeychainHelper.loadToken(defaults: defaults).isEmpty)
-        #expect(AssistantConfig.load(from: defaults).apiKey.isEmpty)
-        #expect(AssistantConfig.userStoredAPIKey(forBaseURL: AssistantConfig.defaultBaseURL, defaults: defaults).isEmpty)
         #expect(store.toastNotice != nil)
     }
 
@@ -272,7 +264,6 @@ struct ManualControlSafetyTests {
     @MainActor
     func revokeAllReportsFailure() async throws {
         let seededAccounts = [MiSessionStore.keychainAccount, "ha_access_token"]
-            + KeychainHelper.assistantSecretAccounts
         let seeded = try #require(CredentialVault.encode(Dictionary(
             uniqueKeysWithValues: seededAccounts.map { ($0, Data("stored".utf8)) }
         )))

@@ -19,34 +19,7 @@ declare global {
       metadata?: unknown;
       invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
     };
-    webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
-    SpeechRecognition?: new () => SpeechRecognitionInstance;
   }
-}
-
-export interface SpeechRecognitionAlternative {
-  readonly transcript: string;
-}
-
-export interface SpeechRecognitionResultItem {
-  readonly isFinal: boolean;
-  readonly 0: SpeechRecognitionAlternative;
-}
-
-export interface SpeechRecognitionEventLike {
-  readonly results: ArrayLike<SpeechRecognitionResultItem>;
-}
-
-export interface SpeechRecognitionInstance {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort?(): void;
 }
 
 export type ConnectionMode = "demo" | "xiaomiCloud" | "homeAssistant";
@@ -76,22 +49,9 @@ export interface PersistedSettings {
   autoCheckUpdates: boolean;
   haBaseURL: string;
   haToken: string;
-  assistantBaseURL: string;
-  openRouterApiKey: string;
-  /** host[:port] the API key was saved for; the key is never sent to another server (#19). */
-  assistantKeyEndpoint: string | null;
-  /** Separate host[:port] binding for the `custom` provider slot so saving a built-in preset never drops it. */
-  assistantCustomKeyEndpoint: string | null;
-  /** Original host[:port] of an unmigrated legacy `assistant_api_key` entry until its replacement slot is persisted. */
-  assistantLegacyKeyEndpoint: string | null;
-  /** Cloud AI services (host[:port]) the user allowed to receive commands; asked once per service (#20). */
-  cloudConsentEndpoints: string[];
   /** Per-device choice for 全关; missing means the default (plugs and vacuums stay out) (#23). */
   allOffOverrides: Record<string, boolean>;
-  assistantModel: string;
-  askWhenUnsure: boolean;
   habitLearningEnabled: boolean;
-  habitShareEnabled: boolean;
   learnedShortcuts: LearnedShortcut[];
   /** Time-bucket habit entries learned from manual card actions and local commands (#113). */
   habitEntries: HabitEntry[];
@@ -119,7 +79,7 @@ export interface PersistedSettings {
   /** Selected Mi Home id; null shows every home. */
   selectedHomeId: string | null;
   customHomeTitle?: string;
-  /** UI language (#52); `system` follows the OS language, and the speech recognizer follows the UI. */
+  /** UI language (#52); `system` follows the OS language. */
   interfaceLanguage: LanguagePreference;
   /** °C/°F display (#52); stored/command values stay Celsius. */
   temperatureUnit: TemperatureUnitPreference;
@@ -133,18 +93,10 @@ export interface PersistedSettings {
   launchAtLogin: boolean;
   /** Blocks manual & external URL device control while the Windows workstation is locked. */
   blockControlWhileLocked: boolean;
-  /** 语音输入; missing on legacy settings means on, so upgrades keep the existing mic entry. */
-  voiceInputEnabled?: boolean;
-  /**
-   * AI 一句话控制 (P5a-W); missing on legacy settings means on. When off, no AI request,
-   * retry or cloud consent is sent — local parsing, learned shortcuts and saved timers
-   * keep working, and the provider config plus key slots are preserved for re-enabling.
-   */
-  aiAssistantEnabled?: boolean;
   /**
    * 主动建议 (P5b-W); missing means on, matching the manifest's `defaultOnFreshInstall` for
-   * `proactive-suggestions`. When off, the shared tick never enters the suggestion branch and
-   * nothing suggestion-specific is read, computed, prompted or counted.
+   * `proactive-suggestions`. When off, nothing suggestion-specific is read, computed, prompted or
+   * counted.
    */
   proactiveSuggestionsEnabled?: boolean;
   eventAutomationEnabled?: boolean;

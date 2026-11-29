@@ -1,11 +1,3 @@
-import {
-  ASSISTANT_PROVIDER_PRESETS,
-  ModelIntentResolver,
-  assistantEndpointIdentity,
-  inferAssistantPreset,
-  type AssistantConfig,
-  type AssistantProviderPresetInfo,
-} from "../core/assistant.js";
 import { DUAL_SOURCE_ENABLED_STORAGE_KEY, type DualSourceCoordinator } from "../core/dualSourceProvider.js";
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { t, tr3 } from "../core/i18n.js";
@@ -40,186 +32,6 @@ import { switchSource } from "./sourceSwitch.js";
 import { bindDeviceTypeSelectionEvents, deviceTypeSelectionIsAvailable, renderDeviceTypeSelectionSection } from "./deviceTypeSelectionView.js";
 import { invokeTauriVoid } from "./transport.js";
 
-export type AssistantProviderPresetId = string;
-type AssistantProviderPreset = AssistantProviderPresetInfo;
-
-export const PROVIDER_ENV_VARS: Readonly<Record<AssistantProviderPresetId, readonly string[]>> = {
-  openrouter_jev: ["OPENROUTER_API_KEY"],
-  native_jev: ["TYPESAFE_API_KEY", "JEV_API_KEY"],
-  deepseek: ["DEEPSEEK_API_KEY"],
-  siliconflow: ["SILICONFLOW_API_KEY"],
-  dashscope: ["DASHSCOPE_API_KEY"],
-  zhipu_glm: ["ZHIPU_API_KEY", "GLM_API_KEY"],
-  moonshot_kimi: ["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-  openai: ["OPENAI_API_KEY"],
-  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-  groq: ["GROQ_API_KEY"],
-  ollama: [],
-  custom: [],
-};
-
-export function presetSupportsEnvKeyImport(presetId: AssistantProviderPresetId): boolean {
-  return (PROVIDER_ENV_VARS[presetId]?.length ?? 0) > 0;
-}
-
-export interface ImportedEnvKeyResult {
-  readonly envName: string;
-  readonly apiKey: string;
-}
-
-export type EnvVarReader = (name: string) => string | undefined | Promise<string | undefined>;
-
-function defaultReadEnvVar(name: string): string | undefined | Promise<string | undefined> {
-  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
-  const fromProcess = proc?.env?.[name];
-  if (typeof fromProcess === "string" && fromProcess.trim() !== "") {
-    return fromProcess.trim();
-  }
-  const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-  if (invoke) {
-    return invoke<unknown>("get_env_var", { name })
-      .then((val) => (typeof val === "string" && val.trim() !== "" ? val.trim() : undefined))
-      .catch(() => undefined);
-  }
-  return undefined;
-}
-
-export async function importAmbientAssistantKey(
-  presetId: AssistantProviderPresetId,
-  readEnv: EnvVarReader = defaultReadEnvVar,
-): Promise<ImportedEnvKeyResult | null> {
-  const candidates = PROVIDER_ENV_VARS[presetId] ?? [];
-  for (const envName of candidates) {
-    try {
-      const raw = await readEnv(envName);
-      if (typeof raw === "string" && raw.trim() !== "") {
-        return { envName, apiKey: raw.trim() };
-      }
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
-export interface AssistantDraftState {
-  readonly selectedPreset: AssistantProviderPresetId;
-  readonly showsCustomEndpointFields: boolean;
-  readonly baseURL: string;
-  readonly model: string;
-  readonly apiKey: string;
-}
-
-function findPreset(id: AssistantProviderPresetId): AssistantProviderPreset {
-  return (
-    ASSISTANT_PROVIDER_PRESETS.find((p) => p.id === id) ??
-    ASSISTANT_PROVIDER_PRESETS[0]!
-  );
-}
-
-export function createInitialAssistantDraftState(
-  baseURL: string,
-  model: string,
-  storedKeyForURL: (url: string) => string,
-): AssistantDraftState {
-  const inferred = inferAssistantPreset(baseURL);
-  return {
-    selectedPreset: inferred.id,
-    showsCustomEndpointFields: inferred.id === "custom",
-    baseURL,
-    model,
-    apiKey: storedKeyForURL(baseURL),
-  };
-}
-
-export function selectAssistantPresetDraft(
-  newPresetId: AssistantProviderPresetId,
-  current: AssistantDraftState,
-  storedKeyForURL: (url: string) => string,
-): AssistantDraftState {
-  const oldPreset = findPreset(current.selectedPreset);
-  if (newPresetId === "custom") {
-    const nextModel =
-      current.model === oldPreset.defaultModel || ModelIntentResolver.isSystemOneModel(current.model)
-        ? "gpt-4o-mini"
-        : current.model;
-    return {
-      selectedPreset: "custom",
-      showsCustomEndpointFields: true,
-      baseURL: "",
-      model: nextModel,
-      apiKey: "",
-    };
-  }
-  const nextPreset = findPreset(newPresetId);
-  return {
-    selectedPreset: nextPreset.id,
-    showsCustomEndpointFields: false,
-    baseURL: nextPreset.defaultBaseURL,
-    model: nextPreset.defaultModel,
-    apiKey: storedKeyForURL(nextPreset.defaultBaseURL),
-  };
-}
-
-export function updateAssistantBaseURLDraft(
-  newBaseURL: string,
-  current: AssistantDraftState,
-  storedKeyForURL: (url: string) => string,
-): AssistantDraftState {
-  const oldPreset = findPreset(current.selectedPreset);
-  const oldURL = current.baseURL;
-  let nextApiKey = current.apiKey;
-  let nextModel = current.model;
-  const inferred = inferAssistantPreset(newBaseURL);
-
-  if (
-    inferred.id === "custom" &&
-    current.selectedPreset === "custom" &&
-    assistantEndpointIdentity(newBaseURL) !== assistantEndpointIdentity(oldURL) &&
-    (nextApiKey === "" || nextApiKey === storedKeyForURL(oldURL))
-  ) {
-    nextApiKey = storedKeyForURL(newBaseURL);
-  }
-
-  if (inferred.id !== current.selectedPreset) {
-    nextApiKey = storedKeyForURL(newBaseURL);
-    if (inferred.defaultModel !== "") {
-      nextModel = inferred.defaultModel;
-    } else if (nextModel === oldPreset.defaultModel || ModelIntentResolver.isSystemOneModel(nextModel)) {
-      nextModel = "gpt-4o-mini";
-    }
-  }
-
-  return {
-    selectedPreset: inferred.id,
-    showsCustomEndpointFields: current.showsCustomEndpointFields,
-    baseURL: newBaseURL,
-    model: nextModel,
-    apiKey: nextApiKey,
-  };
-}
-
-export function resolveAssistantDraftForSave(
-  state: AssistantDraftState,
-): (AssistantConfig & { readonly presetId: AssistantProviderPresetId }) | null {
-  const trimmedBase = state.baseURL.trim();
-  if (state.selectedPreset === "custom" && trimmedBase === "") {
-    return null;
-  }
-  const preset = findPreset(state.selectedPreset);
-  const fallbackBase = preset.defaultBaseURL || "https://openrouter.ai/api/v1";
-  const resolvedBase = trimmedBase || fallbackBase;
-  const inferred = inferAssistantPreset(resolvedBase);
-  const fallbackModel = inferred.defaultModel || preset.defaultModel || "gpt-4o-mini";
-  const resolvedModel = state.model.trim() || fallbackModel;
-  return {
-    baseURL: resolvedBase,
-    model: resolvedModel,
-    apiKey: state.apiKey.trim(),
-    presetId: inferred.id,
-  };
-}
-
 interface OnboardingSessionState {
   selectedMode: ConnectionMode | null;
   haURLDraft: string;
@@ -235,7 +47,6 @@ interface OnboardingSessionState {
   haPendingRollback: (() => void) | null;
   haConnectedCount: number | null;
   addingSecondPlatform: boolean;
-  assistantDraft: AssistantDraftState;
   statusNote: { text: string; isError: boolean } | null;
 }
 
@@ -345,21 +156,6 @@ function escapeHtmlFallback(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function storedKeyForHost(host: OnboardingRenderViewHost, url: string): string {
-  if (typeof host.apiKeyFor === "function") {
-    return host.apiKeyFor(url);
-  }
-  const preset = inferAssistantPreset(url);
-  if (preset.id !== "custom") {
-    return host.assistantKeysByPreset[preset.id] ?? "";
-  }
-  const endpoint = assistantEndpointIdentity(url);
-  if (endpoint && host.settings.assistantCustomKeyEndpoint === endpoint) {
-    return host.assistantKeysByPreset["custom"] ?? "";
-  }
-  return "";
-}
-
 function hasConnectedMi(host: OnboardingRenderViewHost): boolean {
   return host.settings.miSession !== null || hasSecondaryMiAccountsInIndex();
 }
@@ -393,11 +189,6 @@ function ensureSession(host: OnboardingRenderViewHost): OnboardingSessionState {
     haPendingRollback: null,
     haConnectedCount: null,
     addingSecondPlatform: false,
-    assistantDraft: createInitialAssistantDraftState(
-      host.settings.assistantBaseURL,
-      host.settings.assistantModel,
-      (url) => storedKeyForHost(host, url),
-    ),
     statusNote: null,
   };
   onboardingSessionByHost.set(host, created);
@@ -497,38 +288,6 @@ export function leaveDemoHome(host: OnboardingRenderViewHost): void {
   host.activeSheet = "onboarding";
   invokeTauriVoid("set_pin_popover", { pin: true });
   host.render();
-}
-
-function applyAssistantDraftToHost(host: OnboardingRenderViewHost, session: OnboardingSessionState): boolean {
-  const resolved = resolveAssistantDraftForSave(session.assistantDraft);
-  if (!resolved) return false;
-  const prevBaseURL = host.settings.assistantBaseURL;
-  const prevModel = host.settings.assistantModel;
-  const prevApiKey = host.settings.openRouterApiKey;
-  host.settings.assistantBaseURL = resolved.baseURL;
-  host.settings.assistantModel = resolved.model;
-  host.settings.openRouterApiKey = resolved.apiKey;
-  if (resolved.apiKey !== "") {
-    host.assistantKeysByPreset[resolved.presetId] = resolved.apiKey;
-  } else {
-    delete host.assistantKeysByPreset[resolved.presetId];
-  }
-  const endpoint = resolved.apiKey ? assistantEndpointIdentity(resolved.baseURL) : null;
-  if (resolved.presetId === "custom") {
-    host.settings.assistantCustomKeyEndpoint = endpoint;
-    host.settings.assistantKeyEndpoint = endpoint;
-  } else {
-    host.settings.assistantKeyEndpoint = endpoint;
-  }
-  // A provider change through onboarding invalidates requests still in flight (P5a-W #3).
-  if (
-    host.settings.assistantBaseURL !== prevBaseURL ||
-    host.settings.assistantModel !== prevModel ||
-    host.settings.openRouterApiKey !== prevApiKey
-  ) {
-    host.advanceAssistantEpoch?.();
-  }
-  return true;
 }
 
 /**
@@ -745,12 +504,9 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
     return;
   }
   const session = ensureSession(host);
-  const draft = session.assistantDraft;
-  const activePreset = findPreset(draft.selectedPreset);
   const miConnected = hasConnectedMi(host);
   const haConnected = hasConnectedHA(host);
   const hotkeyText = host.settings.globalHotkey || "Alt+M";
-  const supportsEnvImport = presetSupportsEnvKeyImport(draft.selectedPreset) && draft.apiKey.trim() === "";
   const secondPlatformTarget: Exclude<ConnectionMode, "demo"> | null =
     miConnected && !haConnected
       ? "homeAssistant"
@@ -893,39 +649,6 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
           </div>
           <input id="onboarding-launch-at-login" type="checkbox" ${host.settings.launchAtLogin ? "checked" : ""} />
         </div>
-      </div>
-
-      <div class="cc-field" data-onboarding-ai-section>
-        <label class="cc-onboarding-label">${esc(t("可选：AI 一句话控制"))}</label>
-        <div class="cc-segmented-pills cc-onboarding-preset-pills">
-          ${ASSISTANT_PROVIDER_PRESETS.map((preset) => {
-            const isSelected = draft.selectedPreset === preset.id;
-            const label = preset.id === "custom" ? tr3("自定义", "自訂", "Custom") : preset.shortTitle;
-            return `<button
-              type="button"
-              class="cc-seg-pill ${isSelected ? "is-active" : ""}"
-              data-onboarding-ai-preset="${esc(preset.id)}"
-              aria-pressed="${isSelected}"
-            >${esc(label)}</button>`;
-          }).join("")}
-        </div>
-        ${
-          draft.showsCustomEndpointFields
-            ? `<div id="onboarding-custom-endpoint-fields" class="cc-onboarding-stack">
-                <input id="onboarding-base-url" class="cc-input" type="text" placeholder="${esc(tr3("输入自定义接口地址，如 https://api.example.com/v1", "輸入自訂介面位址，如 https://api.example.com/v1", "Custom endpoint URL, e.g. https://api.example.com/v1"))}" aria-label="${esc(tr3("AI 服务地址", "AI 服務位址", "AI Endpoint URL"))}" value="${esc(draft.baseURL)}" />
-                <input id="onboarding-model" class="cc-input" type="text" placeholder="gpt-4o-mini" aria-label="${esc(tr3("决策模型", "決策模型", "Decision Model"))}" value="${esc(draft.model)}" />
-              </div>`
-            : ""
-        }
-        <div class="cc-onboarding-row">
-          <input id="onboarding-api-key" class="cc-input" type="password" autocomplete="off" placeholder="${esc(activePreset.keyPlaceholder)}" value="${esc(draft.apiKey)}" />
-          <button type="button" class="cc-btn-secondary" id="btn-onboarding-save-ai">${esc(tr3("保存 AI", "儲存 AI", "Save AI"))}</button>
-        </div>
-        ${
-          supportsEnvImport
-            ? `<div class="cc-onboarding-block is-compact"><button type="button" class="cc-inline-pill" id="btn-onboarding-import-env">${esc(tr3("从环境变量导入 Key", "從環境變數匯入 Key", "Import Key from Env"))}</button></div>`
-            : ""
-        }
         ${
           session.statusNote
             ? `<p class="cc-field-hint cc-onboarding-status-note ${session.statusNote.isError ? "is-error" : ""}" id="onboarding-status-note">${esc(session.statusNote.text)}</p>`
@@ -1302,105 +1025,6 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
       });
   });
 
-  sheet.querySelectorAll<HTMLElement>("[data-onboarding-ai-preset]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const presetId = btn.dataset.onboardingAiPreset as AssistantProviderPresetId | undefined;
-      if (!presetId) return;
-      session.assistantDraft = selectAssistantPresetDraft(
-        presetId,
-        session.assistantDraft,
-        (url) => storedKeyForHost(host, url),
-      );
-      session.statusNote = null;
-      host.render();
-    });
-  });
-
-  sheet.querySelector<HTMLInputElement>("#onboarding-base-url")?.addEventListener("input", (event) => {
-    const nextURL = (event.target as HTMLInputElement).value;
-    session.assistantDraft = updateAssistantBaseURLDraft(
-      nextURL,
-      session.assistantDraft,
-      (url) => storedKeyForHost(host, url),
-    );
-    const updated = session.assistantDraft;
-    const preset = findPreset(updated.selectedPreset);
-    sheet.querySelectorAll<HTMLElement>("[data-onboarding-ai-preset]").forEach((pill) => {
-      const active = pill.dataset.onboardingAiPreset === updated.selectedPreset;
-      pill.classList.toggle("is-active", active);
-      pill.setAttribute("aria-pressed", String(active));
-    });
-    const modelEl = sheet.querySelector<HTMLInputElement>("#onboarding-model");
-    if (modelEl && modelEl.value !== updated.model) modelEl.value = updated.model;
-    const keyEl = sheet.querySelector<HTMLInputElement>("#onboarding-api-key");
-    if (keyEl) {
-      keyEl.placeholder = preset.keyPlaceholder;
-      if (keyEl.value !== updated.apiKey) keyEl.value = updated.apiKey;
-    }
-  });
-
-  sheet.querySelector<HTMLInputElement>("#onboarding-model")?.addEventListener("input", (event) => {
-    session.assistantDraft = { ...session.assistantDraft, model: (event.target as HTMLInputElement).value };
-  });
-
-  sheet.querySelector<HTMLInputElement>("#onboarding-api-key")?.addEventListener("input", (event) => {
-    session.assistantDraft = { ...session.assistantDraft, apiKey: (event.target as HTMLInputElement).value };
-  });
-
-  sheet.querySelector("#btn-onboarding-save-ai")?.addEventListener("click", () => {
-    if (!applyAssistantDraftToHost(host, session)) {
-      session.statusNote = {
-        text: tr3(
-          "请先填写自定义 AI 服务地址，已保存的其他服务商密钥未受影响",
-          "請先填寫自訂 AI 服務位址，已儲存的其他服務商金鑰未受影響",
-          "Enter a custom AI endpoint URL first; previously saved provider keys remain untouched",
-        ),
-        isError: true,
-      };
-      host.render();
-      announceGuideStatus(host, session.statusNote.text);
-      return;
-    }
-    host.saveSettings(true);
-    session.statusNote = {
-      text: tr3("已保存 AI 助手配置", "已儲存 AI 助手設定", "AI assistant configuration saved"),
-      isError: false,
-    };
-    host.render();
-    announceGuideStatus(host, session.statusNote.text);
-  });
-
-  sheet.querySelector("#btn-onboarding-import-env")?.addEventListener("click", () => {
-    const requestedPreset = session.assistantDraft.selectedPreset;
-    const requestedBaseURL = session.assistantDraft.baseURL.trim();
-    const capturedToken = host.sourceEpoch.capture();
-    void (async () => {
-      const hit = await importAmbientAssistantKey(requestedPreset);
-      if (
-        onboardingSessionByHost.get(host) !== session ||
-        !capturedToken.isCurrent() ||
-        session.assistantDraft.selectedPreset !== requestedPreset ||
-        session.assistantDraft.baseURL.trim() !== requestedBaseURL
-      ) {
-        return;
-      }
-      if (hit) {
-        session.assistantDraft = { ...session.assistantDraft, apiKey: hit.apiKey };
-        session.statusNote = {
-          text: tr3(`已从环境变量 ${hit.envName} 导入密钥`, `已從環境變數 ${hit.envName} 匯入金鑰`, `Imported API key from ${hit.envName}`),
-          isError: false,
-        };
-      } else {
-        session.statusNote = {
-          text: tr3("未在环境变量中检测到对应服务商的 API Key", "未在環境變數中偵測到對應服務商的 API Key", "No matching API key found in environment variables"),
-          isError: true,
-        };
-      }
-      host.render();
-      announceGuideStatus(host, session.statusNote.text);
-    })();
-  });
-
   /** Closing the guide with a verification still in flight must not persist that unverified HA. */
   const abandonPendingHaVerification = (): void => {
     if (!session.haConnecting) return;
@@ -1412,25 +1036,6 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
 
   const completeAndClose = (markCompleted: boolean) => {
     abandonPendingHaVerification();
-    const keyInput = sheet.querySelector<HTMLInputElement>("#onboarding-api-key");
-    if (keyInput) session.assistantDraft = { ...session.assistantDraft, apiKey: keyInput.value };
-    const baseInput = sheet.querySelector<HTMLInputElement>("#onboarding-base-url");
-    if (baseInput) session.assistantDraft = { ...session.assistantDraft, baseURL: baseInput.value };
-    const modelInput = sheet.querySelector<HTMLInputElement>("#onboarding-model");
-    if (modelInput) session.assistantDraft = { ...session.assistantDraft, model: modelInput.value };
-
-    const currentInferred = inferAssistantPreset(host.settings.assistantBaseURL).id;
-    const hasAssistantChanges =
-      session.assistantDraft.apiKey.trim() !== "" ||
-      session.assistantDraft.selectedPreset !== currentInferred ||
-      session.assistantDraft.baseURL.trim() !== host.settings.assistantBaseURL.trim() ||
-      (session.assistantDraft.model.trim() !== "" &&
-        session.assistantDraft.model.trim() !== host.settings.assistantModel.trim());
-
-    if (hasAssistantChanges) {
-      applyAssistantDraftToHost(host, session);
-    }
-
     if (markCompleted) {
       host.settings.hasCompletedOnboarding = true;
     }

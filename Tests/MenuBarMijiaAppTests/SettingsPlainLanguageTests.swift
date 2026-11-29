@@ -106,47 +106,4 @@ struct SettingsPlainLanguageTests {
         #expect(GlassSwitchToggleStyle.showsLabel(glassLabelHidden: false, labelsHidden: true) == false)
         #expect(GlassSwitchToggleStyle.showsLabel(glassLabelHidden: true, labelsHidden: true) == false)
     }
-
-    @Test("Switching to 自定义 clears the address so the previous provider's key survives Save")
-    func customPresetSwitchKeepsSavedKey() throws {
-        let suite = "test.settings.custom.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let openRouter = "https://openrouter.ai/api/v1"
-        let savedKey = "sk-or-test-key"
-        AssistantConfig(baseURL: openRouter, model: "~typesafe/jev-latest", apiKey: savedKey).save(to: defaults)
-        #expect(AssistantConfig.userStoredAPIKey(forBaseURL: openRouter, defaults: defaults) == savedKey)
-
-        let switched = AssistantSettingsDraft.selecting(
-            .custom,
-            from: .openRouterJev,
-            fields: .init(baseURL: openRouter, model: "~typesafe/jev-latest", apiKey: savedKey),
-            storedKey: { AssistantConfig.userStoredAPIKey(forBaseURL: $0, defaults: defaults) }
-        )
-        #expect(switched.baseURL.isEmpty)
-        #expect(switched.apiKey.isEmpty)
-
-        let toSave = AssistantSettingsDraft.configToSave(preset: .custom, fields: switched)
-        #expect(toSave == nil)
-        toSave?.save(to: defaults)
-
-        #expect(AssistantConfig.userStoredAPIKey(forBaseURL: openRouter, defaults: defaults) == savedKey)
-
-        // Entering a custom endpoint URL loads its own stored key (if any) and allows saving without touching OpenRouter.
-        let customEndpoint = "https://llm.example.com/v1"
-        let customUpdated = AssistantSettingsDraft.updatingBaseURL(
-            customEndpoint,
-            currentPreset: .custom,
-            fields: switched,
-            storedKey: { AssistantConfig.userStoredAPIKey(forBaseURL: $0, defaults: defaults) }
-        )
-        #expect(customUpdated.preset == .custom)
-        #expect(customUpdated.fields.baseURL == customEndpoint)
-        var withCustomKey = customUpdated.fields
-        withCustomKey.apiKey = "sk-custom-key"
-        let savedCustom = try #require(AssistantSettingsDraft.configToSave(preset: .custom, fields: withCustomKey))
-        savedCustom.save(to: defaults)
-        #expect(AssistantConfig.userStoredAPIKey(forBaseURL: openRouter, defaults: defaults) == savedKey)
-        #expect(AssistantConfig.userStoredAPIKey(forBaseURL: customEndpoint, defaults: defaults) == "sk-custom-key")
-    }
 }

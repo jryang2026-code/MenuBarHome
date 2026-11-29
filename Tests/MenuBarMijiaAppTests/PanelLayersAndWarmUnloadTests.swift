@@ -74,19 +74,16 @@ struct PanelLayersAndWarmUnloadTests {
         ) == true)
 
         #expect(PanelQuickDrawerPolicy.shouldShowDrawer(
-            isExpanded: false, hasContent: true, isSearching: false, isEditing: false, isListening: false
+            isExpanded: false, hasContent: true, isSearching: false, isEditing: false
         ) == false)
         #expect(PanelQuickDrawerPolicy.shouldShowDrawer(
-            isExpanded: true, hasContent: true, isSearching: false, isEditing: false, isListening: false
+            isExpanded: true, hasContent: true, isSearching: false, isEditing: false
         ) == true)
         #expect(PanelQuickDrawerPolicy.shouldShowDrawer(
-            isExpanded: true, hasContent: true, isSearching: true, isEditing: false, isListening: false
+            isExpanded: true, hasContent: true, isSearching: true, isEditing: false
         ) == false)
         #expect(PanelQuickDrawerPolicy.shouldShowDrawer(
-            isExpanded: true, hasContent: true, isSearching: false, isEditing: true, isListening: false
-        ) == false)
-        #expect(PanelQuickDrawerPolicy.shouldShowDrawer(
-            isExpanded: true, hasContent: true, isSearching: false, isEditing: false, isListening: true
+            isExpanded: true, hasContent: true, isSearching: false, isEditing: true
         ) == false)
     }
 

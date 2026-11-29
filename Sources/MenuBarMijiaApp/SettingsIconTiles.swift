@@ -16,7 +16,6 @@ import MijiaCore
 enum SettingsGlyph: Sendable {
     case general
     case connection
-    case assistant
     case appearance
     case privacy
     case about
@@ -26,7 +25,6 @@ enum SettingsGlyph: Sendable {
         switch tab {
         case .general: self = .general
         case .connection: self = .connection
-        case .assistant: self = .assistant
         case .appearance: self = .appearance
         case .privacy: self = .privacy
         case .about: self = .about
@@ -79,32 +77,11 @@ struct SettingsGlyphShape: Shape {
             box(center.0 - diameter / 2, center.1 - diameter / 2, diameter, diameter)
         }
 
-        /// A sparkle: a four-point star with concave curves between the points.
-        func spark(center: (CGFloat, CGFloat), radius: CGFloat, waist: CGFloat) -> Path {
-            let w = radius * waist
-            var path = Path()
-            path.move(to: point(center.0, center.1 - radius))
-            path.addQuadCurve(to: point(center.0 + radius, center.1),
-                              control: point(center.0 + w, center.1 - w))
-            path.addQuadCurve(to: point(center.0, center.1 + radius),
-                              control: point(center.0 + w, center.1 + w))
-            path.addQuadCurve(to: point(center.0 - radius, center.1),
-                              control: point(center.0 - w, center.1 + w))
-            path.addQuadCurve(to: point(center.0, center.1 - radius),
-                              control: point(center.0 - w, center.1 - w))
-            path.closeSubpath()
-            return path
-        }
-
         // MARK: Filled silhouettes
 
         func fillPath(for glyph: SettingsGlyph) -> Path {
             var path = Path()
             switch glyph {
-            case .assistant:
-                path.addPath(spark(center: (10.4, 10.4), radius: 6.4, waist: 0.28))
-                path.addPath(spark(center: (18.0, 6.6), radius: 3.2, waist: 0.28))
-                path.addPath(spark(center: (16.4, 17.6), radius: 2.5, waist: 0.28))
             case .appearance:
                 // The right half of the disc, so light/dark reads at any size.
                 path.move(to: point(12, 3.8))
@@ -122,12 +99,6 @@ struct SettingsGlyphShape: Shape {
         func strokePath(for glyph: SettingsGlyph) -> Path {
             var path = Path()
             switch glyph {
-            case .assistant:
-                // Same silhouettes, stroked, so the weight matches its neighbours when both are drawn.
-                path.addPath(spark(center: (10.4, 10.4), radius: 6.4, waist: 0.28))
-                path.addPath(spark(center: (18.0, 6.6), radius: 3.2, waist: 0.28))
-                path.addPath(spark(center: (16.4, 17.6), radius: 2.5, waist: 0.28))
-
             case .general:
                 // Three sliders: one rail each, knobs staggered so the trio reads as a list.
                 for index in 0..<3 {
@@ -207,7 +178,6 @@ struct SettingsCategoryTile: View {
         switch tab {
         case .general: return DesignTokens.Category.general
         case .connection: return DesignTokens.Category.connection
-        case .assistant: return DesignTokens.Category.assistant
         case .appearance: return DesignTokens.Category.appearance
         case .privacy: return DesignTokens.Category.privacy
         case .about: return DesignTokens.Category.about

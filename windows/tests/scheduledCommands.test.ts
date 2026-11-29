@@ -284,88 +284,11 @@ describe("Timer app wiring", () => {
     assert.equal(instance.scheduledCommands.length + instance.missedScheduledCommands.length, 0);
   });
 
-  it("resolves an AI timer when it is created and never consults AI again after restart", async () => {
-    let modelCalls = 0;
-    const invoke = async (name: string) => {
-      if (name !== "native_http") return undefined;
-      modelCalls += 1;
-      const content = JSON.stringify({ actions: [{ device: "d3", op: "power", value: false }], reply: "已关闭书房台灯" });
-      return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content } }] }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    let instance = app();
-    instance.settings.assistantBaseURL = "http://localhost:1234/v1";
-    instance.settings.assistantModel = "controlled-model";
-    const initialCalls = fakeExecutor(instance);
-    await instance.handleNaturalCommand("10分钟后帮我让书桌适合看星星");
-    assert.equal(initialCalls.length, 0);
-    assert.equal(modelCalls, 1);
-    assert.equal(instance.scheduledCommands.length, 1);
-    const task = instance.scheduledCommands[0];
-    assert.ok(task?.intents?.length);
-    instance = await restart();
-    const restoredCalls = fakeExecutor(instance);
-    processScheduledCommands(instance, task.fireTimestampMs);
-    assert.deepEqual(restoredCalls, [task.intents]);
-    assert.equal(modelCalls, 1);
-  });
-
-  it("turns an uncertain model timer into a delayed confirmation chip that schedules instead of running immediately", async () => {
-    const invoke = async (name: string) => {
-      if (name !== "native_http") return undefined;
-      const answers = { target: { choice: "d3", confidence: 0.9 }, op: { choice: "power_off", confidence: 0.55 }, temp: { choice: "none", confidence: 0.99 } };
-      return { status: 200, headers: {}, body: JSON.stringify({ answers }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    const instance = app();
-    instance.settings.assistantBaseURL = "http://localhost:1234/v1";
-    instance.settings.assistantModel = "~typesafe/jev-latest";
-    const calls = fakeExecutor(instance);
-    await instance.handleNaturalCommand("10分钟后帮我让书桌适合看星星");
-    assert.equal(calls.length, 0);
-    assert.equal(instance.scheduledCommands.length, 0);
-    assert.equal(instance.pendingSuggestions.length, 1);
-    const chip = document.querySelector<HTMLButtonElement>("[data-suggestion-id]");
-    assert.ok(chip);
-    assert.match(chip.textContent ?? "", /10\s*分钟后/);
-    chip.click();
-    assert.equal(calls.length, 0);
-    assert.equal(instance.scheduledCommands.length, 1);
-    assert.equal(instance.scheduledCommands[0]?.delaySeconds, 600);
-  });
-
-  it("retains the delay through cloud consent instead of executing the continuation immediately", async () => {
-    let modelCalls = 0;
-    const invoke = async (name: string) => {
-      if (name !== "native_http") return undefined;
-      modelCalls += 1;
-      const content = JSON.stringify({ actions: [{ device: "d3", op: "power", value: false }], reply: "已关闭书房台灯" });
-      return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content } }] }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    const instance = app();
-    instance.settings.assistantBaseURL = "https://api.deepseek.com/v1";
-    instance.settings.assistantModel = "controlled-model";
-    instance.settings.openRouterApiKey = "synthetic-test-key";
-    instance.settings.assistantKeyEndpoint = "api.deepseek.com";
-    const calls = fakeExecutor(instance);
-    await instance.handleNaturalCommand("10分钟后帮我让书桌适合看星星");
-    assert.equal(modelCalls, 0);
-    assert.equal(instance.pendingCloudConsent?.utterance, "10分钟后帮我让书桌适合看星星");
-    click("#btn-cloud-allow");
-    await setImmediate();
-    assert.equal(modelCalls, 1);
-    assert.equal(calls.length, 0);
-    assert.equal(instance.scheduledCommands.length, 1);
-    assert.equal(instance.scheduledCommands[0]?.delaySeconds, 600);
-  });
-
-  it("never reinterprets an unresolved legacy timer with AI", async () => {
+  it("never reinterprets an unresolved legacy timer", async () => {
     const instance = app();
     const calls = fakeExecutor(instance);
     await instance.runScheduledCommand({ ...timer(), intents: undefined });
     assert.equal(calls.length, 0);
-    assert.equal(instance.pendingCloudConsent, null);
   });
 
   it("matches shared scheduled_command_golden.json corpus for DelayPhrase and UndoPhrase (#46)", () => {

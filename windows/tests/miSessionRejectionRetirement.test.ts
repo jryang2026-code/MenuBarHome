@@ -190,7 +190,7 @@ describe("Replaced-token rejection retirement", () => {
     persistMiSessionExpired(SESSION_OTHER, true, localStorage, NOW);
 
     const next = rotated(SESSION_A, 1);
-    await vault.persist({ miSession: next, haToken: "", assistantApiKey: "" });
+    await vault.persist({ miSession: next, haToken: "" });
 
     assert.equal(isPersistedMiSessionExpired(SESSION_A, localStorage), false);
     assert.equal(isPersistedMiSessionExpired(SESSION_OTHER, localStorage), true);
@@ -204,11 +204,11 @@ describe("Replaced-token rejection retirement", () => {
     const next = rotated(SESSION_A, 1);
 
     failOnSet.add("mi_session");
-    await assert.rejects(() => vault.persist({ miSession: next, haToken: "", assistantApiKey: "" }));
+    await assert.rejects(() => vault.persist({ miSession: next, haToken: "" }));
     assert.equal(isPersistedMiSessionExpired(SESSION_A, localStorage), true);
 
     failOnSet.delete("mi_session");
-    await vault.persist({ miSession: next, haToken: "", assistantApiKey: "" });
+    await vault.persist({ miSession: next, haToken: "" });
     assert.equal(isPersistedMiSessionExpired(SESSION_A, localStorage), false);
   });
 
@@ -219,7 +219,7 @@ describe("Replaced-token rejection retirement", () => {
     const next = rotated(SESSION_A, 1);
 
     failOnSet.add("ha_token");
-    await assert.rejects(() => vault.persist({ miSession: next, haToken: "ha-token", assistantApiKey: "" }));
+    await assert.rejects(() => vault.persist({ miSession: next, haToken: "ha-token" }));
 
     assert.equal(parseMiSession(data.get("mi_session"))?.serviceToken, next.serviceToken);
     assert.equal(isPersistedMiSessionExpired(SESSION_A, localStorage), false);

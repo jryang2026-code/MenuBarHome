@@ -128,47 +128,6 @@ struct IntentOperationsV2Tests {
         #expect(off.intents == [DeviceIntent(targetId: "dev_fan", operation: .oscillation(false))])
     }
 
-    // MARK: - 大模型输出
-
-    @Test("Model actions brightness_step / temperature_step / fan_speed / oscillation are understood")
-    func modelOperations() throws {
-        let catalog = IntentCatalog(devices: Self.devices, scenes: [])
-        let json = """
-        {"actions":[{"device":"d1","op":"brightness_step","value":-20},
-        {"device":"d3","op":"temperature_step","value":-1},
-        {"device":"d4","op":"fan_speed","value":"high"},
-        {"device":"d4","op":"oscillation","value":true}],"reply":"好的"}
-        """
-        let plan = try ModelIntentResolver.plan(fromModelContent: json, catalog: catalog, devices: Self.devices, scenes: [])
-        #expect(plan.intents == [
-            DeviceIntent(targetId: "dev_bedside", operation: .brightness(60)),
-            DeviceIntent(targetId: "dev_living_ac", operation: .targetTemperature(25)),
-            DeviceIntent(targetId: "dev_fan", operation: .fanSpeed("Level3")),
-            DeviceIntent(targetId: "dev_fan", operation: .oscillation(true))
-        ])
-        #expect(ModelIntentResolver.systemPrompt(catalog: catalog).contains("brightness_step"))
-
-        // Jev /v1/systemone also supports relative step, fan speed, and oscillation choices
-        let systemOneData = try JSONSerialization.data(withJSONObject: [
-            "answers": [
-                "target": ["choice": "d4", "confidence": 0.96],
-                "op": ["choice": "fan_high", "confidence": 0.94],
-                "temp": ["choice": "none", "confidence": 0.99],
-                "dev_d1": ["choice": "bri_down_20", "confidence": 0.88]
-            ]
-        ])
-        let jevPlan = try ModelIntentResolver.planFromSystemOne(
-            data: systemOneData,
-            catalog: catalog,
-            devices: Self.devices,
-            scenes: []
-        )
-        #expect(jevPlan.intents == [
-            DeviceIntent(targetId: "dev_fan", operation: .fanSpeed("Level3")),
-            DeviceIntent(targetId: "dev_bedside", operation: .brightness(60))
-        ])
-    }
-
     // MARK: - 执行
 
     @Test("runAssistantCommand dispatches fan speed and oscillation commands")

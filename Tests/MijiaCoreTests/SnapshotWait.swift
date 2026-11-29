@@ -16,10 +16,7 @@ extension HomeStore {
 
     @discardableResult
     func runLocalCommand(_ text: String) async -> IntentPlan? {
-        let previous = localAssistantAvailabilityOverride
-        localAssistantAvailabilityOverride = .unavailable("local parser only")
-        defer { localAssistantAvailabilityOverride = previous }
-        return await runAssistantCommand(text)
+        await runAssistantCommand(text)
     }
 
     func extendCoverLock(_ deviceId: String) throws {

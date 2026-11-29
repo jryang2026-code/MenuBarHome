@@ -334,7 +334,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
 
     assert.equal(app.settings.miSession?.userId, "99887766");
     assert.equal(app.settings.haToken, "live-ha-token");
-    assert.equal(app.settings.openRouterApiKey, "sk-live-ds");
 
     // Simulate main window writing stripped localStorage & emitting cross-window sync.
     writeSettingsForStorage({ ...app.settings, panelOpacity: 0.88 });

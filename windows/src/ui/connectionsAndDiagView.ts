@@ -157,7 +157,6 @@ export interface ConnectionsAndDiagHost extends SourceSwitchHost {
   readonly layout: LayoutPrefs;
   activeSheet: "none" | "onboarding" | "settings";
   settingsTab: SettingsTab;
-  assistantKeysByPreset: Record<string, string>;
   cloudValuesStale: boolean;
   deviceFacets: Readonly<Record<string, readonly FacetControl[]>>;
   /** Off-panel Mi devices of the current snapshot, kept only for enabled safety alerts (P3a-W). */
@@ -1053,7 +1052,6 @@ export async function setHaConnectionEnabledOnHost(
       maybeApp.submitServiceEndpoints(false);
     } else {
       invokeTauriVoid("set_service_endpoints", {
-        assistantUrl: host.settings.assistantBaseURL?.trim?.() ?? "",
         haUrl: host.settings.haBaseURL.trim(),
       });
     }
@@ -1380,7 +1378,6 @@ export async function setHaConnectionEnabledOnHost(
     maybeApp.submitServiceEndpoints(false);
   } else {
     invokeTauriVoid("set_service_endpoints", {
-      assistantUrl: host.settings.assistantBaseURL?.trim?.() ?? "",
       haUrl: "",
     });
   }
@@ -2428,8 +2425,6 @@ function collectForbiddenLiterals(
   const literals: string[] = [
     host.settings.haBaseURL,
     host.settings.haToken,
-    host.settings.openRouterApiKey,
-    host.settings.assistantBaseURL,
     readCustomHomeTitle(host.settings),
   ];
   for (const acc of accounts) {

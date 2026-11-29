@@ -61,6 +61,5 @@ struct StatusItemEventDecisionTests {
         #expect(stale.clearsPostMenuMouseUp)
         let inGrace = decide(nil, now: 100, State(acceptsStandalonePostMenuMouseUp: true, suppressContextMenuUntil: 150))
         #expect(inGrace.step == .none)
-        #expect(decide(nil, State(pressTriggered: true)).step == .none)
     }
 }

@@ -96,7 +96,6 @@ enum DesignTokens {
     enum Category {
         static let general = Color(red: 0.45, green: 0.47, blue: 0.52)
         static let connection = Color(red: 0.00, green: 0.48, blue: 1.00)
-        static let assistant = Color(red: 0.44, green: 0.36, blue: 0.90)
         static let appearance = Color(red: 0.20, green: 0.60, blue: 0.86)
         static let privacy = Color(red: 0.13, green: 0.62, blue: 0.42)
         static let about = Color(red: 0.60, green: 0.62, blue: 0.66)

@@ -496,34 +496,5 @@ struct CoreReleaseAuditTests {
             #expect(hSpec.powerWritable && hSpec.targetHumidity == 55 && hSpec.humidityWritable)
         }
         #expect(home.devices.contains { $0.id == "dev_cover" })
-
-        let snapHome = SynthesizedHome(devices: home.devices, environmentReadings: [EnvironmentReading(id: "env1", label: "温湿度计", roomName: "浴室", temperature: 24.5, humidity: 58)])
-        let c3Store = HomeStore(
-            provider: MockHomeProvider(snapshot: snapHome),
-            credentialVault: vault,
-            defaults: InMemoryUserDefaults()
-        )
-        try await c3Store.waitForTestSnapshot()
-
-        c3Store.setAIAssistantEnabled(true)
-        c3Store.homeBackend = .xiaomiCloud
-        c3Store.assistantConfig = AssistantConfig(baseURL: "http://127.0.0.1:9/v1", model: "local-test", apiKey: "")
-        let jevGate = AsyncGate()
-        let content = #"{"suggestions":[{"device":"d1","op":"power","value":false,"confidence":90}]}"#
-        c3Store.assistantResolverOverride = ModelIntentResolver(
-            config: c3Store.assistantConfig,
-            transport: { req in
-                await jevGate.enterAndWait()
-                let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
-                return (data, HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }
-        )
-        let jevTask = Task { await c3Store.requestProactiveJevSuggestions() }
-        await jevGate.waitUntilEntered()
-        c3Store.invalidateUndoContext()
-        c3Store.assistantSuggestions = []
-        await jevGate.release()
-        await jevTask.value
-        #expect(c3Store.assistantSuggestions.isEmpty && !c3Store.isProactiveRecommending)
     }
 }

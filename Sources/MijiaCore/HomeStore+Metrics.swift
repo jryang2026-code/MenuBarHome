@@ -235,9 +235,8 @@ extension HomeStore {
         return base.filter(\.isOnline) + base.filter { !$0.isOnline }
     }
 
-    public func menuBarIconState(isListening: Bool = false) -> MenuBarIconState {
+    public func menuBarIconState() -> MenuBarIconState {
         MenuBarIconState.resolve(MenuBarIconStateInput(
-            isListening: isListening,
             miSessionBlocksControl: miSessionBlocksControl,
             activeDeviceCount: activeDeviceCount,
             hasSafetyAlert: menuBarShowsHazard,

@@ -340,13 +340,13 @@ struct FirstRunOnboardingTests {
         #expect(storeB.capabilityStoreRevision == baseRev + 2 && storeB.capabilityMergeConflictCount == 1)
 
         let storeC = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
-        storeA.capabilitySelection.enabledFeatures.remove(.voiceInput)
+        storeA.capabilitySelection.enabledFeatures.remove(.plugEnergy)
         #expect(storeA.persistCapabilitySelection())
         let refreshedA = MiSession(userId: "11101", cUserId: "c1", ssecurity: "s1-new", serviceToken: "t1-new", expiresAt: Date(timeIntervalSince1970: 4_100_000_000))
         storeC.completeMiLogin(refreshedA)
 
         #expect(storeC.isMiAccountEnabled(acctA.id) && !storeC.explicitlyDisabledScopes.contains(acctA.id))
-        #expect(!storeC.capabilitySelection.enabledFeatures.contains(.voiceInput))
+        #expect(!storeC.capabilitySelection.enabledFeatures.contains(.plugEnergy))
         let rawPersisted = try #require(defaults.data(forKey: CapabilitySelectionStore.storageKey))
         let persisted = try #require(try JSONSerialization.jsonObject(with: rawPersisted) as? [String: Any])
         #expect(persisted["futureFlag"] as? String == "keep-me")

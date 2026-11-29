@@ -81,7 +81,7 @@
 | --- | --- | --- |
 | macOS go2rtc | v1.3.0 的 DMG 为 33,136,068 B，只读挂载得到包内 go2rtc **41,033,600 B（39.1 MiB）**，同目录无 FFmpeg。当前发布要求 arm64+x86_64 通用且带本项目 PTZ 补丁，构建对包内 helper 签名。源码仍有上游 ZIP 下载和本地可执行文件查找路径。上游 v1.9.15 ZIP arm64 **7,427,699 B**，amd64 **8,116,920 B**，不代表发布版 PTZ 包大小。 | 继续随 App 交付。本轮只做懒启动和停用回收。 `.github/workflows/release.yml:237–244`、`scripts/build_app.sh:101–163,460–475`、`Sources/MijiaCore/MiCloud/XiaomiCameraBridge.swift:923–995,1235–1261`。 |
 | Windows go2rtc + FFmpeg | 正式 MSI 的 File 表与嵌入 CAB 只读核对为 **21,620,224 B** 与 **3,659,264 B**，共约 24.1 MiB 安装态。v1.3.0 完整 MSI 15,196,160 B，NSIS 11,358,693 B。go2rtc v1.9.15 上游 ZIP **8,123,970 B**。CI 下载固定版本 go2rtc、编译 FFmpeg 7.1.2 最小版，安装包内置资源；运行时拷贝，缺失 go2rtc 可下载校验，当前 FFmpeg 可用性检查没有独立哈希。 | 继续随 App 交付。本轮只做懒启动和停用回收。 `.github/workflows/camera-bin.yml:24–50`、`windows/scripts/build-ffmpeg-min.sh:3–12`、`windows/src-tauri/tauri.conf.json:38`、`windows/src-tauri/src/camera.rs:368–394,564–626,1095–1155`。 |
-| 语音／AI 模型 | macOS 用 Speech/AVAudioEngine，支持时可要求本机识别。Windows 探测 Web Speech API，支持度由宿主决定。两端 App 自管语音模型权重为 **0 B**，操作系统自带下载大小未测。Apple Foundation Models、外部 Ollama 或云端服务有各自交付方式。 | 目前没有可拆的自有语音模型。 `Sources/MenuBarMijiaApp/AssistantCommandBar.swift:174–216`、`windows/src/ui/speechGuard.ts:194–206`、`Sources/MijiaCore/AssistantLocalModel.swift:46–69`。 |
+| 语音／AI 模型 | macOS 用 Speech/AVAudioEngine，支持时可要求本机识别。Windows 探测 Web Speech API，支持度由宿主决定。两端 App 自管语音模型权重为 **0 B**，操作系统自带下载大小未测。Apple Foundation Models、外部 Ollama 或云端服务有各自交付方式。 | 目前没有可拆的自有语音模型（AI 与语音能力已于 1.5.0 P1 移除）。 `Sources/MenuBarMijiaApp/AssistantCommandBar.swift:174–216`、`windows/src/ui/speechGuard.ts:194–206`、历史文件 AssistantLocalModel.swift。 |
 
 体积来源为发布资产的 GitHub API 元数据和下载后只读检查，本轮没有执行其中的程序。 [MenuBarHome v1.3.0](https://github.com/jryang2026-code/MenuBarHome/releases/tag/v1.3.0) · [go2rtc v1.9.15](https://github.com/AlexxIT/go2rtc/releases/tag/v1.9.15)
 
@@ -136,7 +136,7 @@
 
 ## G. AI、语音及外部接入
 
-- AI 复用现有服务商 preset、自定义端点及本地模型。最多一个活动服务商，分开管理模型、端点同意与按 host 绑定的密钥槽。关闭或切换后取消请求、重试和迟到结果，基础键盘／本地解析、合法已存排程继续工作。关闭云端后不自动请求其他厂商。依据 `Sources/MijiaCore/AssistantConfig.swift:264`、`Sources/MijiaCore/AssistantLocalModel.swift:46–69`、`CODING_STANDARDS.md:30,37`。
+- AI 复用现有服务商 preset、自定义端点及本地模型。最多一个活动服务商，分开管理模型、端点同意与按 host 绑定的密钥槽。关闭或切换后取消请求、重试和迟到结果，基础键盘／本地解析、合法已存排程继续工作。关闭云端后不自动请求其他厂商。依据历史文件 AssistantConfig.swift、AssistantLocalModel.swift（已于 1.5.0 P1 移除）及 `CODING_STANDARDS.md:30,37`。
 - 语音入口先按现有系统支持状态决定可用性。macOS 取消音频 tap、识别及松手／静默定时器，Windows abort Web Speech，回收后只允许新代次启动。任何二次授权、权限和设备写入仍走现有规则。
 - 借鉴 Magpie 的启用意愿、在用提示及逆序释放。Raycast、CLI、MCP 沿用现有伴生协议，提供复制配置、检测接入、断开，显示本机访问范围。集成共享令牌一并撤销，自动写入与还原外部配置延期。路由解释 P6b 延期，保留现有路由；同一写入结果未知时禁止自动跨源重发。依据 `magpie-live-notes.md:15–19`、`docs/adr/0013-raycast-companion-contract.md:14–36`。
 

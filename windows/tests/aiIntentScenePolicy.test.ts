@@ -5,19 +5,11 @@ import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
 import {
   LocalIntentParser,
   ModelActionPolicy,
-  ModelIntentResolver,
-  UserHabitMemory,
-  buildAssistantContext,
   catalogStateSummary,
   getSuggestionDelaySpec,
   normalizeSceneName,
 } from "../src/core/assistant.js";
-import {
-  PROMPT_ACTIVE_STATE_LIMIT,
-  PROMPT_CONTEXT_LIMIT,
-  PROMPT_NAME_LIMIT,
-} from "../src/core/assistant/promptText.js";
-import type { DeviceCommand, DeviceIntent, EnvironmentReading, HomeScene, SmartDevice } from "../src/core/models.js";
+import type { DeviceCommand, DeviceIntent, HomeScene, SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import {
   enqueueIncomingOpenUrl,
@@ -103,15 +95,6 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
         isOscillating: true,
       },
     };
-    const reading: EnvironmentReading = {
-      id: "env_inj",
-      label: "温湿度计",
-      roomName: longRoomName,
-      temperature: 25.4,
-      humidity: 55,
-      battery: null,
-    };
-
     const lightState = catalogStateSummary(light);
     const climateState = catalogStateSummary(climate);
     const fanState = catalogStateSummary(fan);
@@ -119,35 +102,6 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
     assert.equal(lightState.includes("E".repeat(40)), false);
     assert.equal(climateState.includes("M".repeat(40)), false);
     assert.equal(fanState.includes("P".repeat(40)), false);
-
-    const ctx = buildAssistantContext({
-      now: new Date(2026, 5, 15, 20, 0, 0),
-      readings: [reading],
-      devices: [light, climate, fan],
-      scenes: [],
-      sharing: "off",
-      memory: new UserHabitMemory([], [], null),
-      phrases: [],
-      mention: { kind: "utterance", text: "帮我看看家里情况" },
-    });
-
-    assert.equal(ctx.environmentSummary.includes("\n"), false);
-    assert.equal(ctx.environmentSummary.includes("R".repeat(45)), false);
-    assert.ok(Array.from(ctx.environmentSummary).length <= PROMPT_CONTEXT_LIMIT);
-
-    assert.equal(ctx.activeDevicesSummary.includes("\n"), false);
-    assert.equal(ctx.activeDevicesSummary.includes("Z".repeat(45)), false);
-    assert.equal(ctx.activeDevicesSummary.includes("E".repeat(40)), false);
-    assert.ok(Array.from(ctx.activeDevicesSummary).length <= PROMPT_CONTEXT_LIMIT);
-
-    for (const segment of ctx.activeDevicesSummary.split("、")) {
-      const parenIdx = segment.indexOf("(");
-      const namePart = parenIdx >= 0 ? segment.slice(0, parenIdx) : segment;
-      const rawState = parenIdx >= 0 ? segment.slice(parenIdx + 1) : "";
-      const statePart = rawState.endsWith(")") ? rawState.slice(0, -1) : rawState;
-      assert.ok(Array.from(namePart).length <= PROMPT_NAME_LIMIT);
-      assert.ok(Array.from(statePart).length <= PROMPT_ACTIVE_STATE_LIMIT);
-    }
   });
 
   it("enforces multi-scene wide scope, chat nil-confidence scene confirmation, and 2-char scene substring chips (#12)", async () => {
@@ -193,35 +147,6 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
     assert.deepEqual(sceneAndDevice.intents, []);
     assert.deepEqual(sceneAndDevice.suggestions[0]?.intents.map((i) => i.targetId), ["sc_sleep", "dev_l1"]);
     assert.equal(sceneAndDevice.suggestions[0]?.intents.length, 2);
-
-    const resolverStandard = new ModelIntentResolver(
-      { baseURL: "http://127.0.0.1:11434/v1", model: "local-chat", apiKey: "" },
-      async () => ({
-        status: 200,
-        headers: {},
-        body: JSON.stringify({
-          choices: [{ message: { content: JSON.stringify({ actions: [{ device: "s1", op: "scene", value: null }], reply: "好的" }) } }],
-        }),
-      }),
-    );
-    const chatScenePlan = await resolverStandard.resolve("切换场景", [light], [sleepScene]);
-    assert.deepEqual(chatScenePlan.intents, []);
-    assert.deepEqual(chatScenePlan.suggestions.map((s) => s.id), ["confirm:sc_sleep"]);
-
-    const resolverOff = new ModelIntentResolver(
-      { baseURL: "http://127.0.0.1:11434/v1", model: "local-chat", apiKey: "" },
-      async () => ({
-        status: 200,
-        headers: {},
-        body: JSON.stringify({
-          choices: [{ message: { content: JSON.stringify({ actions: [{ device: "s1", op: "scene", value: null }], reply: "好的" }) } }],
-        }),
-      }),
-      { askWhenUnsure: false },
-    );
-    const offPlan = await resolverOff.resolve("切换场景", [light], [sleepScene]);
-    assert.deepEqual(offPlan.intents, [{ targetId: "sc_sleep", operation: { kind: "activateScene" } }]);
-    assert.deepEqual(offPlan.suggestions, []);
 
     const exactBare = LocalIntentParser.parse("睡眠模式", [light], [sleepScene]);
     assert.deepEqual(exactBare?.intents, [{ targetId: "sc_sleep", operation: { kind: "activateScene" } }]);

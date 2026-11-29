@@ -318,8 +318,6 @@ export function renderSettingsModal(host: MenuMijiaWindowsApp): string {
       moods: host.moods,
       availableUpdate: host.availableUpdate,
       activeTab: host.settingsTab,
-      apiKeyFor: (baseURL) => host.apiKeyFor(baseURL),
-      habitSequences: () => host.habitSequences(),
       hotkeyNeedsHint: host.hotkeyNeedsHint,
       hotkeyRegistrationError: host.hotkeyRegistrationError,
       isPollingQR: host.isPollingQR,

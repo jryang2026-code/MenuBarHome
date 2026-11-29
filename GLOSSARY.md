@@ -243,7 +243,3 @@ _Avoid_: Panel hotkey（主面板呼出热键）
 **MediaPlaybackState（正在播放与防回跳进度态）**：
 HA `media_player.*`、小米 MIoT 电视与音箱共享的四维播放态模型（`Sources/MijiaCore/MediaPlayback.swift`、`windows/src/core/mediaPlayback.ts`，配合 `MediaArtworkLoader.swift` / `ha_media_artwork` 同源鉴权封面代理与 2 秒防回跳 `MediaSeekGuard`）；仅当协议同时上报 `canSeek`、`duration` 与 `position` 时渲染可拖拽进度条，遥控键通过 `Tests/Fixtures/ha_remote_commands_golden.json` 按生态自适应映射。
 _Avoid_: Fake progress bar（伪进度条）、Player widget（播放器组件）
-
-**DesktopAmbientContext（受控枚举桌面情境）**：
-遵循 ADR-0015 隐私边界的纯布尔/枚举桌面状态投影（`Sources/MijiaCore/DesktopAmbientContext.swift`、`windows/src/core/assistant/desktopContext.ts`），仅允许 `inMeeting`、`externalDisplayConnected`、`focusActive`、`lateNightWork`、`mediaPlaying` 5 个受控标签进入 AI 提示词与主动推荐排序，类型层面排除窗口标题、日历标题与 Wi-Fi SSID 等自由文本。
-_Avoid_: Raw OS telemetry（原始系统文本遥测）

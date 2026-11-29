@@ -1385,7 +1385,6 @@ pub(crate) fn toggle_main_window(
 pub(crate) fn sanitize_settings_tab(raw: Option<&str>) -> &'static str {
     match raw.map(str::trim) {
         Some("connection") => "connection",
-        Some("assistant") => "assistant",
         Some("safety") | Some("system") => "safety",
         Some("about") => "about",
         _ => "general",
@@ -1582,7 +1581,7 @@ mod tests {
         assert_eq!(sanitize_settings_tab(Some("")), "general");
         assert_eq!(sanitize_settings_tab(Some("general")), "general");
         assert_eq!(sanitize_settings_tab(Some("connection")), "connection");
-        assert_eq!(sanitize_settings_tab(Some("assistant")), "assistant");
+        assert_eq!(sanitize_settings_tab(Some("assistant")), "general");
         assert_eq!(sanitize_settings_tab(Some("safety")), "safety");
         assert_eq!(sanitize_settings_tab(Some("system")), "safety");
         assert_eq!(sanitize_settings_tab(Some("about")), "about");

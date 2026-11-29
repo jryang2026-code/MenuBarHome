@@ -6,7 +6,6 @@ import type { Window } from "happy-dom";
 import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
 import { assertMissing } from "./dom.js";
 import {
-  ASSISTANT_PROVIDER_PRESETS,
   UserHabitMemory,
   forgetHabitItem,
   listReadableHabits,
@@ -24,16 +23,6 @@ import { serializeMiSession } from "../src/core/secureStore.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { hasPendingMiVaultDeletion } from "../src/ui/speechGuard.js";
-import {
-  PROVIDER_ENV_VARS,
-  createInitialAssistantDraftState,
-  importAmbientAssistantKey,
-  resolveAssistantDraftForSave,
-  selectAssistantPresetDraft,
-  updateAssistantBaseURLDraft,
-} from "../src/ui/onboardingGuide.js";
-import { loadSettings, readAskWhenUnsure } from "../src/ui/settings.js";
-import { probeAssistantConnection } from "../src/ui/settingsEvents.js";
 
 let dom: Window;
 
@@ -43,13 +32,6 @@ function field(selector: string): HTMLInputElement {
 
 async function click(selector: string): Promise<void> {
   element(selector).click();
-  await setImmediate();
-}
-
-async function pickProvider(id: string): Promise<void> {
-  const select = element("#settings-ai-provider") as HTMLSelectElement;
-  select.value = id;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
   await setImmediate();
 }
 
@@ -100,43 +82,8 @@ afterEach(async () => {
   await closeTestWindow(dom);
 });
 
-describe("Wave 2 · A16 Multi-Step Onboarding Guide & Custom Preset Latch", () => {
-  it("preserves custom endpoint fields when typing a recognized host and never wipes saved provider keys", () => {
-    const savedKeys: Record<string, string> = {
-      "https://openrouter.ai/api/v1": "sk-or-precious",
-      "http://localhost:11434/v1": "",
-    };
-    const lookupKey = (url: string) => savedKeys[url] ?? "";
-
-    const initial = createInitialAssistantDraftState(
-      "https://openrouter.ai/api/v1",
-      "~typesafe/jev-latest",
-      lookupKey,
-    );
-    assert.equal(initial.selectedPreset, "openrouter_jev");
-    assert.equal(initial.showsCustomEndpointFields, false);
-    assert.equal(initial.apiKey, "sk-or-precious");
-
-    const customDraft = selectAssistantPresetDraft("custom", initial, lookupKey);
-    assert.equal(customDraft.selectedPreset, "custom");
-    assert.equal(customDraft.showsCustomEndpointFields, true);
-    assert.equal(customDraft.baseURL, "");
-    assert.equal(customDraft.model, "gpt-4o-mini");
-    assert.equal(customDraft.apiKey, "");
-
-    assert.equal(resolveAssistantDraftForSave(customDraft), null);
-
-    const typedOllama = updateAssistantBaseURLDraft(
-      "http://localhost:11434/v1",
-      customDraft,
-      lookupKey,
-    );
-    assert.equal(typedOllama.selectedPreset, "ollama");
-    assert.equal(typedOllama.showsCustomEndpointFields, true, "latch must stay open while typing");
-    assert.equal(typedOllama.model, "qwen3:8b");
-  });
-
-  it("supports Xiaomi QR / Home Assistant / Demo switching, launch-at-login, AI presets, and reopen from Settings", async () => {
+describe("Wave 2 · A16 Multi-Step Onboarding Guide", () => {
+  it("supports Xiaomi QR / Home Assistant / Demo switching, launch-at-login, and reopen from Settings", async () => {
     const invoked: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
@@ -150,8 +97,6 @@ describe("Wave 2 · A16 Multi-Step Onboarding Guide & Custom Preset Latch", () =
 
     localStorage.setItem(STORAGE_KEY, JSON.stringify({}));
     const app = new MenuMijiaWindowsApp(element("#app"));
-    app.assistantKeysByPreset["openrouter_jev"] = "sk-or-existing";
-    app.settings.openRouterApiKey = "sk-or-existing";
     app.render();
     await setImmediate();
 
@@ -202,21 +147,9 @@ describe("Wave 2 · A16 Multi-Step Onboarding Guide & Custom Preset Latch", () =
     assert.equal(app.settings.launchAtLogin, true);
     assert.ok(invoked.some((c) => c.cmd === "set_launch_at_login" && c.args?.enabled === true));
 
-    await click('[data-onboarding-ai-preset="custom"]');
-    assert.ok(document.querySelector("#onboarding-base-url"));
-    assert.ok(document.querySelector("#onboarding-model"));
-
-    await click("#btn-onboarding-save-ai");
-    assert.equal(app.assistantKeysByPreset["openrouter_jev"], "sk-or-existing");
-
-    type("#onboarding-base-url", "http://localhost:11434/v1");
-    assert.ok(document.querySelector("#onboarding-base-url"), "custom URL field stays mounted while typing");
-    assert.equal(field("#onboarding-model").value, "qwen3:8b");
-
     await click("#btn-finish-onboarding");
     assert.equal(app.activeSheet, "none");
     assert.equal(app.settings.hasCompletedOnboarding, true);
-    assert.equal(app.assistantKeysByPreset["openrouter_jev"], "sk-or-existing");
 
     await click("#btn-settings");
     await click("#btn-reopen-onboarding");
@@ -288,7 +221,7 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     assert.equal(element("#btn-cancel-advanced-facets").textContent?.trim(), "Cancel");
   });
 
-  it("revokes all credentials, sessions, and AI keys after secondary confirmation", async () => {
+  it("revokes all credentials and sessions after secondary confirmation", async () => {
     const deletedCredentials: string[] = [];
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
@@ -305,7 +238,6 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     const app = startDemoApp({
       connectionMode: "homeAssistant",
       haBaseURL: "https://ha.example.com",
-      cloudConsentEndpoints: ["openrouter.ai", "api.deepseek.com"],
     });
     const session = {
       userId: "88889999",
@@ -323,12 +255,6 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     app.waitingDeviceIds.add("demo_light_1");
     app.unresolvedRoomDids.add("did_orphan");
     app.settings.haToken = "ha-secret";
-    app.settings.openRouterApiKey = "sk-or-123";
-    app.assistantKeysByPreset = {
-      openrouter_jev: "sk-or-123",
-      deepseek: "sk-ds-456",
-      custom: "sk-custom-789",
-    };
 
     await click("#btn-settings");
     await click('[data-settings-tab="connection"]');
@@ -336,9 +262,6 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     const haTokenInput = element<HTMLInputElement>("#settings-ha-token");
     haUrlInput.value = "http://192.168.1.99:8123";
     haTokenInput.value = "dirty-ha-token";
-    await click('[data-settings-tab="assistant"]');
-    const apiKeyInput = element<HTMLInputElement>("#settings-api-key");
-    apiKeyInput.value = "dirty-sk-key";
     await click('[data-settings-tab="about"]');
 
     await click("#btn-revoke-all-credentials");
@@ -360,7 +283,6 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
 
     assert.equal(element<HTMLInputElement>("#settings-ha-url").value, "");
     assert.equal(element<HTMLInputElement>("#settings-ha-token").value, "");
-    assert.equal(element<HTMLInputElement>("#settings-api-key").value, "");
     await click("#btn-save-settings");
     assert.equal(app.settings.miSession, null);
     assert.equal(app.miSessionExpired, false);
@@ -370,17 +292,8 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     assert.equal(app.unresolvedRoomDids.size, 0);
     assert.equal(app.settings.haBaseURL, "");
     assert.equal(app.settings.haToken, "");
-    assert.equal(app.settings.openRouterApiKey, "");
-    assert.deepEqual(app.assistantKeysByPreset, {});
-    assert.deepEqual(app.settings.cloudConsentEndpoints, []);
     assert.equal(app.settings.connectionMode, "demo");
     assert.equal(app.replyBanner?.isError ?? false, false);
-    for (const preset of ASSISTANT_PROVIDER_PRESETS) {
-      assert.ok(
-        deletedCredentials.includes(`assistant_api_key_${preset.id}`),
-        `Expected deletion of assistant_api_key_${preset.id}`,
-      );
-    }
   });
 
   it("surfaces error banner and keeps pending vault deletion guard when OS credential vault refuses deletion", async () => {
@@ -474,221 +387,6 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     await setImmediate();
     assert.equal(app.settings.launchAtLogin, true);
     assert.equal(app.replyBanner, null, "Unimplemented backend query must not raise an error banner");
-  });
-});
-
-describe("Wave 2 · A9 AI Assistant Enhancements (askWhenUnsure, Connection Probe, Env Key Import)", () => {
-  it("persists askWhenUnsure to settings.ts and reads it back on reload", async () => {
-    const app = startDemoApp();
-    assert.equal(readAskWhenUnsure(app.settings), true);
-
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-    assert.equal(field("#settings-ask-when-unsure").checked, true);
-
-    toggle("#settings-ask-when-unsure", false);
-    await setImmediate();
-    assert.equal(readAskWhenUnsure(app.settings), false);
-
-    const reloaded = loadSettings();
-    assert.equal(readAskWhenUnsure(reloaded.settings), false);
-  });
-
-  it("probes the configured AI endpoint and reports latency in ms or concrete error reasons", async () => {
-    const okResult = await probeAssistantConnection(
-      {
-        baseURL: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
-        apiKey: "sk-valid",
-      },
-      async () => ({
-        status: 200,
-        headers: {},
-        body: JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  actions: [{ device: "d0", op: "power", value: true }],
-                  confidence: 0.95,
-                }),
-              },
-            },
-          ],
-        }),
-      }),
-    );
-    assert.equal(okResult.ok, true);
-    assert.ok((okResult.latencyMs ?? 0) >= 1);
-    assert.match(okResult.message, /DeepSeek.*ms/);
-
-    const unauthResult = await probeAssistantConnection(
-      {
-        baseURL: "https://api.deepseek.com/v1",
-        model: "deepseek-chat",
-        apiKey: "sk-bad",
-      },
-      async () => ({ status: 401, headers: {}, body: "Unauthorized" }),
-    );
-    assert.equal(unauthResult.ok, false);
-    assert.match(unauthResult.message, /API Key 无效/);
-
-    const missingKeyResult = await probeAssistantConnection({
-      baseURL: "https://api.openai.com/v1",
-      model: "gpt-4o-mini",
-      apiKey: "",
-    });
-    assert.equal(missingKeyResult.ok, false);
-    assert.match(missingKeyResult.message, /API Key/);
-
-    const insecureResult = await probeAssistantConnection({
-      baseURL: "http://api.openai.com/v1",
-      model: "gpt-4o-mini",
-      apiKey: "sk-plain",
-    });
-    assert.equal(insecureResult.ok, false);
-    assert.match(insecureResult.message, /HTTPS/);
-
-    const invokeOrder: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
-    let holdNativeHttp = false;
-    let releaseNativeHttp = (): void => {};
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: {
-        invoke: async (cmd: string, args?: Record<string, unknown>) => {
-          invokeOrder.push({ cmd, args });
-          if (cmd === "native_http") {
-            if (holdNativeHttp) {
-              await new Promise<void>((resolve) => {
-                releaseNativeHttp = resolve;
-              });
-            }
-            return {
-              status: 200,
-              headers: {},
-              body: JSON.stringify({
-                choices: [
-                  {
-                    message: {
-                      content: JSON.stringify({
-                        actions: [{ device: "d0", op: "power", value: true }],
-                        confidence: 0.95,
-                      }),
-                    },
-                  },
-                ],
-              }),
-            };
-          }
-          return undefined;
-        },
-      },
-      configurable: true,
-    });
-
-    startDemoApp();
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-    await pickProvider("deepseek");
-    type("#settings-api-key", "sk-test-deepseek");
-    invokeOrder.length = 0;
-    await click("#btn-test-ai-connection");
-    await waitFor(
-      () => element("#settings-ai-test-status").dataset.testState === "ok",
-      "Expected AI connection test status to settle to ok",
-    );
-    assert.match(element("#settings-ai-test-status").textContent ?? "", /DeepSeek.*ms/);
-    const authIdx = invokeOrder.findIndex(
-      (c) => c.cmd === "set_service_endpoints" && c.args?.assistantUrl === "https://api.deepseek.com/v1",
-    );
-    const httpIdx = invokeOrder.findIndex((c) => c.cmd === "native_http");
-    const restoreIdx = invokeOrder.findIndex(
-      (c, idx) =>
-        idx > httpIdx &&
-        c.cmd === "set_service_endpoints" &&
-        c.args?.assistantUrl === "https://openrouter.ai/api/v1",
-    );
-    assert.ok(authIdx >= 0 && authIdx < httpIdx, "Draft endpoint must be authorized before native_http probe");
-    assert.ok(restoreIdx > httpIdx, "Saved endpoint authorization must be restored after draft probe");
-
-    holdNativeHttp = true;
-    invokeOrder.length = 0;
-    await click("#btn-test-ai-connection");
-    await click("#btn-save-settings");
-    releaseNativeHttp();
-    await setImmediate();
-    await setImmediate();
-    const endpointCalls = invokeOrder.filter((c) => c.cmd === "set_service_endpoints");
-    assert.equal(
-      endpointCalls.at(-1)?.args?.assistantUrl,
-      "https://api.deepseek.com/v1",
-      "Finishing an in-flight probe after Save must not revert the newly saved endpoint allowlist",
-    );
-  });
-
-  it("imports provider API keys from environment variables", async () => {
-    const hit = await importAmbientAssistantKey("deepseek", (name) =>
-      name === "DEEPSEEK_API_KEY" ? "  sk-env-ds-999  " : undefined,
-    );
-    assert.deepEqual(hit, { envName: "DEEPSEEK_API_KEY", apiKey: "sk-env-ds-999" });
-
-    const customHit = await importAmbientAssistantKey("custom", () => "sk-never");
-    assert.equal(customHit, null);
-
-    const envNames = Object.values(PROVIDER_ENV_VARS).flat();
-    const savedEnv = new Map<string, string | undefined>();
-    for (const name of envNames) {
-      savedEnv.set(name, process.env[name]);
-      delete process.env[name];
-    }
-
-    try {
-      let holdEnvLookup = false;
-      let releaseEnvLookup = (_val: string): void => {};
-      Object.defineProperty(window, "__TAURI_INTERNALS__", {
-        value: {
-          invoke: async (cmd: string, args?: Record<string, unknown>) => {
-            if (cmd === "get_env_var" && args?.name === "OPENROUTER_API_KEY") {
-              if (holdEnvLookup) {
-                return new Promise<string>((resolve) => {
-                  releaseEnvLookup = resolve;
-                });
-              }
-              return "sk-or-from-tauri-env";
-            }
-            return undefined;
-          },
-        },
-        configurable: true,
-      });
-
-      startDemoApp();
-      await click("#btn-settings");
-      await click('[data-settings-tab="assistant"]');
-      await click("#btn-import-env-key");
-      await waitFor(
-        () => field("#settings-api-key").value === "sk-or-from-tauri-env",
-        "Expected API key input to receive imported env key",
-      );
-      assert.match(element("#settings-env-import-status").textContent ?? "", /OPENROUTER_API_KEY/);
-
-      holdEnvLookup = true;
-      await click("#btn-import-env-key");
-      await pickProvider("deepseek");
-      type("#settings-api-key", "sk-deepseek-manual");
-      releaseEnvLookup("sk-stale-openrouter-key");
-      await setImmediate();
-      await setImmediate();
-      assert.equal(
-        field("#settings-api-key").value,
-        "sk-deepseek-manual",
-        "Stale env lookup from previous provider must not overwrite the newly selected provider's key",
-      );
-    } finally {
-      for (const [name, val] of savedEnv) {
-        if (val === undefined) delete process.env[name];
-        else process.env[name] = val;
-      }
-    }
   });
 });
 
@@ -819,70 +517,6 @@ describe("Wave 2 · Habit Memory Per-Item Viewing & Single-Item Deletion", () =>
     );
     assert.equal(afterLegacyForget.removed, true);
     assert.equal(afterLegacyForget.entries.length, 0);
-  });
-
-  it("expands habit items in Settings and deletes a single habit without clearing others", async () => {
-    localStorage.setItem(
-      "menumijia.windows.habit.sequences.v1",
-      JSON.stringify({
-        sequences: [
-          {
-            afterKey: "light.study_desk|power:on",
-            targetId: "light.living_ceiling",
-            operationKey: "power:off",
-            count: 2,
-          },
-        ],
-        lastAction: null,
-      }),
-    );
-
-    const app = startDemoApp({
-      habitEntries: [
-        {
-          bucket: "夜晚",
-          dayType: "weekday",
-          targetId: "light.study_desk",
-          operationKey: "power:on",
-          count: 4,
-        },
-        {
-          bucket: "清晨",
-          dayType: "weekend",
-          targetId: "light.living_ceiling",
-          operationKey: "power:off",
-          count: 2,
-        },
-      ],
-    });
-
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-
-    const toggleBtn = element("#btn-toggle-habit-items");
-    const listEl = element("#settings-habit-items-list");
-    assert.equal(listEl.hidden, true);
-    assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
-
-    await click("#btn-toggle-habit-items");
-    assert.equal(element("#settings-habit-items-list").hidden, false);
-    assert.equal(element("#btn-toggle-habit-items").getAttribute("aria-expanded"), "true");
-    assert.equal(document.querySelectorAll("[data-forget-habit-id]").length, 3);
-
-    await click('[data-forget-habit-id="e|夜晚|weekday|light.study_desk|power:on"]');
-    assert.equal(app.settings.habitEntries.length, 1);
-    assert.equal(app.settings.habitEntries[0]?.targetId, "light.living_ceiling");
-    assert.equal(app.habitSequences().length, 1, "sequence habit stays intact");
-    assert.equal(element("#settings-habit-items-list").hidden, false, "list stays expanded after item delete");
-    assert.equal(document.querySelectorAll("[data-forget-habit-id]").length, 2);
-
-    await click('[data-forget-habit-id="s|light.study_desk|power:on|light.living_ceiling|power:off"]');
-    assert.equal(app.habitSequences().length, 0);
-    assert.equal(app.settings.habitEntries.length, 1);
-
-    await click("#btn-clear-habits");
-    assert.equal(app.settings.habitEntries.length, 0);
-    assertMissing(document.querySelector("#btn-clear-habits"));
   });
 
   it("omits cover devices from the Settings 'all off' checklist even with legacy true overrides", async () => {

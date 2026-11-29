@@ -22,31 +22,17 @@ public struct OnboardingGuideView: View {
     @State private var haURLDraft: String = ""
     @State private var haTokenDraft: String = ""
     @State private var haConnectError: (reason: String, impact: String, action: String)?
-    @State private var selectedPreset: AssistantProviderPreset = .openRouterJev
-    @State private var baseURLDraft: String = ""
-    @State private var modelDraft: String = ""
-    @State private var apiKeyDraft: String = ""
-    @State private var showsCustomEndpointFields: Bool = false
-    @State private var voiceAuthorized: Bool = false
-    @State private var isRequestingVoice: Bool = false
     /// Advanced stays shut on first launch; the user opens it only when they need it.
     @State private var isAdvancedExpanded: Bool
-    private let initialPresetOverride: AssistantProviderPreset?
 
     public init(
         store: HomeStore,
         initialAdvancedExpanded: Bool = false,
-        initialPresetOverride: AssistantProviderPreset? = nil,
         initialRoute: OnboardingRoute? = nil
     ) {
         self.store = store
         self._route = State(initialValue: initialRoute ?? .choosePlatform)
         self._isAdvancedExpanded = State(initialValue: initialAdvancedExpanded)
-        self.initialPresetOverride = initialPresetOverride
-        if let initialPresetOverride {
-            self._selectedPreset = State(initialValue: initialPresetOverride)
-            self._showsCustomEndpointFields = State(initialValue: initialPresetOverride == .custom)
-        }
     }
 
     public var body: some View {
@@ -94,32 +80,6 @@ public struct OnboardingGuideView: View {
             haURLDraft = HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource)
             let initialHAToken = HAConnectionSaveGuard.loadInitialToken(from: store)
             haTokenDraft = initialHAToken.token
-            let config = store.assistantConfig
-            let initialPreset = AssistantProviderPreset.infer(baseURL: config.baseURL)
-            if let initialPresetOverride {
-                let fields = AssistantSettingsDraft.selecting(
-                    initialPresetOverride,
-                    from: initialPreset,
-                    fields: .init(
-                        baseURL: config.baseURL,
-                        model: config.model,
-                        apiKey: store.storedAssistantAPIKey(forBaseURL: config.baseURL)
-                    ),
-                    storedKey: { store.storedAssistantAPIKey(forBaseURL: $0) }
-                )
-                selectedPreset = initialPresetOverride
-                showsCustomEndpointFields = initialPresetOverride == .custom
-                baseURLDraft = fields.baseURL
-                modelDraft = fields.model
-                apiKeyDraft = fields.apiKey
-            } else {
-                selectedPreset = initialPreset
-                showsCustomEndpointFields = initialPreset == .custom
-                baseURLDraft = config.baseURL
-                modelDraft = config.model
-                apiKeyDraft = store.storedAssistantAPIKey(forBaseURL: config.baseURL)
-            }
-            voiceAuthorized = SpeechInputController.shared.hasVoicePermissions
         }
         .onDisappear {
             store.cancelPendingHAOnboardingVerification()
@@ -624,8 +584,6 @@ public struct OnboardingGuideView: View {
                 .foregroundStyle(DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
-                advancedAIModelCard
-
                 advancedPointerRow(
                     icon: "video",
                     title: L10n.tr("摄像机直播", "Camera Live View"),
@@ -646,8 +604,6 @@ public struct OnboardingGuideView: View {
                 ) {
                     SettingsWindowOpener.shared.show(tab: .general)
                 }
-
-                advancedVoiceAndShortcutsCard
             }
             .padding(.top, 9)
         } label: {
@@ -659,8 +615,8 @@ public struct OnboardingGuideView: View {
                     Text(L10n.tr("进阶功能（用到再看）", "Advanced (Only When Needed)"))
                         .font(.system(size: 11.5, weight: .semibold))
                     Text(L10n.tr(
-                        "AI 指令、摄像机、自动化与 URL 直控",
-                        "AI commands, cameras, automation and URL control"
+                        "摄像机、自动化与 URL 直控",
+                        "Cameras, automation and URL control"
                     ))
                     .font(.system(size: 11))
                     .foregroundStyle(DesignTokens.secondaryText)
@@ -676,254 +632,6 @@ public struct OnboardingGuideView: View {
         .glassTile(isActive: false, cornerRadius: DesignTokens.Radius.card)
     }
 
-    // MARK: - Advanced: AI Decision Model
-
-    private var advancedAIModelCard: some View {
-        let effectiveBase = baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasCustomKey = !apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let importedSource = hasCustomKey && !effectiveBase.isEmpty
-            ? AssistantConfig.importedKeySource(forBaseURL: effectiveBase, defaults: store.userDefaults, vault: store.credentialVault)
-            : nil
-        let isLoopback = !effectiveBase.isEmpty
-            && AssistantConfig(baseURL: effectiveBase, model: modelDraft, apiKey: "").isLoopbackEndpoint
-
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Image(systemName: "brain.head.profile")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 16, alignment: .center)
-                Text(L10n.tr("AI 决策模型（可选）", "AI Decision Model (Optional)"))
-                    .font(.system(size: 12, weight: .semibold))
-                Spacer()
-                if let importedSource {
-                    Label(L10n.tr("已从 \(importedSource) 导入", "Imported from \(importedSource)"), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.green)
-                } else if hasCustomKey {
-                    Label(L10n.tr("已配置密钥", "Key Configured"), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.green)
-                } else if isLoopback {
-                    Label(L10n.tr("本机免密接口", "Local Endpoint"), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.green)
-                } else {
-                    Text(L10n.tr("不填也能用本机规则", "Local Rules Work Without It"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-
-            Text(L10n.tr(
-                "常规指令本机直接执行，不需要 AI。想要一次统筹多台设备或更口语的说法，再接 Jev、DeepSeek 等服务。",
-                "Simple commands run on this Mac without AI. Connect Jev, DeepSeek or another service only for multi-device phrasing."
-            ))
-            .font(.system(size: 11.5))
-            .foregroundStyle(DesignTokens.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 6) {
-                Picker(
-                    "",
-                    selection: Binding(
-                        get: { selectedPreset },
-                        set: { newPreset in
-                            let fields = AssistantSettingsDraft.selecting(
-                                newPreset,
-                                from: selectedPreset,
-                                fields: draftFields,
-                                storedKey: { store.storedAssistantAPIKey(forBaseURL: $0) }
-                            )
-                            selectedPreset = newPreset
-                            showsCustomEndpointFields = newPreset == .custom
-                            applyDraft(fields)
-                        }
-                    )
-                ) {
-                    ForEach(AssistantProviderPreset.allCases) { preset in
-                        Text(preset.shortTitle).tag(preset)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 96)
-                .controlSize(.small)
-
-                SecureField(selectedPreset.keyPlaceholder, text: $apiKeyDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                    .font(.system(size: 11, design: .monospaced))
-
-                Button(L10n.tr("保存", "Save")) {
-                    if saveOnboardingAssistantDraft(showErrorToast: true, explicit: true) != nil {
-                        store.showToast(L10n.tr("已保存 \(selectedPreset.shortTitle) 配置", "Saved \(selectedPreset.shortTitle) config"))
-                    }
-                }
-                .buttonStyle(PillActionButtonStyle(isSelected: !apiKeyDraft.isEmpty || (showsCustomEndpointFields && !effectiveBase.isEmpty), tintColor: .accentColor))
-            }
-
-            if showsCustomEndpointFields {
-                HStack(spacing: 6) {
-                    TextField(
-                        AssistantConfig.defaultBaseURL,
-                        text: Binding(
-                            get: { baseURLDraft },
-                            set: { newValue in
-                                let updated = AssistantSettingsDraft.updatingBaseURL(
-                                    newValue,
-                                    currentPreset: selectedPreset,
-                                    fields: draftFields,
-                                    storedKey: { store.storedAssistantAPIKey(forBaseURL: $0) }
-                                )
-                                selectedPreset = updated.preset
-                                applyDraft(updated.fields)
-                            }
-                        )
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                    .font(.system(size: 11, design: .monospaced))
-                    .accessibilityLabel(Text(AssistantSettingsCopy.serviceAddressLabel))
-
-                    TextField("gpt-4o-mini", text: $modelDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(width: 112)
-                        .accessibilityLabel(Text(AssistantSettingsCopy.modelLabel))
-                }
-            }
-
-            if selectedPreset.supportsKeyImport && !hasCustomKey {
-                Button(L10n.tr("已在 CodexBar 或环境变量里配过？点此导入 Key", "Already set up in CodexBar or env vars? Import the key")) {
-                    if let label = AssistantConfig.importAmbientAPIKey(forBaseURL: effectiveBase, defaults: store.userDefaults, vault: store.credentialVault) {
-                        apiKeyDraft = store.storedAssistantAPIKey(forBaseURL: effectiveBase)
-                        store.showToast(L10n.tr("已从 \(label) 导入 \(selectedPreset.shortTitle) 的 Key", "Imported the \(selectedPreset.shortTitle) key from \(label)"))
-                    } else {
-                        store.showToast(
-                            L10n.tr(
-                                "CodexBar 和环境变量里都没有 \(selectedPreset.shortTitle) 的 Key，或无法写入钥匙串",
-                                "No \(selectedPreset.shortTitle) key in CodexBar or environment variables, or the Keychain refused the write"
-                            ),
-                            isError: true
-                        )
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-            }
-        }
-        .padding(9)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    }
-
-    private var draftFields: AssistantSettingsDraft.Fields {
-        AssistantSettingsDraft.Fields(baseURL: baseURLDraft, model: modelDraft, apiKey: apiKeyDraft)
-    }
-
-    private func applyDraft(_ fields: AssistantSettingsDraft.Fields) {
-        baseURLDraft = fields.baseURL
-        modelDraft = fields.model
-        apiKeyDraft = fields.apiKey
-    }
-
-    @discardableResult
-    private func saveOnboardingAssistantDraft(showErrorToast: Bool, explicit: Bool) -> AssistantConfig? {
-        guard let cfg = AssistantSettingsDraft.configToSave(preset: selectedPreset, fields: draftFields) else {
-            if showErrorToast {
-                store.showToast(AssistantSettingsCopy.customAddressRequired, isError: true)
-            }
-            return nil
-        }
-        guard store.saveOnboardingAssistantConfig(cfg, explicit: explicit) else {
-            if showErrorToast {
-                store.showToast(
-                    L10n.tr("无法写入钥匙串，请授权钥匙串访问后重试", "Could not save to Keychain; allow Keychain access and try again"),
-                    isError: true
-                )
-            }
-            return nil
-        }
-        let resolved = store.assistantConfig
-        baseURLDraft = resolved.baseURL
-        modelDraft = resolved.model
-        selectedPreset = resolved.preset
-        return cfg
-    }
-
-    // MARK: - Advanced: Voice & Shortcuts
-
-    private var advancedVoiceAndShortcutsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "waveform.badge.mic")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 16, alignment: .center)
-                Text(L10n.tr("语音与快捷键（可选）", "Voice & Shortcuts (Optional)"))
-                    .font(.system(size: 11.5, weight: .semibold))
-                Spacer()
-                if voiceAuthorized {
-                    Label(L10n.tr("语音已授权", "Voice Authorized"), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.green)
-                }
-            }
-
-            Text(L10n.tr(
-                "长按菜单栏图标或 \(hotkeyLabel) 直接说话，例如「书房灯月光模式」「10 分钟后关灯」。",
-                "Hold the menu bar icon or \(hotkeyLabel) and speak, e.g. \"study light moonlight mode\" or \"turn off the lights in 10 minutes\"."
-            ))
-            .font(.system(size: 11))
-            .foregroundStyle(DesignTokens.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
-
-            // #176: when a command takes effect is a consequence, not a how-to (CODING_STANDARDS §18).
-            Text(L10n.tr(
-                "松手就执行；电暖器、插座、扫地机这类设备仍会先问你。",
-                "Release and it runs. Heaters, plugs and vacuums still ask first."
-            ))
-            .font(.system(size: DesignTokens.TypeSize.caption))
-            .foregroundStyle(.primary.opacity(0.85))
-            .fixedSize(horizontal: false, vertical: true)
-
-            if !voiceAuthorized {
-                HStack {
-                    Spacer()
-                    Button {
-                        isRequestingVoice = true
-                        Task { @MainActor in
-                            let granted = await SpeechInputController.shared.requestPermissions()
-                            voiceAuthorized = granted
-                            isRequestingVoice = false
-                            if granted {
-                                store.showToast(L10n.tr("已开启麦克风与语音识别权限", "Microphone & Speech Recognition enabled"))
-                            } else {
-                                store.showToast(
-                                    L10n.tr("可在「系统设置 → 隐私与安全性」中开启权限", "Enable permissions in System Settings → Privacy & Security"),
-                                    isError: true
-                                )
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "mic.fill")
-                            Text(isRequestingVoice
-                                 ? L10n.tr("正在请求系统授权…", "Requesting Authorization…")
-                                 : L10n.tr("授权麦克风与语音", "Authorize Microphone & Speech"))
-                        }
-                    }
-                    .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .orange))
-                    .disabled(isRequestingVoice)
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(9)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    }
-
     // MARK: - Footer
 
     private var bottomActionRow: some View {
@@ -935,20 +643,6 @@ public struct OnboardingGuideView: View {
             Spacer()
 
             Button {
-                let trimmedKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let trimmedBase = baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let trimmedModel = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let currentPreset = AssistantProviderPreset.infer(baseURL: store.assistantConfig.baseURL)
-                let storedKey = store.storedAssistantAPIKey(forBaseURL: store.assistantConfig.baseURL)
-                // A draft that only echoes the stored config (the reopened-guide prefill) is not a
-                // new choice, so it must not turn a deliberately disabled assistant back on.
-                let draftChangesConfig = trimmedKey != storedKey
-                    || selectedPreset != currentPreset
-                    || trimmedBase != store.assistantConfig.baseURL
-                    || (!trimmedModel.isEmpty && trimmedModel != store.assistantConfig.model)
-                if !trimmedKey.isEmpty || draftChangesConfig {
-                    _ = saveOnboardingAssistantDraft(showErrorToast: false, explicit: false)
-                }
                 withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                     store.finishOnboardingGuide()
                 }
@@ -964,10 +658,6 @@ public struct OnboardingGuideView: View {
     }
 
     // MARK: - Subviews
-
-    private var hotkeyLabel: String {
-        HotkeySettingsState.shared.shortcut.displayString
-    }
 
     @MainActor private var launchAtLogin: LaunchAtLoginCoordinator { .live(store: store) }
 

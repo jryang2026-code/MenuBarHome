@@ -62,7 +62,7 @@ struct PanelKeyRouterTests {
         #expect(route(Key(code: kVK_Return), ordering) == .roomOrder(.commit))
         #expect(route(Key(code: kVK_Space, characters: " "), ordering) == .roomOrder(.consume))
         #expect(route(Key(code: kVK_ANSI_3, characters: "3"), ordering) == .roomOrder(.consume))
-        #expect(route(Key(code: kVK_ANSI_Slash, characters: "/"), ordering) == .presentAssistant(voice: false))
+        #expect(route(Key(code: kVK_ANSI_Slash, characters: "/"), ordering) == .presentAssistant)
     }
 
     @Test("Device-layout mode leaves Return to the Done button, Esc exits editing, and device shortcuts are swallowed")
@@ -79,20 +79,17 @@ struct PanelKeyRouterTests {
         #expect(route(Key(code: kVK_Tab), layout) == .consume)
         #expect(route(Key(code: kVK_ANSI_1, characters: "1"), layout) == .consume)
         #expect(route(Key(code: kVK_ANSI_9, characters: "9"), layout) == .consume)
-        #expect(route(Key(code: kVK_ANSI_Slash, characters: "/"), layout) == .presentAssistant(voice: false))
+        #expect(route(Key(code: kVK_ANSI_Slash, characters: "/"), layout) == .presentAssistant)
     }
 
-    @Test("Plain / and v open the assistant; with ⌘ they do not; disabling voice input gates v while keeping / and device shortcuts")
+    @Test("Plain / opens the command bar; v and ⌘/ pass through")
     func assistantKeys() {
-        #expect(route(Key(code: kVK_ANSI_V, characters: "v")) == .presentAssistant(voice: true))
-        #expect(route(Key(code: kVK_ANSI_V, command: true, characters: "v")) == .passThrough)
-
-        let voiceDisabled = Context(voiceInputEnabled: false)
-        #expect(route(Key(code: kVK_ANSI_V, characters: "v"), voiceDisabled) == .passThrough)
-        #expect(route(Key(code: kVK_ANSI_V, characters: "V"), voiceDisabled) == .passThrough)
-        #expect(route(Key(code: kVK_ANSI_Slash, characters: "/"), voiceDisabled) == .presentAssistant(voice: false))
-        #expect(route(Key(code: kVK_Space, characters: " "), voiceDisabled) == .toggleFocusedDevice)
-        #expect(route(Key(code: kVK_DownArrow), voiceDisabled) == .moveFocus(1))
+        #expect(route(Key(code: kVK_ANSI_Slash, characters: "/")) == .presentAssistant)
+        #expect(route(Key(code: kVK_ANSI_Slash, command: true, characters: "/")) == .passThrough)
+        #expect(route(Key(code: kVK_ANSI_V, characters: "v")) == .passThrough)
+        #expect(route(Key(code: kVK_ANSI_V, characters: "V")) == .passThrough)
+        #expect(route(Key(code: kVK_Space, characters: " ")) == .toggleFocusedDevice)
+        #expect(route(Key(code: kVK_DownArrow)) == .moveFocus(1))
     }
 
     @Test("Device shortcuts: arrows, Space, Tab and digits")

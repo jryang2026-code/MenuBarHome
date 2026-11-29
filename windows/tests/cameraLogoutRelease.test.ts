@@ -139,8 +139,6 @@ async function mountCamera(options: { readonly holdHls: boolean; readonly holdBr
   );
 
   const app = new MenuMijiaWindowsApp(element("#app"));
-  app.assistantKeysByPreset = { openrouter_jev: "sk-keep-provider" };
-  app.settings.openRouterApiKey = "sk-keep-provider";
   app.cameraLive.cameraSameSessionCooldownMs = 0;
   app.cameraLive.cameraFrameRetryMs = 0;
   await until(() => deviceListCalls > 0 && !app.isSyncingCloud, "cloud refresh did not finish");
@@ -181,8 +179,6 @@ describe("camera streams stop after Xiaomi logout", () => {
     assert.equal(lateStops.at(-1)?.siid, STREAM_SIID);
     assert.equal(lateStops.at(-1)?.aiid, STOP_STREAM_AIID);
     assert.equal(live.app.cameraLive.retainedCloudStreamSession(CAMERA_ID), null);
-    assert.equal(live.app.assistantKeysByPreset["openrouter_jev"], "sk-keep-provider");
-    assert.equal(live.app.settings.openRouterApiKey, "sk-keep-provider");
   });
 
   it("stops the local HLS bridge that finishes registering after logout", async () => {
@@ -200,8 +196,6 @@ describe("camera streams stop after Xiaomi logout", () => {
     const lateStops = live.bridgeStops.filter((stop) => stop.afterBridgeReturned);
     assert.ok(lateStops.length > 0);
     assert.equal(lateStops.at(-1)?.did, CAMERA_ID);
-    assert.equal(live.app.assistantKeysByPreset["openrouter_jev"], "sk-keep-provider");
-    assert.equal(live.app.settings.openRouterApiKey, "sk-keep-provider");
   });
 
   it("stops an open cloud stream when logout cleared the session store and drops the retained session on release", async () => {
@@ -223,7 +217,6 @@ describe("camera streams stop after Xiaomi logout", () => {
     assert.ok(live.cloudStops.length > stopsBeforeClear);
     assert.equal(live.cloudStops.at(-1)?.token, SERVICE_TOKEN);
     assert.equal(live.app.cameraLive.retainedCloudStreamSession(CAMERA_ID), null);
-    assert.equal(live.app.assistantKeysByPreset["openrouter_jev"], "sk-keep-provider");
   });
 
   it("stops with the re-login session while the previous stream session is still retained", async () => {

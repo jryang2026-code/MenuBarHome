@@ -1,4 +1,4 @@
-import { assistantEndpointIdentity, inferAssistantPreset, resolveHabitSharing, type HabitEntry } from "../core/assistant.js";
+import type { HabitEntry } from "../core/assistant.js";
 import { AutomationRuleStore } from "../core/automationEngine.js";
 import { normalizeCameraStreamQualityMap } from "../core/cameraQuality.js";
 import { normalizeGenericCameraHost, sanitizeGenericCamerasList } from "../core/genericCameras.js";
@@ -109,8 +109,6 @@ export function detectPersistedLocalData(parsed?: Partial<PersistedSettings> & R
       parsed.dualSourceEnabled === true ||
       (Array.isArray(parsed.learnedShortcuts) && parsed.learnedShortcuts.length > 0) ||
       (Array.isArray(parsed.habitEntries) && parsed.habitEntries.length > 0) ||
-      (typeof parsed.openRouterApiKey === "string" && parsed.openRouterApiKey.trim() !== "") ||
-      (typeof parsed.assistantKeyEndpoint === "string" && parsed.assistantKeyEndpoint.trim() !== "") ||
       (parsed.allOffOverrides && typeof parsed.allOffOverrides === "object" && Object.keys(parsed.allOffOverrides).length > 0) ||
       (parsed.cameraStreamURLs && typeof parsed.cameraStreamURLs === "object" && Object.keys(parsed.cameraStreamURLs as Record<string, unknown>).length > 0) ||
       hasCustomLayoutData(parsed.layout)
@@ -241,9 +239,8 @@ export function loadSettings(): LoadedSettings {
       const cachedDevicesVersion =
         typeof parsed.cachedDevicesVersion === "number" ? parsed.cachedDevicesVersion : 0;
       const rawHaToken = typeof parsed.haToken === "string" ? parsed.haToken : "";
-      const rawApiKey = typeof parsed.openRouterApiKey === "string" ? parsed.openRouterApiKey : "";
       const hasLegacyCredentials =
-        (parsed.miSession !== undefined && parsed.miSession !== null) || rawHaToken !== "" || rawApiKey !== "";
+        (parsed.miSession !== undefined && parsed.miSession !== null) || rawHaToken !== "";
       const miSession = parseMiSession(parsed.miSession);
       const cachedHAHome = parseCachedHAHome(parsed.cachedHAHome);
       const hasHaHints =
@@ -268,27 +265,6 @@ export function loadSettings(): LoadedSettings {
             : hasExplicitOnboardingFlag && parsed.hasCompletedOnboarding === true
               ? "demo"
               : "xiaomiCloud";
-      const habitShare = resolveHabitSharing(parsed.habitShareEnabled);
-      if (habitShare.persistOff) {
-        writeSettingsForStorage({ ...parsed, habitShareEnabled: false });
-      }
-      const resolvedKeyEndpoint =
-        parsed.assistantKeyEndpoint !== undefined
-          ? parsed.assistantKeyEndpoint
-          : parsed.openRouterApiKey
-            ? assistantEndpointIdentity(parsed.assistantBaseURL ?? "https://openrouter.ai/api/v1")
-            : null;
-      const assistantCustomKeyEndpoint =
-        typeof parsed.assistantCustomKeyEndpoint === "string" || parsed.assistantCustomKeyEndpoint === null
-          ? parsed.assistantCustomKeyEndpoint
-          : resolvedKeyEndpoint && inferAssistantPreset(`https://${resolvedKeyEndpoint}`).id === "custom"
-            ? resolvedKeyEndpoint
-            : null;
-      const assistantLegacyKeyEndpoint =
-        typeof parsed.assistantLegacyKeyEndpoint === "string" || parsed.assistantLegacyKeyEndpoint === null
-          ? parsed.assistantLegacyKeyEndpoint
-          : resolvedKeyEndpoint;
-      const askWhenUnsure = typeof parsed.askWhenUnsure === "boolean" ? parsed.askWhenUnsure : true;
       const hasCompletedOnboarding = resolveLegacyOnboardingFlag({
         hasExplicitFlag: hasExplicitOnboardingFlag,
         storedFlag: parsed.hasCompletedOnboarding === true,
@@ -312,24 +288,13 @@ export function loadSettings(): LoadedSettings {
         autoCheckUpdates: parsed.autoCheckUpdates ?? true,
         haBaseURL: parsed.haBaseURL ?? "",
         haToken: rawHaToken,
-        assistantBaseURL: parsed.assistantBaseURL ?? "https://openrouter.ai/api/v1",
-        openRouterApiKey: rawApiKey,
-        assistantKeyEndpoint: resolvedKeyEndpoint,
-        assistantCustomKeyEndpoint,
-        assistantLegacyKeyEndpoint,
-        cloudConsentEndpoints: Array.isArray(parsed.cloudConsentEndpoints)
-          ? parsed.cloudConsentEndpoints.filter((e): e is string => typeof e === "string")
-          : [],
         allOffOverrides:
           parsed.allOffOverrides && typeof parsed.allOffOverrides === "object"
             ? Object.fromEntries(
                 Object.entries(parsed.allOffOverrides).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"),
               )
             : {},
-        assistantModel: parsed.assistantModel ?? "~typesafe/jev-latest",
-        askWhenUnsure,
         habitLearningEnabled: parsed.habitLearningEnabled ?? true,
-        habitShareEnabled: habitShare.sharing === "on",
         learnedShortcuts: parsed.learnedShortcuts ?? [],
         habitEntries: Array.isArray(parsed.habitEntries)
           ? parsed.habitEntries.filter(
@@ -384,14 +349,6 @@ export function loadSettings(): LoadedSettings {
         launchAtLogin: typeof parsed.launchAtLogin === "boolean" ? parsed.launchAtLogin : false,
         blockControlWhileLocked:
           typeof parsed.blockControlWhileLocked === "boolean" ? parsed.blockControlWhileLocked : true,
-        // Only an explicit `false` turns voice off: older settings files have no key at all and
-        // must keep the mic entry they had before the switch existed.
-        voiceInputEnabled:
-          typeof parsed.voiceInputEnabled === "boolean" ? parsed.voiceInputEnabled : true,
-        // Same rule as voice: only an explicit `false` turns AI off, so every upgrade keeps
-        // the assistant behavior the user had before P5a-W. A missing field stays undefined so
-        // the fresh-install default (P5b-W) can still be filled in; upgrades read it as on.
-        ...(typeof parsed.aiAssistantEnabled === "boolean" ? { aiAssistantEnabled: parsed.aiAssistantEnabled } : {}),
         // 主动建议 (P5b-W): same explicit-`false` rule; undefined means "never chosen", which the
         // manifest's `defaultOnFreshInstall` resolves at startup.
         ...(typeof parsed.eventAutomationEnabled === "boolean"
@@ -468,17 +425,8 @@ function buildDefaultSettings(): PersistedSettings {
     autoCheckUpdates: true,
     haBaseURL: "",
     haToken: "",
-    assistantBaseURL: "https://openrouter.ai/api/v1",
-    openRouterApiKey: "",
-    assistantKeyEndpoint: null,
-    assistantCustomKeyEndpoint: null,
-    assistantLegacyKeyEndpoint: null,
-    cloudConsentEndpoints: [],
     allOffOverrides: {},
-    assistantModel: "~typesafe/jev-latest",
-    askWhenUnsure: true,
     habitLearningEnabled: true,
-    habitShareEnabled: false,
     learnedShortcuts: [],
     habitEntries: [],
     hasCompletedOnboarding: false,
@@ -506,21 +454,12 @@ function buildDefaultSettings(): PersistedSettings {
     customHotkeyBindings: [],
     launchAtLogin: false,
     blockControlWhileLocked: true,
-    voiceInputEnabled: true,
     allowDirectURLControl: false,
     cameraStreamURLs: {},
     cameraStreamQualities: {},
     genericCameras: [],
     genericCameraConsentHosts: [],
   };
-}
-
-export function readAskWhenUnsure(settings: { readonly askWhenUnsure?: boolean }): boolean {
-  return typeof settings.askWhenUnsure === "boolean" ? settings.askWhenUnsure : true;
-}
-
-export function writeAskWhenUnsure(settings: { askWhenUnsure?: boolean }, enabled: boolean): void {
-  settings.askWhenUnsure = enabled;
 }
 
 function isValidSettingsJsonObject(raw: string): boolean {

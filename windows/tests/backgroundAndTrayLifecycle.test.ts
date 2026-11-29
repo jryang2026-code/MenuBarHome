@@ -948,9 +948,8 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
     }
   });
 
-  it("skips optional tick branches (proactive, cloud refresh, system context poll) without consumers, parses rules once per tick, and clears baseline on disable or stop", async () => {
+  it("skips optional tick branches (cloud refresh, system context poll) without consumers, parses rules once per tick, and clears baseline on disable or stop", async () => {
     const { canRefreshDevicesInBackground } = await import("../src/ui/appLifecycle.js");
-    const { proactiveHasConsumer } = await import("../src/ui/proactive.js");
     const { systemSignalNeed } = await import("../src/ui/systemContextPoll.js");
     const { createAutomationRule } = await import("../src/core/automationEngine.js");
     const { getHostActivityCenter } = await import("../src/ui/activityStackView.js");
@@ -990,13 +989,7 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
       }),
     );
     const app = new MenuMijiaWindowsApp(document.querySelector("#app")!);
-    let proactiveCalls = 0;
     let refreshCalls = 0;
-    const origProactive = app.maybeRefreshProactiveInBackground.bind(app);
-    app.maybeRefreshProactiveInBackground = () => {
-      proactiveCalls += 1;
-      origProactive();
-    };
     app.refreshDevices = async () => {
       refreshCalls += 1;
       app.lastCloudRefreshAt = scheduler.now();
@@ -1011,8 +1004,7 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
       return origLoad();
     };
 
-    // 1) No optional consumers: demo mode, no AI key/consent, no power/display rules.
-    assert.equal(proactiveHasConsumer(app), false);
+    // 1) No optional consumers: demo mode, no power/display rules.
     assert.equal(canRefreshDevicesInBackground(app), false);
     assert.deepEqual(systemSignalNeed([]), {
       power: false,
@@ -1054,7 +1046,6 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    assert.equal(proactiveCalls, 0, "proactive branch zero calls when no consumer");
     assert.equal(refreshCalls, 0, "cloud refresh branch zero calls in demo mode");
     assert.equal(
       nativeCalls.filter((c) => c === "system_power_status" || c === "external_display_count").length,
@@ -1066,7 +1057,7 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
     assert.equal(scheduler.activeIntervalCount, 1, "no extra intervals leaked");
     assert.equal(scheduler.activeTimeoutCount, 0, "no extra timeouts leaked");
 
-    // 2) Mount consumers on demand: enable cloud source, AI consent+key, and power automation rule.
+    // 2) Mount consumers on demand: enable cloud source and power automation rule.
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = {
       userId: "10001",
@@ -1077,7 +1068,6 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
       region: "cn",
     };
     app.lastCloudRefreshAt = 0;
-    app.settings.assistantBaseURL = "http://127.0.0.1:11434/v1";
     const powerRule = createAutomationRule({
       id: "rule-power",
       trigger: "powerConnected",
@@ -1085,7 +1075,6 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
     });
     center.automationEngine.store.save([powerRule]);
 
-    assert.equal(proactiveHasConsumer(app), true);
     assert.equal(canRefreshDevicesInBackground(app), true);
     assert.deepEqual(systemSignalNeed([powerRule]), {
       power: true,
@@ -1100,7 +1089,6 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
     assert.ok(storeLoadCalls <= 2, "poll-due tick adds no rule-store read beyond the engine dispatch");
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
-    assert.equal(proactiveCalls, 1, "proactive branch runs once mounted");
     assert.equal(refreshCalls, 1, "cloud refresh branch runs once mounted");
     assert.equal(
       nativeCalls.filter((c) => c === "system_power_status").length,
@@ -1113,13 +1101,10 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
     );
     assert.notEqual(center.systemSignalBaseline, null, "system poll populates baseline");
 
-    // 3) Unmount optional consumers: disable power rule, switch back to unconsented cloud AI without key,
-    // and open settings sheet so background device refresh unmounts while live snapshot stays active.
+    // 3) Unmount optional consumers: disable power rule and open settings sheet so background
+    // device refresh unmounts while live snapshot stays active.
     // Meanwhile enable a non-power/display rule (screenLocked) and trigger a low-battery safety alert
     // to prove must-run branches (lock state, automation rules, safety alerts, undo expiry) keep firing.
-    app.settings.assistantBaseURL = "https://openrouter.ai/api/v1";
-    app.settings.openRouterApiKey = "";
-    app.settings.cloudConsentEndpoints = [];
     app.activeSheet = "settings";
     const targetDeviceId = app.devices[0]?.id ?? "light.desk";
     const lockRule = createAutomationRule({
@@ -1151,10 +1136,8 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
       return true;
     };
 
-    assert.equal(proactiveHasConsumer(app), false);
     assert.equal(canRefreshDevicesInBackground(app), false);
 
-    const prevProactiveCalls = proactiveCalls;
     const prevRefreshCalls = refreshCalls;
     const prevPowerCalls = nativeCalls.filter((c) => c === "system_power_status").length;
 
@@ -1182,7 +1165,6 @@ describe("MenuMijiaWindowsApp integrated tray/resume lifecycle", () => {
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
     }
 
-    assert.equal(proactiveCalls, prevProactiveCalls, "proactive branch stops immediately after consumer unmounts");
     assert.equal(refreshCalls, prevRefreshCalls, "cloud refresh stops immediately after consumer unmounts");
     assert.equal(
       nativeCalls.filter((c) => c === "system_power_status").length,

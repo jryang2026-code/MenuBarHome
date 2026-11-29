@@ -1,22 +1,12 @@
 use super::*;
 
 const CREDENTIAL_SERVICE: &str = "com.jryang.menubarmijia";
-const CREDENTIAL_NAMES: &[&str] = &["mi_session", "ha_token", "assistant_api_key"];
+const CREDENTIAL_NAMES: &[&str] = &["mi_session", "ha_token"];
 
 /// Fixed credential names only: this must not become a generic key/value store (#28).
 pub(crate) fn allowed_credential_name(name: &str) -> Result<&str, String> {
     if CREDENTIAL_NAMES.contains(&name) {
         return Ok(name);
-    }
-    if let Some(suffix) = name.strip_prefix("assistant_api_key_") {
-        if !suffix.is_empty()
-            && suffix.len() <= 48
-            && suffix
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return Ok(name);
-        }
     }
     if let Some(suffix) = name.strip_prefix("mi_session_") {
         if !suffix.is_empty()

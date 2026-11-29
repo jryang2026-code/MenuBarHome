@@ -6,43 +6,6 @@ const STARTUP_APPROVED_RUN_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RUN_VALUE_NAME: &str = "MenuBarHome";
 const MAX_TRAY_TOOLTIP_UTF16_UNITS: usize = 120;
-const ALLOWED_PROVIDER_ENV_VARS: &[&str] = &[
-    "OPENROUTER_API_KEY",
-    "TYPESAFE_API_KEY",
-    "JEV_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "SILICONFLOW_API_KEY",
-    "DASHSCOPE_API_KEY",
-    "ZHIPU_API_KEY",
-    "GLM_API_KEY",
-    "MOONSHOT_API_KEY",
-    "KIMI_API_KEY",
-    "OPENAI_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "GROQ_API_KEY",
-];
-
-pub(crate) fn read_allowed_provider_env_var_with<F>(name: &str, reader: F) -> Option<String>
-where
-    F: FnOnce(&str) -> Option<String>,
-{
-    let trimmed_name = name.trim();
-    if !ALLOWED_PROVIDER_ENV_VARS.contains(&trimmed_name) {
-        return None;
-    }
-    let raw = reader(trimmed_name)?;
-    let trimmed_val = raw.trim();
-    if trimmed_val.is_empty() {
-        return None;
-    }
-    Some(trimmed_val.to_string())
-}
-
-#[tauri::command]
-pub(crate) fn get_env_var(name: String) -> Option<String> {
-    read_allowed_provider_env_var_with(&name, |key| std::env::var(key).ok())
-}
 
 pub(crate) fn format_launch_at_login_value(exe_path: &Path) -> Result<String, String> {
     let raw = exe_path
@@ -777,36 +740,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn provider_env_var_reader_allowlists_known_keys_and_trims_values() {
-        assert_eq!(
-            read_allowed_provider_env_var_with("OPENROUTER_API_KEY", |_| Some(
-                "  sk-or-test-123  ".to_string()
-            )),
-            Some("sk-or-test-123".to_string())
-        );
-        assert_eq!(
-            read_allowed_provider_env_var_with("  GEMINI_API_KEY  ", |_| Some(
-                "AIza-test".to_string()
-            )),
-            Some("AIza-test".to_string())
-        );
-        assert_eq!(
-            read_allowed_provider_env_var_with("OPENROUTER_API_KEY", |_| Some("   ".to_string())),
-            None
-        );
-        assert_eq!(
-            read_allowed_provider_env_var_with("PATH", |_| Some("/usr/bin".to_string())),
-            None
-        );
-        assert_eq!(
-            read_allowed_provider_env_var_with("AWS_SECRET_ACCESS_KEY", |_| Some(
-                "secret".to_string()
-            )),
-            None
-        );
     }
 
     #[test]

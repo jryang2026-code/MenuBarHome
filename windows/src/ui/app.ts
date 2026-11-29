@@ -18,9 +18,7 @@ import {
 } from "../core/miAccountsStore.js";
 import type { HostMultiAccountState } from "./cloudRefresh.js";
 import {
-  assistantEndpointIdentity,
   endpointAllowsSendingSecrets,
-  inferAssistantPreset,
   partitionHabitReceipt,
   type HabitLastAction,
   type HabitRecordingReceipt,
@@ -137,7 +135,7 @@ import { applyGlobalHotkey, applyInterfaceLanguage, applyTemperatureSetting, bin
 import { handleNaturalCommand, runScheduledCommand } from "./naturalCommand.js";
 import type { AssistantDiffPreview } from "../core/assistantDiffPreview.js";
 import type { PendingRoomGroupConfirm } from "./roomGroupActions.js";
-import { currentProactiveSuggestions, maybeRefreshProactiveInBackground } from "./proactive.js";
+import { currentProactiveSuggestions } from "./proactive.js";
 import { SourceEpoch } from "./sourceEpoch.js";
 import { switchHome, switchSource } from "./sourceSwitch.js";
 import { bindPersistentUndoEvents, undoTrackerFor } from "./undoTracker.js";
@@ -172,7 +170,7 @@ import {
 } from "./settingsViews.js";
 import {
   bindUndoBannerHoverGuard, clearUndoHoverPause, copyUndoKindSnapshots, hasPendingMiVaultDeletion, isInsideScheduledTimerTick, isUndoHoverPaused,
-  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, runScheduledCommandWithLockGuard, shouldKeepPopoverPinned, syncUndoBannerClock, toggleVoiceInput, undoButtonVisible,
+  rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, runScheduledCommandWithLockGuard, shouldKeepPopoverPinned, syncUndoBannerClock, undoButtonVisible,
 } from "./speechGuard.js";
 import { createPanelSearchState, normalizeSearch, PanelSearchIndex } from "../core/panelSearch.js";
 import { focusPanelOnActivate } from "./panelKeyboard.js";
@@ -239,8 +237,6 @@ export class MenuMijiaWindowsApp {
   public loadedSettings: LoadedSettings = loadSettings();
   public settings: PersistedSettings = this.loadedSettings.settings;
   public readonly credentialVault = new CredentialVault();
-  /** Per-provider saved API keys in memory (`CODING_STANDARDS.md` §6); never written to localStorage. */
-  public assistantKeysByPreset: Record<string, string> = {};
   public lastSubmittedEndpoints: string | null = null;
   // Assigned in the constructor, after the interface language is resolved: the demo home is
   // generated per language (#52), so a field initializer would freeze the module default.
@@ -511,25 +507,17 @@ export class MenuMijiaWindowsApp {
   public lastMiCloudSyncFailed = false;
   /** Member did → owning light-group did from the latest Xiaomi Cloud refresh (#214). */
   public groupOwnerByMemberDid = new Map<string, string>();
-  /** A command waiting for the user to allow sending it to a cloud AI service (#20). */
-  public pendingCloudConsent: { utterance: string; endpoint: string } | null = null;
   /** Inline omnibar diff preview awaiting Confirm/Cancel for multi-device or high-risk commands. */
   public pendingDiffPreview: AssistantDiffPreview | null = null;
   /** Single-batch high-risk confirmation for room auto-group actions. */
   public pendingRoomGroupConfirm: PendingRoomGroupConfirm | null = null;
-  /** AI guesses that wait for a tap instead of running by themselves (#21). */
+  /** Disambiguation choices that wait for a tap instead of running by themselves (#21). */
   public pendingSuggestions: AssistantSuggestion[] = [];
-  /** AI-ranked proactive suggestions for the current ambient signature (#113). */
-  public aiProactiveSuggestions: AssistantSuggestion[] | null = null;
-  public aiProactiveSignature: string | null = null;
-  public isRefreshingProactive = false;
   /** Collapsible Win+N notification cards in the Top Island; quick camera starts compact. */
   public collapsedNotifCards = new Set<string>(["camera"]);
   public panelGeometryUpdates: Promise<void> = Promise.resolve();
   /** Panel anchor the backend persists (#204); the window position itself is owned by Rust. */
   public panelAnchor: PanelAnchor = "auto";
-  /** Earliest timestamp a failed background refresh may retry (Codex #116 review). */
-  public proactiveRetryAfterMs: number | null = null;
   public isResolvingIntent = false;
   public isSyncingCloud = false;
   public isSwitchingHome = false;
@@ -566,50 +554,6 @@ export class MenuMijiaWindowsApp {
   }
   /** Connection-source epoch; the single owner of the source/home/local-write invalidation counters. */
   public readonly sourceEpoch = new SourceEpoch();
-  /**
-   * Feature-level AI generation (P5a-W): every enable/disable or provider change advances
-   * it, and in-flight resolver results compare it before touching any device or cache.
-   */
-  private assistantEpochCount = 0;
-  public get assistantEpoch(): number {
-    return this.assistantEpochCount;
-  }
-  /**
-   * Suggestion-branch generation (P5b-W): closing the 主动建议 switch advances it, so a run that
-   * is already in flight is dropped and its cache, cooldown and in-flight marker go with it.
-   * Commands, consent and pending suggestions stay on `assistantEpoch` — this counter never
-   * cancels a user-initiated request.
-   */
-  private proactiveEpochCount = 0;
-  public get proactiveEpoch(): number {
-    return this.proactiveEpochCount;
-  }
-  public advanceProactiveEpoch(): void {
-    this.proactiveEpochCount += 1;
-    this.isRefreshingProactive = false;
-    this.proactiveRetryAfterMs = null;
-    this.aiProactiveSignature = null;
-    this.aiProactiveSuggestions = null;
-  }
-  /**
-   * Invalidates every in-flight AI request: late natural-command results return before the
-   * write gate, and the proactive branch drops its cache, cooldown and in-flight marker so
-   * the next tick starts clean instead of resurrecting a stale run.
-   */
-  public advanceAssistantEpoch(): void {
-    this.assistantEpochCount += 1;
-    // A discarded in-flight command must not leave the resolving spinner up: a newer
-    // command re-sets the flag itself, so clearing here is always safe.
-    this.isResolvingIntent = false;
-    this.isRefreshingProactive = false;
-    this.proactiveRetryAfterMs = null;
-    this.aiProactiveSignature = null;
-    this.aiProactiveSuggestions = null;
-    this.pendingCloudConsent = null;
-    this.pendingDiffPreview = null;
-    this.pendingRoomGroupConfirm = null;
-    this.pendingSuggestions = [];
-  }
   /** Advances on every source switch; read widely, including by `core/` through structural hosts. */
   public get sourceRevision(): number {
     return this.sourceEpoch.sourceRevision;
@@ -633,7 +577,6 @@ export class MenuMijiaWindowsApp {
   public pendingCloudRender = false;
   public endpointSubmission: Promise<unknown> = Promise.resolve();
   public pointerIsDown = false;
-  public isListeningVoice = false;
   public readonly scheduledCommandStore = new ScheduledCommandStore(localStorage);
   public readonly initialCredentialsReady: Promise<void>;
   public timerCredentialsReady = false;
@@ -1001,14 +944,11 @@ export class MenuMijiaWindowsApp {
     const prevTheme = this.settings.panelTheme;
     const prevHeight = this.settings.panelHeight;
     const prevHaBaseURL = this.settings.haBaseURL;
-    const prevAssistantBaseURL = this.settings.assistantBaseURL;
     const prevMiSession = this.settings.miSession;
     const prevMiUserId = prevMiSession?.userId ?? null;
     const prevMiRegion = this.settings.miCloudRegion;
     const prevSelectedHomeId = this.settings.selectedHomeId;
     const prevHaToken = this.settings.haToken;
-    const prevOpenRouterApiKey = this.settings.openRouterApiKey;
-    const prevAssistantKeysByPreset = { ...this.assistantKeysByPreset };
     const prevEventAutomation = isEventAutomationEnabled(this.settings);
     const prevScheduledCommands = isScheduledCommandsEnabled(this.settings);
     const sourceIdentityChanged =
@@ -1038,12 +978,6 @@ export class MenuMijiaWindowsApp {
     }
     if (this.settings.haBaseURL.trim() !== "" && this.settings.haBaseURL === prevHaBaseURL && prevHaToken !== "") {
       this.settings.haToken = prevHaToken;
-    }
-    if (this.settings.assistantKeyEndpoint === null && this.settings.assistantCustomKeyEndpoint === null) {
-      this.assistantKeysByPreset = {};
-    } else if (this.settings.assistantBaseURL === prevAssistantBaseURL) {
-      if (prevOpenRouterApiKey !== "") this.settings.openRouterApiKey = prevOpenRouterApiKey;
-      this.assistantKeysByPreset = { ...prevAssistantKeysByPreset, ...this.assistantKeysByPreset };
     }
     this.applyInterfaceLanguage();
     this.applyTemperatureSetting();
@@ -1194,7 +1128,6 @@ export class MenuMijiaWindowsApp {
       isConnectionsAndDiagModalOpen(this) ||
       this.connectionDetailsOpen ||
       this.pointerIsDown ||
-      this.isListeningVoice ||
       this.allOffHoldTimer !== null ||
       this.draggingId !== null ||
       this.isEditingLayout ||
@@ -1678,10 +1611,6 @@ export class MenuMijiaWindowsApp {
     return currentProactiveSuggestions(this);
   }
 
-  public maybeRefreshProactiveInBackground(): void {
-    maybeRefreshProactiveInBackground(this);
-  }
-
   public signOutXiaomiAccount(): void {
     signOutXiaomiAccount(this);
   }
@@ -1965,10 +1894,6 @@ export class MenuMijiaWindowsApp {
         && this.devices.length > 0;
     }
     return false;
-  }
-
-  public toggleVoiceInput(): void {
-    toggleVoiceInput(this);
   }
 
   public async startXiaomiQRLogin(): Promise<void> {
@@ -2965,45 +2890,6 @@ export class MenuMijiaWindowsApp {
       requestAnimationFrame(() => signal());
     } else {
       setTimeout(signal, 0);
-    }
-  }
-
-  /** The saved API key, isolated per provider preset and bound to custom host (#19, §6). */
-  public apiKeyFor(baseURL: string): string {
-    const identity = assistantEndpointIdentity(baseURL);
-    if (!identity) return "";
-    const preset = inferAssistantPreset(baseURL);
-    if (preset.id !== "custom") {
-      const slotKey = this.assistantKeysByPreset[preset.id]?.trim() ?? "";
-      if (slotKey) return slotKey;
-    } else {
-      const customEndpoint = this.settings.assistantCustomKeyEndpoint ?? this.settings.assistantKeyEndpoint;
-      if (identity === customEndpoint) {
-        const customKey = this.assistantKeysByPreset.custom?.trim() ?? "";
-        if (customKey) return customKey;
-      }
-    }
-    const key = this.settings.openRouterApiKey.trim();
-    if (!key) return "";
-    return identity === this.settings.assistantKeyEndpoint ? key : "";
-  }
-
-  private isKnownSavedKey(candidate: string): boolean {
-    if (!candidate) return false;
-    if (candidate === this.settings.openRouterApiKey.trim()) return true;
-    return Object.values(this.assistantKeysByPreset).some((value) => value.trim() === candidate);
-  }
-
-  /** Pointing the address at another server loads its own slot or clears the previous provider's saved key. */
-  public syncKeyFieldWithEndpoint(apiKeyEl: HTMLInputElement, baseURL: string): void {
-    const targetKey = this.apiKeyFor(baseURL);
-    const current = apiKeyEl.value.trim();
-    if (targetKey !== "") {
-      if (current === "" || this.isKnownSavedKey(current)) {
-        apiKeyEl.value = targetKey;
-      }
-    } else if (this.isKnownSavedKey(current)) {
-      apiKeyEl.value = "";
     }
   }
 

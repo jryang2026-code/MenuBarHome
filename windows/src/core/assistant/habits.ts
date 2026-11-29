@@ -8,10 +8,16 @@ import type {
 } from "../models.js";
 import { currentLanguage, type AppLanguage } from "../i18n.js";
 import { deviceAcceptsControlWrites, deviceCanTogglePower, isDeviceActiveOn } from "../models.js";
-import { timeBucketLabel } from "./context.js";
-import { hasActiveDesktopAmbientSignals, normalizeDesktopAmbientContext, type DesktopAmbientContext } from "./desktopContext.js";
 import { IntentReply } from "./intent.js";
-import { PROMPT_NAME_LIMIT, sanitizePromptText } from "./promptText.js";
+
+/** Time-of-day buckets, identical to macOS `UserHabitMemory.TimeBucket`. */
+export function timeBucketLabel(hour: number): string {
+  if (hour >= 6 && hour < 11) return "清晨";
+  if (hour >= 11 && hour < 14) return "午间";
+  if (hour >= 14 && hour < 18) return "下午";
+  if (hour >= 18 && hour < 23) return "夜晚";
+  return "深夜";
+}
 
 // MARK: - Full-Channel Habit Memory & Top-4 Engine (#113)
 
@@ -623,7 +629,6 @@ export class UserHabitMemory {
     limit?: number;
     favoriteIds?: readonly string[];
     environmentReadings?: readonly EnvironmentReading[];
-    desktopContext?: Partial<DesktopAmbientContext> | null;
   }): AssistantSuggestion[] {
     const limit = options.limit ?? 4;
     const now = options.now ?? new Date();
@@ -668,47 +673,6 @@ export class UserHabitMemory {
       if (results.length >= limit) return;
       results.push({ id, title, confidencePercent: null, intents: [...intents] });
     };
-
-    const desktop = normalizeDesktopAmbientContext(options.desktopContext);
-    if (hasActiveDesktopAmbientSignals(desktop)) {
-      const desktopLimit = Math.min(2, limit);
-      const isOffLight = (d: SmartDevice, preferDesk: boolean): boolean =>
-        d.isOnline && d.kind.kind === "light" && !d.kind.isOn && (!preferDesk || /补光|台灯|护眼|挂灯|屏幕|书房|办公|工作|氛围|灯带|desk|study|monitor|fill|key|lamp|strip/i.test(`${d.name} ${d.roomName}`));
-      const isNoisy = (d: SmartDevice, withFan: boolean): boolean =>
-        d.isOnline && ((d.kind.kind === "vacuum" && (d.kind.status === "cleaning" || d.kind.status === "on"))
-          || (d.kind.kind === "tv" && d.kind.state !== "off" && d.kind.state !== "standby")
-          || (withFan && d.kind.kind === "fan" && d.kind.isOn));
-      const addDesktop = (tag: string, dev: SmartDevice | undefined, op: IntentOperation): void => {
-        if (!dev || results.length >= desktopLimit || seenTargets.has(dev.id)) return;
-        const intent: DeviceIntent = { targetId: dev.id, operation: op };
-        if (!habitActionable(intent, devices, scenes)) return;
-        const title = habitSuggestionTitle(intent, devices, scenes);
-        if (title === null) return;
-        seenTargets.add(dev.id); append(`ambient:desktop:${tag}:${dev.id}`, title, [intent]);
-      };
-      const offLight = devices.find((d) => isOffLight(d, true)) ?? devices.find((d) => isOffLight(d, false));
-      if (desktop.inMeeting) {
-        addDesktop("inMeeting:light", offLight, { kind: "power", isOn: true });
-        addDesktop("inMeeting:quiet", devices.find((d) => isNoisy(d, true)), { kind: "power", isOn: false });
-      }
-      if (desktop.lateNightWork) {
-        if (offLight) { addDesktop("lateNight:light", offLight, { kind: "power", isOn: true }); }
-        else {
-          const lit = devices.find((d) => d.isOnline && d.kind.kind === "light" && d.kind.isOn && (d.kind.availableEffects.some((e) => e.toLowerCase() === "night") || (d.kind.brightnessPercent ?? 0) >= 65));
-          if (lit && lit.kind.kind === "light") {
-            const hasNight = lit.kind.availableEffects.some((e) => e.toLowerCase() === "night");
-            addDesktop("lateNight:comfort", lit, hasNight ? { kind: "lightEffect", effect: "Night" } : { kind: "brightness", percent: 35 });
-          }
-        }
-      }
-      if (desktop.externalDisplayConnected) addDesktop("display:light", offLight, { kind: "power", isOn: true });
-      if (desktop.focusActive) {
-        addDesktop("focus:quiet", devices.find((d) => isNoisy(d, false)), { kind: "power", isOn: false });
-        addDesktop("focus:light", offLight, { kind: "power", isOn: true });
-      }
-      if (desktop.mediaPlaying) addDesktop("media:dim", devices.find((d) => d.isOnline && d.kind.kind === "light" && d.kind.isOn && (d.kind.brightnessPercent ?? 0) >= 60), { kind: "brightness", percent: 30 });
-    }
-    if (results.length >= limit) return results;
 
     // Phase 1: learned habits for the current context.
     for (const candidate of candidates) {
@@ -828,218 +792,6 @@ export class UserHabitMemory {
 
     return results;
   }
-}
-
-export type HabitSharing = "off" | "on";
-
-export type CommandMention =
-  | { readonly kind: "none" }
-  | { readonly kind: "utterance"; readonly text: string };
-
-export function resolveHabitSharing(stored: unknown): { sharing: HabitSharing; persistOff: boolean } {
-  if (stored === true) return { sharing: "on", persistOff: false };
-  if (stored === false) return { sharing: "off", persistOff: false };
-  return { sharing: "off", persistOff: true };
-}
-
-export function shareHabitSentence(input: {
-  sharing: HabitSharing;
-  memory: {
-    readonly entries: readonly HabitEntry[];
-    readonly sequences?: readonly HabitSequenceEntry[];
-    readonly lastAction?: HabitLastAction | null;
-  };
-  phrases: readonly { readonly phrase: string; readonly intents: readonly DeviceIntent[] }[];
-  devices: readonly SmartDevice[];
-  scenes: readonly HomeScene[];
-  mention: CommandMention;
-  now: Date;
-}): string {
-  if (input.sharing !== "on") return "";
-  if (input.mention.kind !== "utterance") return "";
-  const utterance = input.mention.text.trim();
-  if (!utterance) return "";
-  const mentionDevices = input.devices.map((device) => ({
-    ...device,
-    name: sanitizePromptText(device.name, Number.MAX_SAFE_INTEGER),
-    roomName: sanitizePromptText(device.roomName, Number.MAX_SAFE_INTEGER),
-  }));
-  const mentionScenes = input.scenes.map((scene) => ({
-    ...scene,
-    name: sanitizePromptText(scene.name, Number.MAX_SAFE_INTEGER),
-  }));
-  const sanitizedDevices = input.devices.map((device) => ({
-    ...device,
-    name: sanitizePromptText(device.name, PROMPT_NAME_LIMIT),
-    roomName: sanitizePromptText(device.roomName, PROMPT_NAME_LIMIT),
-  }));
-  const sanitizedScenes = input.scenes.map((scene) => ({
-    ...scene,
-    name: sanitizePromptText(scene.name, PROMPT_NAME_LIMIT),
-  }));
-  const cleanUtterance = sanitizePromptText(utterance, Number.MAX_SAFE_INTEGER);
-  const ids = new Set([
-    ...mentionedHabitTargets(utterance, input.devices, input.scenes),
-    ...mentionedHabitTargets(cleanUtterance, mentionDevices, mentionScenes),
-  ]);
-  if (ids.size === 0) return "";
-
-  const bucket = timeBucketLabel(input.now.getHours());
-  const parts: string[] = [];
-  const bucketTitles: string[] = [];
-  for (const entry of input.memory.entries) {
-    if (entry.bucket !== bucket || !ids.has(entry.targetId)) continue;
-    const operation = decodeHabitOperation(entry.operationKey);
-    if (!operation) continue;
-    const title = habitSuggestionTitle({ targetId: entry.targetId, operation }, sanitizedDevices, sanitizedScenes);
-    if (!title) continue;
-    bucketTitles.push(`${title}(${entry.count}次)`);
-    if (bucketTitles.length === 4) break;
-  }
-  if (bucketTitles.length > 0) parts.push(`${bucket}常做：${bucketTitles.join("、")}`);
-
-  const phraseBits: string[] = [];
-  for (const phrase of input.phrases) {
-    const cleanPhrase = sanitizePromptText(phrase.phrase, PROMPT_NAME_LIMIT).trim();
-    if (!cleanPhrase) continue;
-    const titles: string[] = [];
-    let qualified = true;
-    for (const intent of phrase.intents) {
-      if (encodeHabitOperation(intent.operation) === null) continue;
-      const title = habitSuggestionTitle(intent, sanitizedDevices, sanitizedScenes);
-      if (!ids.has(intent.targetId) || !title) {
-        qualified = false;
-        break;
-      }
-      titles.push(title);
-    }
-    if (!qualified || titles.length === 0) continue;
-    phraseBits.push(`「${cleanPhrase}」→${titles.join("+")}`);
-    if (phraseBits.length === 4) break;
-  }
-  if (phraseBits.length > 0) parts.push(`个人口头禅：${phraseBits.join("；")}`);
-
-  const last = input.memory.lastAction;
-  if (last && input.now.getTime() - last.recordedAtMs <= HABIT_SEQUENCE_BOOST_WINDOW_MS) {
-    const afterKey = `${last.targetId}|${last.operationKey}`;
-    const next = [...(input.memory.sequences ?? [])]
-      .filter((item) => item.afterKey === afterKey)
-      .sort((a, b) => compareHabitRank(a, b, input.now.getTime()))[0];
-    if (next && ids.has(last.targetId) && ids.has(next.targetId)) {
-      const previousOperation = decodeHabitOperation(last.operationKey);
-      const nextOperation = decodeHabitOperation(next.operationKey);
-      if (previousOperation && nextOperation) {
-        const previousTitle = habitSuggestionTitle(
-          { targetId: last.targetId, operation: previousOperation },
-          sanitizedDevices,
-          sanitizedScenes,
-        );
-        const nextTitle = habitSuggestionTitle(
-          { targetId: next.targetId, operation: nextOperation },
-          sanitizedDevices,
-          sanitizedScenes,
-        );
-        if (previousTitle && nextTitle) {
-          parts.push(`刚做完${previousTitle}后常做：${nextTitle}(${next.count}次)`);
-        }
-      }
-    }
-  }
-  return parts.join("。");
-}
-
-function mentionedHabitTargets(
-  utterance: string,
-  devices: readonly SmartDevice[],
-  scenes: readonly HomeScene[],
-): Set<string> {
-  const idsByText = new Map<string, Set<string>>();
-  const absorb = (raw: string, ids: Iterable<string>) => {
-    const folded = asciiCasefold(raw);
-    if (folded.length < 2) return;
-    let bucket = idsByText.get(folded);
-    if (!bucket) {
-      bucket = new Set();
-      idsByText.set(folded, bucket);
-    }
-    for (const id of ids) bucket.add(id);
-  };
-  for (const device of devices) absorb(device.name, [device.id]);
-  for (const scene of scenes) absorb(scene.name, [scene.id]);
-  for (const device of devices) absorb(device.roomName, [device.id]);
-
-  const baseIds = new Map<string, Set<string>>();
-  for (const device of devices) {
-    const base = roomStrippedBase(device.name, device.roomName);
-    if (!base) continue;
-    const folded = asciiCasefold(base);
-    if (folded.length < 2) continue;
-    let bucket = baseIds.get(folded);
-    if (!bucket) {
-      bucket = new Set();
-      baseIds.set(folded, bucket);
-    }
-    bucket.add(device.id);
-  }
-  for (const [base, ids] of baseIds) {
-    if (ids.size === 1) absorb(base, ids);
-  }
-
-  const needles = [...idsByText.entries()].map(([text, ids]) => ({ text, ids }));
-  needles.sort((a, b) => {
-    if (a.text.length !== b.text.length) return b.text.length - a.text.length;
-    const count = Math.min(a.text.length, b.text.length);
-    for (let index = 0; index < count; index++) {
-      const delta = b.text.charCodeAt(index) - a.text.charCodeAt(index);
-      if (delta !== 0) return delta;
-    }
-    return b.text.length - a.text.length;
-  });
-
-  const foldedUtterance = asciiCasefold(utterance);
-  const accepted: Array<[number, number]> = [];
-  const ids = new Set<string>();
-  for (const needle of needles) {
-    const hits: number[] = [];
-    let from = 0;
-    while (from <= foldedUtterance.length - needle.text.length) {
-      const at = foldedUtterance.indexOf(needle.text, from);
-      if (at < 0) break;
-      const end = at + needle.text.length;
-      const overlaps = accepted.some(([start, stop]) => at < stop && start < end);
-      if (!overlaps && hasAsciiWordBoundary(foldedUtterance, needle.text, at)) hits.push(at);
-      from = at + 1;
-    }
-    if (hits.length === 0) continue;
-    for (const hit of hits) accepted.push([hit, hit + needle.text.length]);
-    for (const id of needle.ids) ids.add(id);
-  }
-  return ids;
-}
-
-function roomStrippedBase(name: string, roomName: string): string | null {
-  if (roomName.length < 1 || !name.startsWith(roomName)) return null;
-  const base = name.slice(roomName.length);
-  return base.length > 0 ? base : null;
-}
-
-function asciiCasefold(text: string): string {
-  let out = "";
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    out += code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : text[index]!;
-  }
-  return out;
-}
-
-/** English names match whole words only, so a room named "Den" does not match inside "garden". */
-function hasAsciiWordBoundary(haystack: string, needle: string, start: number): boolean {
-  const isWordUnit = (code: number) =>
-    (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-  const end = start + needle.length;
-  const leftOk = !isWordUnit(needle.charCodeAt(0)) || start === 0 || !isWordUnit(haystack.charCodeAt(start - 1));
-  const rightOk = !isWordUnit(needle.charCodeAt(needle.length - 1)) || end === haystack.length || !isWordUnit(haystack.charCodeAt(end));
-  return leftOk && rightOk;
 }
 
 export interface ReadableHabitItem {

@@ -289,10 +289,6 @@ public final class HomeStore {
         return KeychainHelper.loadToken(defaults: userDefaults, vault: credentialVault)
     }
 
-    public func storedAssistantAPIKey(forBaseURL baseURL: String) -> String {
-        AssistantConfig.userStoredAPIKey(forBaseURL: baseURL, defaults: userDefaults, vault: credentialVault)
-    }
-
     public let userDefaults: UserDefaults
 
     public var hideOfflineDevices: Bool {
@@ -318,18 +314,6 @@ public final class HomeStore {
         didSet {
             HomePreferences.enableGlobalHotkey.save(enableGlobalHotkey, to: userDefaults)
             onGlobalHotkeyPreferenceChanged?(enableGlobalHotkey)
-        }
-    }
-
-    public var enableVoiceInput: Bool {
-        didSet {
-            HomePreferences.enableVoiceInput.save(enableVoiceInput, to: userDefaults)
-            if enableVoiceInput != oldValue {
-                onVoiceInputPreferenceChanged?(enableVoiceInput)
-                for observer in voiceInputPreferenceObservers.values {
-                    observer(enableVoiceInput)
-                }
-            }
         }
     }
 
@@ -527,10 +511,6 @@ public final class HomeStore {
         didSet { userDefaults.set(isHabitLearningEnabled, forKey: "assistant_habit_learning_enabled") }
     }
 
-    public var habitSharing: HabitSharing = .off {
-        didSet { userDefaults.set(habitSharing == .on, forKey: "assistant_habit_share_enabled") }
-    }
-
     /// Test seam for the manual-control debounce window (sliders fire continuously, #113).
     var controlDebounceInterval: Duration = .milliseconds(280)
 
@@ -556,12 +536,6 @@ public final class HomeStore {
     /// True while an ordinary toast hides the persistent expired-session prompt. When that toast
     /// ends the prompt comes back, unless the session recovered or a context change cleared it.
     var isSessionToastSuspended = false
-
-    /// Ask macOS to keep speech recognition on this Mac (no audio sent to Apple) when the language supports it.
-    /// Defaults on for privacy; an explicitly saved `false` still wins (#50).
-    public var prefersOnDeviceSpeech: Bool = true {
-        didSet { userDefaults.set(prefersOnDeviceSpeech, forKey: "assistant_on_device_speech") }
-    }
 
     /// Persisted flag set once the user finishes or dismisses the first-launch onboarding guide.
     public var hasCompletedOnboarding: Bool = false {
@@ -623,17 +597,6 @@ public final class HomeStore {
     /// Steps the guide has seen the user try (#180). Persisted so the checkmarks survive a relaunch.
     /// Connecting is deliberately not stored here: it is derived from the live connection state.
     public internal(set) var onboardingMilestones: Set<OnboardingMilestone> = []
-
-    /// Plain-language "不确定时先问我" switch (#180). On by default, matching the shared
-    /// confirmation rules both platforms ship with; the numeric threshold lives in advanced settings.
-    public var askWhenUnsureBeforeAIActions: Bool = true {
-        didSet { userDefaults.set(askWhenUnsureBeforeAIActions, forKey: Self.askWhenUnsureKey) }
-    }
-
-    /// Explicit opt-in to prefer Apple's on-device Foundation Model even when a cloud key is also stored.
-    public var prefersLocalFoundationModel: Bool = false {
-        didSet { userDefaults.set(prefersLocalFoundationModel, forKey: Self.preferLocalFoundationKey) }
-    }
 
     /// Transient flag allowing the user to reopen the onboarding guide from Settings at any time.
     public var isShowingOnboarding: Bool = false
@@ -976,19 +939,6 @@ public final class HomeStore {
     /// stack records the alert in `recentSafetyAlerts` whether or not this is installed.
     public var onSafetyAlert: ((SafetyAlert) -> Void)?
     public var onGlobalHotkeyPreferenceChanged: ((Bool) -> Void)?
-    public var onVoiceInputPreferenceChanged: ((Bool) -> Void)?
-    @ObservationIgnored private var voiceInputPreferenceObservers: [UUID: (Bool) -> Void] = [:]
-
-    @discardableResult
-    public func addVoiceInputPreferenceObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
-        let id = UUID()
-        voiceInputPreferenceObservers[id] = observer
-        return id
-    }
-
-    public func removeVoiceInputPreferenceObserver(_ id: UUID) {
-        voiceInputPreferenceObservers.removeValue(forKey: id)
-    }
 
     public internal(set) var genericCameras: [GenericCameraSource] = []
     public internal(set) var genericCameraRevision = 0
@@ -1367,24 +1317,6 @@ public final class HomeStore {
         self.selectedMiHomeId = ud.string(forKey: MiCloudProvider.selectedHomeKey)
         self.homeName = HomePreferences.homeName.load(from: ud)
         self.isHabitLearningEnabled = boolOrDefaultTrue("assistant_habit_learning_enabled")
-        let habitShareKey = "assistant_habit_share_enabled"
-        let storedHabitShare: StoredHabitShare
-        if let object = ud.object(forKey: habitShareKey) {
-            if let flag = object as? Bool {
-                storedHabitShare = flag ? .on : .off
-            } else {
-                storedHabitShare = .absent
-            }
-        } else {
-            storedHabitShare = .absent
-        }
-        let habitShare = resolveHabitSharing(storedHabitShare)
-        if habitShare.persistOff {
-            ud.set(false, forKey: habitShareKey)
-        }
-        self.habitSharing = habitShare.sharing
-        // Privacy-first default: ask for on-device recognition unless the user explicitly opted out (#50).
-        self.prefersOnDeviceSpeech = boolOrDefaultTrue("assistant_on_device_speech")
         self.hasCompletedOnboarding = ud.bool(forKey: "has_completed_onboarding")
         self.launchAtLoginOnboardingChoice = boolOrDefaultTrue(Self.launchAtLoginOnboardingChoiceKey)
         self.hasAppliedLaunchAtLoginOnboardingChoice = ud.bool(forKey: Self.launchAtLoginChoiceAppliedKey)
@@ -1394,13 +1326,10 @@ public final class HomeStore {
             (ud.stringArray(forKey: Self.onboardingMilestonesKey) ?? [])
                 .compactMap(OnboardingMilestone.init(rawValue:))
         )
-        self.askWhenUnsureBeforeAIActions = boolOrDefaultTrue(Self.askWhenUnsureKey)
-        self.prefersLocalFoundationModel = ud.bool(forKey: Self.preferLocalFoundationKey)
         self.hideOfflineDevices = HomePreferences.hideOfflineDevices.load(from: ud)
         self.hideGroupedLights = HomePreferences.hideGroupedLights.load(from: ud)
         self.allowAdvancedFacetWrites = HomePreferences.allowAdvancedFacetWrites.load(from: ud)
         self.enableGlobalHotkey = HomePreferences.enableGlobalHotkey.load(from: ud)
-        self.enableVoiceInput = HomePreferences.enableVoiceInput.load(from: ud)
         self.enableSafetyAlerts = HomePreferences.enableSafetyAlerts.load(from: ud)
         self.doorbellAutoPopup = HomePreferences.doorbellAutoPopup.load(from: ud)
         self.enableWeeklyHealthReport = HomePreferences.enableWeeklyHealthReport.load(from: ud)
@@ -1453,7 +1382,6 @@ public final class HomeStore {
             serverURLString: savedURL,
             isTestEnvironment: isTestEnvironment,
             checkHATokenVault: needsInitialHAToken,
-            legacyVoiceInput: HomePreferences.enableVoiceInput.load(from: ud),
             pendingMiRemovalScopes: pendingMiScopesAtLaunch,
             connectionRemovalReadError: initialRemovalState.readError
         )
@@ -1695,63 +1623,29 @@ public final class HomeStore {
         }
     }
 
-    // MARK: - Assistant Commands & Personalized Jev Context
+    // MARK: - Local Command Bar & Habit Suggestions
 
     public var isShowingAssistantBar: Bool = false
     /// Bumped to ask an already-visible command bar to take keyboard focus.
     public internal(set) var assistantFocusRequest: Int = 0
-    /// Bumped to ask the command bar to start or toggle live speech recognition.
-    public internal(set) var assistantVoiceRequest: Int = 0
     public internal(set) var assistantState: AssistantState = .idle
     /// Receipt for the latest command, cleared as soon as the reply resets (#93).
     public internal(set) var lastAssistantReceipt: AssistantExecutionReceipt?
-    /// A command or suggestion request waiting for the user to allow sending it to a cloud AI service (#20).
-    public internal(set) var pendingCloudConsent: PendingCloudConsent?
     /// A multi-device or high-risk omnibar command waiting for user confirmation in the inline diff preview card.
     public internal(set) var pendingDiffPreview: AssistantDiffPreview?
     /// Per-cover deadlines during which intermediate motor updates are ignored after a room group command.
     @ObservationIgnored var groupCoverIgnoreUntil: [String: Date] = [:]
     public internal(set) var assistantSuggestions: [AssistantSuggestion] = []
-    /// Cached model proactive recommendations for `lastProactiveRefreshSignature` (#113).
-    var aiProactiveSuggestions: [AssistantSuggestion]?
-    public internal(set) var isProactiveRecommending: Bool = false
     /// Ambient signature (time bucket + rounded readings) the suggestion cache was built from (#113).
     var lastProactiveRefreshSignature: String?
-    /// Earliest moment a failed background refresh may retry (Codex #116 review).
-    var proactiveRetryEarliest: Date?
-    /// Cooldown before a failed background refresh retries; test seam.
-    var proactiveRetryCooldown: TimeInterval = 300
-    /// The running silent refresh, exposed so tests can await it.
-    var proactiveRefreshTask: Task<Void, Never>?
     var assistantResetTask: Task<Void, Never>?
     /// Test seam for the auto-reset after a finished reply: `.production` keeps the shipping
     /// 3.2 s / 8 s clock, suites that assert the reply use `.never`.
     var assistantAutoResetTiming: AssistantAutoResetTiming = .production
-    /// Test seam replacing the network resolver built from `assistantConfig`.
-    var assistantResolverOverride: ModelIntentResolver?
-    /// Test seam replacing only the HTTP transport while still resolving `assistantConfig` from `userDefaults`.
-    var assistantTransportOverride: ModelIntentResolver.Transport?
-    /// Generation of the AI feature's request surface (P5a-M). Bumped when the AI switch flips,
-    /// the provider config changes, or a provider is removed. A request captures the value
-    /// before its first await and discards anything that arrives under a newer generation, so a
-    /// late result can neither drive a device nor claim the suggestion cache — the macOS mirror
-    /// of Windows' `assistantEpoch`.
-    @ObservationIgnored public internal(set) var assistantEpoch: Int = 0
-    /// `assistantEpoch` of the command that put the bar into `.thinking`, so a discarded older
-    /// command clears only its own spinner, never a newer command's (#322).
-    @ObservationIgnored var assistantThinkingEpoch: Int?
-    /// Generation of the 主动建议 branch alone (P5b-M). Bumped when the suggestions switch flips,
-    /// so a closed switch drops in-flight suggestion runs without touching `assistantEpoch` and
-    /// therefore without cancelling a command the user started.
+    /// Generation of the 主动建议 branch alone (P5b-M).
     @ObservationIgnored var proactiveEpoch: Int = 0
     /// Suggestion-only work done so far (P5b-M test seam): with the switch off every count stays 0.
     @ObservationIgnored var proactiveWorkCounters = ProactiveWorkCounters()
-    /// Test seam replacing the on-device resolver built by `localCommandResolver(for:)`.
-    var localAssistantResolverOverride: (any AssistantCommandResolving)?
-    /// Test seam overriding whether Apple's on-device model is usable on this machine.
-    var localAssistantAvailabilityOverride: AssistantLocalModelAvailability?
-    /// Latest controlled desktop ambient snapshot (booleans only; never carries window/calendar/Wi-Fi strings).
-    public internal(set) var desktopContext: DesktopAmbientContext = .empty
     /// Commands waiting on a spoken delay ("10 分钟后关灯"), soonest first. Persisted across launches.
     /// Holds timers whose captured sources still match the connected ones (ADR-0019).
     public internal(set) var scheduledCommands: [ScheduledCommand] = []

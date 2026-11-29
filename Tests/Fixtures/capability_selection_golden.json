@@ -5,8 +5,8 @@
     "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
   ],
   "allFeatures": [
-    "ai-assistant", "camera-live", "event-automation",
-    "plug-energy", "proactive-suggestions", "sensor-history", "voice-input"
+    "camera-live", "event-automation",
+    "plug-energy", "proactive-suggestions", "sensor-history"
   ],
   "catalog": {
     "devices": [
@@ -158,8 +158,8 @@
         "enabledConnections": ["home-assistant", "xiaomi-cloud"],
         "enabledConnectionScopes": ["ha:http://home.local:8123", "mi:acctA"],
         "enabledFeatures": [
-          "ai-assistant", "camera-live", "event-automation",
-          "plug-energy", "proactive-suggestions", "sensor-history", "voice-input"
+          "camera-live", "event-automation",
+          "plug-energy", "proactive-suggestions", "sensor-history"
         ],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
@@ -183,8 +183,8 @@
         "enabledConnections": ["xiaomi-cloud"],
         "enabledConnectionScopes": ["mi:acctA"],
         "enabledFeatures": [
-          "ai-assistant", "camera-live", "event-automation",
-          "plug-energy", "proactive-suggestions", "sensor-history", "voice-input"
+          "camera-live", "event-automation",
+          "plug-energy", "proactive-suggestions", "sensor-history"
         ],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",

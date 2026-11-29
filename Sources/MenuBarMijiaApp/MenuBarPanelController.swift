@@ -63,9 +63,6 @@ final class MenuBarPanelController: NSObject {
     /// toggle from the out-of-process menu bar (`NSMenuBarNavigationSceneExtension`) is recognised
     /// as the same click that just dismissed the panel rather than a request to reopen it.
     static let statusItemReopenSuppressionWindow: TimeInterval = 0.35
-    /// Press-and-hold on the icon starts dictation instead of toggling the panel. 0.5 s is long
-    /// enough that an ordinary slow click toggles the panel instead of dictating.
-    private static let holdThreshold: TimeInterval = 0.5
     private static let holdTick: TimeInterval = 0.03
     /// Delay after hiding before releasing the heavy SwiftUI hosting tree (P0-7 warm unload).
     static let warmUnloadDelay: TimeInterval = 45.0
@@ -197,8 +194,6 @@ final class MenuBarPanelController: NSObject {
     var lastSeenPreferences: WatchedPreferences?
     var preferencesReloadCount = 0
     private var pressTimer: Timer?
-    private var pressStartedAt: TimeInterval = 0
-    private var pressTriggered = false
     private var pressAllowsToggle = true
     private var suppressReleaseUntil: TimeInterval = 0
     private var suppressContextMenuUntil: TimeInterval = 0
@@ -226,7 +221,6 @@ final class MenuBarPanelController: NSObject {
     private var observers: [any NSObjectProtocol] = []
     private var localMouseMonitor: Any?
     private var globalMouseMonitor: Any?
-    private var voiceInputObserverID: UUID?
     private var didInstall = false
 
     var isLabelTimerRunning: Bool {
@@ -250,16 +244,7 @@ final class MenuBarPanelController: NSObject {
     /// item never acquired a button window (which only happens when it was created too early), it is
     /// recreated once at `applicationDidFinishLaunching`.
     func install(with store: HomeStore) {
-        if let oldStore = self.store, let voiceInputObserverID {
-            oldStore.removeVoiceInputPreferenceObserver(voiceInputObserverID)
-            self.voiceInputObserverID = nil
-        }
         self.store = store
-        self.voiceInputObserverID = store.addVoiceInputPreferenceObserver { [weak self] enabled in
-            if !enabled {
-                self?.cancelHoldToTalkOnDisable()
-            }
-        }
         guard !didInstall else { return }
         didInstall = true
         lastSeenPreferences = WatchedPreferences(from: userDefaults)
@@ -318,7 +303,6 @@ final class MenuBarPanelController: NSObject {
         stopMemoryPressureMonitor()
         lastAppliedFrameAnimationDuration = nil
         stopPressTimer()
-        pressTriggered = false
         suppressReleaseUntil = 0
         suppressContextMenuUntil = 0
         suppressResignActiveHideUntil = 0
@@ -328,10 +312,6 @@ final class MenuBarPanelController: NSObject {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
-        if let store, let voiceInputObserverID {
-            store.removeVoiceInputPreferenceObserver(voiceInputObserverID)
-        }
-        voiceInputObserverID = nil
         backdropWindow?.orderOut(nil)
         backdropWindow?.contentView = nil
         backdropWindow = nil
@@ -566,13 +546,6 @@ final class MenuBarPanelController: NSObject {
             restoreStatusItemHighlight()
             return
         }
-        guard !pressTriggered else {
-            traceStatusItem(
-                "requestStatusContextMenu event=\(eventName) buttons=\(buttons) settle=\(settleText) uptime=\(uptimeText) guard=pressTriggered"
-            )
-            restoreStatusItemHighlight()
-            return
-        }
         // The host may follow the secondary click with a synthetic primary pair; it must not
         // toggle the panel while the menu is still on its way.
         // Bounded, so a request that ends up not presenting can never strand primary clicks.
@@ -615,14 +588,6 @@ final class MenuBarPanelController: NSObject {
                 "showStatusContextMenu event=\(eventName) buttons=\(buttons) uptime=\(uptimeText) guard=suppressContextMenuUntil"
             )
             restoreStatusItemHighlight()
-            return
-        }
-        // Keep the release timer alive once hold-to-talk has started. Opening AppKit's modal menu
-        // here can consume the left-button release and strand both recording and `pressTriggered`.
-        guard !pressTriggered else {
-            traceStatusItem(
-                "showStatusContextMenu event=\(eventName) buttons=\(buttons) uptime=\(uptimeText) guard=pressTriggered"
-            )
             return
         }
         traceStatusItem(
@@ -713,8 +678,7 @@ final class MenuBarPanelController: NSObject {
 
     func shouldRunLabelTimer(now: Date = Date()) -> Bool {
         guard didInstall, let store else { return false }
-        let speech = SpeechInputController.shared
-        if speech.isListening || speech.isHoldToTalk || isStatusItemPressActive {
+        if isStatusItemPressActive {
             return true
         }
         // A pending shrink is settled by one more tick; without it an idle readout keeps the wider
@@ -769,12 +733,8 @@ final class MenuBarPanelController: NSObject {
     }
 
     private func readObservableStatusInputs() {
-        let speech = SpeechInputController.shared
-        _ = speech.isListening
-        _ = speech.isHoldToTalk
-        _ = speech.draft
         if let store {
-            _ = store.menuBarIconState(isListening: speech.isListening)
+            _ = store.menuBarIconState()
             _ = store.menuBarPinnedReadouts
             _ = store.menuBarText
             _ = MenuBarStatusSummary.text(for: store)
@@ -814,9 +774,8 @@ final class MenuBarPanelController: NSObject {
     /// Pushes icon, text, tooltip and accessibility label onto the status button without animation.
     func syncStatusItem() {
         guard let statusItem, let button = statusItem.button, let store else { return }
-        let speech = SpeechInputController.shared
-        let iconState = store.menuBarIconState(isListening: speech.isListening)
-        let text = speech.isListening ? Self.speechLabel(speech.draft) : store.menuBarText
+        let iconState = store.menuBarIconState()
+        let text = store.menuBarText
         let summary = MenuBarStatusSummary.text(for: store)
 
         CATransaction.begin()
@@ -833,7 +792,7 @@ final class MenuBarPanelController: NSObject {
         }
         if text != labelText {
             labelText = text
-            button.attributedTitle = Self.statusTitle(text, isSpeech: speech.isListening)
+            button.attributedTitle = Self.statusTitle(text)
             contentChanged = true
         }
         // A pending shrink owes one more unchanged reading before it commits; skipping the block because
@@ -939,30 +898,11 @@ final class MenuBarPanelController: NSObject {
             ?? NSImage(systemSymbolName: "house", accessibilityDescription: nil)
     }
 
-    /// Last ten characters of the live transcript, or "聆听中…" before the first words arrive.
-    private static func speechLabel(_ draft: String) -> String {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return L10n.tr("聆听中…", "Listening…") }
-        if trimmed.count > 10 {
-            return String(trimmed.suffix(10))
-        }
-        return trimmed
-    }
-
-    /// Same typography as the SwiftUI label: 12 pt rounded semibold for the live transcript and
-    /// medium with monospaced digits for all device readouts so digit updates never shift width.
-    private static func statusTitle(_ text: String?, isSpeech: Bool) -> NSAttributedString {
+    /// Same typography as the SwiftUI label: 12 pt medium with monospaced digits for all device
+    /// readouts so digit updates never shift width.
+    private static func statusTitle(_ text: String?) -> NSAttributedString {
         guard let text, !text.isEmpty else { return NSAttributedString(string: "") }
-        let size: CGFloat = 12
-        let weight: NSFont.Weight = isSpeech ? .semibold : .medium
-        let font: NSFont
-        if !isSpeech {
-            font = .monospacedDigitSystemFont(ofSize: size, weight: weight)
-        } else {
-            let base = NSFont.systemFont(ofSize: size, weight: weight)
-            let descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
-            font = NSFont(descriptor: descriptor, size: size) ?? base
-        }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         return NSAttributedString(
             string: " " + text,
             attributes: [.font: font, .foregroundColor: NSColor.labelColor]
@@ -1185,7 +1125,6 @@ final class MenuBarPanelController: NSObject {
             now: now,
             state: StatusItemEventDecision.State(
                 isContextMenuDismissalEvent: isContextMenuDismissalEvent(eventNumber),
-                pressTriggered: pressTriggered,
                 isPressActive: isStatusItemPressActive,
                 acceptsStandalonePostMenuMouseUp: acceptsStandalonePostMenuMouseUp,
                 suppressReleaseUntil: suppressReleaseUntil,
@@ -1261,46 +1200,22 @@ final class MenuBarPanelController: NSObject {
             )
             return
         }
-        guard store?.enableVoiceInput ?? true else {
-            traceStatusItem(
-                "handleStatusItemNativeLongPressEvent event=\(eventName) buttons=\(buttons) uptime=\(uptimeText) guard=voiceInputDisabled"
-            )
-            restoreStatusItemHighlight()
-            return
-        }
         traceStatusItem(
-            "handleStatusItemNativeLongPressEvent event=\(eventName) buttons=\(buttons) uptime=\(uptimeText) decision=primaryLongPress(finishImmediately=\((pressedMouseButtons & 0x1) == 0))"
+            "handleStatusItemNativeLongPressEvent event=\(eventName) buttons=\(buttons) uptime=\(uptimeText) guard=primaryLongPressIgnored"
         )
-        clearPostMenuPrimaryMouseUp()
-        suppressStatusItemReopenUntil = 0
-        resignActiveAwaitingMonitorMouseDown = false
-        if (pressedMouseButtons & 0x1) != 0 {
-            setStatusItemHighlighted(true)
-        }
-        if !pressTriggered {
-            pressTriggered = true
-            pressAllowsToggle = false
-            pressStartedAt = now
-            beginHoldToTalk()
-        }
-        if (pressedMouseButtons & 0x1) != 0 {
-            startPressTimerIfNeeded()
-        } else {
-            finishPress()
-        }
+        restoreStatusItemHighlight()
     }
 
     /// `handleMouseDown` routes a status-item hit here. Internal so gesture tests can exercise the
     /// monitor path without a live menu-bar window.
     ///
     /// `allowsPostMenuToggle` is true only when the press landed on the button itself; the wider
-    /// hold-tracking tolerance must not consume the pending post-menu click.
+    /// press-tracking tolerance must not consume the pending post-menu click.
     func beginHoldDetectionFromMonitor(
         allowsPostMenuToggle: Bool = false,
         preservesDismissalReopenGuard: Bool = false
     ) {
         let now = statusItemUptime()
-        guard !pressTriggered else { return }
         if !preservesDismissalReopenGuard, allowsPostMenuToggle || !isPanelVisible {
             suppressStatusItemReopenUntil = 0
         }
@@ -1319,17 +1234,13 @@ final class MenuBarPanelController: NSObject {
             } else {
                 pressAllowsToggle = false
             }
-            pressStartedAt = now
             startPressTimerIfNeeded()
         }
     }
 
     private func beginPress() {
         let now = statusItemUptime()
-        guard now >= suppressReleaseUntil, !pressTriggered else { return }
-        if pressTimer == nil {
-            pressStartedAt = now
-        }
+        guard now >= suppressReleaseUntil else { return }
         startPressTimerIfNeeded()
     }
 
@@ -1349,12 +1260,6 @@ final class MenuBarPanelController: NSObject {
 
     @objc private func handlePressTick(_ timer: Timer) {
         if (NSEvent.pressedMouseButtons & 0x1) != 0 {
-            guard store?.enableVoiceInput ?? true else { return }
-            guard !pressTriggered,
-                  statusItemUptime() - pressStartedAt >= Self.holdThreshold else { return }
-            // Keep ticking so the release still stops dictation.
-            pressTriggered = true
-            beginHoldToTalk()
             return
         }
         // Released outside the button: the up action never arrives, so finish from here.
@@ -1362,18 +1267,9 @@ final class MenuBarPanelController: NSObject {
     }
 
     private func finishPress() {
-        guard pressTimer != nil || pressTriggered else { return }
+        guard pressTimer != nil else { return }
         let now = statusItemUptime()
         stopPressTimer()
-
-        if pressTriggered {
-            pressTriggered = false
-            pressAllowsToggle = false
-            suppressReleaseUntil = now + 0.45
-            endHoldToTalk()
-            restoreStatusItemHighlight()
-            return
-        }
 
         // AppKit can deliver both the up action and the timer fallback for one release.
         guard now >= suppressReleaseUntil else {
@@ -1441,61 +1337,13 @@ final class MenuBarPanelController: NSObject {
     }
 
     var isStatusItemPressActive: Bool {
-        pressTimer != nil || pressTriggered
+        pressTimer != nil
     }
 
     private func stopPressTimer() {
         pressTimer?.invalidate()
         pressTimer = nil
         updateLabelTimer()
-    }
-
-    // MARK: - Hold to Talk
-
-    func beginHoldToTalk() {
-        guard let store, store.enableVoiceInput else { return }
-        suppressStatusItemReopenUntil = 0
-        resignActiveAwaitingMonitorMouseDown = false
-        SpeechInputController.shared.startHoldToTalk(store: store)
-        syncStatusItem()
-        updateLabelTimer()
-        showPanel()
-        store.presentAssistantBar(startVoice: false)
-        // A microphone prompt or the first audio buffer can steal key status; re-assert the panel.
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(70))
-            guard let self, self.isPanelVisible, let store = self.store, store.isShowingAssistantBar else { return }
-            self.syncStatusItem()
-            self.showPanel()
-        }
-    }
-
-    func endHoldToTalk() {
-        guard let store else { return }
-        SpeechInputController.shared.finishHoldToTalk(store: store)
-        syncStatusItem()
-        updateLabelTimer()
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(70))
-            guard let self, self.isPanelVisible, let store = self.store, store.isShowingAssistantBar else { return }
-            self.syncStatusItem()
-            self.showPanel()
-        }
-    }
-
-    func cancelHoldToTalkOnDisable() {
-        let wasTriggered = pressTriggered
-        pressTriggered = false
-        if wasTriggered {
-            pressAllowsToggle = false
-            stopPressTimer()
-        }
-        if let store {
-            SpeechInputController.shared.handleVoiceInputPreferenceChanged(enabled: false, store: store)
-        }
-        syncStatusItem()
-        updateLabelTimer()
-        restoreStatusItemHighlight()
     }
 
     // MARK: - Outside Click, Screens & Preferences
@@ -1702,11 +1550,7 @@ final class MenuBarPanelController: NSObject {
         if panel.frame.contains(screenPoint) { return }
         if let children = panel.childWindows,
            children.contains(where: { $0.isVisible && $0.frame.contains(screenPoint) }) { return }
-        if SpeechInputController.shared.isListening
-            || SpeechInputController.shared.isHoldToTalk
-            || pressTriggered
-            || pressTimer != nil
-            || HotkeyAndNotificationManager.shared.isHotkeyPhysicallyDown { return }
+        if pressTimer != nil { return }
         if eventType == .leftMouseDown,
            hostsStatusItemOutOfProcess,
            Self.isMenuBarBandPoint(screenPoint) {
@@ -1745,11 +1589,7 @@ final class MenuBarPanelController: NSObject {
     }
 
     private var isVoiceOrPressInteractionActive: Bool {
-        SpeechInputController.shared.isListening
-            || SpeechInputController.shared.isHoldToTalk
-            || pressTriggered
-            || pressTimer != nil
-            || HotkeyAndNotificationManager.shared.isHotkeyPhysicallyDown
+        pressTimer != nil
     }
 
     private func hasVisiblePanelOwnedTransientWindow() -> Bool {
@@ -1822,19 +1662,16 @@ final class MenuBarPanelController: NSObject {
 
     func clearResignActiveSuppressionOnHide() {
         suppressResignActiveHideUntil = 0
-        if !pressTriggered {
-            suppressReleaseUntil = 0
-        }
+        suppressReleaseUntil = 0
     }
 
     private func noteImplicitDismissalForStatusItemReopenGuard(
         now: TimeInterval? = nil
     ) {
         let resolvedNow = now ?? statusItemUptime()
-        let holdHeadroom = (NSEvent.pressedMouseButtons & 0x1) != 0 ? Self.holdThreshold : 0
         suppressStatusItemReopenUntil = max(
             suppressStatusItemReopenUntil,
-            resolvedNow + Self.statusItemReopenSuppressionWindow + holdHeadroom
+            resolvedNow + Self.statusItemReopenSuppressionWindow
         )
     }
 

@@ -22,7 +22,7 @@ import { computeHomeSummary, formatHomeSummaryCapsuleTitle, type HomeSummaryCaps
 import { isSwitchMarkedAsLight } from "../core/switchLightMarks.js";
 import { getTemperatureUnit } from "../core/temperature.js";
 import { quickActions } from "./demo.js";
-import { isVoiceInputEnabled, quickActionScopeDevices, reconcileUndoBannerHoverAfterRender } from "./speechGuard.js";
+import { quickActionScopeDevices, reconcileUndoBannerHoverAfterRender } from "./speechGuard.js";
 import { renderProactiveInlinePill } from "./proactive.js";
 import { renderEditLayoutToolbar, renderHiddenDevicesTray } from "./roomOrderEditor.js";
 import { effectivePanelHomeTitle, getCachedUnsupportedDeviceCountOnHost } from "./connectionsAndDiagView.js";
@@ -93,18 +93,6 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
   const classicAllOffStack = classicAllOffButton
     ? `<div class="cc-all-off-stack">${classicAllOffButton}${classicAllOffHelper ? `<span class="cc-all-off-caption">${host.escapeHtml(classicAllOffHelper)}</span>` : ""}</div>`
     : "";
-  const micButtonHtml = (inSpotlight: boolean) =>
-    isVoiceInputEnabled(host.settings)
-      ? `<button
-                class="cc-circle-btn ${inSpotlight ? "is-small cc-spotlight-mic " : ""}${host.isListeningVoice ? "is-recording" : ""}"
-                id="btn-mic"
-                title="${t("语音控制")} (Ctrl+M)"
-                aria-label="${t("语音控制")}"
-                aria-pressed="${host.isListeningVoice}"
-              >
-                ${SF_ICONS.micFill}
-              </button>`
-      : "";
   const headerHtml = `
         <header class="cc-header">
           <div class="cc-header-top">
@@ -139,8 +127,7 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
               ${
                 isClassic
                   ? classicAllOffStack
-                  : `${micButtonHtml(false)}
-              <button
+                  : `<button
                 class="cc-circle-btn ${host.isShowingAssistantBar ? "is-selected" : ""}"
                 id="btn-toggle-assistant"
                 title="${t("显示建议和定时")}"
@@ -215,7 +202,6 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
               >
                 ${SF_ICONS.arrowUpCircle}
               </button>
-              ${isClassic ? micButtonHtml(true) : ""}
             </div>
             ${renderDiffPreviewCard(host)}
           </div>
@@ -308,7 +294,7 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
             <button
               class="cc-footer-icon-btn"
               id="btn-settings"
-              title="${t("连接设置与 AI 决策配置")}"
+              title="${t("打开设置")}"
               aria-label="${t("打开设置")}"
             >
               ${SF_ICONS.sliderHorizontal}
@@ -624,7 +610,7 @@ function footerStatus(host: MenuMijiaWindowsApp): string {
 function liveBanner(host: MenuMijiaWindowsApp): string {
   const reply = host.replyBanner;
   const undo = host.undoButtonVisible();
-  if (!reply && !undo && !host.pendingCloudConsent) return "";
+  if (!reply && !undo) return "";
   const role = reply?.isError ? "alert" : "status";
   // #104: only the armed primary-power confirmation offers «这是灯，以后不再询问»; every other
   // confirmation keeps the rename hint so no copy points to a button that is not rendered.
@@ -639,11 +625,6 @@ function liveBanner(host: MenuMijiaWindowsApp): string {
   return `<div class="win-notif-card cc-live-banner cc-feedback-card ${reply?.isError ? "is-error" : ""}" role="${role}">
     <div class="cc-feedback-row">
       ${reply ? `<span class="cc-feedback-badge">${host.escapeHtml(reply.source)}</span><span class="cc-feedback-text">${host.escapeHtml(reply.text)}</span>` : ""}
-      ${
-        host.pendingCloudConsent
-          ? `<button class="cc-inline-pill" id="btn-cloud-allow">${t("允许并发送")}</button><button class="cc-inline-pill" id="btn-cloud-decline">${t("不用了")}</button>`
-          : ""
-      }
       ${markAsLightPill}${renderMiSceneConfirmation(host)}
       ${undo ? `<button class="cc-inline-pill" id="btn-undo">${t("撤销")}</button>` : ""}
       ${reply?.isError ? `<button type="button" class="cc-inline-pill" id="btn-dismiss-banner" aria-label="${t("忽略")}">×</button>` : ""}

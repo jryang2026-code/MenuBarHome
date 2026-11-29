@@ -39,16 +39,12 @@ struct KeychainCredentialTests {
         let defaults = makeDefaults()
         let vault = memoryVault()
         #expect(KeychainHelper.saveToken("fake-ha", defaults: defaults, vault: vault))
-        let config = AssistantConfig(apiKey: "fake-ai")
-        config.save(to: defaults, vault: vault)
         let store = HomeStore(
             provider: MockHomeProvider(snapshot: DemoHomeProvider.defaultHome()),
             credentialVault: vault,
             defaults: defaults
         )
         #expect(store.loadHAToken() == "fake-ha")
-        #expect(store.storedAssistantAPIKey(forBaseURL: config.baseURL) == "fake-ai")
-        #expect(store.assistantConfig.apiKey == "fake-ai")
     }
 
     /// The session slot holds a v2 envelope; assert on the raw JSON instead of the store's private type.
@@ -198,14 +194,8 @@ struct KeychainCredentialTests {
     func migrationCoversLegacyKeys() {
         #expect(KeychainHelper.legacyPlaintextTokenKey == "ha_fallback_token")
         #expect(MiSessionStore.fallbackDefaultsKey == "mi_session_fallback_v1")
-        #expect(KeychainHelper.secretFallbackKey(for: "assistant_api_key_openrouter_jev")
-            == "keychain_fallback_assistant_api_key_openrouter_jev")
-
-        // The assistant sweep covers every provider slot plus the pre-v1.0.4 OpenRouter slot.
-        #expect(KeychainHelper.assistantSecretAccounts.contains(KeychainHelper.assistantAPIKeyAccount))
-        for preset in AssistantProviderPreset.allCases {
-            #expect(KeychainHelper.assistantSecretAccounts.contains(KeychainHelper.assistantProviderAPIKeyAccount(for: preset)))
-        }
+        #expect(KeychainHelper.secretFallbackKey(for: "custom_secret")
+            == "keychain_fallback_custom_secret")
     }
 
     @Test("Loading a ≤1.0.6 session migrates it into the v2 envelope once (#27)")

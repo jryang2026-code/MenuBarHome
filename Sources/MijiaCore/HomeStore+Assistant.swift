@@ -20,116 +20,15 @@ enum AssistantAutoResetTiming: Sendable {
 }
 
 extension HomeStore {
-    static let preferLocalFoundationKey = "assistant_prefer_local_foundation_v1"
-    public var localModelAvailability: AssistantLocalModelAvailability { localAssistantAvailabilityOverride ?? .current }
-    public var activeAssistantModelRoute: AssistantModelRoute {
-        AssistantModelSelection.route(for: assistantConfig, localAvailability: localModelAvailability, preferLocalFoundation: prefersLocalFoundationModel)
-    }
-
-    @discardableResult
-    public func useLocalFoundationModelAsDefault() -> Bool {
-        guard localModelAvailability == .available else { return false }
-        if !aiAssistantEnabled, !setAIAssistantEnabled(true) { return false }
-        prefersLocalFoundationModel = true
-        advanceAssistantEpoch(); proactiveRefreshTask?.cancel(); resetAISuggestionCache()
-        return true
-    }
-
-    public func updateDesktopContext(_ next: DesktopAmbientContext) {
-        guard next != desktopContext else { return }
-        desktopContext = next; refreshProactiveSuggestionCacheIfStale()
-    }
-
-    public var assistantConfig: AssistantConfig {
-        get { AssistantConfig.load(from: userDefaults, vault: credentialVault) }
-        set {
-            let previous = assistantConfig
-            _ = newValue.save(to: userDefaults, vault: credentialVault)
-            let after = assistantConfig
-            if previous.baseURL != after.baseURL || previous.model != after.model || previous.apiKey != after.apiKey {
-                advanceAssistantEpoch()
-            }
-        }
-    }
-
-    /// Supersedes every in-flight AI request: results that arrive under an older generation are
-    /// discarded before they can drive a device or claim the suggestion cache (P5a-M).
-    func advanceAssistantEpoch() {
-        assistantEpoch &+= 1
-    }
-
-    /// Whether the AI assistant feature is enabled. Fresh installs start with it off (the
-    /// `ai-assistant` manifest entry, P4a-M), upgraded users keep it on, and an uncertain
-    /// identity read preserves whatever was read last.
-    public var aiAssistantEnabled: Bool {
-        capabilitySelection.enabledFeatures.contains(.aiAssistant)
-    }
-
-    /// Turns the AI feature on or off (P5a-M). Turning it off supersedes in-flight requests,
-    /// stops the proactive background consumer, and dismisses a pending cloud-consent prompt;
-    /// the saved provider config and key slots stay untouched, so re-enabling restores the
-    /// previous setup. Returns false and keeps the current value when the write is refused:
-    /// identity reads failed closed (`isIdentityUncertain`) or the capability store rejected
-    /// the save.
-    @discardableResult
-    public func setAIAssistantEnabled(_ enabled: Bool) -> Bool {
-        guard enabled != aiAssistantEnabled else { return true }
-        guard !isIdentityUncertain else {
-            showToast(
-                L10n.tr(
-                    "仍无法读取历史配置或凭据，请检查钥匙串授权后重试",
-                    "Still unable to read settings or credentials; check Keychain access and try again"
-                ),
-                isError: true
-            )
-            return false
-        }
-        let previous = capabilitySelection
-        var next = capabilitySelection
-        if enabled {
-            next.enabledFeatures.insert(.aiAssistant)
-        } else {
-            next.enabledFeatures.remove(.aiAssistant)
-        }
-        capabilitySelection = next.normalized(with: .shared)
-        // Supersede in-flight results before persisting: nothing may land after the switch flips.
-        advanceAssistantEpoch()
-        proactiveRefreshTask?.cancel()
-        if !enabled {
-            pendingCloudConsent = nil
-            // A spinner left over from a superseded request would keep 语音提交 locked out
-            // (SpeechInputController refuses while .thinking), so clear it here instead of
-            // waiting for the stale cloud response to return (P5a-M Codex review).
-            clearThinkingAssistantState()
-            // Suggestions and cache the AI produced stop being displayed: with the feature
-            // off they could still be tapped, and keeping the signature served would block
-            // a fresh AI refresh after re-enabling.
-            resetAISuggestionCache()
-        }
-        guard persistCapabilitySelection() else {
-            capabilitySelection = previous
-            showToast(
-                L10n.tr("无法保存 AI 开关状态，请重试", "Could not save the AI switch; try again"),
-                isError: true
-            )
-            return false
-        }
-        return true
-    }
-
     /// Whether 主动建议 is enabled (P5b-M). Fresh installs start with it on (the
     /// `proactive-suggestions` manifest entry), upgraded users keep it on, and an uncertain
-    /// identity read preserves whatever was read last. Independent of `aiAssistantEnabled`:
-    /// with AI off the suggestions still rank locally.
+    /// identity read preserves whatever was read last.
     public var proactiveSuggestionsEnabled: Bool {
         capabilitySelection.enabledFeatures.contains(.proactiveSuggestions)
     }
 
     /// Turns 主动建议 on or off (P5b-M). Off means the shared snapshot cadence never enters the
-    /// suggestion branch: no ambient signature, habit ranking, cache read, chip or background
-    /// request. Safety alerts, undo expiry and saved timers keep their own schedule. Only the
-    /// suggestion generation advances, so a command the user started is never cancelled.
-    /// Returns false and keeps the current value when the write is refused.
+    /// suggestion branch: no ambient signature, habit ranking, or chip is produced.
     @discardableResult
     public func setProactiveSuggestionsEnabled(_ enabled: Bool) -> Bool {
         guard enabled != proactiveSuggestionsEnabled else { return true }
@@ -151,14 +50,9 @@ extension HomeStore {
             next.enabledFeatures.remove(.proactiveSuggestions)
         }
         capabilitySelection = next.normalized(with: .shared)
-        // Supersede in-flight suggestion runs before persisting: none may claim the cache later.
         proactiveEpoch &+= 1
-        proactiveRefreshTask?.cancel()
-        proactiveRefreshTask = nil
         if !enabled {
-            aiProactiveSuggestions = nil
             lastProactiveRefreshSignature = nil
-            proactiveRetryEarliest = nil
             // Choices a command is waiting on are not suggestions; keep them.
             if case .awaitingChoice = assistantState {} else {
                 assistantSuggestions = []
@@ -175,74 +69,34 @@ extension HomeStore {
         return true
     }
 
-    /// Persists an AI configuration and reports whether the Keychain accepted the key (#7). The Settings
-    /// and onboarding forms use this instead of the silent setter so a refused write never looks saved.
-    @discardableResult
-    public func saveAssistantConfig(_ config: AssistantConfig) -> Bool {
-        let previous = assistantConfig
-        guard config.save(to: userDefaults, vault: credentialVault) else { return false }
-        // A provider switch or key change supersedes results still in flight (P5a-M).
-        let after = assistantConfig
-        if previous.baseURL != after.baseURL || previous.model != after.model || previous.apiKey != after.apiKey {
-            if after.hasConfiguredProvider { prefersLocalFoundationModel = false }
-            advanceAssistantEpoch()
-        }
-        return true
-    }
-
-    /// Saves the onboarding AI card's draft and decides whether that also turns the assistant on.
-    /// Only the card's own Save is an explicit opt-in (P5a-M Codex review). The guide's Done button
-    /// also saves a non-empty draft, and that draft is prefilled with the stored key when the guide
-    /// is reopened from Settings, so Done may enable only when the draft really changes the config
-    /// (#318 review). A refused write leaves the switch alone.
-    @discardableResult
-    public func saveOnboardingAssistantConfig(_ config: AssistantConfig, explicit: Bool) -> Bool {
-        let previous = assistantConfig
-        guard saveAssistantConfig(config) else { return false }
-        let after = assistantConfig
-        let changed = previous.baseURL != after.baseURL
-            || previous.model != after.model
-            || previous.apiKey != after.apiKey
-        if (explicit || changed), !aiAssistantEnabled {
-            _ = setAIAssistantEnabled(true)
-        }
-        return true
-    }
-
     public var userHabitMemory: UserHabitMemory {
         get { UserHabitMemory.load(from: userDefaults) }
         set { newValue.save(to: userDefaults) }
     }
 
-    public func presentAssistantBar(startVoice: Bool = false) {
+    public func presentAssistantBar() {
         isShowingAssistantBar = true
         refreshProactiveSuggestionCacheIfStale()
-        if startVoice && enableVoiceInput {
-            assistantVoiceRequest &+= 1
-        } else {
-            assistantFocusRequest &+= 1
-        }
+        assistantFocusRequest &+= 1
     }
 
-    /// Zero delay: re-ranks the cache locally from habits, favorites, environment, and running
-    /// devices when it is empty or stale, then lets a configured model refresh it in the background (#113).
+    /// Zero delay: re-ranks suggestions locally from habits, favorites, environment, and running
+    /// devices when empty or stale (#113).
     public func refreshProactiveSuggestionCacheIfStale() {
         guard proactiveSuggestionsEnabled else { return }
-        if !assistantState.isUserActive,
-           assistantSuggestions.isEmpty || proactiveRefreshSignature() != lastProactiveRefreshSignature {
-            assistantSuggestions = proactiveDisplaySuggestions()
+        if !assistantState.isUserActive {
+            let signature = proactiveRefreshSignature()
+            if assistantSuggestions.isEmpty || signature != lastProactiveRefreshSignature {
+                lastProactiveRefreshSignature = signature
+                assistantSuggestions = proactiveDisplaySuggestions()
+            }
         }
-        maybeRefreshProactiveSuggestionsInBackground()
     }
 
-    /// The suggestions to show when nothing else claims the chips: the AI cache while it still
-    /// matches the ambient context, otherwise the local Top 4. Empty while 主动建议 is off (P5b-M).
+    /// The suggestions to show when nothing else claims the chips: the local Top 4.
+    /// Empty while 主动建议 is off (P5b-M).
     func proactiveDisplaySuggestions() -> [AssistantSuggestion] {
         guard proactiveSuggestionsEnabled else { return [] }
-        if proactiveRefreshSignature() == lastProactiveRefreshSignature {
-            proactiveWorkCounters.cacheReads += 1
-            if let ai = aiProactiveSuggestions, !ai.isEmpty { return ai }
-        }
         return localTopSuggestions()
     }
 
@@ -255,13 +109,12 @@ extension HomeStore {
             devices: categoryVisibleDevices,
             scenes: scenes,
             favoriteIds: favoriteOrder,
-            environmentReadings: environmentReadings,
-            desktopContext: desktopContext
+            environmentReadings: environmentReadings
         )
     }
 
     /// Time bucket + per-room temperature (1 °C steps) and humidity (5 % steps): the ambient
-    /// signature that decides when the suggestion cache is stale (#113).
+    /// signature that decides when local suggestions refresh (#113).
     func proactiveRefreshSignature(now: Date? = nil) -> String {
         proactiveWorkCounters.signatures += 1
         let now = now ?? assistantNow()
@@ -271,80 +124,7 @@ extension HomeStore {
             let humidity = reading.humidity.map { String((($0 / 5.0).rounded() * 5)) } ?? "-"
             return "\(temperature)/\(humidity)"
         }
-        let base = "\(bucket.rawValue)|\(readings.joined(separator: ","))"
-        let desktopToken = desktopContext.signatureToken
-        return desktopToken.isEmpty ? base : "\(base)|\(desktopToken)"
-    }
-
-    /// Fires the silent background AI refresh when the ambient context changed since the
-    /// last successful one; returns the task (also stored in `proactiveRefreshTask`) or nil (#113).
-    /// The signature is recorded only when a refresh produces a usable result — a failed
-    /// attempt retries after `proactiveRetryCooldown` instead of being swallowed (Codex #116 review).
-    @discardableResult
-    public func maybeRefreshProactiveSuggestionsInBackground() -> Task<Void, Never>? {
-        // 主动建议 off (P5b-M): checked before anything else, so the snapshot cadence pays nothing.
-        guard proactiveSuggestionsEnabled, aiAssistantEnabled else { return nil }
-        let signature = proactiveRefreshSignature()
-        guard signature != lastProactiveRefreshSignature else { return nil }
-        if let retryAfter = proactiveRetryEarliest, assistantNow() < retryAfter { return nil }
-        guard homeBackend != .demo,
-              !assistantState.isUserActive else { return nil }
-        let config = assistantConfig
-        if localCommandResolver(for: config) == nil {
-            guard !shouldRejectMissingAPIKey(for: config),
-                  cloudConsentNeeded(for: config, utterance: nil) == nil else { return nil }
-        }
-        let task = Task { await self.refreshProactiveSuggestionsCache(signature: signature) }
-        proactiveRefreshTask = task
-        return task
-    }
-
-    /// Silent cache refresh: never blocks the panel, never asks for consent, never surfaces
-    /// errors — the previous cache simply survives a failed refresh (#113).
-    public func refreshProactiveSuggestionsCache(signature: String? = nil) async {
-        guard !isProactiveRecommending, homeBackend != .demo, !assistantState.isUserActive else { return }
-        let config = assistantConfig
-        guard proactiveSuggestionsEnabled, aiAssistantEnabled else { return }
-        let localResolver = localCommandResolver(for: config)
-        if localResolver == nil {
-            guard !shouldRejectMissingAPIKey(for: config),
-                  cloudConsentNeeded(for: config, utterance: nil) == nil else { return }
-        }
-        let epoch = assistantEpoch
-        let suggestionEpoch = proactiveEpoch
-        let attemptedSignature = signature ?? proactiveRefreshSignature()
-        let context = controlContextID
-        isProactiveRecommending = true
-        defer { isProactiveRecommending = false }
-        let resolver: any AssistantCommandResolving = localResolver
-            ?? makeAssistantResolver(config: config, epoch: epoch, proactiveEpoch: suggestionEpoch)
-        let assistantContext = buildAssistantContext(mention: .none)
-        do {
-            let inferred = try await resolver.recommendProactiveSuggestions(
-                devices: categoryVisibleDevices,
-                scenes: scenes,
-                context: assistantContext
-            )
-            // A disable, provider change or removal supersedes this run: it must not claim the
-            // signature (a superseded signature would never retry) or feed the cache (P5a-M).
-            guard context == controlContextID,
-                  epoch == assistantEpoch,
-                  suggestionEpoch == proactiveEpoch, proactiveSuggestionsEnabled,
-                  aiAssistantEnabled, !assistantState.isUserActive else { return }
-            // The context counts as served only once a usable result landed (Codex #116 review);
-            // an empty result is a valid "home is ideal" answer and falls back to the local
-            // ranking instead of stale suggestions (Codex #116 re-review).
-            lastProactiveRefreshSignature = attemptedSignature
-            aiProactiveSuggestions = inferred
-            assistantSuggestions = inferred.isEmpty ? localTopSuggestions() : inferred
-        } catch {
-            // A discarded run (AI or suggestions switched off, provider changed, task cancelled)
-            // is not a failure: a cooldown would delay the first refresh after re-enabling (#322).
-            guard !isAssistantRunSuperseded(error, epoch: epoch),
-                  suggestionEpoch == proactiveEpoch, proactiveSuggestionsEnabled,
-                  !Task.isCancelled else { return }
-            proactiveRetryEarliest = assistantNow().addingTimeInterval(proactiveRetryCooldown)
-        }
+        return "\(bucket.rawValue)|\(readings.joined(separator: ","))"
     }
 
     public func setPreviewState(
@@ -371,346 +151,6 @@ extension HomeStore {
         if assistantState != .thinking {
             setAssistantState(.idle)
         }
-    }
-
-    public func buildAssistantContext(now: Date = Date(), mention: CommandMention, desktopContext: DesktopAmbientContext? = nil) -> AssistantContext {
-        let bucket = UserHabitMemory.TimeBucket.from(date: now)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        let timeSummary = "\(bucket.rawValue) \(formatter.string(from: now))"
-
-        let envParts = environmentReadings.map { reading -> String in
-            var text = PromptText.cleanField(reading.roomName, limit: PromptText.nameLimit)
-            if let t = reading.temperature, t.isFinite { text += " \(String(format: "%.1f°C", t))" }
-            if let h = reading.humidity.flatMap(DeviceSynthesizer.roundedInt) { text += " \(h)%" }
-            return text
-        }
-        let desktop = desktopContext ?? self.desktopContext
-        let environmentSummary = DesktopAmbientContext.mergeIntoEnvironment(envParts.joined(separator: "，"), desktop: desktop)
-
-        let visible = categoryVisibleDevices
-        let activeParts = visible.filter(\.isActiveDevice).map { dev in
-            let name = PromptText.cleanField(dev.name, limit: PromptText.nameLimit)
-            let state = PromptText.cleanField(IntentCatalog.stateSummary(dev), limit: PromptText.activeStateLimit)
-            return "\(name)(\(state))"
-        }
-        let activeSummary = activeParts.isEmpty
-            ? L10n.tr("全屋设备均关闭", "All devices are off")
-            : activeParts.joined(separator: "、")
-        let habitSummary = shareHabitSentence(
-            sharing: habitSharing,
-            memory: userHabitMemory,
-            devices: visible,
-            scenes: scenes,
-            mention: mention,
-            now: now
-        )
-
-        return AssistantContext(
-            timeSummary: PromptText.cleanField(timeSummary, limit: PromptText.contextLimit),
-            environmentSummary: PromptText.cleanField(environmentSummary, limit: PromptText.contextLimit),
-            activeDevicesSummary: PromptText.cleanField(activeSummary, limit: PromptText.contextLimit),
-            habitSummary: PromptText.cleanField(habitSummary, limit: PromptText.contextLimit),
-            favoriteDeviceIds: favoriteOrder,
-            desktopContext: desktop
-        )
-    }
-
-    /// Uses the configured AI model (Jev System One or OpenAI-compatible Chat) to infer personalized proactive suggestions
-    /// from current room temp/humidity, time of day, active devices, and the user's learned habit memory.
-    public func requestProactiveJevSuggestions() async {
-        guard proactiveSuggestionsEnabled, !isProactiveRecommending else { return }
-        guard homeBackend != .demo else {
-            // 演示模式完全离线（#47）：只给基于本地习惯记忆的建议。
-            assistantSuggestions = localTopSuggestions()
-            setAssistantState(.done(L10n.tr("演示模式建议基于内置虚拟设备", "Demo suggestions are based on the built-in virtual home")))
-            return
-        }
-        let config = assistantConfig
-        guard aiAssistantEnabled else {
-            assistantSuggestions = localTopSuggestions()
-            setAssistantState(.failed(L10n.tr(
-                "AI 一句话控制已关闭，指令只在本机解析；可在设置中重新开启。",
-                "AI command control is off; commands are parsed on this Mac only. You can turn it back on in Settings."
-            )))
-            return
-        }
-        let localResolver = localCommandResolver(for: config)
-        if localResolver == nil {
-            if shouldRejectMissingAPIKey(for: config) { setAssistantState(.failed(AssistantError.userMessage(for: AssistantError.missingAPIKey))); return }
-            if let consent = cloudConsentNeeded(for: config, utterance: nil) { pendingCloudConsent = consent; return }
-        }
-        let epoch = assistantEpoch
-        let suggestionEpoch = proactiveEpoch
-        isProactiveRecommending = true
-        defer { isProactiveRecommending = false }
-
-        let controlContext = controlContextID
-        let snapshotDevices = categoryVisibleDevices
-        let snapshotScenes = scenes
-        let resolver: any AssistantCommandResolving = localResolver
-            ?? makeAssistantResolver(config: config, epoch: epoch, proactiveEpoch: suggestionEpoch)
-        let context = buildAssistantContext(mention: .none)
-        do {
-            let inferred = try await resolver.recommendProactiveSuggestions(
-                devices: snapshotDevices,
-                scenes: snapshotScenes,
-                context: context
-            )
-            guard controlContext == controlContextID, epoch == assistantEpoch,
-                  suggestionEpoch == proactiveEpoch else { return }
-            if !inferred.isEmpty {
-                assistantSuggestions = inferred
-                let label = localResolver != nil ? L10n.tr("本机 AI", "On-device AI") : (ModelIntentResolver.isSystemOneModel(config.model) ? "Jev" : "AI")
-                setAssistantState(.done(L10n.tr("\(label) 已结合室温与习惯生成建议", "\(label) generated suggestions from room climate & habits")))
-            } else {
-                let fallback = userHabitMemory.topSuggestions(devices: categoryVisibleDevices, scenes: scenes, limit: 3, desktopContext: desktopContext)
-                assistantSuggestions = fallback
-                setAssistantState(.done(L10n.tr("当前居家状态已处于理想区间", "Home environment is already in an ideal range")))
-            }
-        } catch {
-            guard controlContext == controlContextID else { return }
-            // Superseded runs keep the previous suggestions; showing a fake failure would
-            // describe a request the user already cancelled (P5a-M).
-            if isAssistantRunSuperseded(error, epoch: epoch) || suggestionEpoch != proactiveEpoch { return }
-            setAssistantState(.failed(AssistantError.userMessage(for: error)))
-        }
-    }
-
-    /// Persists and verifies the given AI configuration against the live endpoint using the same reloaded `assistantConfig` as normal command execution.
-    public func verifyAssistantConfig(_ draftConfig: AssistantConfig) async -> (isSuccess: Bool, message: String) {
-        // The probe is an AI request too, so the switch gates it (P5a-M acceptance #1).
-        guard aiAssistantEnabled else {
-            return (
-                false,
-                L10n.tr("AI 一句话控制已关闭，测试连接不可用", "AI command control is off; the connection check is unavailable")
-            )
-        }
-        let previous = assistantConfig, wasPreferringLocal = prefersLocalFoundationModel
-        let changed = previous.baseURL != draftConfig.baseURL || previous.model != draftConfig.model || previous.apiKey != draftConfig.apiKey
-        guard saveAssistantConfig(draftConfig) else {
-            return (
-                false,
-                L10n.tr(
-                    "无法写入钥匙串，请授权钥匙串访问后重试",
-                    "Could not save to Keychain; allow Keychain access and try again"
-                )
-            )
-        }
-        guard homeBackend != .demo else {
-            return (false, L10n.tr("演示模式不联网，请切换数据源后测试连接", "Demo mode is offline; switch the data source to test this connection"))
-        }
-        let resolved = assistantConfig
-        if assistantResolverOverride == nil {
-            let availability = localModelAvailability
-            let route = AssistantModelSelection.route(for: resolved, localAvailability: availability, preferLocalFoundation: wasPreferringLocal && !changed)
-            if route == .localFoundation { return (true, L10n.tr("Apple Intelligence 本机模型已就绪（无需 API Key，不联网）", "Apple Intelligence on-device model is ready (no API key needed, runs locally)")) }
-            if !resolved.hasConfiguredProvider, case .unavailable(let reason) = availability { return (false, L10n.tr("本机模型不可用（\(reason)）。请开启 Apple Intelligence 或在下方配置云端 API Key", "On-device model unavailable (\(reason)). Enable Apple Intelligence or configure a cloud API key below.")) }
-        }
-        if shouldRejectMissingAPIKey(for: resolved) {
-            return (false, AssistantError.userMessage(for: AssistantError.missingAPIKey))
-        }
-        // Capture after the save (which advances the epoch): a disable or provider change
-        // while the probe runs must stop its initial attempt and any retry (P5a-M).
-        let epoch = assistantEpoch
-        let resolver = makeAssistantResolver(config: resolved, epoch: epoch)
-        do {
-            let ms = try await resolver.testConnection()
-            guard epoch == assistantEpoch, aiAssistantEnabled else {
-                return (false, L10n.tr("AI 已关闭或服务商已切换，测试中止", "AI was disabled or the provider changed; the check was aborted"))
-            }
-            let presetLabel = resolved.preset.shortTitle
-            return (
-                true,
-                L10n.tr(
-                    "连接成功 (\(presetLabel) · \(ms) ms)",
-                    "Connected (\(presetLabel) · \(ms) ms)"
-                )
-            )
-        } catch {
-            if error as? AssistantError == .superseded, epoch != assistantEpoch || !aiAssistantEnabled {
-                return (false, L10n.tr("AI 已关闭或服务商已切换，测试中止", "AI was disabled or the provider changed; the check was aborted"))
-            }
-            return (false, AssistantError.userMessage(for: error))
-        }
-    }
-
-    // MARK: - Cloud consent (#20)
-
-    static let cloudConsentKey = "assistant_cloud_consent_v1"
-
-    /// AI services (host[:port]) the user has allowed to receive commands. Local endpoints never need this.
-    public var consentedCloudEndpoints: [String] {
-        userDefaults.stringArray(forKey: Self.cloudConsentKey) ?? []
-    }
-
-    /// The consent request to show before the first cloud call to this service, or nil when sending is already allowed.
-    func cloudConsentNeeded(
-        for config: AssistantConfig, utterance: String?
-    ) -> PendingCloudConsent? {
-        guard assistantResolverOverride == nil, !config.isLoopbackEndpoint,
-              let endpoint = AssistantEndpoint(config.baseURL)?.identity,
-              !consentedCloudEndpoints.contains(endpoint) else {
-            return nil
-        }
-        return PendingCloudConsent(
-            utterance: utterance, endpoint: endpoint, providerTitle: config.preset.shortTitle
-        )
-    }
-
-    /// Remembers the user's OK for the waiting service, then runs what was waiting.
-    @discardableResult
-    public func allowPendingCloudRequest() async -> IntentPlan? {
-        guard let pending = pendingCloudConsent else { return nil }
-        pendingCloudConsent = nil
-        var endpoints = consentedCloudEndpoints
-        if !endpoints.contains(pending.endpoint) {
-            endpoints.append(pending.endpoint)
-        }
-        userDefaults.set(endpoints, forKey: Self.cloudConsentKey)
-        guard let utterance = pending.utterance else {
-            await requestProactiveJevSuggestions()
-            return nil
-        }
-        return await runAssistantCommand(utterance)
-    }
-
-    public func declinePendingCloudRequest() {
-        guard pendingCloudConsent != nil else { return }
-        pendingCloudConsent = nil
-        setAssistantState(.failed(L10n.tr(
-            "没有发送。「打开书房灯」这类简单指令不用联网",
-            "Not sent. Direct commands like \"turn on study light\" work offline."
-        )))
-    }
-
-    /// Forgets every allowed AI service; the next cloud request asks again.
-    public func revokeCloudConsent() {
-        userDefaults.removeObject(forKey: Self.cloudConsentKey)
-        pendingCloudConsent = nil
-    }
-
-    // MARK: - Provider Removal (P5a-M)
-
-    /// Removes one AI provider's local configuration: its Keychain key slot, its imported-key
-    /// label and custom-endpoint binding, and the cloud-consent entries that belong to it.
-    /// Sibling providers keep their slots, bindings and consents. When the removed preset is
-    /// the configured one, the saved base URL and model fall back to the shipped default
-    /// preset, whose own saved key (if any) is kept. Returns false when the Keychain refused
-    /// the key delete; nothing else was touched in that case, so Settings can offer a retry.
-    @discardableResult
-    public func removeAssistantProvider(_ preset: AssistantProviderPreset) -> Bool {
-        // Supersede in-flight results synchronously, before any storage write (P5a-W review:
-        // a result landing during the removal window must not drive a device).
-        advanceAssistantEpoch()
-        proactiveRefreshTask?.cancel()
-        // The key delete is the only step that can refuse; run it alone first so a refusal
-        // leaves the config, bindings and consent untouched and the removal retryable.
-        guard AssistantConfig.clearSecret(for: preset, defaults: userDefaults, vault: credentialVault) else {
-            return false
-        }
-        _ = removeAssistantProviderBindings(preset: preset)
-        if let pending = pendingCloudConsent,
-           AssistantProviderPreset.infer(baseURL: "https://\(pending.endpoint)") == preset {
-            pendingCloudConsent = nil
-        }
-        // The removed provider's inferred suggestions and served signature must not survive:
-        // displayed chips stay executable through applyAssistantSuggestion, and a preserved
-        // signature would stop the next provider from ever refreshing the cache (P5a-M
-        // Codex review). The spinner of a superseded request goes too.
-        resetAISuggestionCache()
-        clearThinkingAssistantState()
-        return true
-    }
-
-    /// Drops the AI-served suggestion state: the cached recommendations, the ambient signature
-    /// they claimed, and the displayed chips fall back to the local Top 4.
-    private func resetAISuggestionCache() {
-        aiProactiveSuggestions = nil
-        lastProactiveRefreshSignature = nil
-        assistantSuggestions = localTopSuggestions()
-    }
-
-    /// Drops the UserDefaults-side bindings of one provider: the imported-key label, the
-    /// custom key-endpoint binding, and the consent entries the provider owns (endpoint
-    /// identity → preset, the same ownership rule as P5a-W). Resets the saved base URL and
-    /// model to the default preset when the removed preset was the configured one. Returns
-    /// the pruned consent identities.
-    @discardableResult
-    private func removeAssistantProviderBindings(preset: AssistantProviderPreset) -> [String] {
-        userDefaults.removeObject(forKey: AssistantConfig.importedKeySourceKey(for: preset))
-        if preset == .custom {
-            userDefaults.removeObject(forKey: AssistantConfig.customKeyEndpointKey)
-        }
-        let consented = consentedCloudEndpoints
-        let pruned = consented.filter { endpoint in
-            AssistantProviderPreset.infer(baseURL: "https://\(endpoint)") == preset
-        }
-        if !pruned.isEmpty {
-            userDefaults.set(consented.filter { !pruned.contains($0) }, forKey: Self.cloudConsentKey)
-        }
-        let savedBase = userDefaults.string(forKey: AssistantConfig.baseURLKey) ?? AssistantConfig.defaultBaseURL
-        if AssistantProviderPreset.infer(baseURL: savedBase) == preset {
-            // The configured provider is gone: fall back to the shipped default preset. Its own
-            // key slot is untouched, so `AssistantConfig.load` surfaces that key again.
-            userDefaults.set(AssistantConfig.defaultBaseURL, forKey: AssistantConfig.baseURLKey)
-            userDefaults.set(AssistantConfig.defaultModel, forKey: AssistantConfig.modelKey)
-        }
-        return pruned
-    }
-
-    private func shouldRejectMissingAPIKey(for config: AssistantConfig) -> Bool {
-        assistantResolverOverride == nil && !config.hasAPIKey && !config.isLoopbackEndpoint
-    }
-
-    /// Builds the model resolver with a transport gate: every attempt — the initial call and
-    /// the in-resolver temperature-400 retry alike — re-checks the AI switch and the captured
-    /// epoch before a byte leaves (P5a-M acceptance #1/#3, mirroring P5a-W).
-    /// A suggestion run also passes `proactiveEpoch`, so closing 主动建议 refuses its retries (P5b-M).
-    private func makeAssistantResolver(config: AssistantConfig, epoch: Int, proactiveEpoch: Int? = nil) -> ModelIntentResolver {
-        if let override = assistantResolverOverride { return override }
-        let base = assistantTransportOverride ?? ModelIntentResolver.defaultTransport(for: config)
-        let gate: ModelIntentResolver.Transport = { [weak self] request in
-            guard let self else { throw AssistantError.superseded }
-            let allowed = await MainActor.run {
-                self.assistantEpoch == epoch && self.aiAssistantEnabled
-                    && (proactiveEpoch.map { $0 == self.proactiveEpoch && self.proactiveSuggestionsEnabled } ?? true)
-            }
-            guard allowed else { throw AssistantError.superseded }
-            return try await base(request)
-        }
-        return ModelIntentResolver(config: config, transport: gate)
-    }
-
-    /// True when a model run's error or generation means the result must be dropped silently:
-    /// the store left mid-run, the AI switch flipped, or the provider changed (P5a-M).
-    func isAssistantRunSuperseded(_ error: Error, epoch: Int) -> Bool {
-        if error as? AssistantError == .superseded { return true }
-        return epoch != assistantEpoch || !aiAssistantEnabled
-    }
-
-    /// Clears the spinner a discarded run left behind without clobbering a newer reply.
-    /// Passing the run's `epoch` limits this to the spinner that run started itself.
-    private func clearThinkingAssistantState(epoch: Int? = nil) {
-        guard case .thinking = assistantState else { return }
-        if let epoch, epoch != assistantThinkingEpoch { return }
-        setAssistantState(.idle)
-    }
-
-    /// The on-device resolver when the user has not chosen a provider and Apple's model is usable.
-    /// `assistantResolverOverride` keeps its old meaning: a forced cloud resolver in tests.
-    func localCommandResolver(for config: AssistantConfig) -> (any AssistantCommandResolving)? {
-        guard assistantResolverOverride == nil else { return nil }
-        guard AssistantModelSelection.route(for: config, localAvailability: localModelAvailability, preferLocalFoundation: prefersLocalFoundationModel) == .localFoundation else {
-            return nil
-        }
-        if let override = localAssistantResolverOverride { return override }
-        if #available(macOS 26.0, *) {
-            #if canImport(FoundationModels)
-            return FoundationModelIntentResolver()
-            #endif
-        }
-        return nil
     }
 
     /// The manual hazard rule for a command the user issued. A local plan has no confirmation chips
@@ -858,13 +298,10 @@ extension HomeStore {
         _ = await executeIntentPlan(plan, recordedUtterance: nil, origin: .userInitiated, offersUndoBanner: offersUndoBanner)
     }
 
-    /// Resolves a natural-language command (local parser first, model fallback) and applies it.
+    /// Resolves a local one-line command and applies it.
     @discardableResult
     public func runAssistantCommand(_ text: String, preferDiffPreview: Bool = false) async -> IntentPlan? {
         let controlContext = controlContextID
-        // A disable, provider change or removal while this command runs must discard its late
-        // model result before it can reach the write gate (P5a-M acceptance #3).
-        let assistantGeneration = assistantEpoch
         let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !spoken.isEmpty else { return nil }
         pendingDiffPreview = nil
@@ -872,8 +309,6 @@ extension HomeStore {
         let delayed = DelayPhrase.extract(spoken)
         let utterance = delayed?.remainder ?? spoken
         if let query = LocalIntentParser.stateQuery(in: utterance) {
-            if case .thinking = assistantState { advanceAssistantEpoch() }
-            pendingCloudConsent = nil
             assistantSuggestions = []
             guard delayed == nil else {
                 setAssistantState(.failed(L10n.tr("定时查询仅支持查看当前状态", "State queries only read the current snapshot")))
@@ -901,11 +336,9 @@ extension HomeStore {
             return nil
         }
         setAssistantState(.thinking)
-        assistantThinkingEpoch = assistantGeneration
 
         let catalogDevices = categoryVisibleDevices
         var plan: IntentPlan
-        var habitSummary: String?
         let localOutcome = LocalIntentParser.parseWithDiagnostic(
             utterance,
             devices: catalogDevices,
@@ -927,64 +360,12 @@ extension HomeStore {
                 : L10n.tr("未找到匹配的设备，请检查房间或设备名称", "No matching device found; check the room or device name")
             setAssistantState(.failed(message))
             return nil
-        } else if homeBackend == .demo {
-            // 演示模式完全离线（#47）：本地解析不了的指令绝不送云端。
+        } else {
             setAssistantState(.failed(L10n.tr(
-                "演示模式只在本机解析。试试「打开客厅灯」「空调调到 26 度」这类说法",
-                "Demo mode parses locally. Try phrases like \"Turn on the living room light\" or \"Set the AC to 26\""
+                "未识别到可执行的指令。试试「打开客厅灯」「空调调到 26 度」这类说法",
+                "Command not recognized. Try phrases like \"Turn on the living room light\" or \"Set the AC to 26\""
             )))
             return nil
-        } else {
-            let config = assistantConfig
-            // AI is off: zero requests, zero retries, no cloud-consent prompt. Local parsing,
-            // habit phrases and saved timers were already handled above (P5a-M acceptance #1).
-            guard aiAssistantEnabled else {
-                setAssistantState(.failed(L10n.tr(
-                    "AI 一句话控制已关闭，指令只在本机解析；可在设置中重新开启。",
-                    "AI command control is off; commands are parsed on this Mac only. You can turn it back on in Settings."
-                )))
-                return nil
-            }
-            let localResolver = localCommandResolver(for: config)
-            if localResolver == nil {
-                if shouldRejectMissingAPIKey(for: config) {
-                    setAssistantState(.failed(AssistantError.userMessage(for: AssistantError.missingAPIKey)))
-                    return nil
-                }
-                if let consent = cloudConsentNeeded(for: config, utterance: spoken) {
-                    pendingCloudConsent = consent
-                    setAssistantState(.idle)
-                    return nil
-                }
-            }
-            let resolver: any AssistantCommandResolving = localResolver ?? makeAssistantResolver(config: config, epoch: assistantGeneration)
-            let context = buildAssistantContext(mention: .utterance(utterance))
-            if !context.habitSummary.isEmpty {
-                habitSummary = context.habitSummary
-            }
-            do {
-                plan = try await resolver.resolve(
-                    utterance,
-                    devices: catalogDevices,
-                    scenes: scenes,
-                    context: context,
-                    confirmation: aiConfirmationPolicy
-                )
-            } catch {
-                guard controlContext == controlContextID else { return nil }
-                // A superseded run stays quiet: the user already switched AI off or changed the
-                // provider, and a stale failure would only describe a cancelled request.
-                if isAssistantRunSuperseded(error, epoch: assistantGeneration) {
-                    clearThinkingAssistantState(epoch: assistantGeneration)
-                    return nil
-                }
-                setAssistantState(.failed(AssistantError.userMessage(for: error)))
-                return nil
-            }
-            guard assistantGeneration == assistantEpoch, aiAssistantEnabled else {
-                clearThinkingAssistantState(epoch: assistantGeneration)
-                return nil
-            }
         }
         guard controlContext == controlContextID else { return nil }
         if !plan.intents.isEmpty {
@@ -1015,7 +396,6 @@ extension HomeStore {
                         utterance: utterance,
                         delaySeconds: delayed?.delay,
                         startedAt: startedAt,
-                        habitSummary: habitSummary,
                         controlContextID: controlContext,
                         capabilityGeneration: capabilityGeneration
                     )
@@ -1112,16 +492,11 @@ extension HomeStore {
             scheduled.suggestions = plan.suggestions
             return scheduled
         }
-        // A locally parsed command is the user's explicit ask. A model plan is the AI filling in
-        // devices/actions the user never spelled out, so it does not train habits (#34).
-        let origin: AssistantExecutionOrigin = plan.source == .local ? .userInitiated : .aiAutomatic
         return await executeIntentPlan(
             plan,
             recordedUtterance: utterance,
-            origin: origin,
-            receiptStartedAt: startedAt,
-            usedHabitContext: habitSummary != nil,
-            habitSummary: habitSummary
+            origin: .userInitiated,
+            receiptStartedAt: startedAt
         )
     }
 
@@ -1156,14 +531,11 @@ extension HomeStore {
             timerPlan.suggestions = []
             return schedule(timerPlan, after: delay)
         }
-        let origin: AssistantExecutionOrigin = preview.plan.source == .local ? .userInitiated : .aiAutomatic
         return await executeIntentPlan(
             preview.plan,
             recordedUtterance: preview.utterance,
-            origin: origin,
-            receiptStartedAt: preview.startedAt,
-            usedHabitContext: preview.habitSummary != nil,
-            habitSummary: preview.habitSummary
+            origin: .userInitiated,
+            receiptStartedAt: preview.startedAt
         )
     }
 
@@ -1904,10 +1276,8 @@ extension HomeStore {
 
     /// Where an executed plan came from; only explicit user actions train habits (#34).
     enum AssistantExecutionOrigin: Equatable, Sendable {
-        /// Local plan from a typed/spoken command, or a suggestion the user tapped.
+        /// Local plan from a typed command, or a suggestion the user tapped.
         case userInitiated
-        /// The model inferred device actions the user did not spell out.
-        case aiAutomatic
         /// A scheduled command fired (including a missed timer the user confirmed).
         case scheduled
         /// A Mac-state automation rule fired (lock, sleep, display change); never trains habits (#59).
@@ -1915,11 +1285,11 @@ extension HomeStore {
 
         var recordsHabits: Bool { self == .userInitiated }
 
-        /// A direct or AI-assisted command is still a person acting now; scheduled and automation
+        /// A direct command is still a person acting now; scheduled and automation
         /// rules are what the lock-screen preference deliberately lets through (#143).
         var blocksWhileScreenLocked: Bool {
             switch self {
-            case .userInitiated, .aiAutomatic: return true
+            case .userInitiated: return true
             case .scheduled, .automation: return false
             }
         }
@@ -1931,8 +1301,6 @@ extension HomeStore {
         origin: AssistantExecutionOrigin,
         offersUndoBanner: Bool = false,
         receiptStartedAt: Date? = nil,
-        usedHabitContext: Bool = false,
-        habitSummary: String? = nil,
         automationGeneration: UInt64? = nil,
         timerGeneration: UInt64? = nil,
         automationCanContinue: (() -> Bool)? = nil,
@@ -2046,19 +1414,6 @@ extension HomeStore {
                 scenes: scenes
             )
             userHabitMemory = memory
-        } else if origin == .aiAutomatic, plan.source == .model, isHabitLearningEnabled,
-                  failedNames.isEmpty, offlineNames.isEmpty, cancelledCount == 0, plan.suggestions.isEmpty,
-                  let utteranceForShortcut = recordedUtterance, !succeededIntents.isEmpty {
-            var memory = userHabitMemory
-            if let receipt = memory.learnPhraseShortcut(
-                phrase: utteranceForShortcut,
-                intents: succeededIntents,
-                devices: devices,
-                scenes: scenes
-            ) {
-                habitReceipt = receipt
-                userHabitMemory = memory
-            }
         }
 
         let timerInterrupted = timerGeneration != nil && outcomes.count < plan.intents.count && !runtimeAllowsWrites()
@@ -2077,7 +1432,7 @@ extension HomeStore {
             if appliedDeviceIds.count > 1 || origin == .automation || offersUndoBanner || timerInterrupted {
                 scheduleUndoBanner(
                     actionId: actionId,
-                    title: completedReply.isEmpty ? L10n.tr("已执行 AI 指令", "Executed AI command") : completedReply,
+                    title: completedReply.isEmpty ? L10n.tr("已执行指令", "Executed command") : completedReply,
                     restoreCommands: restoreCommands.reversed(),
                     previousDevices: previousSnapshot,
                     deviceCount: appliedDeviceIds.count,
@@ -2117,10 +1472,8 @@ extension HomeStore {
             assistantSuggestions = plan.suggestions.isEmpty ? proactiveDisplaySuggestions() : plan.suggestions
             let receipt = receiptStartedAt.map { start in
                 AssistantExecutionReceipt(
-                    route: plan.source == .local ? .localRule : .aiModel,
-                    elapsedMilliseconds: elapsedMilliseconds(since: start),
-                    usedHabitContext: usedHabitContext,
-                    habitSummary: usedHabitContext ? habitSummary : nil
+                    route: .localRule,
+                    elapsedMilliseconds: elapsedMilliseconds(since: start)
                 )
             }
             let momentaryIds = Set(devices.filter(\.isMomentaryButton).map(\.id))

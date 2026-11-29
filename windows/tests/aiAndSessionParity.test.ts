@@ -6,10 +6,6 @@ import type { Window } from "happy-dom";
 import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
 import {
   IntentValidator,
-  ModelIntentResolver,
-  UserHabitMemory,
-  buildAssistantContext,
-  buildIntentCatalog,
 } from "../src/core/assistant.js";
 import { inverseCommands } from "../src/core/commandEffects.js";
 import {
@@ -25,7 +21,6 @@ import { availableQuickActions, planQuickAction } from "../src/core/quickActions
 import { CredentialVault, parseMiSession, serializeMiSession } from "../src/core/secureStore.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
-import type { SpeechRecognitionInstance } from "../src/ui/appTypes.js";
 import { assertMissing } from "./dom.js";
 
 let dom: Window;
@@ -459,106 +454,7 @@ describe("Real-mode built-in QuickActions & bidirectional undo (#1)", () => {
   });
 });
 
-describe("AI /chat/completions context, multi-device JEV & suggestion chips (#2)", () => {
-  it("passes AssistantContext into /chat/completions system prompt and parses chat: suggestion chips", async () => {
-    const devices = [
-      makeLight({ id: "light.study", name: "书房吸顶灯", isOn: true, brightnessPercent: 80 }),
-      makeClimate({ id: "climate.bedroom", name: "主卧空调", isOn: false, hvacMode: "off" }),
-    ];
-    let capturedBody: Record<string, unknown> | null = null;
-    const resolver = new ModelIntentResolver(
-      {
-        baseURL: "http://localhost:1234/v1",
-        model: "qwen-local",
-        apiKey: "",
-      },
-      async (req) => {
-        capturedBody = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
-        return {
-          status: 200,
-          headers: {},
-          body: JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    reply: "已为您调暗书房灯",
-                    actions: [{ device: "d1", op: "brightness", value: 30 }],
-                    suggestions: [
-                      { device: "d2", op: "power", value: true, confidence: 0.64 },
-                      { device: "d1", op: "power", value: false, confidence: 0.7 },
-                    ],
-                  }),
-                },
-              },
-            ],
-          }),
-        };
-      },
-    );
-
-    const context = buildAssistantContext({
-      now: new Date("2026-07-15T21:30:00+08:00"),
-      readings: [{ id: "env1", label: "主卧温湿度", roomName: "主卧", temperature: 30.2, humidity: 66, battery: null }],
-      devices,
-      scenes: [],
-      sharing: "on",
-      memory: new UserHabitMemory([
-        { bucket: "夜晚", targetId: "light.study", operationKey: "brightness:30", count: 5 },
-      ]),
-      phrases: [],
-      mention: { kind: "utterance", text: "准备看书，主卧有点热" },
-    });
-
-    const plan = await resolver.resolve("准备看书，主卧有点热", devices, [], context);
-    assert.ok(capturedBody);
-    const messages = capturedBody["messages"] as Array<{ role: string; content: string }>;
-    const systemPrompt = messages[0]?.content ?? "";
-    assert.match(systemPrompt, /当前环境与习惯：/);
-    assert.match(systemPrompt, /30\.2/);
-    assert.match(systemPrompt, /书房吸顶灯/);
-
-    assert.equal(plan.intents.length, 1);
-    assert.equal(plan.intents[0]?.targetId, "light.study");
-    // d1 is excluded from suggestions because it already auto-executed; d2 surfaces as a chat: chip.
-    assert.equal(plan.suggestions.length, 1);
-    assert.equal(plan.suggestions[0]?.id, "chat:climate.bedroom:0");
-    assert.equal(plan.suggestions[0]?.confidencePercent, 64);
-  });
-
-  it("parses multi-device JEV dev_d1..dev_dN headers, skips fallback power:on, and emits jev: chips", () => {
-    const d1 = makeLight({ id: "l1", name: "客厅主灯", isOn: false, availableEffects: ["Day", "Night"] });
-    const d2 = makeClimate({ id: "c1", name: "客厅空调", isOn: false, hvacMode: "off" });
-    const d3 = makeLight({ id: "l2", name: "走廊灯", isOn: false });
-    const devices = [d1, d2, d3];
-    const catalog = buildIntentCatalog(devices, []);
-
-    const plan = ModelIntentResolver.planFromSystemOne(
-      JSON.stringify({
-        answers: {
-          target: { choice: "d1", probabilities: { d1: 0.92, none: 0.08 } },
-          op: { choice: "effect_night", probabilities: { effect_night: 0.9 } },
-          temp: { choice: "none", probabilities: { none: 1 } },
-          dev_d2: { choice: "cool_25", probabilities: { cool_25: 0.85, none: 0.15 } },
-          dev_d3: { choice: "power_on", probabilities: { power_on: 0.62, none: 0.38 } },
-        },
-      }),
-      catalog,
-      devices,
-      [],
-    );
-
-    assert.deepEqual(plan.intents, [
-      { targetId: "l1", operation: { kind: "lightEffect", effect: "Night" } },
-      { targetId: "c1", operation: { kind: "hvacMode", mode: "cool" } },
-      { targetId: "c1", operation: { kind: "targetTemperature", celsius: 25 } },
-    ]);
-    // d3's fallback power_on (when primary op is effect_night) is held back as a jev: chip instead of auto-executing.
-    assert.equal(plan.suggestions.length, 1);
-    assert.equal(plan.suggestions[0]?.id, "jev:l2:power_on");
-    assert.equal(plan.suggestions[0]?.confidencePercent, 62);
-  });
-
+describe("IntentValidator alias normalization (#2)", () => {
   it("normalizes Chinese light-effect aliases, HVAC mode aliases, and unknown brightness step base 100", () => {
     const lamp = makeLight({
       isOn: true,
@@ -836,7 +732,7 @@ describe("Mi session Set-Cookie expiry, 3-day warning & Sign Out (#3)", () => {
       if (cmd === "secure_store_delete") vaultMap.delete(name);
       return null;
     });
-    await vault.persist({ miSession: expiringSession, haToken: "", assistantApiKey: "" });
+    await vault.persist({ miSession: expiringSession, haToken: "" });
     const loaded = await vault.load();
     assert.equal(loaded.miSession?.expiresAt, expiringSession.expiresAt);
   });
@@ -1082,56 +978,6 @@ describe("Demo offline guard, credential error banner, mic pin guard & hover pau
     assert.match(app.replyBanner?.text ?? "", /凭据/);
     const storedRaw = localStorage.getItem(STORAGE_KEY) ?? "";
     assert.doesNotMatch(storedRaw, /secret-ha-token/);
-  });
-
-  it("pins popover while speech recognition is active and unpins on end/error/abort unless a sheet keeps it pinned", async () => {
-    const pinCalls: boolean[] = [];
-    const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-      if (name === "set_pin_popover") pinCalls.push(Boolean(args["pin"]));
-      return undefined;
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-
-    let activeInstance: SpeechRecognitionInstance | null = null;
-    class FakeSpeechRecognition implements SpeechRecognitionInstance {
-      lang = "";
-      interimResults = false;
-      continuous = false;
-      onresult: SpeechRecognitionInstance["onresult"] = null;
-      onerror: SpeechRecognitionInstance["onerror"] = null;
-      onend: SpeechRecognitionInstance["onend"] = null;
-      start(): void {
-        // set_pin_popover(true) must ALREADY have fired before start() triggers OS mic permission UI!
-        assert.equal(pinCalls.at(-1), true);
-        activeInstance = this;
-      }
-      stop(): void {
-        this.onend?.();
-      }
-    }
-    window.SpeechRecognition = FakeSpeechRecognition;
-
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }),
-    );
-    const app = new MenuMijiaWindowsApp(element("#app"));
-
-    await click("#btn-mic");
-    assert.equal(app.isListeningVoice, true);
-    assert.deepEqual(pinCalls, [true]);
-
-    activeInstance!.onerror?.({ error: "not-allowed" });
-    assert.equal(app.isListeningVoice, false);
-    assert.deepEqual(pinCalls, [true, false]);
-
-    // If a sheet opens while dictating, ending speech must keep the popover pinned for the sheet.
-    pinCalls.length = 0;
-    await click("#btn-mic");
-    app.openSettingsSheet();
-    activeInstance!.onend?.();
-    assert.equal(app.isListeningVoice, false);
-    assert.equal(pinCalls.at(-1), true);
   });
 
   it("pauses undo countdown while pointer hovers .cc-live-banner and always resumes on leave or blur", async () => {

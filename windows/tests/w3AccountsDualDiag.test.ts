@@ -285,42 +285,6 @@ describe("B6: secureStore multi-account slots & 2-phase credential migration gua
     assert.equal((await vault.loadMiAccountSlot(sgAcc.slotId))?.userId, SESSION_SG_SECONDARY.userId);
   });
 
-  it("preserves the 4-step two-phase legacy assistant_api_key migration guard when secondary Xiaomi slots exist", async () => {
-    const sgAcc = makeMiAccount(SESSION_SG_SECONDARY);
-    const { invoke: failingInvoke, data: failingData } = makeInMemoryInvoke({
-      initial: {
-        assistant_api_key: "sk-legacy-precious-key",
-        [miAccountSessionCredentialName(sgAcc.slotId)]: JSON.stringify({
-          ...SESSION_SG_SECONDARY,
-          passToken: "",
-        }),
-      },
-      failOnSet: new Set(["assistant_api_key_openrouter_jev"]),
-    });
-    const failingVault = new CredentialVault(failingInvoke);
-
-    const loaded1 = await failingVault.load("openrouter_jev");
-    assert.equal(loaded1.assistantApiKeys?.["openrouter_jev"], "sk-legacy-precious-key");
-    assert.equal(failingVault.hasLegacyAssistantKey(), true);
-    assert.equal(failingData.get("assistant_api_key"), "sk-legacy-precious-key");
-    assert.ok(failingData.has(miAccountSessionCredentialName(sgAcc.slotId)), "secondary Xiaomi slot untouched");
-
-    const { invoke: okInvoke, data: okData } = makeInMemoryInvoke({
-      initial: Object.fromEntries(failingData.entries()),
-    });
-    const okVault = new CredentialVault(okInvoke);
-    await okVault.load("openrouter_jev");
-    await okVault.persist({
-      miSession: SESSION_CN_PRIMARY,
-      haToken: "ha-tok",
-      assistantApiKey: "sk-legacy-precious-key",
-      assistantApiKeys: { openrouter_jev: "sk-legacy-precious-key" },
-    });
-    assert.equal(okData.has("assistant_api_key"), false);
-    assert.equal(okData.get("assistant_api_key_openrouter_jev"), "sk-legacy-precious-key");
-    assert.ok(okData.has(miAccountSessionCredentialName(sgAcc.slotId)), "secondary Xiaomi slot still intact");
-  });
-
   it("revokes all secondary mi_session_<slotId> slots and index on deleteMiSession / clearAll (fail-closed)", async () => {
     const failOnDelete = new Set<string>();
     const { invoke, data } = makeInMemoryInvoke({ failOnDelete });

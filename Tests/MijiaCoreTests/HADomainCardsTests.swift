@@ -727,29 +727,6 @@ struct HADomainCardsTests {
         )
         let synthHum = try #require(home.devices.first?.humidifierCard)
         #expect(synthHum.currentHumidity == nil)
-
-        // Assistant environment summary omits huge or non-finite humidities instead of falling back to 0%.
-        let badSensor = SmartDevice(
-            id: "sensor-bad",
-            name: "温湿度计",
-            roomId: "living",
-            roomName: "客厅",
-            model: "miaomiaoce.sensor_ht.t2",
-            isOnline: true,
-            kind: .sensor(SensorSpec(temperature: 23.5, humidity: 1e300, battery: nil))
-        )
-        let store = HomeStore(
-            provider: MockHomeProvider(snapshot: SynthesizedHome(
-                rooms: [RoomArea(id: "living", name: "客厅", sortOrder: 1)],
-                devices: [badSensor],
-                environmentReadings: [EnvironmentReading(id: "env-living", label: "温湿度计", roomName: "客厅", temperature: 23.5, humidity: 1e300)],
-                scenes: []
-            )),
-            defaultsSuiteName: "test.invalid-humidity.\(UUID().uuidString)"
-        )
-        try await store.waitForTestSnapshot()
-        let context = store.buildAssistantContext(mention: .none)
-        #expect(context.environmentSummary == "客厅 23.5°C")
     }
 
     @Test("HA synthesis scales plug power/energy units, enforces kelvin bounds, and suppresses fabricated defaults")

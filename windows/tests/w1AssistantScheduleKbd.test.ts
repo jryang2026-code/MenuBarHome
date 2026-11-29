@@ -4,14 +4,11 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 import {
-  DEFAULT_CONFIRMATION_POLICY,
   DelayPhrase,
   LocalIntentParser,
   ManualControlPolicy,
   ModelActionPolicy,
-  ModelIntentResolver,
   assistantDeviceCategory,
-  buildIntentCatalog,
   catalogStateSummary,
 } from "../src/core/assistant.js";
 import { spokenChineseNumber } from "../src/core/assistant/chineseIntentTables.js";
@@ -21,16 +18,13 @@ import {
   isValveDevice,
 } from "../src/core/assistant/deviceCategory.js";
 import { HomeAssistantSynthesizer } from "../src/core/homeAssistant.js";
-import { setLanguage } from "../src/core/i18n.js";
-import type { HttpTransport } from "../src/core/miCloudClient.js";
-import type { DeviceIntent, HomeScene, SmartDevice } from "../src/core/models.js";
+import type { DeviceIntent, SmartDevice } from "../src/core/models.js";
 import {
   SCHEDULED_COMMANDS_STORAGE_KEY,
   ScheduledCommandStore,
   missingScheduledCommandTargets,
 } from "../src/core/scheduledCommands.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
-import type { SpeechRecognitionEventLike, SpeechRecognitionInstance } from "../src/ui/appTypes.js";
 import { handlePanelKey } from "../src/ui/panelKeyboard.js";
 import {
   confirmMissedScheduledCommand,
@@ -38,9 +32,7 @@ import {
   processScheduledCommands,
 } from "../src/ui/scheduledCommands.js";
 import {
-  abortVoiceInput,
   runWithScheduledTimerTickExemption,
-  toggleVoiceInput,
 } from "../src/ui/speechGuard.js";
 
 function makeLight(id: string, name: string, room = "书房", isOn = false): SmartDevice {
@@ -65,137 +57,7 @@ function makeLight(id: string, name: string, room = "书房", isOn = false): Sma
   };
 }
 
-function makePlug(id: string, name: string, room = "客厅", isOn = false): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: room,
-    roomName: room,
-    model: "chuangmi.plug.212a01",
-    isOnline: true,
-    kind: {
-      kind: "plug",
-      switchEntityId: id,
-      isOn,
-      powerWatts: 12,
-      energyKwh: null,
-      childLockEntityId: null,
-      isChildLocked: false,
-    },
-  };
-}
-
-describe("A9 ConfirmationPolicy wired into ModelIntentResolver", () => {
-  const devices: SmartDevice[] = [
-    makeLight("l1", "书房台灯", "书房"),
-    makeLight("l2", "卧室吸顶灯", "卧室"),
-    makeLight("l3", "客厅主灯", "客厅"),
-    makeLight("l4", "阳台吸顶灯", "阳台"),
-    makePlug("p1", "桌面插座", "书房"),
-  ];
-  const scenes: HomeScene[] = [];
-
-  it("converts low-confidence SystemOne actions into confirmation chips by default and runs when askWhenUnsure is false", async () => {
-    assert.deepEqual(DEFAULT_CONFIRMATION_POLICY, { askWhenUnsure: true, threshold: 0.8 });
-
-    const systemOneBody = JSON.stringify({
-      answers: {
-        target: { choice: "d1", confidence: 0.62, probabilities: { d1: 0.62, none: 0.38 } },
-        op: { choice: "power_on", confidence: 0.85, probabilities: { power_on: 0.85 } },
-        temp: { choice: "none", confidence: 0.99 },
-      },
-    });
-
-    const transport: HttpTransport = async () => ({
-      status: 200,
-      headers: {},
-      body: systemOneBody,
-    });
-
-    const defaultResolver = new ModelIntentResolver(
-      { baseURL: "http://127.0.0.1:11434/v1", model: "jev-latest", apiKey: "" },
-      transport,
-    );
-    const defaultPlan = await defaultResolver.resolve("把台灯打开", devices, scenes);
-    assert.equal(defaultPlan.intents.length, 0, "default threshold 0.8 holds 0.62 confidence for confirmation");
-    assert.equal(defaultPlan.suggestions.length, 1);
-    assert.equal(defaultPlan.suggestions[0]?.id, "confirm:primary");
-    assert.deepEqual(defaultPlan.suggestions[0]?.intents, [
-      { targetId: "l1", operation: { kind: "power", isOn: true } },
-    ]);
-
-    const permissiveResolver = new ModelIntentResolver(
-      { baseURL: "http://127.0.0.1:11434/v1", model: "jev-latest", apiKey: "" },
-      transport,
-      { askWhenUnsure: false },
-    );
-    const autoPlan = await permissiveResolver.resolve("把台灯打开", devices, scenes);
-    assert.deepEqual(autoPlan.intents, [{ targetId: "l1", operation: { kind: "power", isOn: true } }]);
-    assert.equal(autoPlan.suggestions.length, 0);
-    const loweredPlan = await defaultResolver.resolve("把台灯打开", devices, scenes, undefined, {
-      askWhenUnsure: true,
-      threshold: 0.5,
-    });
-    assert.equal(loweredPlan.intents.length, 1);
-    assert.equal(loweredPlan.suggestions.length, 0);
-  });
-
-  it("still requires confirmation for hazardous devices and >3 multi-target actions even when askWhenUnsure is false", async () => {
-    const catalog = buildIntentCatalog(devices, scenes);
-    const plugAlias = catalog.aliasDevices.find((item) => item.device.id === "p1")?.alias;
-    assert.ok(plugAlias);
-
-    const hazardBody = JSON.stringify({
-      answers: {
-        target: { choice: plugAlias, confidence: 0.55 },
-        op: { choice: "power_on", confidence: 0.55 },
-        temp: { choice: "none", confidence: 0.99 },
-      },
-    });
-    const hazardPlan = ModelIntentResolver.planFromSystemOne(
-      hazardBody,
-      catalog,
-      devices,
-      scenes,
-      { askWhenUnsure: false, threshold: 0.1 },
-    );
-    assert.equal(hazardPlan.intents.length, 0, "hazard device never bypasses confirmation");
-    assert.equal(hazardPlan.suggestions.length, 1);
-    const wideChat = JSON.stringify({
-      actions: [{ device: "all_lights", op: "power", value: false }],
-      reply: "全屋关灯",
-    });
-    const widePlan = ModelIntentResolver.planFromChat(
-      wideChat,
-      catalog,
-      devices,
-      scenes,
-      { askWhenUnsure: false },
-    );
-    assert.equal(widePlan.intents.length, 0, ">3 devices still convert to grouped confirmation chip");
-    assert.equal(widePlan.suggestions[0]?.id, "confirm");
-    assert.equal(widePlan.suggestions[0]?.intents.length, 4);
-
-    const lowConfChat = JSON.stringify({
-      actions: [{ device: "d1", op: "power", value: true, confidence: 0.45 }],
-      reply: "打开台灯",
-    });
-    const askedChat = ModelIntentResolver.planFromChat(lowConfChat, catalog, devices, scenes, {
-      askWhenUnsure: true,
-      threshold: 0.8,
-    });
-    assert.equal(askedChat.intents.length, 0);
-    assert.equal(askedChat.suggestions.length, 1);
-
-    const directChat = ModelIntentResolver.planFromChat(lowConfChat, catalog, devices, scenes, {
-      askWhenUnsure: false,
-    });
-    assert.equal(directChat.intents.length, 1);
-    assert.equal(directChat.suggestions.length, 0);
-  });
-});
-
-describe("A3c Home Assistant humidifier.* and valve.* category & AI catalog alignment", () => {
+describe("A3c Home Assistant humidifier.* and valve.* category alignment", () => {
   const haHome = HomeAssistantSynthesizer.synthesize({
     areas: [
       { area_id: "bedroom", name: "卧室" },
@@ -251,18 +113,6 @@ describe("A3c Home Assistant humidifier.* and valve.* category & AI catalog alig
     assert.equal(assistantDeviceCategory(waterValve), "valve");
     assert.equal(catalogStateSummary(waterValve), "开");
     assert.equal(catalogStateSummary(gasValve), "关");
-
-    const catalog = buildIntentCatalog(haHome.devices, []);
-    const parsedJson = JSON.parse(catalog.text.split("\n")[1]!) as {
-      devices: Array<{ id: string; name: string; category: string; state: string }>;
-    };
-    const byName = new Map(parsedJson.devices.map((row) => [row.name, row]));
-    assert.equal(byName.get("卧室加湿器")?.category, "airPurifier");
-    assert.equal(byName.get("卧室加湿器")?.state, "开 目标湿度60% 当前湿度48% auto");
-    assert.equal(byName.get("厨房水阀")?.category, "valve");
-    assert.equal(byName.get("厨房水阀")?.state, "开");
-    assert.equal(byName.get("厨房燃气阀")?.category, "valve");
-    assert.equal(byName.get("厨房燃气阀")?.state, "关");
   });
 
   it("resolves bare category commands for HA humidifiers and valves and enforces open-valve hazard confirmation", () => {
@@ -314,13 +164,6 @@ describe("A3c Home Assistant humidifier.* and valve.* category & AI catalog alig
       roomId: "kitchen",
     };
     const mixedDevices: SmartDevice[] = [...haHome.devices, kitchenLight];
-    const catalog = buildIntentCatalog(mixedDevices, []);
-    assert.deepEqual(catalog.aliasToIds.get("all_devices"), ["ha-hum-bed", "kitchen-light"]);
-    assert.equal(
-      catalog.aliasToIds.get("all_devices")?.includes("ha-valve-water"),
-      false,
-      "normally-open water valve must never enter all_devices",
-    );
     const closeKitchen = LocalIntentParser.parse("关闭厨房", mixedDevices, []);
     assert.deepEqual(closeKitchen?.intents, [
       { targetId: "kitchen-light", operation: { kind: "power", isOn: false } },
@@ -708,123 +551,5 @@ describe("A13 Panel keyboard navigation (Tab/Shift+Tab, Ctrl+,, Escape hide_pane
     const metaComma = dispatchKey(",", { metaKey: true });
     assert.equal(metaComma.defaultPrevented, true);
     assert.equal(app.activeSheet, "settings");
-  });
-});
-
-describe("A8 Voice input live interim streaming draft & accurate Web Speech error copy", () => {
-  let dom: Window;
-  let app: MenuMijiaWindowsApp;
-
-  beforeEach(() => {
-    dom = mountTestWindow({ stubInterval: true });
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: { invoke: async () => undefined },
-      configurable: true,
-    });
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({
-        connectionMode: "demo",
-        hasCompletedOnboarding: true,
-        autoCheckUpdates: false,
-      }),
-    );
-    app = new MenuMijiaWindowsApp(document.querySelector<HTMLElement>("#app")!);
-  });
-
-  afterEach(async () => {
-    setLanguage("zh-Hans");
-    await closeTestWindow(dom);
-  });
-
-  it("reports accurate Web Speech API unavailability copy instead of claiming offline speech", () => {
-    delete (window as { SpeechRecognition?: unknown }).SpeechRecognition;
-    delete (window as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
-
-    setLanguage("zh-Hans");
-    toggleVoiceInput(app);
-    assert.ok(app.replyBanner?.text);
-    assert.ok(!app.replyBanner.text.includes("离线语音识别"), "must not claim offline speech recognition");
-    assert.match(app.replyBanner.text, /在线语音识别|Web Speech API/);
-
-    setLanguage("en");
-    toggleVoiceInput(app);
-    assert.match(app.replyBanner?.text ?? "", /Web Speech API/i);
-  });
-
-  it("streams interim transcripts into #command-input without submitting until final/onend and clears on abort/error", () => {
-    const instances: FakeSpeechRecognition[] = [];
-    class FakeSpeechRecognition implements SpeechRecognitionInstance {
-      lang = "";
-      interimResults = false;
-      continuous = false;
-      onresult: ((event: SpeechRecognitionEventLike) => void) | null = null;
-      onerror: (() => void) | null = null;
-      onend: (() => void) | null = null;
-      constructor() {
-        instances.push(this);
-      }
-      start(): void {}
-      stop(): void {}
-      abort(): void {}
-    }
-
-    (window as { SpeechRecognition?: unknown }).SpeechRecognition = FakeSpeechRecognition;
-
-    const submitted: string[] = [];
-    app.handleNaturalCommand = async (raw: string) => {
-      submitted.push(raw);
-    };
-    toggleVoiceInput(app);
-    const rec1 = instances[0]!;
-    assert.equal(rec1.interimResults, true);
-
-    rec1.onresult?.({
-      results: [{ 0: { transcript: "打开书房" }, isFinal: false }],
-    });
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "打开书房");
-    assert.deepEqual(submitted, [], "interim result must not submit prematurely");
-
-    rec1.onresult?.({
-      results: [{ 0: { transcript: "打开书房台灯" }, isFinal: false }],
-    });
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "打开书房台灯");
-    assert.deepEqual(submitted, []);
-
-    rec1.onresult?.({
-      results: [{ 0: { transcript: "打开书房台灯" }, isFinal: true }],
-    });
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "");
-    assert.deepEqual(submitted, ["打开书房台灯"]);
-
-    rec1.onend?.();
-    assert.deepEqual(submitted, ["打开书房台灯"], "onend after isFinal must not submit a second time");
-    assert.equal(app.isListeningVoice, false);
-    toggleVoiceInput(app);
-    const rec2 = instances[1]!;
-    rec2.onresult?.({
-      results: [{ 0: { transcript: "关闭客厅" }, isFinal: false }],
-    });
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "关闭客厅");
-    abortVoiceInput(app);
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "");
-    assert.deepEqual(submitted, ["打开书房台灯"]);
-    toggleVoiceInput(app);
-    const rec3 = instances[2]!;
-    rec3.onresult?.({
-      results: [{ 0: { transcript: "调暗" }, isFinal: false }],
-    });
-    rec3.onerror?.();
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "");
-    assert.deepEqual(submitted, ["打开书房台灯"]);
-    toggleVoiceInput(app);
-    const rec4 = instances[3]!;
-    rec4.onresult?.({
-      results: [{ 0: { transcript: "关闭空调" }, isFinal: false }],
-    });
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "关闭空调");
-    rec4.onend?.();
-    assert.deepEqual(submitted, ["打开书房台灯", "关闭空调"]);
-    assert.equal(document.querySelector<HTMLInputElement>("#command-input")?.value, "");
   });
 });

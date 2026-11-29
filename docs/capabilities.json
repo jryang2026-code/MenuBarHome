@@ -30,23 +30,9 @@
       "windows": "supported"
     },
     {
-      "id": "voice",
-      "en": "Voice Interaction",
-      "zh": "语音控制方式",
-      "macos": "supported",
-      "windows": "partial"
-    },
-    {
       "id": "local-command",
       "en": "Local Command Parsing",
       "zh": "本地口令解析",
-      "macos": "supported",
-      "windows": "supported"
-    },
-    {
-      "id": "optional-ai",
-      "en": "Optional AI Assistant",
-      "zh": "自选 AI 决策助手",
       "macos": "supported",
       "windows": "supported"
     },

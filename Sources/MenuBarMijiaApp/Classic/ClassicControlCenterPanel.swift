@@ -34,11 +34,8 @@ public struct ClassicControlCenterPanel: View {
     /// (`PanelSearchKeyboard`) has to read and write it before AppKit dispatches the event.
     @State var search = PanelSearchState.shared
     @FocusState private var isSearchFieldFocused: Bool
-    /// The assistant requests already acted on, so a panel built after one still replays it once.
-    @State private var lastHandledVoiceRequest = 0
     /// Persisted fold state for the unified Quick Actions & "For You" suggestions drawer.
     @State var quickDrawerState = PanelQuickDrawerState.shared
-    @Bindable private var speech = SpeechInputController.shared
     @Environment(\.effectiveReduceMotion) var reduceMotion
     /// The kind strip's selection lens slides between pills. The room strip stays per-pill:
     /// its pills span a pinned 全部 and a clipped ScrollView, where one lens would be cut off mid-flight.
@@ -407,7 +404,7 @@ public struct ClassicControlCenterPanel: View {
                         .transition(AppleMotion.drawerTransition(reduceMotion: reduceMotion))
                 }
 
-                if store.isShowingAssistantBar || speech.errorMessage != nil {
+                if store.isShowingAssistantBar {
                     AssistantResponseArea(store: store)
                         .padding(.horizontal, ClassicDesign.Space.gutter)
                         .padding(.bottom, 8)
@@ -716,8 +713,7 @@ public struct ClassicControlCenterPanel: View {
             isExpanded: quickDrawerState.isExpanded,
             hasContent: hasQuickDrawerContent,
             isSearching: search.isSearching,
-            isEditing: isEditing,
-            isListening: speech.isListening
+            isEditing: isEditing
         )
     }
 
@@ -736,7 +732,7 @@ public struct ClassicControlCenterPanel: View {
                 quickActionsAndScenesBar
                 MoodActionsRow(store: store)
             }
-            if store.proactiveSuggestionsEnabled || !store.assistantSuggestions.isEmpty {
+            if store.proactiveSuggestionsEnabled && !store.assistantSuggestions.isEmpty {
                 AssistantSuggestionsRow(store: store)
             }
         }
@@ -744,16 +740,13 @@ public struct ClassicControlCenterPanel: View {
         .accessibilityIdentifier("panel-quick-drawer")
     }
 
-    /// The single input: typing filters devices, a sentence plus Return runs as an instruction, the
-    /// mic dictates into the same field.
+    /// The single input: typing filters devices, a sentence plus Return runs as a local command.
     private var omnibar: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-        let listening = speech.isListening
         return HStack(spacing: 4) {
-            Image(systemName: listening ? "waveform" : "magnifyingglass")
+            Image(systemName: "magnifyingglass")
                 .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                .foregroundStyle(listening ? Color.red : Color.secondary)
-                .symbolEffect(.variableColor.iterative, isActive: listening && !reduceMotion)
+                .foregroundStyle(Color.secondary)
                 .symbolEffect(.pulse, isActive: store.assistantState == .thinking && !reduceMotion)
                 .padding(.trailing, 3)
 
@@ -796,28 +789,6 @@ public struct ClassicControlCenterPanel: View {
                     .controlSize(.small)
                     .scaleEffect(0.7)
                     .frame(width: DesignTokens.minHitTarget, height: DesignTokens.minHitTarget)
-            } else if store.enableVoiceInput {
-                Button {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                        store.presentAssistantBar(startVoice: true)
-                    }
-                } label: {
-                    Image(systemName: listening ? "stop.circle.fill" : "mic.fill")
-                        .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                        .foregroundStyle(listening ? Color.red : Color.accentColor)
-                        .frame(width: DesignTokens.minHitTarget, height: DesignTokens.minHitTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(listening
-                    ? L10n.tr("停止聆听", "Stop listening")
-                    : L10n.tr("语音输入", "Voice input")))
-                .panelHelp(ControlCenterPanel.voiceButtonHelp(
-                    listening: listening,
-                    globalHotkeyEnabled: store.enableGlobalHotkey,
-                    isGlobalHotkeyRegistered: HotkeySettingsState.shared.isRegistered,
-                    shortcutDisplay: HotkeySettingsState.shared.shortcut.displayString
-                ))
             }
         }
         .padding(.leading, 10)
@@ -827,60 +798,31 @@ public struct ClassicControlCenterPanel: View {
         .classicAdaptiveGlass(in: shape, interactive: true)
         .overlay(
             shape.strokeBorder(
-                listening ? Color.red.opacity(0.65) : Color.accentColor.opacity(isSearchFieldFocused ? 0.55 : 0.16),
+                Color.accentColor.opacity(isSearchFieldFocused ? 0.55 : 0.16),
                 lineWidth: DesignTokens.hairline
             )
         )
         .onChange(of: search.focusRequest) { _, _ in focusInput() }
         .onChange(of: store.assistantFocusRequest) { _, _ in focusInput() }
-        .onChange(of: store.assistantVoiceRequest) { _, newValue in
-            lastHandledVoiceRequest = newValue
-            guard store.enableVoiceInput else { return }
-            speech.toggle(store: store)
-        }
-        // Dictation lands in the same field; once the instruction ran the draft empties and so does it.
-        .onChange(of: speech.draft) { _, draft in
-            if speech.isListening {
-                search.query = draft
-                search.focus()
-            } else if draft.isEmpty {
-                search.end()
-            }
-        }
         .onAppear {
-            if store.assistantVoiceRequest != lastHandledVoiceRequest {
-                lastHandledVoiceRequest = store.assistantVoiceRequest
-                if store.enableVoiceInput {
-                    Task { await speech.start(holdMode: false, store: store) }
-                }
-            } else if search.focusRequest > 0 {
+            if search.focusRequest > 0 {
                 focusInput()
             }
         }
         .accessibilityElement(children: .contain)
         .panelHelp(L10n.tr(
-            "打字过滤设备，回车开关；整句话（如「书房灯月光模式」）回车交给助手。⌘F 聚焦，↑↓ 选择，→ 展开，Esc 清空，再按 Esc 关闭面板",
+            "打字过滤设备，回车开关；整句话（如「书房灯月光模式」）回车按本地口令执行。⌘F 聚焦，↑↓ 选择，→ 展开，Esc 清空，再按 Esc 关闭面板",
             "Type to filter devices, Return toggles; a whole sentence runs as a command. ⌘F focuses, ↑↓ selects, → expands, Esc clears, then closes"
         ))
     }
 
     private func focusInput() {
-        guard !speech.isListening, !speech.isHoldToTalk else { return }
         MenuBarPanelController.shared.activateForTextInputIfNeeded()
         Task { @MainActor in isSearchFieldFocused = true }
     }
 
     private var omnibarPlaceholder: String {
-        if speech.isHoldToTalk {
-            return L10n.tr("按住说话，松开立即执行", "Hold to speak, release to run")
-        }
-        if speech.isListening {
-            return L10n.tr("正在聆听…说完自动执行", "Listening… runs when you stop")
-        }
-        if !store.enableVoiceInput {
-            return L10n.tr("搜索设备，或输入一句话", "Search devices, or type a command")
-        }
-        return L10n.tr("搜索设备，或直接说一句话", "Search devices, or say a command")
+        L10n.tr("搜索设备，或输入一句话", "Search devices, or type a command")
     }
 
     private var searchCountLabel: String {

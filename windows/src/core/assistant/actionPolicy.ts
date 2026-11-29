@@ -18,15 +18,7 @@ import { PROMPT_NAME_LIMIT, sanitizePromptText } from "./promptText.js";
 import { t } from "../i18n.js";
 import { switchLightMarkIds } from "../switchLightMarks.js";
 
-export function deviceHeadInstruction(alias: string): string {
-  return `What action should be taken on device ${alias} for this command? Choose none if unrelated.`;
-}
-
-export function proactiveHeadInstruction(alias: string): string {
-  return `What proactive adjustment for device ${alias}? Select none if current state is already ideal.`;
-}
-
-// MARK: - When AI actions may run by themselves (#21)
+// MARK: - Action safety and confirmation policy (#21)
 
 function readProbability(raw: unknown): number | null {
   let value: number | null = null;

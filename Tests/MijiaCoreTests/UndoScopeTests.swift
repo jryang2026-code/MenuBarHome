@@ -20,7 +20,6 @@ struct UndoScopeTests {
         let store = HomeStore(provider: provider, defaultsSuiteName: suite)
         store.assistantAutoResetTiming = .never
         try await store.waitForTestSnapshot()
-        store.setAIAssistantEnabled(true)
         #expect(store.devices.count == 2)
         return (store, provider, suite)
     }
@@ -195,39 +194,6 @@ struct UndoScopeTests {
         _ = await request.value
         #expect(store.assistantState == newState)
         #expect(store.undoBanner?.id == newUndoID)
-        #expect(store.lastAssistantActionAt == newActionAt)
-    }
-
-    @Test("A model response resolved for the previous home cannot control the selected home")
-    func oldModelResponseCannotRunInANewHome() async throws {
-        let (store, provider, suite) = try await makeStore()
-        defer { store.userDefaults.removePersistentDomain(forName: suite) }
-        store.assistantResolverOverride = ModelIntentResolver(config: AssistantConfig(model: "test-model"), transport: { request in
-            await provider.suspendResponse()
-            let content = #"{"actions":[{"device":"d1","op":"power","value":false}],"reply":"done"}"#
-            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
-            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-        })
-        let request = Task { await store.runAssistantCommand("please prepare this home for a break") }
-        #expect(await provider.waitUntilPaused())
-        #expect(store.assistantState == .thinking)
-        store.pendingCloudConsent = PendingCloudConsent(utterance: "打开a", endpoint: "example.invalid", providerTitle: "test")
-        store.assistantSuggestions = [AssistantSuggestion(
-            id: "old-home", title: "old action", confidencePercent: 99,
-            intents: [DeviceIntent(targetId: "a", operation: .power(false))]
-        )]
-        store.selectMiHome("test-new-home")
-        #expect(store.assistantState == .idle)
-        #expect(store.pendingCloudConsent == nil)
-        #expect(store.assistantSuggestions.isEmpty)
-        let newPlan = try #require(await store.runAssistantCommand("打开a"))
-        let newState = store.assistantState
-        let newActionAt = store.lastAssistantActionAt
-        #expect(newState == .done(newPlan.reply))
-        await provider.release()
-        _ = await request.value
-        #expect(await provider.commands == [.setLightPower(entityId: "light.a", isOn: true)])
-        #expect(store.assistantState == newState)
         #expect(store.lastAssistantActionAt == newActionAt)
     }
 }

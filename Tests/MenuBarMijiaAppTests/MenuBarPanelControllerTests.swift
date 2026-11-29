@@ -1,6 +1,5 @@
 import AppKit
 import PreferencesTestSupport
-import Speech
 import SwiftUI
 import Testing
 @testable import MijiaCore
@@ -360,19 +359,6 @@ struct MenuBarPanelControllerTests {
 
     @Test("Secondary status-item click presents one menu and suppresses trailing primary events")
     func secondaryStatusItemClickPresentsMenuOnly() {
-        let speech = SpeechInputController.shared
-        let previousDraft = speech.draft
-        let wasListening = speech.isListening
-        let wasHoldToTalk = speech.isHoldToTalk
-        speech.setPreviewState(isListening: false, isHoldToTalk: false, draft: "")
-        defer {
-            speech.setPreviewState(
-                isListening: wasListening,
-                isHoldToTalk: wasHoldToTalk,
-                draft: previousDraft
-            )
-        }
-
         let controller = MenuBarPanelController()
         var presentedMenus: [NSMenu] = []
         var toggleCount = 0
@@ -400,8 +386,6 @@ struct MenuBarPanelControllerTests {
         #expect(toggleCount == 0)
         #expect(controller.isPanelVisible == false)
         #expect(controller.isStatusItemPressActive == false)
-        #expect(speech.isListening == false)
-        #expect(speech.isHoldToTalk == false)
     }
 
     @Test("First physical primary click after dismissing the context menu toggles the panel")
@@ -555,33 +539,7 @@ struct MenuBarPanelControllerTests {
         #expect(toggleCount == 1)
     }
 
-    @Test("Native primary hold after menu dismissal cannot reuse the release as a panel click")
-    func nativePrimaryHoldClearsPostMenuClickFallback() {
-        let controller = MenuBarPanelController()
-        var toggleCount = 0
-        var eventNumber: Int? = 100
-        controller.statusItemEventNumber = { eventNumber }
-        controller.statusContextMenuPresenter = { _ in eventNumber = 101 }
-        controller.statusItemToggle = { toggleCount += 1 }
-
-        controller.handleStatusItemEvent(eventType: .rightMouseDown, pressedMouseButtons: 0x2)
-
-        // macOS 26 can accept a native hold without forwarding its primary mouse-down. Model the
-        // timer seeing the release before the button's later mouse-up callback.
-        eventNumber = 102
-        controller.handleStatusItemNativeLongPressEvent(
-            eventType: .leftMouseDown,
-            pressedMouseButtons: 0
-        )
-        #expect(controller.isStatusItemPressActive == false)
-
-        eventNumber = 103
-        controller.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
-
-        #expect(toggleCount == 0)
-    }
-
-    @Test("Primary status-item click still toggles and native primary hold stays on hold-to-talk path")
+    @Test("Primary status-item click toggles the panel")
     func primaryStatusItemGesturesRemainUnchanged() {
         let controller = MenuBarPanelController()
         var toggleCount = 0
@@ -594,19 +552,7 @@ struct MenuBarPanelControllerTests {
         controller.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
         #expect(toggleCount == 1)
         #expect(controller.isStatusItemPressActive == false)
-
-        let holdController = MenuBarPanelController()
-        holdController.statusItemToggle = { toggleCount += 1 }
-        holdController.statusContextMenuPresenter = { _ in presentedMenuCount += 1 }
-        holdController.handleStatusItemNativeLongPressEvent(
-            eventType: .leftMouseDown,
-            pressedMouseButtons: 0x1
-        )
-        #expect(holdController.isStatusItemPressActive)
         #expect(presentedMenuCount == 0)
-        holdController.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
-        #expect(holdController.isStatusItemPressActive == false)
-        #expect(toggleCount == 1, "releasing a primary hold must not toggle the panel")
     }
 
     @Test("Primary click keeps the status item highlighted while its panel is visible")
@@ -648,22 +594,6 @@ struct MenuBarPanelControllerTests {
         controller.hidePanel()
         #expect(controller.isPanelVisible == false)
         #expect(item.testButton.cell?.isHighlighted == false)
-    }
-
-    @Test("Primary long press stays highlighted until release")
-    func primaryLongPressHighlightsUntilRelease() {
-        let statusItem = TestStatusItem()
-        let controller = MenuBarPanelController(statusItem: statusItem)
-        let button = statusItem.testButton
-        controller.handleStatusItemNativeLongPressEvent(
-            eventType: .leftMouseDown,
-            pressedMouseButtons: 0x1
-        )
-        #expect(button.cell?.isHighlighted == true)
-
-        controller.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
-
-        #expect(button.cell?.isHighlighted == false)
     }
 
     @Test("Secondary menu highlights while open and its closing right click leaves no highlight")
@@ -780,32 +710,6 @@ struct MenuBarPanelControllerTests {
         #expect(toggleCount == 0)
     }
 
-    @Test("Secondary click during a primary hold leaves release tracking active")
-    func secondaryClickDuringPrimaryHoldKeepsReleaseTracking() {
-        let controller = MenuBarPanelController()
-        var presentedMenuCount = 0
-        var toggleCount = 0
-        controller.statusContextMenuPresenter = { _ in presentedMenuCount += 1 }
-        controller.statusItemToggle = { toggleCount += 1 }
-
-        controller.handleStatusItemNativeLongPressEvent(
-            eventType: .leftMouseDown,
-            pressedMouseButtons: 0x1
-        )
-        #expect(controller.isStatusItemPressActive)
-
-        controller.handleStatusItemEvent(eventType: .rightMouseDown, pressedMouseButtons: 0x2)
-        #expect(presentedMenuCount == 0, "a modal menu must not consume the hold's release")
-        #expect(controller.isStatusItemPressActive)
-
-        controller.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
-        #expect(controller.isStatusItemPressActive == false)
-
-        controller.handleStatusItemEvent(eventType: .leftMouseDown, pressedMouseButtons: 0x1)
-        controller.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
-        #expect(toggleCount == 1)
-    }
-
     @Test("Secondary hit testing excludes the neighboring status item")
     func secondaryHitTestingExcludesNeighboringStatusItem() {
         let statusRect = NSRect(x: 100, y: 900, width: 80, height: 24)
@@ -840,8 +744,7 @@ struct MenuBarPanelControllerTests {
 
         let item = try #require(controller.statusItem)
         #expect(item.button != nil)
-        let expectedSymbol = SpeechInputController.shared.isListening ? "waveform" : store.menuBarSymbolName
-        #expect(controller.labelSymbol == expectedSymbol)
+        #expect(controller.labelSymbol == store.menuBarSymbolName)
     }
 
     @Test("Status item button carries the summary as tooltip and accessibility label")
@@ -858,28 +761,6 @@ struct MenuBarPanelControllerTests {
         #expect(button.accessibilityLabel() == summary)
         let expectedTitle = try #require(store.menuBarText)
         #expect(button.attributedTitle.string.trimmingCharacters(in: .whitespaces) == expectedTitle)
-    }
-
-    @Test("Listening shows the waveform icon and the transcript instead of the store text")
-    func listeningLabelMirrorsSpeech() async throws {
-        let (store, _) = try await makeStore()
-
-        let speech = SpeechInputController.shared
-        let previousDraft = speech.draft
-        let wasListening = speech.isListening
-        let draft = "把书房的吸顶灯亮度调暗一点"
-        speech.setPreviewState(isListening: true, isHoldToTalk: true, draft: draft)
-        defer { speech.setPreviewState(isListening: wasListening, isHoldToTalk: false, draft: previousDraft) }
-
-        let controller = makeController(store: store)
-        defer { controller.uninstall() }
-
-        let button = try #require(controller.statusItem?.button)
-        controller.syncStatusItem()
-
-        // 13 characters: the button shows the last ten, as the SwiftUI label did.
-        #expect(button.attributedTitle.string.trimmingCharacters(in: .whitespaces) == "的吸顶灯亮度调暗一点")
-        #expect(controller.labelSymbol == "waveform")
     }
 
     @Test("Status bar icon stays template for normal and attention badges, red for safety alerts")
@@ -916,11 +797,10 @@ struct MenuBarPanelControllerTests {
     @Test("A shorter readout that stops changing settles its pending shrink on the next tick")
     func statusItemWidthSettlesUnchangedShrink() async throws {
         let (store, _) = try await makeStore()
-        let speech = SpeechInputController.shared
-        let wasListening = speech.isListening
-        let previousDraft = speech.draft
-        defer { speech.setPreviewState(isListening: wasListening, isHoldToTalk: false, draft: previousDraft) }
-        speech.setPreviewState(isListening: true, isHoldToTalk: true, draft: "一二三四五六七八九十")
+        let sensor = try #require(store.environmentReadings.first(where: { $0.temperature != nil }))
+        let switchDevice = try #require(store.devices.first(where: { $0.isPinnableMenuBarSwitch }))
+        store.setMenuBarPinnedReadout("temp_hum:\(sensor.id)", at: 0)
+        store.setMenuBarPinnedReadout("switch:\(switchDevice.id)", at: 1)
 
         let controller = makeController(store: store)
         defer { controller.uninstall() }
@@ -929,8 +809,9 @@ struct MenuBarPanelControllerTests {
         controller.syncStatusItem()
         let wide = try #require(controller.widthState.reservedWidth)
 
-        // 10 -> 3 characters clears the shrink threshold, so this reading only arms the hysteresis.
-        speech.setPreviewState(isListening: true, isHoldToTalk: true, draft: "一二三")
+        // Dropping the second pinned slot clears the shrink threshold, so this reading only arms hysteresis.
+        store.setMenuBarPinnedReadout("", at: 1)
+        store.setMenuBarPinnedReadout("temp:\(sensor.id)", at: 0)
         controller.syncStatusItem()
         #expect(controller.widthState.pendingShrinkCount == 1)
         #expect(controller.widthState.reservedWidth == wide)
@@ -946,23 +827,19 @@ struct MenuBarPanelControllerTests {
     @Test("A pending width shrink is the reason the idle label timer keeps ticking")
     func labelTimerCoversPendingShrink() async throws {
         let (store, _) = try await makeStore()
-        let speech = SpeechInputController.shared
-        let wasListening = speech.isListening
-        let previousDraft = speech.draft
-        defer { speech.setPreviewState(isListening: wasListening, isHoldToTalk: false, draft: previousDraft) }
-        speech.setPreviewState(isListening: true, isHoldToTalk: true, draft: "一二三四五六七八九十")
+        let sensor = try #require(store.environmentReadings.first(where: { $0.temperature != nil }))
+        let switchDevice = try #require(store.devices.first(where: { $0.isPinnableMenuBarSwitch }))
+        store.setMenuBarPinnedReadout("temp_hum:\(sensor.id)", at: 0)
+        store.setMenuBarPinnedReadout("switch:\(switchDevice.id)", at: 1)
 
         let controller = makeController(store: store)
         defer { controller.uninstall() }
         controller.syncStatusItem()
 
-        speech.setPreviewState(isListening: true, isHoldToTalk: true, draft: "一二三")
+        store.setMenuBarPinnedReadout("", at: 1)
+        store.setMenuBarPinnedReadout("temp:\(sensor.id)", at: 0)
         controller.syncStatusItem()
         #expect(controller.widthState.pendingShrinkCount == 1)
-
-        // Nothing else asks for ticks now, so the armed shrink is the only reason to keep the timer:
-        // without it the readout keeps the wider reserve until the next text change.
-        speech.setPreviewState(isListening: false, isHoldToTalk: false, draft: "")
         #expect(controller.shouldRunLabelTimer())
     }
 
@@ -1528,7 +1405,7 @@ struct MenuBarPanelControllerTests {
         #expect(!controller.isPanelVisible, "outside clicks still work after reopening")
     }
 
-    @Test("Losing key status to another app closes the panel, but dictation keeps it")
+    @Test("Losing key status to another app closes the panel")
     func appDeactivationClosesPanel() async throws {
         let (store, _) = try await makeStore()
         let controller = makeController(store: store)
@@ -1537,14 +1414,6 @@ struct MenuBarPanelControllerTests {
         controller.showPanel()
         #expect(controller.isPanelVisible)
 
-        let speech = SpeechInputController.shared
-        let previousDraft = speech.draft
-        let wasListening = speech.isListening
-        speech.setPreviewState(isListening: true, isHoldToTalk: true, draft: "开灯")
-        controller.handleApplicationResignActive()
-        #expect(controller.isPanelVisible, "a TCC prompt must not close the panel mid-dictation")
-
-        speech.setPreviewState(isListening: wasListening, isHoldToTalk: false, draft: previousDraft)
         controller.handleApplicationResignActive()
         #expect(controller.isPanelVisible == false)
     }
@@ -1615,8 +1484,8 @@ struct MenuBarPanelControllerTests {
         #expect(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
     }
 
-    @Test("Short global hotkey press toggles the panel; holding opens voice assistant without closing on release")
-    func globalHotkeyShortPressAndLongHoldVoice() async throws {
+    @Test("Global hotkey toggles the panel open and closed")
+    func globalHotkeyTogglesPanel() async throws {
         let (store, _) = try await makeStore()
 
         _ = NSApplication.shared
@@ -1627,77 +1496,35 @@ struct MenuBarPanelControllerTests {
         HotkeyAndNotificationManager.shared.attachStoreForTesting(store)
         defer {
             HotkeyAndNotificationManager.shared.attachStoreForTesting(nil)
-            SpeechInputController.shared.stop(andSubmit: false, store: nil)
-            SpeechInputController.shared.setPreviewState(isListening: false, isHoldToTalk: false, draft: "")
             sharedController.uninstall()
             sharedController.presentsActively = prevPresentsActively
         }
 
-        // 1. Short tap (< threshold): toggles the panel open on release, without opening the voice bar.
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed(holdThreshold: 0.3)
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyPhysicallyDown)
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyHoldTriggered == false)
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyReleased()
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyPhysicallyDown == false)
+        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed()
         #expect(sharedController.isPanelVisible)
         #expect(store.isShowingAssistantBar == false)
 
-        // Second short tap closes the panel.
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed(holdThreshold: 0.3)
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyReleased()
+        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed()
         #expect(sharedController.isPanelVisible == false)
-
-        // 2. Long hold (>= threshold): opens the panel, presents the assistant bar, and starts Hold-to-Talk.
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed(holdThreshold: 0.03)
-        // The hold fires from a timer task. Wait for the signal it sets instead of sleeping a fixed
-        // 70 ms, which a loaded runner can outrun.
-        for _ in 0..<250 where !HotkeyAndNotificationManager.shared.isHotkeyHoldTriggered {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyPhysicallyDown)
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyHoldTriggered)
-        #expect(sharedController.isPanelVisible)
-        #expect(store.isShowingAssistantBar)
-        #expect(SpeechInputController.shared.isHoldToTalk)
-
-        // Releasing after a long hold finishes Hold-to-Talk instead of toggling the panel closed.
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyReleased()
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyPhysicallyDown == false)
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyHoldTriggered == false)
-        #expect(sharedController.isPanelVisible)
-        #expect(store.isShowingAssistantBar)
     }
 
-    @Test("Status item native long press opens voice assistant and suppresses trailing synthetic click")
-    func statusItemLongPressOpensVoiceAndSuppressesTrailingClick() async throws {
+    @Test("Status item native primary long press is ignored while ordinary click still toggles")
+    func statusItemPrimaryLongPressIgnored() async throws {
         let (store, _) = try await makeStore()
 
         let controller = makeController(store: store)
-        defer {
-            SpeechInputController.shared.stop(andSubmit: false, store: nil)
-            SpeechInputController.shared.setPreviewState(isListening: false, isHoldToTalk: false, draft: "")
-            controller.uninstall()
-        }
+        defer { controller.uninstall() }
 
-        let item = try #require(controller.statusItem)
+        controller.handleStatusItemNativeLongPressEvent(
+            eventType: .leftMouseDown,
+            pressedMouseButtons: 0x1
+        )
+        #expect(controller.isPanelVisible == false)
+        #expect(store.isShowingAssistantBar == false)
 
-        // Simulate macOS 26+ out-of-process menu bar secondary action (type 0 = long press on status item)
-        let secondarySel = NSSelectorFromString("_performSecondaryAction:type:")
-        if item.responds(to: secondarySel),
-           let method = class_getInstanceMethod(type(of: item), secondarySel) {
-            typealias PerformSecondaryFn = @convention(c) (AnyObject, Selector, AnyObject?, Int) -> Void
-            let imp = unsafeBitCast(method_getImplementation(method), to: PerformSecondaryFn.self)
-            imp(item, secondarySel, nil, 0)
-        } else {
-            controller.handleStatusItemNativeLongPress(item)
-        }
-        #expect(controller.isPanelVisible)
-        #expect(store.isShowingAssistantBar)
-
-        // A trailing synthetic click delivered right after releasing a long press must not close the panel
-        controller.handleStatusItemPress()
-        #expect(controller.isPanelVisible)
-        #expect(store.isShowingAssistantBar)
+        controller.handleStatusItemEvent(eventType: .leftMouseDown, pressedMouseButtons: 0x1)
+        controller.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
+        #expect(controller.isPanelVisible == true)
     }
 
     @Test("Horizontal wheel monitor translates vertical mouse wheel and trackpad deltas into clamped horizontal scroll")
@@ -2165,377 +1992,9 @@ struct MenuBarPanelControllerTests {
         #expect(abs(slow.height + 9.9) < 0.001)
     }
 
-    @Test("Disabling voice input blocks panel, status-item, and hotkey voice entry points with zero recognition tasks, audio taps, timers, or command submissions while preserving ordinary click and hotkey panel toggle")
-    func voiceInputDisabledBlocksAllEntryPointsWhileKeepingClickAndHotkeyToggle() async throws {
+    @Test("Typed one-line commands execute via PanelSearchKeyboard")
+    func typedCommandExecutesViaSearchKeyboard() async throws {
         let (store, _) = try await makeStore()
-
-        _ = NSApplication.shared
-        let speech = SpeechInputController.shared
-        var capturedEvents: (@Sendable (String?, Bool, Bool) -> Void)?
-        let mockRuntime = SpeechInputRuntime(
-            isPackagedApp: { true },
-            requestMicrophoneAccess: { true },
-            requestSpeechAuthorization: { .authorized },
-            isHoldInputPhysicallyActive: { true },
-            startCaptureSession: {
-                _,
-                onTapInstalled,
-                onTapRemoved,
-                onEngineStarted,
-                onEngineStopped,
-                onRecognitionTaskStarted,
-                onRecognitionTaskCancelled,
-                onEvent in
-                onTapInstalled()
-                onEngineStarted()
-                onRecognitionTaskStarted()
-                capturedEvents = onEvent
-                return SpeechCaptureSession(
-                    endAudio: {},
-                    cancelRecognitionTask: { onRecognitionTaskCancelled() },
-                    stopAudioEngine: { onEngineStopped() },
-                    removeAudioTap: { onTapRemoved() }
-                )
-            }
-        )
-        speech.resetMetricsAndRuntimeForTesting(runtime: mockRuntime)
-
-        let sharedController = MenuBarPanelController.shared
-        let prevPresentsActively = sharedController.presentsActively
-        sharedController.presentsActively = false
-        store.enableVoiceInput = false
-        sharedController.install(with: store)
-        HotkeyAndNotificationManager.shared.attachStoreForTesting(store)
-        defer {
-            HotkeyAndNotificationManager.shared.attachStoreForTesting(nil)
-            speech.resetMetricsAndRuntimeForTesting(runtime: .live)
-            sharedController.uninstall()
-            sharedController.presentsActively = prevPresentsActively
-        }
-
-        // Direct SpeechInputController entry points must no-op when disabled.
-        speech.toggle(store: store)
-        speech.startHoldToTalk(store: store)
-        speech.finishHoldToTalk(store: store)
-        await speech.start(holdMode: false, store: store)
-        await speech.start(holdMode: true, store: store)
-        speech.draft = "打开客厅灯"
-        speech.submit(store: store)
-        #expect(speech.isListening == false)
-        #expect(speech.isHoldToTalk == false)
-        #expect(speech.recognitionTasksStartedCount == 0)
-        #expect(speech.activeRecognitionTaskCount == 0)
-        #expect(speech.audioTapsInstalledCount == 0)
-        #expect(speech.activeAudioTapCount == 0)
-        #expect(speech.isAudioEngineRunning == false)
-        #expect(speech.silenceTimersScheduledCount == 0)
-        #expect(speech.holdReleaseTimersScheduledCount == 0)
-        #expect(speech.hasActiveSilenceTimer == false)
-        #expect(speech.hasActiveHoldReleaseTimer == false)
-        #expect(speech.submittedCommandsCount == 0)
-        #expect(capturedEvents == nil)
-
-        // Status-item native long press must not start voice or open assistant bar when disabled.
-        sharedController.handleStatusItemNativeLongPressEvent(
-            eventType: .leftMouseDown,
-            pressedMouseButtons: 0x1
-        )
-        #expect(sharedController.isPanelVisible == false)
-        #expect(store.isShowingAssistantBar == false)
-        #expect(speech.recognitionTasksStartedCount == 0)
-        #expect(speech.audioTapsInstalledCount == 0)
-        #expect(speech.silenceTimersScheduledCount == 0)
-        #expect(speech.holdReleaseTimersScheduledCount == 0)
-        #expect(speech.submittedCommandsCount == 0)
-
-        // Ordinary primary status-item click still toggles the panel open and closed.
-        sharedController.handleStatusItemEvent(eventType: .leftMouseDown, pressedMouseButtons: 0x1)
-        sharedController.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
-        #expect(sharedController.isPanelVisible == true)
-        sharedController.handleStatusItemEvent(eventType: .leftMouseDown, pressedMouseButtons: 0x1)
-        sharedController.handleStatusItemEvent(eventType: .leftMouseUp, pressedMouseButtons: 0)
-        #expect(sharedController.isPanelVisible == false)
-
-        // Holding the global shortcut beyond the threshold must not trigger hold-to-talk; releasing still toggles the panel.
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed(holdThreshold: 0.02)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(HotkeyAndNotificationManager.shared.isHotkeyHoldTriggered == false)
-        #expect(speech.isHoldToTalk == false)
-        #expect(speech.recognitionTasksStartedCount == 0)
-        #expect(speech.audioTapsInstalledCount == 0)
-        HotkeyAndNotificationManager.shared.handleGlobalHotKeyReleased()
-        #expect(sharedController.isPanelVisible == true)
-        #expect(store.isShowingAssistantBar == false)
-        #expect(speech.submittedCommandsCount == 0)
-    }
-
-    @Test("Turning off voice input while recording stops recognition and audio engine, removes tap, cancels silence and hold-release timers, and blocks late results")
-    func disablingVoiceInputWhileRecordingStopsAudioTapTimersAndBlocksLateResults() async throws {
-        let (store, _) = try await makeStore()
-
-        let speech = SpeechInputController.shared
-        var latestEventHandler: (@Sendable (String?, Bool, Bool) -> Void)?
-        var endAudioCallCount = 0
-        let mockRuntime = SpeechInputRuntime(
-            isPackagedApp: { true },
-            requestMicrophoneAccess: { true },
-            requestSpeechAuthorization: { .authorized },
-            isHoldInputPhysicallyActive: { true },
-            startCaptureSession: {
-                _,
-                onTapInstalled,
-                onTapRemoved,
-                onEngineStarted,
-                onEngineStopped,
-                onRecognitionTaskStarted,
-                onRecognitionTaskCancelled,
-                onEvent in
-                onTapInstalled()
-                onEngineStarted()
-                onRecognitionTaskStarted()
-                latestEventHandler = onEvent
-                var cancelled = false
-                var stopped = false
-                var removed = false
-                return SpeechCaptureSession(
-                    endAudio: { endAudioCallCount += 1 },
-                    cancelRecognitionTask: {
-                        guard !cancelled else { return }
-                        cancelled = true
-                        onRecognitionTaskCancelled()
-                    },
-                    stopAudioEngine: {
-                        guard !stopped else { return }
-                        stopped = true
-                        onEngineStopped()
-                    },
-                    removeAudioTap: {
-                        guard !removed else { return }
-                        removed = true
-                        onTapRemoved()
-                    }
-                )
-            }
-        )
-        speech.resetMetricsAndRuntimeForTesting(runtime: mockRuntime)
-        speech.silenceAutoSubmitDelay = .seconds(5)
-        speech.holdReleaseDelay = .seconds(5)
-        defer {
-            speech.resetMetricsAndRuntimeForTesting(runtime: .live)
-        }
-
-        // 1. Hands-free recording with active silence auto-submit timer.
-        await speech.start(holdMode: false, store: store)
-        #expect(speech.isListening == true)
-        #expect(speech.recognitionTasksStartedCount == 1)
-        #expect(speech.activeRecognitionTaskCount == 1)
-        #expect(speech.audioTapsInstalledCount == 1)
-        #expect(speech.activeAudioTapCount == 1)
-        #expect(speech.isAudioEngineRunning == true)
-
-        let firstEventHandler = try #require(latestEventHandler)
-        firstEventHandler("把客厅灯打开", false, false)
-        #expect(await Self.waitUntilCondition { speech.hasActiveSilenceTimer })
-        #expect(speech.draft == "把客厅灯打开")
-        #expect(speech.hasActiveSilenceTimer == true)
-        #expect(speech.silenceTimersScheduledCount == 1)
-
-        // Turn off voice input while actively listening and waiting on the silence timer.
-        store.enableVoiceInput = false
-        #expect(speech.isListening == false)
-        #expect(speech.activeRecognitionTaskCount == 0)
-        #expect(speech.recognitionTasksCancelledCount == 1)
-        #expect(speech.activeAudioTapCount == 0)
-        #expect(speech.audioTapsRemovedCount == 1)
-        #expect(speech.isAudioEngineRunning == false)
-        #expect(speech.hasActiveSilenceTimer == false)
-        #expect(speech.hasActiveHoldReleaseTimer == false)
-        #expect(speech.draft.isEmpty)
-        #expect(speech.submittedCommandsCount == 0)
-        #expect(endAudioCallCount == 1)
-
-        // Late recognition callback from the cancelled session must not resurrect draft, timers, or submit.
-        firstEventHandler("把客厅灯关掉", true, false)
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(speech.draft.isEmpty)
-        #expect(speech.hasActiveSilenceTimer == false)
-        #expect(speech.silenceTimersScheduledCount == 1, "Zero new silence timers after turning off")
-        #expect(speech.recognitionTasksStartedCount == 1, "Zero new recognition tasks after turning off")
-        #expect(speech.audioTapsInstalledCount == 1, "Zero new audio taps after turning off")
-        #expect(speech.submittedCommandsCount == 0, "Zero command submissions after turning off")
-
-        // 2. Hold-to-talk recording with active hold-release flush timer.
-        store.enableVoiceInput = true
-        await speech.start(holdMode: true, store: store)
-        #expect(speech.isListening == true)
-        #expect(speech.isHoldToTalk == true)
-        #expect(speech.activeRecognitionTaskCount == 1)
-        #expect(speech.activeAudioTapCount == 1)
-        #expect(speech.isAudioEngineRunning == true)
-
-        let secondEventHandler = try #require(latestEventHandler)
-        secondEventHandler("关闭卧室空调", false, false)
-        #expect(await Self.waitUntilCondition { speech.draft == "关闭卧室空调" })
-        speech.finishHoldToTalk(store: store)
-        #expect(speech.hasActiveHoldReleaseTimer == true)
-        let holdTimersBeforeDisable = speech.holdReleaseTimersScheduledCount
-        let tasksBeforeDisable = speech.recognitionTasksStartedCount
-        let tapsBeforeDisable = speech.audioTapsInstalledCount
-
-        // Turn off voice input during the 320ms hold-release window.
-        store.enableVoiceInput = false
-        #expect(speech.isListening == false)
-        #expect(speech.isHoldToTalk == false)
-        #expect(speech.activeRecognitionTaskCount == 0)
-        #expect(speech.activeAudioTapCount == 0)
-        #expect(speech.isAudioEngineRunning == false)
-        #expect(speech.hasActiveHoldReleaseTimer == false)
-        #expect(speech.hasActiveSilenceTimer == false)
-
-        // Late final transcript arriving after disable must not submit or start anything.
-        secondEventHandler("关闭卧室空调", true, false)
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(speech.recognitionTasksStartedCount == tasksBeforeDisable)
-        #expect(speech.audioTapsInstalledCount == tapsBeforeDisable)
-        #expect(speech.holdReleaseTimersScheduledCount == holdTimersBeforeDisable)
-        #expect(speech.submittedCommandsCount == 0)
-    }
-
-    @Test("Turning off voice input while awaiting microphone or speech authorization prevents late grant from starting capture or submitting")
-    func disablingVoiceInputDuringPendingAuthorizationBlocksLateGrant() async throws {
-        let (store, _) = try await makeStore()
-
-        let speech = SpeechInputController.shared
-        var micContinuation: CheckedContinuation<Bool, Never>?
-        var speechContinuation: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>?
-        let mockRuntime = SpeechInputRuntime(
-            isPackagedApp: { true },
-            requestMicrophoneAccess: {
-                await withCheckedContinuation { cont in
-                    micContinuation = cont
-                }
-            },
-            requestSpeechAuthorization: {
-                await withCheckedContinuation { cont in
-                    speechContinuation = cont
-                }
-            },
-            isHoldInputPhysicallyActive: { true },
-            startCaptureSession: {
-                _,
-                onTapInstalled,
-                onTapRemoved,
-                onEngineStarted,
-                onEngineStopped,
-                onRecognitionTaskStarted,
-                onRecognitionTaskCancelled,
-                _ in
-                onTapInstalled()
-                onEngineStarted()
-                onRecognitionTaskStarted()
-                return SpeechCaptureSession(
-                    endAudio: {},
-                    cancelRecognitionTask: { onRecognitionTaskCancelled() },
-                    stopAudioEngine: { onEngineStopped() },
-                    removeAudioTap: { onTapRemoved() }
-                )
-            }
-        )
-        speech.resetMetricsAndRuntimeForTesting(runtime: mockRuntime)
-        defer {
-            micContinuation?.resume(returning: false)
-            speechContinuation?.resume(returning: .denied)
-            speech.resetMetricsAndRuntimeForTesting(runtime: .live)
-        }
-
-        // 1. Disable while waiting on microphone permission dialog.
-        let startTask1 = Task { @MainActor in
-            await speech.start(holdMode: false, store: store)
-        }
-        #expect(await Self.waitUntilCondition { micContinuation != nil })
-        #expect(speech.isStarting == true)
-        store.enableVoiceInput = false
-        #expect(speech.isStarting == false)
-
-        micContinuation?.resume(returning: true)
-        micContinuation = nil
-        await startTask1.value
-        #expect(speech.isListening == false)
-        #expect(speech.recognitionTasksStartedCount == 0)
-        #expect(speech.audioTapsInstalledCount == 0)
-        #expect(speech.activeAudioTapCount == 0)
-        #expect(speech.isAudioEngineRunning == false)
-        #expect(speech.silenceTimersScheduledCount == 0)
-        #expect(speech.holdReleaseTimersScheduledCount == 0)
-        #expect(speech.submittedCommandsCount == 0)
-
-        // 2. Re-enable, pass mic permission, then disable while waiting on speech recognition permission.
-        store.enableVoiceInput = true
-        let startTask2 = Task { @MainActor in
-            await speech.start(holdMode: true, store: store)
-        }
-        #expect(await Self.waitUntilCondition { micContinuation != nil })
-        micContinuation?.resume(returning: true)
-        micContinuation = nil
-        #expect(await Self.waitUntilCondition { speechContinuation != nil })
-        #expect(speech.isStarting == true)
-        store.enableVoiceInput = false
-        #expect(speech.isStarting == false)
-
-        speechContinuation?.resume(returning: .authorized)
-        speechContinuation = nil
-        await startTask2.value
-        #expect(speech.isListening == false)
-        #expect(speech.isHoldToTalk == false)
-        #expect(speech.recognitionTasksStartedCount == 0)
-        #expect(speech.audioTapsInstalledCount == 0)
-        #expect(speech.activeAudioTapCount == 0)
-        #expect(speech.isAudioEngineRunning == false)
-        #expect(speech.silenceTimersScheduledCount == 0)
-        #expect(speech.holdReleaseTimersScheduledCount == 0)
-        #expect(speech.submittedCommandsCount == 0)
-    }
-
-    @Test("Re-enabling voice input restores recording and command submission while typed commands remain unaffected")
-    func reenablingVoiceInputRestoresRecordingAndTypedCommandsStayWorking() async throws {
-        let (store, _) = try await makeStore()
-
-        let speech = SpeechInputController.shared
-        var latestEventHandler: (@Sendable (String?, Bool, Bool) -> Void)?
-        let mockRuntime = SpeechInputRuntime(
-            isPackagedApp: { true },
-            requestMicrophoneAccess: { true },
-            requestSpeechAuthorization: { .authorized },
-            isHoldInputPhysicallyActive: { true },
-            startCaptureSession: {
-                _,
-                onTapInstalled,
-                onTapRemoved,
-                onEngineStarted,
-                onEngineStopped,
-                onRecognitionTaskStarted,
-                onRecognitionTaskCancelled,
-                onEvent in
-                onTapInstalled()
-                onEngineStarted()
-                onRecognitionTaskStarted()
-                latestEventHandler = onEvent
-                return SpeechCaptureSession(
-                    endAudio: {},
-                    cancelRecognitionTask: { onRecognitionTaskCancelled() },
-                    stopAudioEngine: { onEngineStopped() },
-                    removeAudioTap: { onTapRemoved() }
-                )
-            }
-        )
-        speech.resetMetricsAndRuntimeForTesting(runtime: mockRuntime)
-        speech.silenceAutoSubmitDelay = .milliseconds(30)
-        defer {
-            speech.resetMetricsAndRuntimeForTesting(runtime: .live)
-        }
-
-        // Typed command while voice input is disabled still executes normally.
-        store.enableVoiceInput = false
         let searchState = PanelSearchState()
         searchState.query = "把书房灯打开"
         PanelSearchKeyboard.runCommand(searchState.query, store: store, state: searchState)
@@ -2544,27 +2003,6 @@ struct MenuBarPanelControllerTests {
             return false
         }
         #expect(typedCommandSucceeded == true)
-        #expect(speech.recognitionTasksStartedCount == 0)
-        #expect(speech.audioTapsInstalledCount == 0)
-
-        // Turn voice input back on and verify recording + silence auto-submit work end-to-end.
-        store.enableVoiceInput = true
-        await speech.start(holdMode: false, store: store)
-        #expect(speech.isListening == true)
-        #expect(speech.recognitionTasksStartedCount == 1)
-        #expect(speech.audioTapsInstalledCount == 1)
-        #expect(speech.activeAudioTapCount == 1)
-        #expect(speech.isAudioEngineRunning == true)
-
-        let eventHandler = try #require(latestEventHandler)
-        eventHandler("把客厅灯打开", false, false)
-        #expect(await Self.waitUntilCondition { speech.submittedCommandsCount == 1 })
-        #expect(speech.submittedCommandsCount == 1)
-        #expect(speech.submittedCommands == ["把客厅灯打开"])
-        #expect(speech.isListening == false)
-        #expect(speech.activeAudioTapCount == 0)
-        #expect(speech.activeRecognitionTaskCount == 0)
-        #expect(speech.isAudioEngineRunning == false)
     }
 
     @Test("WP2d: Liquid Glass pilot measures 380 pt width, clamps 280-560 pt or tight visibleFrame, and serializes open/close/room/drawer passes")
@@ -2687,8 +2125,7 @@ struct MenuBarPanelControllerTests {
         #expect(transient.shouldSuppressTap() == true)
         #expect(controller.isPanelVisible == false)
 
-        // Re-open to verify explicit `hidePanel()` cleans up pending cloud consent, active hold,
-        // and expanded transient drawers.
+        // Re-open to verify explicit `hidePanel()` cleans up active hold and expanded transient drawers.
         controller.showPanel()
         let secondHold = transient.beginAllOffHold { cancelledCount += 1 }
         _ = secondHold
@@ -2698,11 +2135,6 @@ struct MenuBarPanelControllerTests {
         transient.collapseRemindersHandler = { remindersCollapsed = true; transient.hasExpandedReminders = false }
         transient.hasExpandedOfflineDrawer = true
         transient.collapseOfflineDrawerHandler = { offlineCollapsed = true; transient.hasExpandedOfflineDrawer = false }
-        store.pendingCloudConsent = PendingCloudConsent(
-            utterance: "全部关闭",
-            endpoint: "api.example.invalid",
-            providerTitle: "Test"
-        )
         let firstId = try #require(store.devices.first?.id)
         store.expandedDeviceId = firstId
         PanelConnectionDetailState.shared.isPresented = true
@@ -2712,7 +2144,6 @@ struct MenuBarPanelControllerTests {
         #expect(cancelledCount == 2)
         #expect(transient.isAllOffHoldActive == false)
         #expect(transient.shouldSuppressTap() == true)
-        #expect(store.pendingCloudConsent == nil)
         #expect(store.expandedDeviceId == nil)
         #expect(PanelConnectionDetailState.shared.isPresented == false)
         #expect(remindersCollapsed)
@@ -2876,17 +2307,8 @@ struct MenuBarPanelControllerTests {
         controller.handleOtherWindowBecameKey(alertLike)
         #expect(controller.isPanelVisible, "modal confirmation taking key must not dismiss the panel")
 
-        // Exemption ①: dictation keeps the panel open on resign-key.
+        // Exemption ①: visible panel-owned child window (popover/sheet/menu) keeps the panel open.
         modalActive = false
-        let speech = SpeechInputController.shared
-        let previousDraft = speech.draft
-        let wasListening = speech.isListening
-        speech.setPreviewState(isListening: true, isHoldToTalk: false, draft: "开灯")
-        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
-        #expect(controller.isPanelVisible, "dictation must exempt resign-key dismissal")
-        speech.setPreviewState(isListening: wasListening, isHoldToTalk: false, draft: previousDraft)
-
-        // Exemption ②: visible panel-owned child window (popover/sheet/menu) keeps the panel open.
         let child = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
             styleMask: [.borderless],

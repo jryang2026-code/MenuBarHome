@@ -22,24 +22,11 @@ async function click(selector: string): Promise<void> {
   await setImmediate();
 }
 
-async function pickProvider(id: string): Promise<void> {
-  const select = element("#settings-ai-provider") as HTMLSelectElement;
-  select.value = id;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-  await setImmediate();
-}
-
 /** Types into a field the way a person does: value plus an input event. */
 function type(selector: string, value: string): void {
   const input = field(selector);
   input.value = value;
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
-}
-
-function toggle(selector: string, checked: boolean): void {
-  const input = field(selector);
-  input.checked = checked;
-  input.dispatchEvent(new window.Event("change", { bubbles: true }));
 }
 
 function panel(tab: string): HTMLElement {
@@ -214,8 +201,6 @@ describe("Settings tab switching (#78)", () => {
     assert.ok(!element('[data-settings-tab="general"]').classList.contains("is-active"));
     assert.equal(panel("general").hidden, true);
 
-    await click('[data-settings-tab="assistant"]');
-    assert.equal(visibleTab(), "assistant");
     await click('[data-settings-tab="safety"]');
     assert.equal(visibleTab(), "safety");
     await click('[data-settings-tab="about"]');
@@ -239,44 +224,6 @@ describe("Settings tab switching (#78)", () => {
     assert.equal(field("#settings-ha-token").value, "draft-token");
   });
 
-  it("keeps the chosen AI preset highlighted and key placeholder aligned after a live re-render", async () => {
-    const app = startDemo();
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-    await pickProvider("deepseek");
-
-    app.render();
-    await setImmediate();
-
-    assert.equal(field("#settings-base-url").value, "https://api.deepseek.com/v1");
-    assert.equal((element("#settings-ai-provider") as HTMLSelectElement).value, "deepseek");
-  });
-
-  it("never leaks a newly hydrated provider key into a switched endpoint draft on re-render", async () => {
-    const app = startDemo();
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-    assert.equal(field("#settings-api-key").value, "");
-
-    // User switches to another endpoint before Credential Manager hydration finishes.
-    type("#settings-base-url", "https://custom.example/v1");
-    assert.equal(field("#settings-api-key").value, "");
-
-    // Hydration now populates OpenRouter's saved key and triggers a render.
-    app.settings.openRouterApiKey = "sk-openrouter-secret";
-    app.settings.assistantKeyEndpoint = "openrouter.ai";
-    app.assistantKeysByPreset["openrouter_jev"] = "sk-openrouter-secret";
-    app.render();
-    await setImmediate();
-
-    assert.equal(field("#settings-base-url").value, "https://custom.example/v1");
-    assert.equal(field("#settings-api-key").value, "", "OpenRouter's hydrated key must not stay in the custom endpoint draft");
-
-    await click("#btn-save-settings");
-    assert.equal(app.settings.assistantBaseURL, "https://custom.example/v1");
-    assert.equal(app.settings.openRouterApiKey, "");
-  });
-
   it("lets freshly hydrated credentials populate untouched fields on re-render", async () => {
     const app = startDemo();
     await click("#btn-settings");
@@ -294,39 +241,15 @@ describe("Settings tab switching (#78)", () => {
   it("keeps a draft across a live re-render that does not come from the fields themselves", async () => {
     const app = startDemo();
     await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-    type("#settings-model", "draft-model-name");
-    type("#settings-api-key", "sk-draft");
+    await click('[data-settings-tab="connection"]');
+    type("#settings-ha-url", "http://draft-rerender.local:8123");
+    type("#settings-ha-token", "tok-draft");
 
     // A background refresh rebuilds the panel the way a cloud poll does.
     app.render();
     await setImmediate();
-    assert.equal(field("#settings-model").value, "draft-model-name", "a rebuild must not drop typed text");
-    assert.equal(field("#settings-api-key").value, "sk-draft");
-  });
-
-  it("refreshes the habit share preview after a re-render that kept a sample draft", async () => {
-    const hour = new Date().getHours();
-    const bucket = hour >= 18 && hour < 23 ? "夜晚" : hour >= 14 && hour < 18 ? "下午" : hour >= 11 && hour < 14 ? "午间" : hour >= 6 && hour < 11 ? "清晨" : "深夜";
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      habitEntries: [{ bucket, targetId: "light.study_desk", operationKey: "power:off", count: 3 }],
-    }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    await click("#btn-settings");
-    toggle("#settings-habit-share", true);
-    type("#settings-habit-share-sample", "书房台灯");
-    assert.match(element("#settings-habit-share-preview").textContent ?? "", /关闭书房台灯/);
-
-    app.render();
-    await setImmediate();
-    assert.equal(field("#settings-habit-share-sample").value, "书房台灯");
-    assert.match(
-      element("#settings-habit-share-preview").textContent ?? "",
-      /关闭书房台灯/,
-      "the preview follows the restored draft instead of going blank",
-    );
+    assert.equal(field("#settings-ha-url").value, "http://draft-rerender.local:8123", "a rebuild must not drop typed text");
+    assert.equal(field("#settings-ha-token").value, "tok-draft");
   });
 
   it("preserves the scroll offset of the scrolling body across a re-render", async () => {
@@ -468,28 +391,6 @@ describe("Settings save across tabs (#78)", () => {
       connectionMode?: string;
     };
     assert.equal(saved.haBaseURL, "http://inactive.local:8123");
-  });
-
-  it("saves the AI fields and habit switches set on the assistant tab", async () => {
-    startDemo();
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-    type("#settings-base-url", "https://api.deepseek.com/v1");
-    type("#settings-model", "deepseek-chat");
-    type("#settings-api-key", "sk-saved");
-    toggle("#settings-habit", false);
-
-    await click('[data-settings-tab="about"]');
-    await click("#btn-save-settings");
-
-    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as {
-      assistantBaseURL?: string;
-      assistantModel?: string;
-      habitLearningEnabled?: boolean;
-    };
-    assert.equal(saved.assistantBaseURL, "https://api.deepseek.com/v1");
-    assert.equal(saved.assistantModel, "deepseek-chat");
-    assert.equal(saved.habitLearningEnabled, false);
   });
 });
 
@@ -748,7 +649,7 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     assert.match(quitBtn.getAttribute("title") ?? "", /完全退出后，托盘图标和快捷键都会停止/);
   });
 
-  it("prompts on Escape when URL, token, or API key drafts are unsaved and toggles the confirm bar on repeated Escape", async () => {
+  it("prompts on Escape when URL or token drafts are unsaved and toggles the confirm bar on repeated Escape", async () => {
     const pressEscape = () => {
       window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     };
@@ -775,14 +676,6 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     pressEscape();
     assert.equal(element("#settings-unsaved-confirm").hidden, true);
     assert.equal(field("#settings-ha-token").value, "draft-ha-token");
-
-    type("#settings-ha-token", "");
-    await click('[data-settings-tab="assistant"]');
-    type("#settings-api-key", "sk-draft-key");
-    pressEscape();
-    assert.equal(app.activeSheet, "settings");
-    assert.equal(element("#settings-unsaved-confirm").hidden, false);
-    assert.equal(field("#settings-api-key").value, "sk-draft-key");
   });
 
   it("closes clean Settings and onboarding sheets on Escape", async () => {
@@ -856,87 +749,6 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     await click("#btn-settings-discover-ha");
     await click("#btn-close-settings");
     assert.ok(calls.some((c) => c.name === "cancel_ha_discovery"));
-  });
-});
-
-describe("AI provider restore defaults (#542)", () => {
-  it("restores the active built-in provider's default URL and model and updates save state", async () => {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      assistantBaseURL: "https://api.deepseek.com/v2",
-      assistantModel: "deepseek-reasoner",
-    }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-
-    const restoreBtn = element<HTMLButtonElement>("#btn-restore-ai-provider-defaults");
-    assert.equal(restoreBtn.hidden, false);
-    assert.equal(restoreBtn.textContent, "恢复服务商默认值");
-    assert.equal((element("#settings-ai-provider") as HTMLSelectElement).value, "deepseek");
-    assert.equal(field("#settings-base-url").value, "https://api.deepseek.com/v2");
-    assert.equal(field("#settings-model").value, "deepseek-reasoner");
-
-    // Typing an unsaved API key must not be wiped when restoring URL/model defaults.
-    type("#settings-api-key", "sk-unsaved-deepseek");
-
-    await click("#btn-restore-ai-provider-defaults");
-    assert.equal(field("#settings-base-url").value, "https://api.deepseek.com/v1");
-    assert.equal(field("#settings-model").value, "deepseek-chat");
-    assert.equal(field("#settings-api-key").value, "sk-unsaved-deepseek");
-    assert.equal(element(".cc-settings-save-hint").dataset.saveState, "dirty");
-
-    await click("#btn-save-settings");
-    assert.equal(app.settings.assistantBaseURL, "https://api.deepseek.com/v1");
-    assert.equal(app.settings.assistantModel, "deepseek-chat");
-  });
-
-  it("hides the restore button for custom endpoints across edits and live re-renders, and localizes labels", async () => {
-    const app = startDemo();
-    await click("#btn-settings");
-    await click('[data-settings-tab="assistant"]');
-
-    const restoreBtn = () => element<HTMLButtonElement>("#btn-restore-ai-provider-defaults");
-    assert.equal(restoreBtn().hidden, false);
-
-    // Customizing model on the default provider, then restoring brings draft back to clean.
-    type("#settings-model", "custom-temp-model");
-    assert.equal(element(".cc-settings-save-hint").dataset.saveState, "dirty");
-    await click("#btn-restore-ai-provider-defaults");
-    assert.equal(field("#settings-base-url").value, "https://openrouter.ai/api/v1");
-    assert.equal(field("#settings-model").value, "~typesafe/jev-latest");
-    assert.equal(element(".cc-settings-save-hint").dataset.saveState, "clean");
-
-    // Switching to custom hides the button; typing a custom URL keeps it hidden across live re-renders.
-    await pickProvider("custom");
-    assert.equal(restoreBtn().hidden, true);
-    type("#settings-base-url", "https://proxy.example.com/v1");
-    type("#settings-model", "my-custom-model");
-    app.render();
-    await setImmediate();
-    assert.equal(restoreBtn().hidden, true);
-
-    // Clicking the hidden button programmatically is a no-op for custom.
-    restoreBtn().click();
-    await setImmediate();
-    assert.equal(field("#settings-base-url").value, "https://proxy.example.com/v1");
-    assert.equal(field("#settings-model").value, "my-custom-model");
-
-    // Switching back to a built-in provider reveals the button again.
-    await pickProvider("ollama");
-    assert.equal(restoreBtn().hidden, false);
-
-    // Verify Traditional Chinese and English labels.
-    setLanguage("zh-Hant");
-    app.render();
-    await setImmediate();
-    assert.equal(restoreBtn().textContent, "恢復服務商預設值");
-
-    setLanguage("en");
-    app.render();
-    await setImmediate();
-    assert.equal(restoreBtn().textContent, "Restore Provider Defaults");
   });
 });
 

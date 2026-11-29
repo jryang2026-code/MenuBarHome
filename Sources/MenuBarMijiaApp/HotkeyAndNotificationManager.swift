@@ -11,21 +11,12 @@ import MijiaCore
 public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUserNotificationCenterDelegate {
     public static let shared = HotkeyAndNotificationManager()
 
-    /// Holding the global shortcut (`⌥M` by default) for 0.5 s starts hold-to-talk voice input,
-    /// matching the menu-bar icon long-press threshold (`MenuBarPanelController.holdThreshold`).
-    public static let hotkeyHoldThreshold: TimeInterval = 0.5
-
     private weak var store: HomeStore?
     private var hotKeyRef: EventHotKeyRef?
     private var customHotKeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var customHotKeyBindings: [UInt32: HotkeyBinding] = [:]
     private var eventHandlerRef: EventHandlerRef?
-    private var hotkeyHoldTask: Task<Void, Never>?
-    private var hotkeyPressedAt: Date?
-    public private(set) var isHotkeyPhysicallyDown = false
-    public private(set) var isHotkeyHoldTriggered = false
     private var localKeyMonitor: Any?
-    private var localKeyUpMonitor: Any?
     private var localFlagsMonitor: Any?
     private var windowBecomeKeyObserver: NSObjectProtocol?
     private var applicationBecomeActiveObserver: NSObjectProtocol?
@@ -79,11 +70,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     }
 
     func attachStoreForTesting(_ store: HomeStore?) {
-        cancelHotkeyHold()
         self.store = store
-        store?.onVoiceInputPreferenceChanged = { [weak self] enabled in
-            self?.handleVoiceInputPreferenceChanged(enabled: enabled)
-        }
     }
 
     public func start(with store: HomeStore) {
@@ -93,9 +80,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         }
         store.onGlobalHotkeyPreferenceChanged = { [weak self] enabled in
             self?.syncGlobalHotKeyRegistration(enabled: enabled)
-        }
-        store.onVoiceInputPreferenceChanged = { [weak self] enabled in
-            self?.handleVoiceInputPreferenceChanged(enabled: enabled)
         }
         syncGlobalHotKeyRegistration(enabled: store.enableGlobalHotkey)
         applyCustomHotkeyBindings()
@@ -113,13 +97,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             guard let self, let store = self.store, store.shouldShowOnboarding else { return }
             self.ensureMenuBarExtraWindowVisible()
         }
-    }
-
-    private func handleVoiceInputPreferenceChanged(enabled: Bool) {
-        guard !enabled else { return }
-        cancelHotkeyHoldOnVoiceDisable()
-        MenuBarPanelController.shared.cancelHoldToTalkOnDisable()
-        SpeechInputController.shared.handleVoiceInputPreferenceChanged(enabled: false, store: store)
     }
 
     // MARK: - 1. Global Hotkey (user-recorded, ⌥M by default) via Carbon RegisterEventHotKey
@@ -214,7 +191,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     }
 
     private func unregisterGlobalHotKey() {
-        cancelHotkeyHold()
         if let ref = hotKeyRef {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil
@@ -262,10 +238,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             EventTypeSpec(
                 eventClass: OSType(kEventClassKeyboard),
                 eventKind: UInt32(kEventHotKeyPressed)
-            ),
-            EventTypeSpec(
-                eventClass: OSType(kEventClassKeyboard),
-                eventKind: UInt32(kEventHotKeyReleased)
             )
         ]
 
@@ -284,18 +256,11 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
                     &hotKeyID
                 )
                 let id = paramStatus == noErr ? hotKeyID.id : 1
-                let kind = GetEventKind(event)
                 if id == 1 {
-                    if kind == UInt32(kEventHotKeyPressed) {
-                        Task { @MainActor in
-                            HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed()
-                        }
-                    } else if kind == UInt32(kEventHotKeyReleased) {
-                        Task { @MainActor in
-                            HotkeyAndNotificationManager.shared.handleGlobalHotKeyReleased()
-                        }
+                    Task { @MainActor in
+                        HotkeyAndNotificationManager.shared.handleGlobalHotKeyPressed()
                     }
-                } else if kind == UInt32(kEventHotKeyPressed) {
+                } else {
                     Task { @MainActor in
                         HotkeyAndNotificationManager.shared.handleCustomHotKeyPressed(id: id)
                     }
@@ -319,78 +284,15 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         return mask
     }
 
-    /// Short press (< `hotkeyHoldThreshold`) toggles the panel on release; holding for at least
-    /// `hotkeyHoldThreshold` opens the panel and starts Push-to-Talk voice recognition, matching
-    /// the menu-bar icon press/hold gesture.
-    func handleGlobalHotKeyPressed(holdThreshold: TimeInterval = HotkeyAndNotificationManager.hotkeyHoldThreshold) {
+    /// Global shortcut toggles the control-center panel directly.
+    func handleGlobalHotKeyPressed() {
         guard let store, store.enableGlobalHotkey else { return }
-        if isHotkeyPhysicallyDown {
-            // Carbon can miss `kEventHotKeyReleased` across sleep, secure-input transitions, or
-            // screen lock; recover if a prior press was left latched without active hold-to-talk.
-            let elapsed = hotkeyPressedAt.map { Date().timeIntervalSince($0) } ?? .infinity
-            guard elapsed > 2.0, !SpeechInputController.shared.isHoldToTalk else { return }
-            cancelHotkeyHold()
-        }
-        isHotkeyPhysicallyDown = true
-        hotkeyPressedAt = Date()
-        isHotkeyHoldTriggered = false
-        hotkeyHoldTask?.cancel()
-        if store.enableVoiceInput {
-            hotkeyHoldTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(holdThreshold))
-                guard !Task.isCancelled,
-                      let self,
-                      let store = self.store,
-                      store.enableVoiceInput,
-                      self.isHotkeyPhysicallyDown,
-                      !self.isHotkeyHoldTriggered else { return }
-                self.isHotkeyHoldTriggered = true
-                MenuBarPanelController.shared.beginHoldToTalk()
-            }
-        } else {
-            hotkeyHoldTask = nil
-        }
-    }
-
-    func handleGlobalHotKeyReleased() {
-        guard isHotkeyPhysicallyDown else { return }
-        isHotkeyPhysicallyDown = false
-        hotkeyPressedAt = nil
-        hotkeyHoldTask?.cancel()
-        hotkeyHoldTask = nil
-
-        if isHotkeyHoldTriggered {
-            isHotkeyHoldTriggered = false
-            MenuBarPanelController.shared.endHoldToTalk()
-        } else {
-            guard let store, store.enableGlobalHotkey else { return }
-            toggleMenuBarExtraWindow()
-            let isVisible = MenuBarPanelController.shared.isPanelVisible
-            HotkeyHUDController.shared.show(
-                title: L10n.tr("控制中心", "Control Center"),
-                result: isVisible ? .on : .off
-            )
-        }
-    }
-
-    private func cancelHotkeyHold() {
-        hotkeyHoldTask?.cancel()
-        hotkeyHoldTask = nil
-        hotkeyPressedAt = nil
-        let wasHoldTriggered = isHotkeyHoldTriggered
-        isHotkeyPhysicallyDown = false
-        isHotkeyHoldTriggered = false
-        if wasHoldTriggered {
-            MenuBarPanelController.shared.endHoldToTalk()
-        }
-    }
-
-    private func cancelHotkeyHoldOnVoiceDisable() {
-        hotkeyHoldTask?.cancel()
-        hotkeyHoldTask = nil
-        hotkeyPressedAt = nil
-        isHotkeyPhysicallyDown = false
-        isHotkeyHoldTriggered = false
+        toggleMenuBarExtraWindow()
+        let isVisible = MenuBarPanelController.shared.isPanelVisible
+        HotkeyHUDController.shared.show(
+            title: L10n.tr("控制中心", "Control Center"),
+            result: isVisible ? .on : .off
+        )
     }
 
     /// Opens the control center, or closes it when it is already on screen.
@@ -416,15 +318,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 guard let self else { return event }
                 self.store?.isOptionKeyPressed = event.modifierFlags.contains(.option)
-                // Releasing the modifier key (e.g. ⌥) before the main key (M) while the panel is
-                // active ends a hotkey hold just like releasing the main key does.
-                if self.isHotkeyPhysicallyDown {
-                    let shortcut = HotkeyPreferences.load()
-                    let currentMods = HotkeyRecorderController.modifiers(from: event.modifierFlags)
-                    if !currentMods.isSuperset(of: shortcut.modifiers) {
-                        self.handleGlobalHotKeyReleased()
-                    }
-                }
                 return event
             }
         }
@@ -434,17 +327,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
                 guard let self, let store = self.store else { return event }
                 if self.handleKeyDown(event, store: store) {
                     return nil
-                }
-                return event
-            }
-        }
-
-        if localKeyUpMonitor == nil {
-            localKeyUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
-                guard let self, self.isHotkeyPhysicallyDown else { return event }
-                let shortcut = HotkeyPreferences.load()
-                if Int(event.keyCode) == Int(shortcut.keyCode) {
-                    self.handleGlobalHotKeyReleased()
                 }
                 return event
             }
@@ -568,14 +450,13 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             isPanelWindow: MenuBarPanelController.shared.isPanelWindow(NSApp.keyWindow),
             isShowingMiReauth: store.isShowingMiReauth,
             isAllOffHoldActive: transient.isConfirmationGestureActive,
-            hasPendingConfirmation: store.pendingCloudConsent != nil || store.pendingDiffPreview != nil,
+            hasPendingConfirmation: store.pendingDiffPreview != nil,
             isShowingConnectionDetail: PanelConnectionDetailState.shared.isPresented,
             isConnectionStatusFocused: PanelConnectionDetailState.shared.isStatusControlFocused,
             hasActivePrompt: LayoutUIState.shared.hasActivePrompt,
             globalHotkeyEnabled: store.enableGlobalHotkey,
             isRecordingHotkey: HotkeyRecorderController.shared.isRecording,
             isGlobalHotkeyRegistered: HotkeySettingsState.shared.isRegistered,
-            isHotkeyPhysicallyDown: isHotkeyPhysicallyDown,
             isTextFieldFocused: isFieldResponder,
             isFormFieldFocused: isFieldResponder && !PanelSearchState.shared.isFieldFocused,
             // A field that is mid-composition (Pinyin, Kana, Hangul) owns Esc to cancel the marked text.
@@ -586,8 +467,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             hasExpandedDevice: store.expandedDeviceId != nil,
             hasExpandedReminders: transient.hasExpandedReminders,
             hasExpandedOfflineDrawer: transient.hasExpandedOfflineDrawer,
-            hasFocusedDevice: store.focusedDeviceId != nil,
-            voiceInputEnabled: store.enableVoiceInput
+            hasFocusedDevice: store.focusedDeviceId != nil
         )
     }
 
@@ -610,8 +490,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         case .cancelPendingConfirmation:
             if store.pendingDiffPreview != nil {
                 store.cancelPendingDiffPreview()
-            } else {
-                store.declinePendingCloudRequest()
             }
         case .dismissConnectionDetail:
             PanelConnectionDetailState.shared.dismiss(restoreFocus: true)
@@ -626,7 +504,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             if hidePanel { MenuBarPanelController.shared.hidePanel() }
         case .leaveTextField(let dismissAssistant):
             if dismissAssistant {
-                SpeechInputController.shared.stop(andSubmit: false, store: store)
                 store.dismissAssistantBar()
             }
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -634,8 +511,8 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             performRoomOrder(action, store: store)
         case .endDeviceLayoutEditing:
             LayoutUIState.shared.endDeviceLayoutEditing()
-        case .presentAssistant(let voice):
-            store.presentAssistantBar(startVoice: voice)
+        case .presentAssistant:
+            store.presentAssistantBar()
         case .toggleQuickDrawer:
             let expanded = PanelQuickDrawerState.shared.toggle()
             if expanded {
@@ -651,7 +528,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         case .cycleRoom(let delta):
             cycleRoomOrConnectionStatus(delta: delta, store: store)
         case .dismissAssistantBar:
-            SpeechInputController.shared.stop(andSubmit: false, store: store)
             store.dismissAssistantBar()
         case .collapseExpandedDevice:
             store.expandedDeviceId = nil

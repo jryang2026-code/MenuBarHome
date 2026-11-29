@@ -6276,10 +6276,6 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   pointer-events: none;
   overflow: hidden;
 }
-#app[data-panel-theme="classic"] .cc-spotlight-mic {
-  color: #007aff;
-  border-radius: 999px;
-}
 #app[data-panel-theme="classic"] .cc-room-bar {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--theme-divider);

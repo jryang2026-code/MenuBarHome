@@ -9,22 +9,19 @@ public enum MenuBarIconBadge: Equatable, Sendable {
     case safetyAlert
 }
 
-/// Pure inputs needed to derive the menu-bar icon and badge from store + speech state.
+/// Pure inputs needed to derive the menu-bar icon and badge from store state.
 public struct MenuBarIconStateInput: Equatable, Sendable {
-    public var isListening: Bool
     public var miSessionBlocksControl: Bool
     public var activeDeviceCount: Int
     public var hasSafetyAlert: Bool
     public var panelHealth: PanelHealth
 
     public init(
-        isListening: Bool = false,
         miSessionBlocksControl: Bool = false,
         activeDeviceCount: Int = 0,
         hasSafetyAlert: Bool = false,
         panelHealth: PanelHealth = .ok
     ) {
-        self.isListening = isListening
         self.miSessionBlocksControl = miSessionBlocksControl
         self.activeDeviceCount = activeDeviceCount
         self.hasSafetyAlert = hasSafetyAlert
@@ -50,9 +47,7 @@ public struct MenuBarIconState: Equatable, Sendable {
 
     public static func resolve(_ input: MenuBarIconStateInput) -> MenuBarIconState {
         let symbolName: String
-        if input.isListening {
-            symbolName = "waveform"
-        } else if input.miSessionBlocksControl {
+        if input.miSessionBlocksControl {
             symbolName = "house.slash"
         } else if input.activeDeviceCount > 0 {
             symbolName = "house.fill"

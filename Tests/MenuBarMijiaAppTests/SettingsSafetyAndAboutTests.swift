@@ -10,7 +10,7 @@ struct SettingsSafetyAndAboutTests {
 
     @Test("Tabs 4 and 5 use Safety & Alerts and About & Diagnostics titles while preserving rawValues")
     func tabRenamingAndRawValueCompatibility() {
-        #expect(SettingsTab.allCases == [.general, .connection, .assistant, .privacy, .about])
+        #expect(SettingsTab.allCases == [.general, .connection, .privacy, .about])
         #expect(SettingsTab.privacy.rawValue == "privacy")
         #expect(SettingsTab.about.rawValue == "about")
         #expect(SettingsTab(rawValue: "privacy") == .privacy)
@@ -248,7 +248,7 @@ struct SettingsSafetyAndAboutTests {
         #expect(SettingsTopUpdateBanner.prompt(for: .checking, activeTab: .privacy) == nil)
         #expect(SettingsTopUpdateBanner.prompt(for: .upToDate(checkedAt: Date()), activeTab: .general) == nil)
 
-        for tab in [SettingsTab.general, .connection, .assistant, .privacy, .appearance] {
+        for tab in [SettingsTab.general, .connection, .privacy, .appearance] {
             #expect(
                 SettingsTopUpdateBanner.releaseToShow(updateState: .available(notesOnlyRelease), activeTab: tab) == notesOnlyRelease,
                 "Banner should appear on \(tab.rawValue)"

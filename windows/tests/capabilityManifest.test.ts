@@ -23,7 +23,6 @@ describe("Shared capability manifest (P1a)", () => {
     assert.deepEqual(manifest.entryFor("camera-live").dependsOn, ["camera"]);
     assert.equal(manifest.entryFor("xiaomi-cloud").defaultOnFreshInstall, false);
     assert.equal(manifest.entryFor("home-assistant").defaultOnFreshInstall, false);
-    assert.equal(manifest.entryFor("voice-input").platforms.windows, "partial");
     assert.equal(manifest.entryFor("light").defaultOnFreshInstall, true);
 
     const covered = new Set<string>(manifest.hostCoreCapabilityMatrixIds);
@@ -76,7 +75,7 @@ describe("Shared capability manifest (P1a)", () => {
 
     expectCode(mutate((c) => c.push({ ...c[0], id: "external-plugin" })), "unknown_capability_id");
     expectCode(mutate((c) => c.push(structuredClone(c[0]!))), "duplicate_capability_id");
-    expectCode(mutate((c) => { c[2]!.dependsOn = ["ai-assistant"]; c[3]!.dependsOn = ["voice-input"]; }), "dependency_cycle");
+    expectCode(mutate((c) => { c[2]!.dependsOn = [String(c[3]!.id)]; c[3]!.dependsOn = [String(c[2]!.id)]; }), "dependency_cycle");
     expectCode(mutate((c) => { c.pop(); }), "missing_capabilities");
     expectCode(mutate((c) => { for (const x of c) if (x.id === "camera") x.defaultOnFreshInstall = false; }), "invalid_default_dependency");
     expectCode(mutate((c) => { c[0]!.secretKey = "nope"; }), "unexpected_keys");

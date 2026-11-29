@@ -481,7 +481,7 @@ extension HomeStore {
             if homes != snapshot.homes { homes = snapshot.homes }
             if environmentReadings != snapshot.environmentReadings {
                 environmentReadings = snapshot.environmentReadings
-                maybeRefreshProactiveSuggestionsInBackground()
+                refreshProactiveSuggestionCacheIfStale()
             }
             if pendingLegacyMenuBarTargetMigration,
                let first = snapshot.environmentReadings.first(where: { $0.temperature != nil }) {
@@ -1417,10 +1417,6 @@ extension HomeStore {
         var complete = true
         if !logoutMiAccount() { complete = false }
         if !disconnectHomeAssistant() { complete = false }
-        if !AssistantConfig.removeAllStoredAPIKeys(defaults: userDefaults, vault: credentialVault) {
-            complete = false
-        }
-        revokeCloudConsent()
         HAPlaintextConsent.revokeAll(defaults: userDefaults)
         haPlaintextPrompt = nil
         if complete {
