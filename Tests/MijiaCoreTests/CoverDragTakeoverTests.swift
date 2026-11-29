@@ -7,8 +7,6 @@ import Testing
 /// second drag still waiting in its debounce never reached the provider and the card dropped back
 /// to the reported position. A report may end only the commands it actually confirmed.
 struct CoverDragTakeoverTests {
-    private typealias SleepGate = ScheduledCommandTestSupport.SleepGate
-
     /// A clock the test moves by hand. The cover lease is a timed one (`coverOptimisticLockDuration`),
     /// so the case that pins what a report may own after it expires must not wait on wall clock.
     private final class ManualClock: @unchecked Sendable {

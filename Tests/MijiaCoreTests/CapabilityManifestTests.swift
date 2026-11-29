@@ -54,9 +54,9 @@ struct CapabilityManifestTests {
         #expect(throws: CapabilityManifestError.duplicateCapabilityID("xiaomi-cloud")) {
             _ = try CapabilityManifest.parse(from: try mutate(base) { caps in caps.append(caps[0]) })
         }
-        #expect(throws: CapabilityManifestError.dependencyCycle([.feature(.proactiveSuggestions), .feature(.eventAutomation), .feature(.proactiveSuggestions)])) {
+        #expect(throws: CapabilityManifestError.dependencyCycle([.feature(.proactiveSuggestions), .feature(.sensorHistory), .feature(.proactiveSuggestions)])) {
             _ = try CapabilityManifest.parse(from: try mutate(base) { caps in
-                caps[2]["dependsOn"] = ["event-automation"]; caps[3]["dependsOn"] = ["proactive-suggestions"]
+                caps[2]["dependsOn"] = ["sensor-history"]; caps[3]["dependsOn"] = ["proactive-suggestions"]
             })
         }
         #expect(throws: CapabilityManifestError.missingCapabilities([.deviceCategory(.generic)])) {

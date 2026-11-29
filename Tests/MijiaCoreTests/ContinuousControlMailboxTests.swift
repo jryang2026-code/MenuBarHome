@@ -18,7 +18,7 @@ struct ContinuousControlMailboxTests {
         try await store.waitForTestSnapshot()
         await provider.holdSnapshots()
         await provider.holdNextExecute()
-        let sleepGate = ScheduledCommandTestSupport.SleepGate()
+        let sleepGate = SleepGate()
         let now = ContinuousClock.now
         store.controlSliderNow = { now }
         if lan {
@@ -82,7 +82,7 @@ struct ContinuousControlMailboxTests {
         let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
         try await store.waitForTestSnapshot()
         store.activeHAConfig = (url: "http://homeassistant.local", token: "")
-        let sleepGate = ScheduledCommandTestSupport.SleepGate()
+        let sleepGate = SleepGate()
         store.controlDebounceSleep = { _ in await sleepGate.sleep() }
         var confirmations = 0
         store.manualControlConfirmationHandler = { _ in

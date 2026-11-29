@@ -5,7 +5,7 @@
     "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
   ],
   "allFeatures": [
-    "camera-live", "event-automation",
+    "camera-live",
     "plug-energy", "proactive-suggestions", "sensor-history"
   ],
   "catalog": {
@@ -136,7 +136,7 @@
       "expectedSelection": {
         "enabledConnections": [],
         "enabledConnectionScopes": [],
-        "enabledFeatures": ["camera-live", "event-automation", "plug-energy", "proactive-suggestions", "sensor-history"],
+        "enabledFeatures": ["camera-live", "plug-energy", "proactive-suggestions", "sensor-history"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -158,7 +158,7 @@
         "enabledConnections": ["home-assistant", "xiaomi-cloud"],
         "enabledConnectionScopes": ["ha:http://home.local:8123", "mi:acctA"],
         "enabledFeatures": [
-          "camera-live", "event-automation",
+          "camera-live",
           "plug-energy", "proactive-suggestions", "sensor-history"
         ],
         "enabledCategories": [
@@ -183,7 +183,7 @@
         "enabledConnections": ["xiaomi-cloud"],
         "enabledConnectionScopes": ["mi:acctA"],
         "enabledFeatures": [
-          "camera-live", "event-automation",
+          "camera-live",
           "plug-energy", "proactive-suggestions", "sensor-history"
         ],
         "enabledCategories": [
@@ -223,7 +223,7 @@
       "current": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["event-automation", "camera-live", "sensor-history", "plug-energy"],
+        "enabledFeatures": ["camera-live", "sensor-history", "plug-energy"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "light", "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -232,7 +232,7 @@
       "proposed": {
         "enabledConnections": ["xiaomi-cloud", "home-assistant"],
         "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["event-automation", "camera-live", "sensor-history", "plug-energy"],
+        "enabledFeatures": ["camera-live", "sensor-history", "plug-energy"],
         "enabledCategories": [
           "appliance", "camera", "climate", "cover", "fan", "fridge", "generic",
           "plug", "sensor", "speaker", "tv", "vacuum", "valve"
@@ -240,14 +240,6 @@
       },
       "safetyPolicy": { "enabledSignals": ["leak"], "starredDeviceIds": [] },
       "references": {
-        "timers": [
-          { "id": "timer.study_off", "name": "10分钟后关书房灯", "partition": "waiting", "targetIds": ["light.study_desk"], "sourceScopes": ["mi:acctA"] },
-          { "id": "timer.group_missed", "name": "全屋灯组定时", "partition": "missed", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"] }
-        ],
-        "automations": [
-          { "id": "rule.night_lights", "name": "夜间关灯", "isEnabled": true, "action": { "kind": "quickAction", "quickAction": "lightsOff" }, "sourceScopes": ["mi:acctA"] },
-          { "id": "rule.disabled_light", "name": "已停用规则", "isEnabled": false, "action": { "kind": "devices", "targetIds": ["light.study_desk"] }, "sourceScopes": ["mi:acctA"] }
-        ],
         "quickActions": [
           { "id": "qa.lights_off", "name": "全屋关灯", "kind": "lightsOff", "targetIds": [], "isEnabled": true }
         ],
@@ -273,9 +265,6 @@
       "expectedDisposition": "requiresPauseConfirmation",
       "expectedCascadedCapabilities": ["light"],
       "expectedItemsToPause": [
-        { "kind": "waitingTimer", "id": "timer.study_off", "name": "10分钟后关书房灯", "connectionScopes": ["mi:acctA"], "affectedTargetIds": ["light.study_desk"], "affectedCapabilities": ["light"] },
-        { "kind": "missedTimer", "id": "timer.group_missed", "name": "全屋灯组定时", "connectionScopes": ["ha:http://home.local:8123", "mi:acctA"], "affectedTargetIds": ["light.living_main", "light.study_desk"], "affectedCapabilities": ["light"] },
-        { "kind": "automationRule", "id": "rule.night_lights", "name": "夜间关灯", "connectionScopes": ["ha:http://home.local:8123", "mi:acctA"], "affectedTargetIds": ["light.living_main", "light.study_desk"], "affectedCapabilities": ["light"] },
         { "kind": "quickAction", "id": "qa.lights_off", "name": "全屋关灯", "connectionScopes": ["ha:http://home.local:8123", "mi:acctA"], "affectedTargetIds": ["light.living_main", "light.study_desk"], "affectedCapabilities": ["light"] }
       ],
       "expectedSoftNotices": [
@@ -312,7 +301,7 @@
       },
       "safetyPolicy": { "enabledSignals": ["leak"], "starredDeviceIds": [] },
       "references": {
-        "timers": [], "automations": [], "quickActions": [],
+        "quickActions": [],
         "scenes": [], "deviceGroups": [],
         "preferences": {
           "favoriteDeviceIds": ["sensor.kitchen_leak"], "aliasDeviceIds": ["climate.bedroom_ac"],
@@ -361,7 +350,7 @@
       },
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
       "references": {
-        "timers": [], "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
+        "quickActions": [], "scenes": [], "deviceGroups": [],
         "preferences": {
           "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
           "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
@@ -386,113 +375,7 @@
       "expectLeakAlertWhenSensorTriggers": false
     },
     {
-      "id": "disable_ha_connection_pauses_scene_automation_and_dynamic_all_off",
-      "current": {
-        "enabledConnections": ["xiaomi-cloud", "home-assistant"],
-        "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": ["event-automation"],
-        "enabledCategories": ["light", "tv"]
-      },
-      "proposed": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": ["event-automation"],
-        "enabledCategories": ["light", "tv"]
-      },
-      "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
-      "references": {
-        "timers": [
-          { "id": "timer.foreign_ha", "name": "HA异源定时", "partition": "foreign", "targetIds": ["light.living_main"], "sourceScopes": ["ha:http://home.local:8123"] }
-        ],
-        "automations": [
-          { "id": "rule.movie_scene", "name": "连上家庭Wi-Fi开观影", "isEnabled": true, "action": { "kind": "scene", "sceneId": "scene.ha_movie" }, "sourceScopes": ["ha:http://home.local:8123"] },
-          { "id": "rule.leave_all_off", "name": "离家全关", "isEnabled": true, "action": { "kind": "dynamicAllOff" }, "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"] }
-        ],
-        "quickActions": [
-          { "id": "qa.lights_off", "name": "全屋关灯", "kind": "lightsOff", "targetIds": [], "isEnabled": true }
-        ],
-        "scenes": [
-          { "id": "scene.ha_movie", "name": "观影模式", "connection": "home-assistant", "sourceScope": "ha:http://home.local:8123", "isSourceAvailable": true },
-          { "id": "scene.mi_sleep", "name": "晚安场景", "connection": "xiaomi-cloud", "sourceScope": "mi:acctA", "isSourceAvailable": true }
-        ],
-        "deviceGroups": [],
-        "preferences": {
-          "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
-          "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
-        },
-        "corruptedStoreReasons": [],
-        "expectedGeneration": 5,
-        "currentGeneration": 5
-      },
-      "expectedDisposition": "requiresPauseConfirmation",
-      "expectedCascadedCapabilities": ["home-assistant"],
-      "expectedItemsToPause": [
-        { "kind": "foreignTimer", "id": "timer.foreign_ha", "name": "HA异源定时", "connectionScopes": ["ha:http://home.local:8123"], "affectedTargetIds": ["light.living_main"], "affectedCapabilities": ["home-assistant"] },
-        { "kind": "automationRule", "id": "rule.movie_scene", "name": "连上家庭Wi-Fi开观影", "connectionScopes": ["ha:http://home.local:8123"], "affectedTargetIds": ["scene.ha_movie"], "affectedCapabilities": ["home-assistant"] },
-        { "kind": "automationRule", "id": "rule.leave_all_off", "name": "离家全关", "connectionScopes": ["ha:http://home.local:8123"], "affectedTargetIds": ["light.living_main"], "affectedCapabilities": ["home-assistant"] }
-      ],
-      "expectedSoftNotices": [
-        { "kind": "manualScenesMayControlHiddenDevices", "affectedIds": ["scene.mi_sleep"] }
-      ],
-      "expectedBlockingReasons": [],
-      "expectedPreservedPreferenceDeviceIds": [],
-      "expectedPartition": {
-        "availableDeviceIds": ["light.study_desk"],
-        "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": ["light.study_desk"],
-        "readPlanKeys": ["101.2.1", "101.2.2"],
-        "showsHiddenSafetyNotice": false
-      },
-      "expectLeakAlertWhenSensorTriggers": null
-    },
-    {
-      "id": "disable_single_mi_account_keeps_xiaomi_cloud_enabled_and_pauses_only_that_account",
-      "current": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA", "mi:acctB"],
-        "enabledFeatures": ["event-automation"],
-        "enabledCategories": ["light", "sensor"]
-      },
-      "proposed": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": ["event-automation"],
-        "enabledCategories": ["light", "sensor"]
-      },
-      "safetyPolicy": { "enabledSignals": ["smoke"], "starredDeviceIds": [] },
-      "references": {
-        "timers": [
-          { "id": "timer.accta_desk", "name": "书房灯定时", "partition": "waiting", "targetIds": ["light.study_desk"], "sourceScopes": ["mi:acctA"] },
-          { "id": "timer.acctb_check", "name": "父母家设备定时", "partition": "waiting", "targetIds": ["sensor.acctb_smoke"], "sourceScopes": ["mi:acctB"] }
-        ],
-        "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
-        "preferences": {
-          "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
-          "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
-        },
-        "corruptedStoreReasons": [],
-        "expectedGeneration": 1,
-        "currentGeneration": 1
-      },
-      "expectedDisposition": "requiresPauseConfirmation",
-      "expectedCascadedCapabilities": [],
-      "expectedItemsToPause": [
-        { "kind": "waitingTimer", "id": "timer.acctb_check", "name": "父母家设备定时", "connectionScopes": ["mi:acctB"], "affectedTargetIds": ["sensor.acctb_smoke"], "affectedCapabilities": ["xiaomi-cloud"] }
-      ],
-      "expectedSoftNotices": [],
-      "expectedBlockingReasons": [],
-      "expectedPreservedPreferenceDeviceIds": [],
-      "expectedPartition": {
-        "availableDeviceIds": ["light.study_desk", "sensor.kitchen_leak", "sensor.study_th"],
-        "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": ["light.study_desk", "sensor.kitchen_leak", "sensor.study_th"],
-        "readPlanKeys": ["101.2.1", "101.2.2", "105.2.1", "105.3.1", "106.2.1", "106.2.2"],
-        "showsHiddenSafetyNotice": false
-      },
-      "expectLeakAlertWhenSensorTriggers": null
-    },
-    {
-      "id": "unresolved_multisource_ownership_and_stale_generation_block_deactivation",
+      "id": "corrupted_store_and_stale_generation_block_deactivation",
       "current": {
         "enabledConnections": ["xiaomi-cloud"],
         "enabledConnectionScopes": ["mi:acctA", "mi:acctB"],
@@ -507,15 +390,12 @@
       },
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
       "references": {
-        "timers": [
-          { "id": "timer.unindexed_target", "name": "未知归属定时", "partition": "waiting", "targetIds": ["light.unloaded_999"], "sourceScopes": ["mi:acctA", "mi:acctB"] }
-        ],
-        "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
+        "quickActions": [], "scenes": [], "deviceGroups": [],
         "preferences": {
           "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
           "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
         },
-        "corruptedStoreReasons": ["automation_rules_v1"],
+        "corruptedStoreReasons": ["panel_groups_v1"],
         "expectedGeneration": 3,
         "currentGeneration": 4
       },
@@ -525,8 +405,7 @@
       "expectedSoftNotices": [],
       "expectedBlockingReasons": [
         { "kind": "stalePreviewGeneration", "referenceId": "generation", "detail": "3!=4" },
-        { "kind": "corruptedReferenceStore", "referenceId": "automation_rules_v1", "detail": "automation_rules_v1" },
-        { "kind": "unresolvedReferenceOwnership", "referenceId": "timer.unindexed_target", "detail": "light.unloaded_999" }
+        { "kind": "corruptedReferenceStore", "referenceId": "panel_groups_v1", "detail": "panel_groups_v1" }
       ],
       "expectedPreservedPreferenceDeviceIds": [],
       "expectedPartition": {
@@ -554,8 +433,6 @@
       },
       "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
       "references": {
-        "timers": [],
-        "automations": [],
         "quickActions": [
           { "id": "qa.study_mix", "name": "书房灯插同关", "kind": "deviceGroup", "targetIds": ["group.study_mix"], "isEnabled": true }
         ],
@@ -578,96 +455,6 @@
       ],
       "expectedSoftNotices": [],
       "expectedBlockingReasons": [],
-      "expectedPreservedPreferenceDeviceIds": [],
-      "expectedPartition": {
-        "availableDeviceIds": ["light.study_desk"],
-        "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": ["light.study_desk"],
-        "readPlanKeys": ["101.2.1", "101.2.2"],
-        "showsHiddenSafetyNotice": false
-      },
-      "expectLeakAlertWhenSensorTriggers": null
-    },
-    {
-      "id": "disable_connection_with_retained_scope_pauses_unindexed_single_source_timer",
-      "current": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "proposed": {
-        "enabledConnections": [],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
-      "references": {
-        "timers": [
-          { "id": "timer.unindexed_mi", "name": "未缓存米家定时", "partition": "waiting", "targetIds": ["light.unloaded_mi"], "sourceScopes": ["mi:acctA"] }
-        ],
-        "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
-        "preferences": {
-          "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
-          "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
-        },
-        "corruptedStoreReasons": [],
-        "expectedGeneration": 1,
-        "currentGeneration": 1
-      },
-      "expectedDisposition": "requiresPauseConfirmation",
-      "expectedCascadedCapabilities": ["xiaomi-cloud"],
-      "expectedItemsToPause": [
-        { "kind": "waitingTimer", "id": "timer.unindexed_mi", "name": "未缓存米家定时", "connectionScopes": ["mi:acctA"], "affectedTargetIds": ["light.unloaded_mi"], "affectedCapabilities": ["xiaomi-cloud"] }
-      ],
-      "expectedSoftNotices": [],
-      "expectedBlockingReasons": [],
-      "expectedPreservedPreferenceDeviceIds": [],
-      "expectedPartition": {
-        "availableDeviceIds": [],
-        "hiddenSafetyRetainedDeviceIds": [],
-        "safetyEvaluationDeviceIds": [],
-        "readPlanKeys": [],
-        "showsHiddenSafetyNotice": false
-      },
-      "expectLeakAlertWhenSensorTriggers": null
-    },
-    {
-      "id": "disable_connection_with_retained_scope_blocks_unindexed_cross_source_timer",
-      "current": {
-        "enabledConnections": ["xiaomi-cloud", "home-assistant"],
-        "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "proposed": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "safetyPolicy": { "enabledSignals": [], "starredDeviceIds": [] },
-      "references": {
-        "timers": [
-          { "id": "timer.unindexed_cross", "name": "跨平台未缓存定时", "partition": "waiting", "targetIds": ["light.unloaded_cross"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"] }
-        ],
-        "automations": [], "quickActions": [], "scenes": [], "deviceGroups": [],
-        "preferences": {
-          "favoriteDeviceIds": [], "aliasDeviceIds": [], "customOrderDeviceIds": [],
-          "menuBarTargetDeviceIds": [], "pinnedSourceDeviceIds": [], "cameraPreferenceDeviceIds": []
-        },
-        "corruptedStoreReasons": [],
-        "expectedGeneration": 1,
-        "currentGeneration": 1
-      },
-      "expectedDisposition": "blocked",
-      "expectedCascadedCapabilities": ["home-assistant"],
-      "expectedItemsToPause": [],
-      "expectedSoftNotices": [],
-      "expectedBlockingReasons": [
-        { "kind": "unresolvedReferenceOwnership", "referenceId": "timer.unindexed_cross", "detail": "light.unloaded_cross" }
-      ],
       "expectedPreservedPreferenceDeviceIds": [],
       "expectedPartition": {
         "availableDeviceIds": ["light.study_desk"],
@@ -925,134 +712,6 @@
       "expectedWriteCount": 2,
       "expectedRejectedTargetId": null,
       "expectedRejectionCode": null
-    }
-  ],
-  "pausedTimerResumeCases": [
-    {
-      "id": "re_enabled_future_timer_arms_waiting",
-      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctA"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["climate", "light"]
-      },
-      "expectedDisposition": "armWaiting"
-    },
-    {
-      "id": "re_enabled_expired_timer_moves_to_missed_for_confirmation",
-      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"] },
-      "fireAtEpochSeconds": 1200,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctA"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["climate", "light"]
-      },
-      "expectedDisposition": "moveToMissed"
-    },
-    {
-      "id": "still_disabled_target_keeps_timer_paused",
-      "timer": { "id": "timer.ac_cool", "name": "开主卧空调", "partition": "waiting", "targetIds": ["climate.bedroom_ac"], "sourceScopes": ["mi:acctA"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctA"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "expectedDisposition": "keepPaused"
-    },
-    {
-      "id": "changed_ha_server_scope_partitions_foreign",
-      "timer": { "id": "timer.ha_light", "name": "关客厅灯", "partition": "waiting", "targetIds": ["light.living_main"], "sourceScopes": ["ha:http://home.local:8123"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["ha:http://other-ha.local:8123", "mi:acctA"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud", "home-assistant"],
-        "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123", "ha:http://other-ha.local:8123"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "expectedDisposition": "partitionForeign"
-    },
-    {
-      "id": "re_enabled_group_timer_expands_device_group_and_arms_waiting",
-      "timer": { "id": "timer.group_lights", "name": "全屋关灯定时", "partition": "waiting", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "pausedCapabilities": ["light"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud", "home-assistant"],
-        "enabledConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "expectedDisposition": "armWaiting"
-    },
-    {
-      "id": "partially_disabled_cross_source_group_timer_stays_paused",
-      "timer": { "id": "timer.group_lights", "name": "全屋关灯定时", "partition": "waiting", "targetIds": ["group.all_lights"], "sourceScopes": ["mi:acctA", "ha:http://home.local:8123"], "pausedCapabilities": ["home-assistant"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctA", "ha:http://home.local:8123"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "expectedDisposition": "keepPaused"
-    },
-    {
-      "id": "missing_target_timer_stays_paused_while_category_still_disabled",
-      "timer": { "id": "timer.removed_ac", "name": "已删空调定时", "partition": "waiting", "targetIds": ["climate.removed_ac"], "sourceScopes": ["mi:acctA"], "pausedCapabilities": ["climate"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctA"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "expectedDisposition": "keepPaused"
-    },
-    {
-      "id": "missing_target_timer_moves_to_missed_when_category_reenabled",
-      "timer": { "id": "timer.removed_ac", "name": "已删空调定时", "partition": "waiting", "targetIds": ["climate.removed_ac"], "sourceScopes": ["mi:acctA"], "pausedCapabilities": ["climate"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctA"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctA"],
-        "enabledFeatures": [],
-        "enabledCategories": ["climate", "light"]
-      },
-      "expectedDisposition": "moveToMissed"
-    },
-    {
-      "id": "switched_mi_account_partitions_foreign_before_missing_target_check",
-      "timer": { "id": "timer.accta_missing", "name": "旧账号缺目标定时", "partition": "waiting", "targetIds": ["light.accta_only"], "sourceScopes": ["mi:acctA"], "pausedCapabilities": ["light"] },
-      "fireAtEpochSeconds": 2000,
-      "nowEpochSeconds": 1500,
-      "activeConnectionScopes": ["mi:acctB"],
-      "selection": {
-        "enabledConnections": ["xiaomi-cloud"],
-        "enabledConnectionScopes": ["mi:acctB"],
-        "enabledFeatures": [],
-        "enabledCategories": ["light"]
-      },
-      "expectedDisposition": "partitionForeign"
     }
   ],
   "deviceTypeMapping": {

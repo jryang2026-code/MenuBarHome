@@ -186,11 +186,6 @@ extension HomeStore {
         miSessionExpiryTimerTask = nil
         assistantResetTask?.cancel()
         assistantResetTask = nil
-        for task in scheduledTasks.values {
-            task.cancel()
-        }
-        scheduledTasks.removeAll()
-        scheduledTaskTokens.removeAll()
 
         readBackTickets.reset()
         releaseReadBackEcho()

@@ -297,37 +297,6 @@ struct LocalizationTests {
         #expect(L10n.fill("亮度 *%（*）", with: ["60", "书房"]) == "亮度 60%（书房）")
     }
 
-    @Test("Traditional Chinese timer descriptions use the shipped resource table")
-    func traditionalTimerDescriptions() {
-        L10n.$overrideLanguage.withValue(.zhHant) {
-            #expect(DelayPhrase.describe(30) == "30 秒後")
-            #expect(DelayPhrase.describe(90) == "1 分鐘 30 秒後")
-            #expect(DelayPhrase.describe(600) == "10 分鐘後")
-            #expect(DelayPhrase.describe(3600) == "1 小時後")
-            #expect(DelayPhrase.describe(3630) == "1 小時 30 秒後")
-            #expect(DelayPhrase.describe(3690) == "1 小時 1 分鐘 30 秒後")
-            #expect(DelayPhrase.describe(5400) == "1 小時 30 分鐘後")
-        }
-        L10n.$overrideLanguage.withValue(.zhHans) {
-            #expect(DelayPhrase.describe(30) == "30 秒后")
-            #expect(DelayPhrase.describe(90) == "1 分钟 30 秒后")
-            #expect(DelayPhrase.describe(600) == "10 分钟后")
-            #expect(DelayPhrase.describe(3600) == "1 小时后")
-            #expect(DelayPhrase.describe(3630) == "1 小时 30 秒后")
-            #expect(DelayPhrase.describe(3690) == "1 小时 1 分钟 30 秒后")
-            #expect(DelayPhrase.describe(5400) == "1 小时 30 分钟后")
-        }
-        L10n.$overrideLanguage.withValue(.en) {
-            #expect(DelayPhrase.describe(30) == "In 30s: ")
-            #expect(DelayPhrase.describe(90) == "In 1m 30s: ")
-            #expect(DelayPhrase.describe(600) == "In 10m: ")
-            #expect(DelayPhrase.describe(3600) == "In 1h: ")
-            #expect(DelayPhrase.describe(3630) == "In 1h 30s: ")
-            #expect(DelayPhrase.describe(3690) == "In 1h 1m 30s: ")
-            #expect(DelayPhrase.describe(5400) == "In 1h 30m: ")
-        }
-    }
-
     @Test("Traditional Chinese voice input toggle and descriptions use the shipped resource table")
     func traditionalVoiceInputToggle() {
         let toggleCaptionZh = "开启后，面板顶部显示麦克风按钮，也能按 V 或长按菜单栏图标、全局快捷键说话。关闭后隐藏麦克风按钮，也不会启动语音识别。"
@@ -533,20 +502,9 @@ struct LocalizationTests {
         }
     }
 
-    @Test("DelayPhrase and UndoPhrase support English spoken timers and undo commands")
-    func englishDelayAndUndoPhrases() throws {
-        try L10n.$overrideLanguage.withValue(.en) {
-            let match = try #require(DelayPhrase.extract("in 10 minutes turn off study light"))
-            #expect(match.delay == 600)
-            #expect(match.remainder == "turn off study light")
-            #expect(DelayPhrase.describe(match.delay) == "In 10m: ")
-
-            let secMatch = try #require(DelayPhrase.extract("after 30 seconds turn on bedside lamp"))
-            #expect(secMatch.delay == 30)
-            #expect(secMatch.remainder == "turn on bedside lamp")
-
-            #expect(DelayPhrase.isCancel("cancel timer"))
-            #expect(DelayPhrase.isCancel("clear all timers"))
+    @Test("UndoPhrase supports English spoken undo commands")
+    func englishUndoPhrases() {
+        L10n.$overrideLanguage.withValue(.en) {
             #expect(UndoPhrase.isUndo("undo"))
             #expect(UndoPhrase.isUndo("undo that"))
             #expect(UndoPhrase.isUndo("revert"))

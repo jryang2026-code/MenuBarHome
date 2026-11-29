@@ -6,8 +6,6 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct FacetDragConfirmationTests {
-    private typealias SleepGate = ScheduledCommandTestSupport.SleepGate
-
     private static func waterHeater(
         id: String = "wh",
         cardTarget: Double? = 40,

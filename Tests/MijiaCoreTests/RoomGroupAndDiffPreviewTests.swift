@@ -78,7 +78,7 @@ struct RoomGroupAndDiffPreviewTests {
 
     private struct HeldCoverWriteProvider: HomeProvider {
         let mock: MockHomeProvider
-        let gate: ScheduledCommandTestSupport.SleepGate
+        let gate: SleepGate
 
         func events() -> AsyncStream<HomeProviderEvent> { mock.events() }
         func refreshNow() async { await mock.refreshNow() }
@@ -94,7 +94,7 @@ struct RoomGroupAndDiffPreviewTests {
             dev(id, .cover(.init(entityId: "cover.\(id)", subtype: .curtain, positionPercent: position,
                                  reportedPositionPercent: position, positionWritable: true, motion: .stopped)))
         }
-        let gate = ScheduledCommandTestSupport.SleepGate()
+        let gate = SleepGate()
         let provider = MockHomeProvider(snapshot: .init(devices: [curtain("c1", 25), curtain("c2", 40)]))
         let store = HomeStore(provider: HeldCoverWriteProvider(mock: provider, gate: gate),
                               defaultsSuiteName: "test.roomgroup.\(UUID())")

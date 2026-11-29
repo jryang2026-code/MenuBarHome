@@ -7,8 +7,6 @@ struct GoldenCorpusTests {
         let devices: [CorpusDevice]
         let intentCases: [IntentCase]
         let commandValidationCases: [CommandValidationCase]
-        let delayCases: [DelayCase]
-        let cancelCases: [CancelCase]
         let undoCases: [UndoCase]
         /// Extra device catalogs whose names collide with category words or whose power is read-only.
         let catalogCases: [CatalogCase]
@@ -504,17 +502,6 @@ struct GoldenCorpusTests {
         let expectedFanPercent: Int?
     }
 
-    private struct DelayCase: Decodable {
-        let utterance: String
-        let seconds: TimeInterval?
-        let remainder: String?
-    }
-
-    private struct CancelCase: Decodable {
-        let utterance: String
-        let isCancel: Bool
-    }
-
     private struct UndoCase: Decodable {
         let utterance: String
         let isUndo: Bool
@@ -805,7 +792,7 @@ struct GoldenCorpusTests {
         throw CocoaError(.fileNoSuchFile)
     }
 
-    @Test("Cross-platform golden JSON corpus matches MijiaCore LocalIntentParser, DelayPhrase, and UndoPhrase")
+    @Test("Cross-platform golden JSON corpus matches MijiaCore LocalIntentParser and UndoPhrase")
     func goldenCorpusParity() throws {
         let fixtureURL = try Self.locateGoldenFixture("Tests/Fixtures/intent_golden.json")
         let data = try Data(contentsOf: fixtureURL)
@@ -835,20 +822,6 @@ struct GoldenCorpusTests {
             if let percent = item.expectedFanPercent, let entityId = item.expectedEntityId {
                 #expect(effect?.command == .setFanPercentage(entityId: entityId, percent: percent), "\(item.name)")
             }
-        }
-
-        for item in corpus.delayCases {
-            if let seconds = item.seconds, let remainder = item.remainder {
-                let got = try #require(DelayPhrase.extract(item.utterance), "\(item.utterance)")
-                #expect(got.delay == seconds, "\(item.utterance)")
-                #expect(got.remainder == remainder, "\(item.utterance)")
-            } else {
-                #expect(DelayPhrase.extract(item.utterance) == nil, "\(item.utterance)")
-            }
-        }
-
-        for item in corpus.cancelCases {
-            #expect(DelayPhrase.isCancel(item.utterance) == item.isCancel, "\(item.utterance)")
         }
 
         for item in corpus.undoCases {
@@ -1790,13 +1763,9 @@ struct GoldenCorpusTests {
             let id: String, targets: [Target], selection: CapabilitySelection
             let expectedAllowed: Bool, expectedWriteCount: Int, expectedRejectedTargetId: String?, expectedRejectionCode: String?
         }
-        struct ResumeCase: Decodable {
-            let id: String, timer: TimerReference, fireAtEpochSeconds: Int, nowEpochSeconds: Int
-            let activeConnectionScopes: [String], selection: CapabilitySelection, expectedDisposition: PausedTimerResumeDisposition
-        }
         let version: Int, allCategories: [DeviceCategoryID], allFeatures: [FeatureID]
         let catalog: Catalog, invalidDeviceCases: [InvalidDeviceCase], upgradeCases: [UpgradeCase], deactivationCases: [DeactivationCase]
-        let writeGateCases: [WriteGateCase], planGateCases: [PlanGateCase], pausedTimerResumeCases: [ResumeCase]
+        let writeGateCases: [WriteGateCase], planGateCases: [PlanGateCase]
     }
 
     @Test("Shared capability selection and reference verdicts match capability_selection_golden.json")
@@ -1889,15 +1858,6 @@ struct GoldenCorpusTests {
             #expect(v.writeCount == c.expectedWriteCount, "\(c.id)")
             #expect(v.rejectedTargetId == c.expectedRejectedTargetId, "\(c.id)")
             #expect(v.rejectionReason?.code == c.expectedRejectionCode, "\(c.id)")
-        }
-
-        for c in corpus.pausedTimerResumeCases {
-            let d = CapabilityReferenceEngine.revalidatePausedTimer(
-                timer: c.timer, fireAtEpochSeconds: c.fireAtEpochSeconds, nowEpochSeconds: c.nowEpochSeconds,
-                activeConnectionScopes: Set(c.activeConnectionScopes), selection: c.selection,
-                devices: corpus.catalog.devices, scenes: corpus.catalog.scenes, deviceGroups: corpus.catalog.deviceGroups
-            )
-            #expect(d == c.expectedDisposition, "\(c.id)")
         }
     }
 }

@@ -27,17 +27,5 @@ struct SafetyWakeScheduleTests {
         #expect(nextSafetyWake(
             now: now, alertCheck: nil, weeklyReport: nil, updateCheck: nil, event: event
         ) == now)
-
-        let fireDate = now - 61
-        #expect(event.rearmedCommandDelay(now: now, fireDate: fireDate) == 0)
-        #expect(scheduledCommandIsMissed(now: now, fireDate: fireDate))
-        #expect(!scheduledCommandIsMissed(now: now, fireDate: now - 60))
-    }
-
-    @Test func backwardClockChangeRearmsAtOriginalWallTime() {
-        let fireDate = now + 90
-        #expect(SafetyWakeEvent.clockChanged.rearmedCommandDelay(now: now, fireDate: fireDate) == 90)
-        #expect(SafetyWakeEvent.systemWake.rearmedCommandDelay(now: now, fireDate: fireDate) == nil)
-        #expect(SafetyWakeEvent.timeZoneChanged.rearmedCommandDelay(now: now, fireDate: fireDate) == nil)
     }
 }

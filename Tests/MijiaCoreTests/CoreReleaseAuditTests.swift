@@ -473,10 +473,6 @@ struct CoreReleaseAuditTests {
         #expect(AppURLParser.parse(URL(string: "menumijia://temperature?device=dev_ac&celsius=2e1")!) == nil)
         #expect(AppURLParser.parse(URL(string: "menumijia://temperature?device=dev_ac&celsius=25.5")!) == .temperature(deviceId: "dev_ac", celsius: 25.5))
 
-        let powerRule = AutomationRule(trigger: .powerConnected, action: .quickAction(.lightsOff))
-        #expect(MacContextAutomation.events(for: powerRule, previous: MacContextSnapshot(powerSource: .unknown), current: MacContextSnapshot(powerSource: .ac), at: now).isEmpty)
-        #expect(!MacContextAutomation.events(for: powerRule, previous: MacContextSnapshot(powerSource: .battery), current: MacContextSnapshot(powerSource: .ac), at: now).isEmpty)
-
         let home = DeviceSynthesizer.synthesize(
             areas: [HAAreaEntry(area_id: "bath", name: "浴室")],
             devices: [HADeviceEntry(id: "dev_cover", area_id: "bath", name: "浴室窗帘")],

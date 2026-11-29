@@ -28,6 +28,12 @@ extension HomeStore {
         return baseVisible.filter { !folded.contains($0.id) }
     }
 
+    /// Scenes an external entry point may list and trigger: empty when Home Assistant is turned off
+    /// outside demo mode.
+    public var visibleScenes: [HomeScene] {
+        scenes.filter { homeBackend == .demo || evaluateSceneControlGate(sceneId: $0.id).allowed }
+    }
+
     /// Executes a built-in quick action or undo scene requested via `menumijia://scene?name=...`.
     public func executeBuiltInURLScene(_ builtIn: BuiltInURLScene) async -> (message: String, isError: Bool) {
         switch builtIn {
@@ -36,8 +42,7 @@ extension HomeStore {
                 return (L10n.tr("不支持的快捷动作", "Unsupported quick action"), true)
             }
             guard let task = executeQuickAction(
-                action, undoBannerDuration: nil, recordsHabits: true, respectScreenLock: true,
-                automationGeneration: nil
+                action, undoBannerDuration: nil, recordsHabits: true, respectScreenLock: true
             ) else {
                 return (
                     L10n.tr("当前无需执行「\(action.title)」", "No devices need \"\(action.title)\""),

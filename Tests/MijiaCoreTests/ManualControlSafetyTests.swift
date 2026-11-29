@@ -206,19 +206,11 @@ struct ManualControlSafetyTests {
         #expect(await store.togglePrimary(light)?.value == true)
     }
 
-    @Test("Automation still runs while locked; a direct assistant plan does not")
+    @Test("A direct assistant plan is blocked while the Mac is locked")
     @MainActor
-    func lockExemptsAutomationOnly() async throws {
+    func lockBlocksAssistantPlan() async throws {
         let (store, mock) = try await makeStore([Self.light])
         store.setScreenLocked(true)
-
-        _ = await store.runAutomation(
-            intents: [DeviceIntent(targetId: Self.light.id, operation: .power(true))],
-            title: "锁屏自动化"
-        )
-        let commands = await mock.executedCommands
-        #expect(commands.contains(.setLightPower(entityId: "light.study", isOn: true)))
-        #expect(store.devices.first?.isActiveOn == true)
 
         _ = await store.executeIntentPlan(
             IntentPlan(
@@ -229,7 +221,7 @@ struct ManualControlSafetyTests {
             recordedUtterance: "关灯",
             origin: .userInitiated
         )
-        #expect(await mock.executedCommands.count == commands.count, "The locked direct command must send nothing")
+        #expect(await mock.executedCommands.isEmpty, "The locked direct command must send nothing")
         if case .failed(let message) = store.assistantState {
             #expect(message == store.screenLockBlockedMessage)
         } else {
@@ -318,14 +310,9 @@ struct ManualControlSafetyTests {
         #expect(store.devices.first(where: { $0.id == onLight.id })?.isActiveOn == true)
         #expect(store.devices.first(where: { $0.id == plug.id })?.isActiveOn == false)
 
-        _ = await store.runAutomation(
-            intents: [DeviceIntent(targetId: plug.id, operation: .power(true))],
-            title: "开启插座"
-        )
-        _ = await store.runAutomation(
-            intents: [DeviceIntent(targetId: onLight.id, operation: .power(false))],
-            title: "关闭书房灯"
-        )
+        store.manualControlConfirmationHandler = { _ in true }
+        _ = await store.togglePrimary(try #require(store.devices.first(where: { $0.id == plug.id })))?.value
+        _ = await store.togglePrimary(try #require(store.devices.first(where: { $0.id == onLight.id })))?.value
         _ = await store.turnAllOff()?.value
         store.manualControlConfirmationHandler = { _ in false }
         let aborted = store.undoTurnAllOff()

@@ -64,13 +64,11 @@ struct IntentCoverageBaselineTests {
     }
 
     private static func classify(_ text: String, devices: [SmartDevice], scenes: [HomeScene]) -> Outcome {
-        let delay = DelayPhrase.extract(text)
-        let utterance = delay?.remainder ?? text
-        if let query = LocalIntentParser.stateQuery(in: utterance) {
-            return delay == nil && query.answer(devices: devices) != nil ? .local : .none
+        if let query = LocalIntentParser.stateQuery(in: text) {
+            return query.answer(devices: devices) != nil ? .local : .none
         }
-        if DelayPhrase.isCancel(text) || UndoPhrase.isUndo(text) { return .none }
-        return LocalIntentParser.parse(utterance, devices: devices, scenes: scenes) == nil ? .model : .local
+        if UndoPhrase.isUndo(text) { return .none }
+        return LocalIntentParser.parse(text, devices: devices, scenes: scenes) == nil ? .model : .local
     }
 
     private static func loadCorpus() throws -> Corpus {

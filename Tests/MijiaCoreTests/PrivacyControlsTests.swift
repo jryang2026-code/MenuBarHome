@@ -3,7 +3,11 @@ import Testing
 @testable import MijiaCore
 
 struct PrivacyControlsTests {
-    static let ceiling = AssistantScheduleTests.ceiling
+    static let ceiling = SmartDevice(
+        id: "dev_study_ceiling", name: "书房吸顶灯", roomId: "shu_fang", roomName: "书房",
+        model: "yeelink.light.ceiling20", isOnline: true,
+        kind: .light(LightSpec(entityId: "light.study_ceiling", isOn: true))
+    )
 
     @Test("Learned habits list as readable items that can be forgotten one by one")
     func readableItemsAndForget() {

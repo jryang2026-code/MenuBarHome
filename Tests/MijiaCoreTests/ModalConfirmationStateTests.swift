@@ -6,8 +6,6 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ModalConfirmationStateTests {
-    private typealias SleepGate = ScheduledCommandTestSupport.SleepGate
-
     private actor ScriptedProvider: HomeProvider {
         private let initialSnapshot: SynthesizedHome
         private(set) var executedCommands: [DeviceCommand] = []

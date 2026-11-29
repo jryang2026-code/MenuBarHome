@@ -152,53 +152,10 @@ public struct DeviceSetPartition: Codable, Equatable, Sendable {
     public let safetyEvaluationDeviceIds: [String], readPlanKeys: [String], showsHiddenSafetyNotice: Bool
 }
 
-public enum TimerPartition: String, CaseIterable, Codable, Hashable, Sendable { case waiting, missed, foreign }
 public enum QuickActionReferenceKind: String, CaseIterable, Codable, Hashable, Sendable {
     case lightsOff, softNightLight, climateSleepOff, deviceGroup
     public var targetCategories: Set<DeviceCategoryID> {
         switch self { case .lightsOff, .softNightLight: [.light]; case .climateSleepOff: [.climate, .fan]; case .deviceGroup: [] }
-    }
-}
-
-public struct TimerReference: Codable, Equatable, Sendable {
-    public let id: String, name: String, partition: TimerPartition, targetIds: [String], sourceScopes: [String]
-    public let pausedCapabilities: [CapabilityID]
-    private enum CodingKeys: String, CodingKey { case id, name, partition, targetIds, sourceScopes, pausedCapabilities }
-    public init(
-        id: String, name: String, partition: TimerPartition, targetIds: [String],
-        sourceScopes: [String], pausedCapabilities: [CapabilityID] = []
-    ) {
-        self.id = id; self.name = name; self.partition = partition; self.targetIds = targetIds
-        self.sourceScopes = sourceScopes; self.pausedCapabilities = pausedCapabilities
-    }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id); name = try c.decode(String.self, forKey: .name)
-        partition = try c.decode(TimerPartition.self, forKey: .partition)
-        targetIds = try c.decode([String].self, forKey: .targetIds); sourceScopes = try c.decode([String].self, forKey: .sourceScopes)
-        pausedCapabilities = try c.decodeIfPresent([CapabilityID].self, forKey: .pausedCapabilities) ?? []
-    }
-}
-
-public enum AutomationReferenceAction: Decodable, Equatable, Sendable {
-    case devices([String]), quickAction(QuickActionReferenceKind), dynamicAllOff, scene(String)
-    private enum CodingKeys: String, CodingKey { case kind, targetIds, quickAction, sceneId }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        switch try c.decode(String.self, forKey: .kind) {
-        case "devices": self = .devices(try c.decode([String].self, forKey: .targetIds))
-        case "quickAction": self = .quickAction(try c.decode(QuickActionReferenceKind.self, forKey: .quickAction))
-        case "dynamicAllOff": self = .dynamicAllOff
-        case "scene": self = .scene(try c.decode(String.self, forKey: .sceneId))
-        case let other: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown action \(other)"))
-        }
-    }
-}
-
-public struct AutomationReference: Decodable, Equatable, Sendable {
-    public let id: String, name: String, isEnabled: Bool, action: AutomationReferenceAction, sourceScopes: [String]
-    public init(id: String, name: String, isEnabled: Bool, action: AutomationReferenceAction, sourceScopes: [String] = []) {
-        self.id = id; self.name = name; self.isEnabled = isEnabled; self.action = action; self.sourceScopes = sourceScopes
     }
 }
 
@@ -243,22 +200,22 @@ public struct PreferenceReferenceSet: Codable, Equatable, Sendable {
 }
 
 public struct CapabilityReferenceGraph: Decodable, Equatable, Sendable {
-    public var timers: [TimerReference], automations: [AutomationReference], quickActions: [QuickActionReference]
+    public var quickActions: [QuickActionReference]
     public var scenes: [SceneReference], deviceGroups: [DeviceGroupReference], preferences: PreferenceReferenceSet
     public var corruptedStoreReasons: [String], expectedGeneration: Int?, currentGeneration: Int?
     public init(
-        timers: [TimerReference] = [], automations: [AutomationReference] = [], quickActions: [QuickActionReference] = [],
+        quickActions: [QuickActionReference] = [],
         scenes: [SceneReference] = [], deviceGroups: [DeviceGroupReference] = [], preferences: PreferenceReferenceSet = .init(),
         corruptedStoreReasons: [String] = [], expectedGeneration: Int? = nil, currentGeneration: Int? = nil
     ) {
-        self.timers = timers; self.automations = automations; self.quickActions = quickActions
+        self.quickActions = quickActions
         self.scenes = scenes; self.deviceGroups = deviceGroups; self.preferences = preferences
         self.corruptedStoreReasons = corruptedStoreReasons; self.expectedGeneration = expectedGeneration; self.currentGeneration = currentGeneration
     }
 }
 
 public enum DeactivationDisposition: String, CaseIterable, Codable, Hashable, Sendable { case allowed, requiresPauseConfirmation, blocked }
-public enum AffectedReferenceKind: String, CaseIterable, Codable, Hashable, Sendable { case waitingTimer, missedTimer, foreignTimer, automationRule, quickAction }
+public enum AffectedReferenceKind: String, CaseIterable, Codable, Hashable, Sendable { case quickAction }
 public struct AffectedReferenceItem: Codable, Equatable, Sendable {
     public let kind: AffectedReferenceKind, id: String, name: String, connectionScopes: [String], affectedTargetIds: [String], affectedCapabilities: [CapabilityID]
     /// Stable identity of one previewed item, so a confirmation can name exactly the list it showed.
@@ -337,18 +294,10 @@ public struct ControlTargetGateVerdict: Equatable, Sendable {
 public struct PlanTargetGateVerdict: Equatable, Sendable {
     public let allowed: Bool, writeCount: Int, rejectedTargetId: String?, rejectionReason: ControlTargetRejectionReason?
 }
-public enum PausedTimerResumeDisposition: String, CaseIterable, Codable, Hashable, Sendable {
-    case armWaiting, moveToMissed, keepPaused, partitionForeign
-}
 
 public enum CapabilityReferenceEngine {
     public static func connectionCapability(forScope scope: String) -> ConnectionCapabilityID? {
         scope.hasPrefix("mi:") ? .xiaomiCloud : (scope.hasPrefix("ha:") ? .homeAssistant : nil)
-    }
-
-    public static func timerScopesMatch(stampedScopes: [String], activeConnectionScopes: Set<String>) -> Bool {
-        guard stampedScopes.contains(where: activeConnectionScopes.contains) else { return false }
-        return activeConnectionScopes.filter { $0.hasPrefix("ha:") }.allSatisfy(stampedScopes.contains)
     }
 
     public static func resolveInstallSelection(evidence: CapabilityInstallEvidence, manifest: CapabilityManifest) -> CapabilityInstallResolution {
@@ -394,9 +343,8 @@ public enum CapabilityReferenceEngine {
         let before = current.normalized(with: manifest), after = proposed.normalized(with: manifest)
         let beforePart = partitionDevices(devices: devices, selection: before, safetyPolicy: safetyPolicy)
         let afterPart = partitionDevices(devices: devices, selection: after, safetyPolicy: safetyPolicy)
-        let beforeAvail = Set(beforePart.availableDeviceIds), afterAvail = Set(afterPart.availableDeviceIds)
+        let afterAvail = Set(afterPart.availableDeviceIds)
         let disabledCats = before.enabledCategories.subtracting(after.enabledCategories)
-        let disabledFeats = before.enabledFeatures.subtracting(after.enabledFeatures)
         let cascaded = reverseDependencyOrder(manifest: manifest).filter { before.contains($0) && !after.contains($0) }
         let autoChildren = cascaded.filter { proposed.contains($0) && !after.contains($0) }
 
@@ -456,30 +404,6 @@ public enum CapabilityReferenceEngine {
             }
         }
 
-        for t in references.timers {
-            let kind: AffectedReferenceKind = switch t.partition { case .waiting: .waitingTimer; case .missed: .missedTimer; case .foreign: .foreignTimer }
-            let r = inspect(refId: t.id, rawIds: t.targetIds, scopes: t.sourceScopes)
-            if !r.blocked && !r.targets.isEmpty { addItem(kind, id: t.id, name: t.name, scopes: r.scopes.isEmpty ? t.sourceScopes : r.scopes, targets: r.targets, caps: r.caps) }
-        }
-        for r in references.automations where r.isEnabled {
-            if disabledFeats.contains(.eventAutomation) { addItem(.automationRule, id: r.id, name: r.name, scopes: r.sourceScopes, targets: [], caps: [.feature(.eventAutomation)]); continue }
-            switch r.action {
-            case .devices(let ids):
-                let res = inspect(refId: r.id, rawIds: ids, scopes: r.sourceScopes)
-                if !res.blocked && !res.targets.isEmpty { addItem(.automationRule, id: r.id, name: r.name, scopes: res.scopes, targets: res.targets, caps: res.caps) }
-            case .scene(let sid):
-                let res = inspect(refId: r.id, rawIds: [sid], scopes: r.sourceScopes)
-                if !res.blocked && !res.targets.isEmpty { addItem(.automationRule, id: r.id, name: r.name, scopes: res.scopes, targets: res.targets, caps: res.caps) }
-            case .quickAction(let qk):
-                let cats = qk.targetCategories
-                let lost = Array(beforeAvail.subtracting(afterAvail)).filter { devById[$0].map { cats.contains($0.category) } ?? false }
-                let catOff = cats.intersection(disabledCats).map(CapabilityID.deviceCategory)
-                if !lost.isEmpty || !catOff.isEmpty { addItem(.automationRule, id: r.id, name: r.name, scopes: lost.compactMap { devById[$0]?.sourceScope }, targets: lost, caps: lostCaps(for: lost) + catOff) }
-            case .dynamicAllOff:
-                let lost = Array(beforeAvail.subtracting(afterAvail)).filter { devById[$0]?.participatesInAllOff == true }
-                if !lost.isEmpty { addItem(.automationRule, id: r.id, name: r.name, scopes: lost.compactMap { devById[$0]?.sourceScope }, targets: lost, caps: lostCaps(for: lost)) }
-            }
-        }
         for qa in references.quickActions where qa.isEnabled {
             if !qa.targetIds.isEmpty {
                 let res = inspect(refId: qa.id, rawIds: qa.targetIds, scopes: [])
@@ -559,58 +483,6 @@ public enum CapabilityReferenceEngine {
             if !v.allowed { return .init(allowed: false, writeCount: 0, rejectedTargetId: t.id, rejectionReason: v.rejectionReason) }
         }
         return .init(allowed: true, writeCount: targets.count, rejectedTargetId: nil, rejectionReason: nil)
-    }
-
-    public static func revalidatePausedTimer(
-        timer: TimerReference, fireAtEpochSeconds: Int, nowEpochSeconds: Int,
-        activeConnectionScopes: Set<String>, selection: CapabilitySelection,
-        devices: [CapabilityIndexedDevice], scenes: [SceneReference] = [], deviceGroups: [DeviceGroupReference] = []
-    ) -> PausedTimerResumeDisposition {
-        if !timerScopesMatch(stampedScopes: timer.sourceScopes, activeConnectionScopes: activeConnectionScopes) {
-            return .partitionForeign
-        }
-        let activeStamped = timer.sourceScopes.filter { activeConnectionScopes.contains($0) }
-        if !activeStamped.contains(where: { selection.isSourceEnabled(connection: nil, scope: $0) }) {
-            return .keepPaused
-        }
-        for cap in timer.pausedCapabilities {
-            switch cap {
-            case .deviceCategory, .feature:
-                if !selection.contains(cap) { return .keepPaused }
-            case .connection(let conn):
-                if !selection.enabledConnections.contains(conn) && activeStamped.contains(where: { connectionCapability(forScope: $0) == conn }) {
-                    return .keepPaused
-                }
-            }
-        }
-        let groupById = Dictionary(deviceGroups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let sceneIds = Set(scenes.map(\.id))
-        var expandedIds: [String] = [], hasMissingTarget = false
-        for rawId in timer.targetIds {
-            if let group = groupById[rawId] {
-                if group.memberDeviceIds.isEmpty { hasMissingTarget = true } else { expandedIds.append(contentsOf: group.memberDeviceIds) }
-            } else {
-                expandedIds.append(rawId)
-            }
-        }
-        for tid in expandedIds {
-            let kind: ControlTargetKind = sceneIds.contains(tid) ? .scene : .device
-            let verdict = evaluateControlTargetGate(targetKind: kind, targetId: tid, selection: selection, devices: devices, scenes: scenes)
-            if !verdict.allowed {
-                if verdict.rejectionReason == .deviceNotFound || verdict.rejectionReason == .sceneNotFound {
-                    hasMissingTarget = true
-                } else {
-                    return .keepPaused
-                }
-            }
-        }
-        if hasMissingTarget {
-            if activeStamped.contains(where: { !selection.isSourceEnabled(connection: nil, scope: $0) }) {
-                return .keepPaused
-            }
-            return .moveToMissed
-        }
-        return fireAtEpochSeconds <= nowEpochSeconds ? .moveToMissed : .armWaiting
     }
 
     private static func reverseDependencyOrder(manifest: CapabilityManifest) -> [CapabilityID] {

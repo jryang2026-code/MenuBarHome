@@ -57,21 +57,6 @@ struct AuditWave2Tests {
         )
         #expect(store.userHabitMemory.entries.count == 1)
 
-        let schedDefaults = InMemoryUserDefaults()
-        let (schedStore, _) = try await makeStore(devices: [Self.studyCeiling], defaults: schedDefaults)
-        schedStore.assistantSleep = { _ in }
-        schedStore.assistantNow = { Date() }
-        _ = await schedStore.runAssistantCommand("10秒后打开书房灯")
-        await waitUntil { schedStore.devices.first?.isActiveOn == true }
-        #expect(schedStore.userHabitMemory.entries.isEmpty)
-
-        let missedPlan = IntentPlan(intents: [DeviceIntent(targetId: Self.studyCeiling.id, operation: .power(false))], reply: "关闭书房吸顶灯", source: .local)
-        let entry = ScheduledCommand(reply: "关闭书房吸顶灯", fireDate: Date().addingTimeInterval(-120), plan: missedPlan)
-        ScheduledCommand.save([entry], to: schedDefaults)
-        schedStore.restoreScheduledCommands(now: Date())
-        _ = await schedStore.runMissedScheduledCommand(id: entry.id)
-        #expect(schedStore.devices.first?.isActiveOn == false && schedStore.userHabitMemory.entries.isEmpty)
-
         var memory = UserHabitMemory()
         let intent = DeviceIntent(targetId: Self.studyCeiling.id, operation: .power(true))
         memory.record(utterance: "开灯", intents: [intent], devices: [Self.studyCeiling], scenes: [])

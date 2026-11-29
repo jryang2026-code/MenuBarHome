@@ -471,13 +471,6 @@ struct ConnectionRemovalTests {
             let haLight = SmartDevice(id: "light.desk", name: "书桌灯", roomId: "r1", roomName: "书房", model: "ha.light", isOnline: true, kind: .light(LightSpec(entityId: "light.desk", isOn: true)))
             store.deviceBackends = ["light.desk": .homeAssistant]
             store.devices = [haLight]
-            let cmd = ScheduledCommand(
-                id: UUID(), reply: "关书桌灯",
-                fireDate: Self.fixedNow.addingTimeInterval(300),
-                plan: IntentPlan(intents: [DeviceIntent(targetId: "light.desk", operation: .power(false))], reply: "ok", source: .local),
-                sourceScopes: [store.homeAssistantScopeIdentifier]
-            )
-            store.scheduledCommands = [cmd]
             let previewOutcome = await store.removeHomeAssistantConnection(pauseConfirmed: false)
             if case .requiresPauseConfirmation(let verdict) = previewOutcome {
                 #expect(!verdict.itemsToPause.isEmpty)

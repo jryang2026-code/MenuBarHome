@@ -117,8 +117,6 @@ extension HomeStore {
             || defaults.object(forKey: ConnectionRemovalStore.storageKey) != nil
             || defaults.object(forKey: URLDirectControl.allowDirectControlKey) != nil
         let hasLocalData = !DevicePreferenceIndex.referencedIDs(defaults: defaults).isEmpty
-            || defaults.object(forKey: ScheduledCommand.storageKey) != nil
-            || defaults.object(forKey: AutomationRuleStore.storageKey) != nil
         let checkMiVault = vault != nil || (!isTestEnvironment && defaults === UserDefaults.standard)
         return CapabilitySelectionStore.resolveAtLaunch(
             defaults: defaults,

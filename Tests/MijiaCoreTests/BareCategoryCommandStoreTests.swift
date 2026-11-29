@@ -77,7 +77,6 @@ struct BareCategoryCommandStoreTests {
             "全部关掉"
         ])
         #expect(await mock.executedCommands.isEmpty)
-        #expect(store.scheduledCommands.isEmpty)
         #expect(store.devices.filter { $0.isActiveOn }.count == 3)
     }
 
@@ -145,22 +144,6 @@ struct BareCategoryCommandStoreTests {
         #expect(store.undoBanner?.restoreCommands.count == 2)
     }
 
-    @Test("A delayed bare 关灯 that needs a choice sets no timer, runs nothing, and asks for a room")
-    func delayedAmbiguitySchedulesNothing() async throws {
-        let (store, mock, suite) = try await Self.makeStore()
-        defer { Self.tearDown(store, suite) }
-        let plan = try #require(await store.runAssistantCommand("10分钟后关灯"))
-        #expect(plan.intents.isEmpty)
-        #expect(store.scheduledCommands.isEmpty)
-        #expect(await mock.executedCommands.isEmpty)
-        #expect(store.assistantSuggestions.contains { $0.id == "bare:off:all" } == false)
-        guard case .done(let reply) = store.assistantState else {
-            Issue.record("expected a done answer, got \(store.assistantState)")
-            return
-        }
-        #expect(reply == "开着：书房吸顶灯、书房台灯、主卧床头灯。请说出房间或设备名")
-    }
-
     @Test("An answer with no lights on replaces the previous bare 关灯 chips")
     func answerClearsStaleChips() async throws {
         let (store, mock, suite) = try await Self.makeStore()
@@ -206,33 +189,6 @@ struct BareCategoryCommandStoreTests {
         let executed = await mock.executedCommands
         #expect(executed == [.setLightPower(entityId: "light.dev_cn_ceiling", isOn: false)])
         #expect(store.devices.first { $0.id == "dev_de_ceiling" }?.isActiveOn == true)
-    }
-
-    @Test("A delayed bare 关灯 resolves against the panel room when the timer is set")
-    func delayedCommandResolvesWhenScheduled() async throws {
-        let (store, mock, suite) = try await Self.makeStore()
-        defer { Self.tearDown(store, suite) }
-        #expect(store.selectRoom("study"))
-        let gate = AsyncStream.makeStream(of: Void.self)
-        store.assistantSleep = { _ in
-            var iterator = gate.stream.makeAsyncIterator()
-            _ = await iterator.next()
-        }
-
-        let plan = try #require(await store.runAssistantCommand("10分钟后关灯"))
-        #expect(plan.intents.map(\.targetId) == ["dev_study_ceiling", "dev_study_desk"])
-        #expect(store.scheduledCommands.count == 1)
-        // The timer is parked inside assistantSleep, so nothing can run before the test releases it.
-        #expect(await mock.executedCommands.isEmpty)
-
-        store.selectRoom(nil)
-        gate.continuation.finish()
-        await waitUntil { await mock.executedCommands.count == 2 }
-        await waitUntil { store.devices.filter { $0.isActiveOn }.map(\.id) == ["dev_bedroom_lamp"] }
-        #expect(store.scheduledCommands.isEmpty)
-        let executed = await mock.executedCommands
-        #expect(executed.count == 2)
-        #expect(store.devices.first { $0.id == "dev_bedroom_lamp" }?.isActiveOn == true)
     }
 
     // MARK: - Opening (#274)
@@ -396,27 +352,6 @@ struct BareCategoryCommandStoreTests {
         #expect(prompts == 2)
         #expect(await mock.executedCommands.isEmpty)
         #expect(store.devices.allSatisfy { $0.isActiveOn == false })
-    }
-
-    @Test("A delayed auto-resolved high-risk open asks now and sets no timer")
-    func delayedOpenPlugAsksNow() async throws {
-        let studyPlug = Self.plug("dev_plug_study", "书房插座", roomId: "study", roomName: "书房")
-        let livingPlug = Self.plug(
-            "dev_plug_living", "客厅插座", roomId: "living", roomName: "客厅", isOn: true
-        )
-        let (store, mock, suite) = try await Self.makeStore([studyPlug, livingPlug], rooms: [])
-        defer { Self.tearDown(store, suite) }
-        var prompts = 0
-        store.manualControlConfirmationHandler = { _ in
-            prompts += 1
-            return false
-        }
-
-        let plan = try #require(await store.runAssistantCommand("10分钟后打开插座"))
-        #expect(plan.intents.isEmpty)
-        #expect(prompts == 1)
-        #expect(store.scheduledCommands.isEmpty)
-        #expect(await mock.executedCommands.isEmpty)
     }
 
     @Test("A high-risk open candidate still asks before it runs")

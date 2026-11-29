@@ -41,7 +41,7 @@ struct ChannelWriteBatchTests {
             specSource: HybridMockSpecSource(specs: [model: spec]), localClient: nil,
             pollInterval: .seconds(3600), closedPollInterval: .seconds(3600), selectedHomeLoader: { nil }
         )
-        let sleepGate = ScheduledCommandTestSupport.SleepGate()
+        let sleepGate = SleepGate()
         await provider.setChannelWriteSleepForTesting { delay in
             #expect(delay == .milliseconds(100))
             await sleepGate.sleep()

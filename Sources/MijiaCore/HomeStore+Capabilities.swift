@@ -382,7 +382,6 @@ extension HomeStore {
                 rebuildLiveProvider()
             } else {
                 syncHistoryConnectionScopes()
-                syncScheduledCommandScopeIfNeeded()
                 revalidatePausedItems()
             }
             return allowedDeactivationVerdict(for: capabilitySelection)
@@ -468,12 +467,10 @@ extension HomeStore {
                     // `hasManagedHAProvider`, so this branch mirrors it: nothing to rebuild here, but
                     // the paused references must still get the same revalidation as the neighbours.
                     syncHistoryConnectionScopes()
-                    syncScheduledCommandScopeIfNeeded()
                     revalidatePausedItems()
                 }
             } else {
                 syncHistoryConnectionScopes()
-                syncScheduledCommandScopeIfNeeded()
                 revalidatePausedItems()
             }
             return allowedDeactivationVerdict(for: capabilitySelection)
@@ -595,37 +592,9 @@ extension HomeStore {
             miotDidToAccountScopes = updatedDidScopes
             persistMiotDidScopes()
         }
-        // Paused references outlive the account they were paused for. Drop the removed scopes from
-        // their pause markers now; revalidation runs once the removed devices left the panel.
-        let ruleStore = AutomationRuleStore(defaults: userDefaults)
-        var rules = ruleStore.load()
-        var rulesChanged = false
-        for idx in rules.indices where !rules[idx].pausedScopes.isEmpty {
-            let kept = rules[idx].pausedScopes.filter { !scopes.contains($0) }
-            if kept != rules[idx].pausedScopes { rules[idx].pausedScopes = kept; rulesChanged = true }
-        }
-        if rulesChanged { ruleStore.save(rules); onAutomationRulesChanged?() }
     }
 
     func requireManualResumeAfterHARemoval() {
-        let ruleStore = AutomationRuleStore(defaults: userDefaults)
-        var rules = ruleStore.load()
-        var rulesChanged = false
-        for index in rules.indices where !rules[index].isEnabled {
-            guard rules[index].pausedScopes.contains(where: { $0.hasPrefix("ha:") })
-                || rules[index].pausedCapabilities.contains(.connection(.homeAssistant)) else { continue }
-            // Drop every auto-resume scope together, including pauses from prior HA addresses, but keep
-            // the HA capability: it is the only trace left for `pausedRuleRequiresManualResume` and the
-            // exact shape the auto-resume guard refuses, so the rule's switch stays the manual path.
-            rules[index].pausedCapabilities = [.connection(.homeAssistant)]
-            rules[index].pausedScopes = []
-            rulesChanged = true
-        }
-        if rulesChanged {
-            ruleStore.save(rules)
-            onAutomationRulesChanged?()
-        }
-
         var groupsChanged = false
         for id in pausedQuickActionIDs where id.hasPrefix("group:") {
             guard pausedQuickActionScopes[id]?.contains(where: { $0.hasPrefix("ha:") }) == true else { continue }
@@ -859,7 +828,6 @@ extension HomeStore {
             }
         } else if let dual = provider as? DualSourceHomeProvider {
             syncHistoryConnectionScopes()
-            syncScheduledCommandScopeIfNeeded()
             let previousShutdown = providerShutdownTask
             providerShutdownTask = Task {
                 await previousShutdown?.value
@@ -872,7 +840,6 @@ extension HomeStore {
             }
         } else {
             syncHistoryConnectionScopes()
-            syncScheduledCommandScopeIfNeeded()
             if activeBackends.isEmpty {
                 eventTask?.cancel()
                 shutdownCurrentProvider()
@@ -977,7 +944,6 @@ extension HomeStore {
             }
         } else if let dual = provider as? DualSourceHomeProvider {
             syncHistoryConnectionScopes()
-            syncScheduledCommandScopeIfNeeded()
             let shouldRemoveMiSource = !hasEnabledMiSource
             let previousShutdown = providerShutdownTask
             providerShutdownTask = Task {
@@ -994,7 +960,6 @@ extension HomeStore {
             }
         } else {
             syncHistoryConnectionScopes()
-            syncScheduledCommandScopeIfNeeded()
             if activeBackends.isEmpty {
                 connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
                 connectedBackends = []
@@ -1289,7 +1254,6 @@ extension HomeStore {
            let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
             miotDidToAccountScopes = decoded.mapValues(Set.init)
         }
-        pausedScheduledCommands = PausedScheduledCommand.load(from: userDefaults)
         pausedQuickActionIDs = Set(userDefaults.stringArray(forKey: Self.pausedQuickActionsKey) ?? [])
         if let data = userDefaults.data(forKey: Self.pausedQuickActionScopesKey),
            let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
@@ -1298,11 +1262,7 @@ extension HomeStore {
         // `pendingRevalidationScopes` is in memory only, so a relaunch between "enable" and the first
         // fresh snapshot would leave paused items paused forever. Rebuild the work from the pause
         // markers themselves: every enabled scope is revalidated once it is fresh again.
-        let rules = AutomationRuleStore(defaults: userDefaults).load()
-        let hasPausedReferences = !pausedScheduledCommands.isEmpty
-            || !pausedQuickActionIDs.isEmpty
-            || rules.contains { !$0.pausedCapabilities.isEmpty || !$0.pausedScopes.isEmpty }
-        if hasPausedReferences { pendingRevalidationScopes.formUnion(capabilitySelection.enabledConnectionScopes) }
+        if !pausedQuickActionIDs.isEmpty { pendingRevalidationScopes.formUnion(capabilitySelection.enabledConnectionScopes) }
     }
 
     func syncIndexedDevices(from currentDevices: [SmartDevice]) {
@@ -1518,14 +1478,6 @@ extension HomeStore {
         }
     }
 
-    /// A paused rule that no automatic pass can resume: it was paused for HA but no longer records
-    /// the `ha:` scope it lost, so the automation switch is the manual path.
-    public func pausedRuleRequiresManualResume(_ rule: AutomationRule) -> Bool {
-        !rule.isEnabled
-            && rule.pausedCapabilities.contains(.connection(.homeAssistant))
-            && !rule.pausedScopes.contains { $0.hasPrefix("ha:") }
-    }
-
     /// A paused quick action keeps its raw id: `QuickAction` cases and legacy `group:` ids share the store.
     public struct PausedQuickAction: Identifiable, Equatable, Sendable {
         public let id: String
@@ -1649,11 +1601,6 @@ extension HomeStore {
         if let data = try? JSONEncoder().encode(pausedQuickActionScopes) {
             userDefaults.set(data, forKey: Self.pausedQuickActionScopesKey)
         }
-    }
-
-    /// The scopes actually lost by a paused timer; older records only stamped their source set.
-    private func pausedTimerScopes(_ paused: PausedScheduledCommand) -> [String] {
-        paused.pausedScopes.isEmpty ? (paused.command.effectiveSourceScopes ?? []) : paused.pausedScopes
     }
 
     private func persistIndexedDevices() {
@@ -1884,21 +1831,6 @@ extension HomeStore {
         return (groups, corrupted)
     }
 
-    private func makeTimerReference(
-        for cmd: ScheduledCommand,
-        partition: TimerPartition,
-        pausedCapabilities: [CapabilityID] = [],
-        indexedById: [String: CapabilityIndexedDevice]
-    ) -> TimerReference {
-        let targets = cmd.plan.intents.map(\.targetId)
-        let scopes = cmd.effectiveSourceScopes ?? (connectionScopeIdentifier.map { [$0] } ?? [])
-        return TimerReference(
-            id: cmd.id.uuidString, name: cmd.reply, partition: partition,
-            targetIds: targets, sourceScopes: scopes,
-            pausedCapabilities: pausedCapabilities
-        )
-    }
-
     private func proposedMiFailoverScope(for deviceId: String, proposed: CapabilitySelection) -> String? {
         guard pairedDeviceIDs.contains(deviceId),
               pinnedSource(for: deviceId) != .homeAssistant else {
@@ -1978,55 +1910,7 @@ extension HomeStore {
         indexedDevices: [CapabilityIndexedDevice],
         expectedGeneration: Int?
     ) -> CapabilityReferenceGraph {
-        var corrupted: [String] = []
-        let indexedById = Dictionary(uniqueKeysWithValues: indexedDevices.map { ($0.id, $0) })
         let sceneRefs = currentSceneReferences()
-        let sceneById = Dictionary(uniqueKeysWithValues: sceneRefs.map { ($0.id, $0) })
-        let timers = scheduledCommands.map { makeTimerReference(for: $0, partition: .waiting, indexedById: indexedById) }
-            + missedScheduledCommands.map { makeTimerReference(for: $0, partition: .missed, indexedById: indexedById) }
-            + foreignScheduledCommands.map { makeTimerReference(for: $0, partition: .foreign, indexedById: indexedById) }
-            + pausedScheduledCommands.map {
-                makeTimerReference(
-                    for: $0.command, partition: $0.originalPartition,
-                    pausedCapabilities: $0.pausedCapabilities, indexedById: indexedById
-                )
-            }
-
-        if let rawRulesData = userDefaults.data(forKey: AutomationRuleStore.storageKey),
-           (try? JSONSerialization.jsonObject(with: rawRulesData) as? [Any]) == nil {
-            corrupted.append(AutomationRuleStore.storageKey)
-        }
-        let liveScenesForSummary: [HomeScene] = if !scenes.isEmpty {
-            scenes
-        } else {
-            sceneRefs.map { HomeScene(id: $0.id, name: $0.name, entityId: $0.id, iconName: "sparkles") }
-        }
-        let automations = AutomationRuleStore(defaults: userDefaults).load().map { rule -> AutomationReference in
-            let refAction: AutomationReferenceAction
-            var scopes: Set<String> = []
-            switch rule.action {
-            case .devices(let ids, _):
-                refAction = .devices(ids)
-                for id in ids { if let scope = indexedById[id]?.sourceScope { scopes.insert(scope) } }
-            case .scene(let sceneId):
-                refAction = .scene(sceneId)
-                if let scope = sceneById[sceneId]?.sourceScope {
-                    scopes.insert(scope)
-                } else if hasHASource || explicitlyDisabledConnections.contains(.homeAssistant) {
-                    scopes.insert(homeAssistantScopeIdentifier)
-                }
-            case .quickAction(let qa):
-                refAction = .quickAction(QuickActionReferenceKind(rawValue: qa.rawValue) ?? .lightsOff)
-            }
-            if scopes.isEmpty { scopes = configuredConnectionScopes() }
-            let summary = "\(rule.trigger.title) · \(rule.action.summary(devices: devices, scenes: liveScenesForSummary))"
-            return AutomationReference(
-                id: rule.id.uuidString, name: summary,
-                isEnabled: rule.isEnabled || !rule.pausedCapabilities.isEmpty,
-                action: refAction, sourceScopes: scopes.sorted()
-            )
-        }
-
         let (groups, _) = loadDeviceGroupReferences()
         let quickActions = QuickAction.allCases.map { qa in
             QuickActionReference(
@@ -2037,9 +1921,9 @@ extension HomeStore {
         }
 
         return CapabilityReferenceGraph(
-            timers: timers, automations: automations, quickActions: quickActions,
+            quickActions: quickActions,
             scenes: sceneRefs, deviceGroups: groups,
-            preferences: .fromUserDefaults(userDefaults), corruptedStoreReasons: corrupted,
+            preferences: .fromUserDefaults(userDefaults), corruptedStoreReasons: [],
             expectedGeneration: expectedGeneration, currentGeneration: capabilityGeneration
         )
     }
@@ -2058,71 +1942,11 @@ extension HomeStore {
         _ items: [AffectedReferenceItem],
         fallbackCapabilities: [CapabilityID] = [.connection(.xiaomiCloud)]
     ) {
-        var timerPauseById: [UUID: (caps: [CapabilityID], scopes: [String])] = [:]
-        var rulePauseById: [UUID: (caps: [CapabilityID], scopes: [String])] = [:]
         var quickActionScopes: [String: [String]] = [:]
         for item in items {
             switch item.kind {
-            case .waitingTimer, .missedTimer, .foreignTimer:
-                if let uuid = UUID(uuidString: item.id) {
-                    timerPauseById[uuid] = (item.affectedCapabilities, item.connectionScopes)
-                }
-            case .automationRule:
-                if let uuid = UUID(uuidString: item.id) {
-                    rulePauseById[uuid] = (item.affectedCapabilities, item.connectionScopes)
-                }
             case .quickAction:
                 quickActionScopes[item.id] = item.connectionScopes
-            }
-        }
-
-        if !timerPauseById.isEmpty {
-            var paused = pausedScheduledCommands
-            func kept(_ queue: [ScheduledCommand], partition: TimerPartition) -> [ScheduledCommand] {
-                queue.filter { entry in
-                    guard let pause = timerPauseById[entry.id] else { return true }
-                    if let index = paused.firstIndex(where: { $0.command.id == entry.id }) {
-                        paused[index].originalPartition = partition
-                    } else {
-                        paused.append(PausedScheduledCommand(
-                            command: entry, originalPartition: partition,
-                            pausedCapabilities: [], pausedScopes: pause.scopes
-                        ))
-                    }
-                    return false
-                }
-            }
-            let waiting = kept(scheduledCommands, partition: .waiting)
-            let missed = kept(missedScheduledCommands, partition: .missed)
-            let foreign = kept(foreignScheduledCommands, partition: .foreign)
-            for idx in paused.indices {
-                guard let pause = timerPauseById[paused[idx].command.id] else { continue }
-                paused[idx].pausedCapabilities = Set(paused[idx].pausedCapabilities).union(
-                    pause.caps.isEmpty ? fallbackCapabilities : pause.caps
-                ).sorted { $0.rawValue < $1.rawValue }
-                paused[idx].pausedScopes = mergePausedScopes(existing: paused[idx].pausedScopes, adding: pause.scopes)
-            }
-            if commitScheduledCommands(waiting: waiting, missed: missed, foreign: foreign, paused: paused) {
-                for id in timerPauseById.keys { disarmScheduledCommand(id) }
-            }
-        }
-
-        if !rulePauseById.isEmpty {
-            let store = AutomationRuleStore(defaults: userDefaults)
-            var rules = store.load()
-            var changed = false
-            for idx in rules.indices {
-                guard let pause = rulePauseById[rules[idx].id] else { continue }
-                rules[idx].isEnabled = false
-                rules[idx].pausedCapabilities = Array(
-                    Set(rules[idx].pausedCapabilities + (pause.caps.isEmpty ? fallbackCapabilities : pause.caps))
-                ).sorted { $0.rawValue < $1.rawValue }
-                rules[idx].pausedScopes = mergePausedScopes(existing: rules[idx].pausedScopes, adding: pause.scopes)
-                changed = true
-            }
-            if changed {
-                store.save(rules)
-                onAutomationRulesChanged?()
             }
         }
 
@@ -2139,220 +1963,44 @@ extension HomeStore {
         }
     }
 
-    private func revalidationIsAuthoritative(_ snapshot: SynthesizedHome?) -> Bool {
-        if let snapshot {
-            guard snapshot.isInitialLoadComplete, snapshot.closesAwayGap else { return false }
-            if hasEnabledHASource {
-                if let haStatus = snapshot.sourceStatuses[.homeAssistant] ?? sourceStatuses[.homeAssistant] {
-                    if !haStatus.isConnected { return false }
-                } else if case .disconnected = connectionStatus {
-                    return false
-                }
-                if let snapshotHAScope = snapshot.homeAssistantScope,
-                   snapshotHAScope != homeAssistantScopeIdentifier {
-                    return false
-                }
-            }
-            for account in enabledMiAccounts {
-                if snapshot.miAccountsEpoch != nil, snapshot.miAccountsEpoch != miAccountsConfigEpoch { return false }
-                if let status = snapshot.accountStatuses[account.id], !status.isConnected { return false }
-                if let home = selectedMiHomeId, !MiAccountScope.isOwned(home, by: account.id) { return false }
-            }
-            return true
-        }
-        guard hasReceivedInitialSnapshot, pendingRevalidationScopes.isEmpty else { return false }
-        if hasEnabledHASource {
-            if let haStatus = sourceStatuses[.homeAssistant] {
-                if !haStatus.isConnected { return false }
-            } else if case .disconnected = connectionStatus {
-                return false
-            }
-        }
-        for account in enabledMiAccounts {
-            guard miAccountStatuses[account.id]?.isConnected == true else { return false }
-            if let home = selectedMiHomeId, !MiAccountScope.isOwned(home, by: account.id) { return false }
-        }
-        return true
-    }
-
-    @discardableResult
-    func revalidatePausedTimers(enabling: Bool = false) -> Bool {
-        guard scheduledCommandsEnabled || enabling else { return true }
-        if pausedScheduledCommands.isEmpty { return !enabling || commitScheduledCommands(enabled: true) }
-        let indexed = currentIndexedDevicesList()
-        let indexedById = Dictionary(uniqueKeysWithValues: indexed.map { ($0.id, $0) })
-        let sceneRefs = currentSceneReferences()
-        let (groups, _) = loadDeviceGroupReferences()
-        let now = assistantNow()
-        let nowEpoch = Int(now.timeIntervalSince1970.rounded(.down))
-        let activeScopes = activeConnectionScopes.filter { scope in
-            guard let conn = CapabilityReferenceEngine.connectionCapability(forScope: scope) else { return true }
-            return isCapabilityScopeConfigured(conn, scope: scope)
-        }
-        var stillPaused: [PausedScheduledCommand] = []
-        var waiting = scheduledCommands
-        var missed = missedScheduledCommands
-        var foreign = foreignScheduledCommands
-        var resumed: [ScheduledCommand] = []
-        for paused in pausedScheduledCommands {
-            let cmd = paused.command
-            let hasCapabilityPause = !paused.requiresTimerRevalidation
-                || !paused.pausedCapabilities.isEmpty || !paused.pausedScopes.isEmpty
-            if hasCapabilityPause, !pausedItemScopesAreSettled(pausedTimerScopes(paused)) {
-                stillPaused.append(paused)
-                continue
-            }
-            let disposition: PausedTimerResumeDisposition
-            if paused.requiresTimerRevalidation {
-                let knownSource = cmd.effectiveSourceScopes != nil
-                // Foreign entries wait for their own home to return and pass the live checks.
-                guard knownSource ? timerScopeMatches(cmd) : connectionScopeIdentifier != nil,
-                      timerPlanCanResume(cmd.plan),
-                      paused.pausedCapabilities.allSatisfy({ cap in
-                          if case .connection = cap { return true } // The affected scopes were checked above.
-                          return capabilitySelection.contains(cap)
-                      }) else {
-                    stillPaused.append(paused)
-                    continue
-                }
-                disposition = knownSource && paused.originalPartition != .missed && cmd.fireDate > now
-                    ? .armWaiting : .moveToMissed
-            } else {
-                let ref = makeTimerReference(
-                    for: cmd, partition: paused.originalPartition,
-                    pausedCapabilities: paused.pausedCapabilities, indexedById: indexedById
-                )
-                disposition = CapabilityReferenceEngine.revalidatePausedTimer(
-                    timer: ref, fireAtEpochSeconds: Int(cmd.fireDate.timeIntervalSince1970.rounded(.down)),
-                    nowEpochSeconds: nowEpoch, activeConnectionScopes: activeScopes,
-                    selection: capabilitySelection, devices: indexed, scenes: sceneRefs, deviceGroups: groups
-                )
-            }
-            switch disposition {
-            case .keepPaused:
-                stillPaused.append(paused)
-            case .armWaiting:
-                if !waiting.contains(where: { $0.id == cmd.id }) {
-                    waiting.append(cmd)
-                    resumed.append(cmd)
-                }
-            case .moveToMissed:
-                if !missed.contains(where: { $0.id == cmd.id }) { missed.append(cmd) }
-            case .partitionForeign:
-                if !foreign.contains(where: { $0.id == cmd.id }) { foreign.append(cmd) }
-            }
-        }
-        guard enabling || stillPaused != pausedScheduledCommands else { return true }
-        let addedMissed = missed.count > missedScheduledCommands.count
-        guard commitScheduledCommands(waiting: waiting, missed: missed, foreign: foreign, paused: stillPaused, enabled: true)
-        else { return false }
-        for cmd in resumed { startScheduledTask(for: cmd, delay: cmd.fireDate.timeIntervalSince(now)) }
-        if addedMissed {
-            isShowingAssistantBar = true
-            notifyMissedScheduledCommandsIfNeeded()
-        }
-        return true
-    }
-
     func revalidatePausedItems(snapshot: SynthesizedHome? = nil) {
-        revalidatePausedTimers()
-        let authoritative = revalidationIsAuthoritative(snapshot)
+        guard !pausedQuickActionIDs.isEmpty else { return }
         let indexed = currentIndexedDevicesList()
-        let indexedById = Dictionary(uniqueKeysWithValues: indexed.map { ($0.id, $0) })
-        let sceneRefs = currentSceneReferences()
         let (groups, corruptedGroupStores) = loadDeviceGroupReferences()
         let groupById = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
-        let ruleStore = AutomationRuleStore(defaults: userDefaults)
-        var rules = ruleStore.load()
-        var rulesChanged = false
         let availableSet = Set(CapabilityReferenceEngine.partitionDevices(
             devices: indexed, selection: capabilitySelection, safetyPolicy: effectiveSafetyRetentionPolicy()
         ).availableDeviceIds)
 
-        for idx in rules.indices where !rules[idx].isEnabled
-            && (!rules[idx].pausedCapabilities.isEmpty || !rules[idx].pausedScopes.isEmpty) {
-            let scopes = rules[idx].pausedScopes
-            let capabilities = rules[idx].pausedCapabilities
-            guard !capabilities.contains(.connection(.homeAssistant)) || scopes.contains(where: { $0.hasPrefix("ha:") }),
-                  pausedItemScopesAreSettled(scopes, requiresOriginalHA: true) else { continue }
-            let capsSatisfied = capabilities.allSatisfy { cap in
-                switch cap {
-                case .connection(let conn): capabilitySelection.enabledConnections.contains(conn)
-                case .feature, .deviceCategory: capabilitySelection.contains(cap)
-                }
+        var remainingQA: Set<String> = []
+        for qaId in pausedQuickActionIDs {
+            let isGroup = qaId.hasPrefix(Self.pausedQuickActionGroupIDPrefix)
+            // A group that was deleted, or lost every member, has nothing left to resume: its marker
+            // is stale bookkeeping rather than a pause, so no pass and no settings row needs it. An
+            // unreadable group store cannot prove either, so its markers stay for the manual path.
+            if isGroup, corruptedGroupStores.isEmpty,
+               Self.pausedGroupIsGone(qaId, groupById: groupById) {
+                continue
             }
-            guard capsSatisfied else { continue }
-            let canResume: Bool
-            switch rules[idx].action {
-            case .devices(let ids, _):
-                let expanded = ids.flatMap { groupById[$0]?.memberDeviceIds ?? [$0] }
-                canResume = !expanded.isEmpty && expanded.allSatisfy {
-                    CapabilityReferenceEngine.evaluateControlTargetGate(
-                        targetKind: .device, targetId: $0, selection: capabilitySelection, devices: indexed, scenes: sceneRefs
-                    ).allowed
-                }
-                if authoritative, expanded.contains(where: { indexedById[$0] == nil }) {
-                    rules[idx].pausedCapabilities = []
-                    rules[idx].pausedScopes = []
-                    rulesChanged = true
-                }
-            case .scene(let sceneId):
-                canResume = CapabilityReferenceEngine.evaluateControlTargetGate(
-                    targetKind: .scene, targetId: sceneId, selection: capabilitySelection, devices: indexed, scenes: sceneRefs
-                ).allowed
-                if authoritative, !sceneRefs.contains(where: { $0.id == sceneId }) {
-                    rules[idx].pausedCapabilities = []
-                    rules[idx].pausedScopes = []
-                    rulesChanged = true
-                }
-            case .quickAction(let qa):
-                let cats = (QuickActionReferenceKind(rawValue: qa.rawValue) ?? .lightsOff).targetCategories
-                canResume = cats.allSatisfy(capabilitySelection.enabledCategories.contains)
-                    && indexed.contains { availableSet.contains($0.id) && cats.contains($0.category) }
-            }
-            if canResume {
-                rules[idx].isEnabled = true
-                rules[idx].pausedCapabilities = []
-                rules[idx].pausedScopes = []
-                rulesChanged = true
+            let scopes = pausedQuickActionScopes[qaId] ?? []
+            guard (!isGroup || !scopes.isEmpty),
+                  pausedItemScopesAreSettled(scopes, requiresOriginalHA: isGroup),
+                  pausedQuickActionTargetsAreAvailable(
+                      qaId, indexed: indexed, availableSet: availableSet, groupById: groupById
+                  ) else {
+                remainingQA.insert(qaId)
+                continue
             }
         }
-        if rulesChanged {
-            ruleStore.save(rules)
-            onAutomationRulesChanged?()
-        }
-
-        if !pausedQuickActionIDs.isEmpty {
-            var remainingQA: Set<String> = []
-            for qaId in pausedQuickActionIDs {
-                let isGroup = qaId.hasPrefix(Self.pausedQuickActionGroupIDPrefix)
-                // A group that was deleted, or lost every member, has nothing left to resume: its marker
-                // is stale bookkeeping rather than a pause, so no pass and no settings row needs it. An
-                // unreadable group store cannot prove either, so its markers stay for the manual path.
-                if isGroup, corruptedGroupStores.isEmpty,
-                   Self.pausedGroupIsGone(qaId, groupById: groupById) {
-                    continue
-                }
-                let scopes = pausedQuickActionScopes[qaId] ?? []
-                guard (!isGroup || !scopes.isEmpty),
-                      pausedItemScopesAreSettled(scopes, requiresOriginalHA: isGroup),
-                      pausedQuickActionTargetsAreAvailable(
-                          qaId, indexed: indexed, availableSet: availableSet, groupById: groupById
-                      ) else {
-                    remainingQA.insert(qaId)
-                    continue
-                }
+        if remainingQA != pausedQuickActionIDs {
+            pausedQuickActionIDs = remainingQA
+            pausedQuickActionScopes = pausedQuickActionScopes.filter { remainingQA.contains($0.key) }
+            if remainingQA.isEmpty {
+                userDefaults.removeObject(forKey: Self.pausedQuickActionsKey)
+            } else {
+                userDefaults.set(remainingQA.sorted(), forKey: Self.pausedQuickActionsKey)
             }
-            if remainingQA != pausedQuickActionIDs {
-                pausedQuickActionIDs = remainingQA
-                pausedQuickActionScopes = pausedQuickActionScopes.filter { remainingQA.contains($0.key) }
-                if remainingQA.isEmpty {
-                    userDefaults.removeObject(forKey: Self.pausedQuickActionsKey)
-                } else {
-                    userDefaults.set(remainingQA.sorted(), forKey: Self.pausedQuickActionsKey)
-                }
-                persistPausedQuickActionScopes()
-            }
+            persistPausedQuickActionScopes()
         }
     }
 

@@ -1113,14 +1113,6 @@ public final class HomeStore {
         enabledCategories: Set(DeviceCategoryID.allCases)
     ) {
         didSet {
-            if oldValue.enabledFeatures.contains(.eventAutomation) != eventAutomationEnabled {
-                automationGeneration &+= 1
-                let generation = automationGeneration
-                Task { @MainActor [weak self] in
-                    guard let self, self.automationGeneration == generation else { return }
-                    self.automationAvailabilityDidChange()
-                }
-            }
             guard oldValue.enabledCategories.contains(.camera),
                   !capabilitySelection.enabledCategories.contains(.camera) else { return }
             // The cards are still in `devices` here; the next refresh prunes them, so the stop requests
@@ -1160,10 +1152,6 @@ public final class HomeStore {
     public var onHAConnectionDisabled: (@MainActor (Set<String>) -> Void)?
     /// Fires once when the camera type closes, with the camera cards still on the panel (P3c-CM).
     public var onCameraCategoryDisabled: (@MainActor ([SmartDevice]) -> Void)?
-    public internal(set) var automationRunHistory: [AutomationRunEntry] = []
-    @ObservationIgnored var automationGeneration: UInt64 = 0
-    @ObservationIgnored var reconciledAutomationGeneration: UInt64 = 0
-    public var onAutomationRulesChanged: (@MainActor () -> Void)?
     @ObservationIgnored var miAccountsProviderFactory: (@MainActor ([MiAccount]) -> MiAccountsProvider)?
     @ObservationIgnored var haProviderFactory: (@MainActor (String, String) -> any HomeProvider)?
     @ObservationIgnored var explicitlyDisabledConnections: Set<ConnectionCapabilityID> = []
@@ -1175,11 +1163,6 @@ public final class HomeStore {
     @ObservationIgnored var indexedDevicesById: [String: CapabilityIndexedDevice] = [:]
     @ObservationIgnored var indexedScenesById: [String: SceneReference] = [:]
     @ObservationIgnored var miotDidToAccountScopes: [String: Set<String>] = [:]
-    /// Timers paused by an account/connection disable. Observed so the assistant bar can list them;
-    /// they stay cancellable while paused.
-    public internal(set) var pausedScheduledCommands: [PausedScheduledCommand] = []
-    public internal(set) var scheduledCommandsEnabled = true
-    @ObservationIgnored var scheduledCommandsGeneration: UInt64 = 0
     @ObservationIgnored var pausedQuickActionIDs: Set<String> = []
     /// Scopes each paused quick action lost, so its resume decision can be per-item instead of
     /// waiting for every account.
@@ -1201,10 +1184,6 @@ public final class HomeStore {
         let testEnvironment = (provider != nil || dualSource != nil || defaultsSuiteName != nil || defaults != nil)
         self.userDefaults = ud
         self.moods = MoodPreferences.load(from: ud)
-        if let data = ud.data(forKey: Self.automationRunHistoryKey),
-           let history = try? JSONDecoder().decode([AutomationRunEntry].self, from: data) {
-            self.automationRunHistory = Array(history.prefix(Self.automationRunHistoryLimit))
-        }
         self.usesInjectedProvider = (provider != nil || dualSource != nil)
         self.credentialVault = credentialVault
         self.miAccountsProviderFactory = miAccountsProviderFactory
@@ -1415,7 +1394,6 @@ public final class HomeStore {
         if !isIdentityUncertain || usesInjectedProvider || initialBackend == .demo {
             startListening()
         }
-        restoreScheduledCommands()
         let interruptedRemovals = initialRemovalState.records.filter { $0.stage != .failed }
         if !isIdentityUncertain, !interruptedRemovals.isEmpty {
             Task { @MainActor [weak self] in
@@ -1597,29 +1575,8 @@ public final class HomeStore {
     @ObservationIgnored var proactiveEpoch: Int = 0
     /// Suggestion-only work done so far (P5b-M test seam): with the switch off every count stays 0.
     @ObservationIgnored var proactiveWorkCounters = ProactiveWorkCounters()
-    /// Commands waiting on a spoken delay ("10 分钟后关灯"), soonest first. Persisted across launches.
-    /// Holds timers whose captured sources still match the connected ones (ADR-0019).
-    public internal(set) var scheduledCommands: [ScheduledCommand] = []
-    /// Timers that came due while the app was closed or the Mac slept. Never auto-executed without user confirmation.
-    public internal(set) var missedScheduledCommands: [ScheduledCommand] = []
-    /// Timers created on another connection source. Kept so a save of the current sources never deletes
-    /// them and switching back finds them again; not armed and not shown.
-    var foreignScheduledCommands: [ScheduledCommand] = []
-    /// The source scopes `scheduledCommands` and `missedScheduledCommands` were partitioned under.
-    var scheduledCommandsScope: Set<String> = []
-    /// `snapshotGeneration` at the last `startListening()`. Scheduling compares against it so a timer
-    /// is never created against the previous source's stale device list (ADR-0019).
+    /// `snapshotGeneration` at the last `startListening()`.
     var listeningSnapshotGeneration: UInt64 = 0
-    public var onMissedScheduledCommand: ((ScheduledCommand) -> Void)?
-    var notifiedMissedTimerIds: Set<UUID> = []
-    var scheduledTasks: [UUID: Task<Void, Never>] = [:]
-    /// Token of the run currently owning each handle, so a completed run cannot clear a re-armed one.
-    var scheduledTaskTokens: [UUID: UUID] = [:]
-    /// Calls to `waitForInitialSnapshotIfNeeded` that are inside the wait. Tests wait on this
-    /// instead of a fixed `Task.yield` count.
-    var initialSnapshotWaiters = 0
-    /// Scheduled-command tasks that have left, including cancellation.
-    var scheduledTaskExits = 0
     /// Card writes that have finished, including a cancellation that shows no toast.
     @ObservationIgnored var manualWriteExits = 0
     /// The most recent assistant action, kept so "撤销" can restore it after the 5 s banner is gone.
@@ -1633,12 +1590,8 @@ public final class HomeStore {
     public var lastAssistantActionAt: Date? { lastAssistantUndo?.at }
     /// How long a spoken "撤销" can still reach back.
     static let voiceUndoWindow: TimeInterval = 10 * 60
-    /// Test seam for the delay before a scheduled command fires.
-    var assistantSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
-    /// Test seam for "now" when a timer wakes up, so a Mac that slept through it can be simulated.
+    /// Test seam for "now" in assistant suggestions and undo.
     var assistantNow: @Sendable () -> Date = { Date() }
-    /// A timer that wakes up later than this (the Mac slept, the app was frozen) waits for the user (#22).
-    nonisolated static let lateTimerGrace: TimeInterval = 60
 
     @ObservationIgnored var isApplyingProviderSnapshot: Bool = false
 
