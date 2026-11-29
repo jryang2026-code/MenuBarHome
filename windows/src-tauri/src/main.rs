@@ -17,7 +17,6 @@ mod placement;
 mod system_events;
 mod update;
 mod webview_lifecycle;
-mod wifi;
 mod win_theme;
 mod window;
 mod update_manifest;
@@ -39,7 +38,6 @@ use placement::{
 };
 use system_events::*;
 use update::*;
-use wifi::wifi_current;
 use window::*;
 
 #[cfg(test)]
@@ -392,13 +390,7 @@ fn main() {
             set_launch_at_login,
             get_launch_at_login,
             is_workstation_locked,
-            system_power_status,
             awake_time_ms,
-            external_display_count,
-            media_capture_status,
-            focus_mode_status,
-            set_system_event_watchers,
-            wifi_current,
             set_tray_tooltip, send_desktop_notification,
             canonical_registry::load_canonical_registry,
             canonical_registry::save_canonical_registry,
@@ -490,7 +482,6 @@ fn main() {
                         }
                     }
                     "quit" => {
-                        shutdown_system_event_watchers();
                         shutdown_single_instance_runtime();
                         shutdown_camera_daemons();
                         app.exit(0);
@@ -537,7 +528,6 @@ fn main() {
         .expect("error while building MenuBarHome Windows application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                shutdown_system_event_watchers();
                 shutdown_single_instance_runtime();
                 shutdown_camera_daemons();
             }
