@@ -4,7 +4,7 @@
 
 按设备类型速查。「可控」表示面板能开关或调节；「只读」表示只显示状态，不能在这里下指令。每一行都标明了它对应 [`capabilities.json`](capabilities.json) 里的哪项能力，`scripts/check_supported_devices.py` 会在 lint 里检查本页与该文件是否一致。
 
-本页覆盖通过 **米家**（扫码登录）或 **Home Assistant** 接入的设备，以及可选的本机 **只读通用网络摄像机**。**Google Home、Apple HomeKit（HomeKit Device）、涂鸦、Matter/Zigbee** 等其他生态，统一通过 **Home Assistant** 聚合后再接入 MenuBarHome。
+本页覆盖通过 **米家**（扫码登录）或 **Home Assistant** 接入的设备。**Google Home、Apple HomeKit（HomeKit Device）、涂鸦、Matter/Zigbee** 等其他生态，统一通过 **Home Assistant** 聚合后再接入 MenuBarHome。
 
 ## 按设备类型
 
@@ -22,7 +22,7 @@
 | 冰箱、水壶、电饭煲、烤箱 | 可控 | 温度与模式；型号提供时可启动 / 暂停 | `fridges-kitchen` |
 | 扫地机器人 | 可控 | 启动前会先确认 | — |
 | 音箱 | 可控 | 音量、静音、播放状态、正在播放，以及双端小爱播报 / 文本指令 | `dehumidifiers-blankets-diffusers-speakers` |
-| 摄像机、可视门铃 | 可控 | 实时画面；已验证型号支持双镜头与云台；另支持可选只读通用 RTSP/ONVIF/海康 ISAPI/大华/Tapo 摄像机 | `camera-live`, `generic-camera` |
+| 摄像机、可视门铃 | 可控 | 实时画面；已验证型号支持云台 | `camera-live` |
 | 鱼缸、喂食器 | 可控 | 走通用卡片；喂食前会问份量 | `fish-tanks-pet-feeders` |
 | 智能电视与机顶盒 | 可控 | HA 与米家电视支持正在播放、可拖拽进度条（协议上报时）与方向键遥控板 | `tv-media` |
 | 门锁 | 只读 | 电量；型号上报时显示已锁 / 未锁。小米规格不提供远程开锁 | `locks-sensors` |
