@@ -14,11 +14,13 @@ import {
   snapshotDisabledMiDevice,
   snapshotDisabledMiScene,
   writeMiAccountSelectionMutation,
+  type CorruptSelectionRecoveryScope,
 } from "../core/miAccountControl.js";
 import {
   abandonHungHaScopeInFlight,
   beginHaScopeDisable,
   clearHaScopeLifecycle,
+  getDisabledConnectionsStorageFailure,
   getHaScopeLifecyclePhase,
   isHaNativeCancelReady,
   isHaScopeDisabledInStorage,
@@ -42,7 +44,7 @@ import { MI_CLOUD_REGIONS, MiAccountLogin, maskedMiUserId, miCloudRegionLabel, n
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { CredentialVault, sessionWithoutPassToken } from "../core/secureStore.js";
-import { MiAccountScope, MiAccountsStore, clearAccountRateLimitBackoff, formatAccountTokenNotice, getAccountTokenStatus, hasCorruptMiAccountIndex, hasSecondaryMiAccountsInIndex, makeMiAccount, mergeMiAccountSnapshots, miAccountId, type MiAccount, type MiAccountTokenStatus } from "../core/miAccountsStore.js";
+import { MiAccountScope, MiAccountsStore, clearAccountRateLimitBackoff, formatAccountTokenNotice, getAccountTokenStatus, hasCorruptMiAccountIndex, hasSecondaryMiAccountsInIndex, makeMiAccount, mergeMiAccountSnapshots, miAccountId, readAccountIndex, type MiAccount, type MiAccountTokenStatus } from "../core/miAccountsStore.js";
 import { cancelDelayedReadBack, type OptimisticLockHost } from "../core/optimisticLock.js";
 import { clearCachedXiaomiTopology } from "../core/pollingPolicy.js";
 import { appDiagnosticsLog, renderDiagnosticsSummary, type DiagnosticsConnectionEntry, type DiagnosticsSourceCount } from "../core/diagnosticsSummary.js";
@@ -165,6 +167,7 @@ export interface ConnectionsAndDiagHost extends SourceSwitchHost {
   multiAccountState?: HostMultiAccountState | null;
   dualSourceCoordinator?: DualSourceCoordinator | null;
   connDiagSession?: HostConnDiagSession;
+  identityMigrationDiagnostic?: string | null;
 }
 
 function isHostHaDisableUiEnabled(host?: ConnectionsAndDiagHost): boolean {
@@ -406,6 +409,51 @@ function restoreRawStorageItem(key: string, prevValue: string | null): void {
   } catch {}
 }
 
+async function collectCorruptRecoveryScope(
+  host: ConnectionsAndDiagHost,
+  allAccounts: readonly MiAccount[],
+  extraAccountId?: string | null,
+  extraHaScope?: string | null,
+): Promise<CorruptSelectionRecoveryScope> {
+  const store = getHostMiAccountsStore(host);
+  let accounts = allAccounts;
+  if (
+    getDisabledConnectionsStorageFailure() === "corrupt_capability_selection_storage" &&
+    (hasSecondaryMiAccountsInIndex() || hasCorruptMiAccountIndex()) &&
+    store.getAccounts().length === 0 &&
+    !hasPendingMiVaultDeletion()
+  ) {
+    await store.load().catch(() => []);
+    accounts = resolveHostMiAccounts(host);
+  }
+  const accountIds = new Set<string>([
+    ...accounts.map((a) => miAccountScope(a.id)),
+    ...(host.miAccountsOverride ?? []).map((a) => miAccountScope(a.id)),
+    ...(host.multiAccountState?.accounts ?? []).map((a) => miAccountScope(a.id)),
+    ...readAccountIndex().map((e) => miAccountScope(e.id)),
+    ...(host.settings.miSession ? [miAccountScope(miAccountId(host.settings.miSession))] : []),
+    ...(extraAccountId ? [miAccountScope(extraAccountId)] : []),
+  ]);
+  const haScopes = new Set<string>(
+    [
+      haConnectionScope(host.settings.haBaseURL, host.settings.haToken),
+      haConnectionScope(host.settings.cachedHAHome?.identity?.split("|", 1)[0] ?? null),
+      extraHaScope ?? null,
+    ].filter((s): s is string => s !== null),
+  );
+  return { allConfiguredAccountIds: [...accountIds], allConfiguredHaScopes: [...haScopes] };
+}
+
+function clearCorruptConnectionStorageDiagnostic(host: ConnectionsAndDiagHost): void {
+  const prev = host.identityMigrationDiagnostic ?? null;
+  if (
+    (prev === "corrupt_capability_selection_storage" || prev === "capability_selection_read_error") &&
+    getDisabledConnectionsStorageFailure() === null
+  ) {
+    host.identityMigrationDiagnostic = hasCorruptMiAccountIndex() ? "corrupt_mi_accounts_index" : null;
+  }
+}
+
 export async function setMiAccountEnabledOnHost(
   host: ConnectionsAndDiagHost,
   accountId: string,
@@ -422,8 +470,9 @@ export async function setMiAccountEnabledOnHost(
   if (enabled) {
     delete session.disableErrorByAccountId[accountId];
     const targetScope = miAccountScope(accountId);
+    const recoverFromCorrupt = await collectCorruptRecoveryScope(host, allAccounts, accountId);
     if (host.settings.connectionMode === "demo") {
-      const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
+      const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
         ...prev,
         disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
         knownDisabledDevices: prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== targetScope),
@@ -437,11 +486,12 @@ export async function setMiAccountEnabledOnHost(
         host.render();
         return { status: "blocked" };
       }
+      clearCorruptConnectionStorageDiagnostic(host);
       clearDiagnosticsCopiedState(host);
       host.render();
       return { status: "applied" };
     }
-    const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
+    const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
       ...prev,
       disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
     }) });
@@ -453,6 +503,7 @@ export async function setMiAccountEnabledOnHost(
       host.render();
       return { status: "blocked" };
     }
+    clearCorruptConnectionStorageDiagnostic(host);
     clearDiagnosticsCopiedState(host);
     if (isDualSourceEnabled(host) || host.settings.connectionMode === "xiaomiCloud") {
       switchHome(host);
@@ -704,12 +755,15 @@ export async function setHaConnectionEnabledOnHost(
 
   if (enabled) {
     session.haDisableError = null;
+    const recoverFromCorrupt = await collectCorruptRecoveryScope(host, allAccounts, null, haScope);
     if (isHaScopeStopTimedOut(haScope)) {
       abandonHungHaScopeInFlight(haScope);
     }
     const prevRawSelection = readRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
+    const prevDiagnostic = host.identityMigrationDiagnostic ?? null;
     const handleDrainTimeout = (): SetHaConnectionEnabledOutcome => {
       restoreRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, prevRawSelection);
+      if (prevDiagnostic !== null) host.identityMigrationDiagnostic = prevDiagnostic;
       const lang = activeLanguage(host.settings.interfaceLanguage);
       const msg = tr3(
         "Home Assistant 仍在等待上一轮请求结束，请点击重试或稍后再启用。",
@@ -723,7 +777,7 @@ export async function setHaConnectionEnabledOnHost(
       return { status: "blocked" };
     };
     if (host.settings.connectionMode === "demo" && !isDualSourceEnabled(host)) {
-      const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
+      const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
         ...prev,
         disabledHaScopes: prev.disabledHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
         knownDisabledHaDevices: prev.knownDisabledHaDevices.filter((d) => d.scope !== haScope),
@@ -737,6 +791,7 @@ export async function setHaConnectionEnabledOnHost(
         host.render();
         return { status: "blocked" };
       }
+      clearCorruptConnectionStorageDiagnostic(host);
       clearDiagnosticsCopiedState(host);
       const drainRes = await new Promise<{ readonly ready: boolean; readonly timedOut: boolean }>((resolve) => {
         requestHaScopeEnableAfterDrain(haScope, (ready, meta) => {
@@ -751,7 +806,7 @@ export async function setHaConnectionEnabledOnHost(
       return { status: "applied" };
     }
 
-    const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
+    const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
       ...prev,
       disabledHaScopes: prev.disabledHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
     }) });
@@ -763,6 +818,7 @@ export async function setHaConnectionEnabledOnHost(
       host.render();
       return { status: "blocked" };
     }
+    clearCorruptConnectionStorageDiagnostic(host);
     clearDiagnosticsCopiedState(host);
     host.render();
     const drainRes = await new Promise<{ readonly ready: boolean; readonly timedOut: boolean }>((resolve) => {

@@ -353,16 +353,17 @@ struct FirstRunOnboardingTests {
         #expect(corruptDefaults.object(forKey: ConnectionDisableStore.storageKey) == nil)
     }
 
-    @Test("Corrupt or incomplete disabled_connections_v1 falls back to valid legacy, else fails closed until repaired")
+    @Test("Corrupt or incomplete disabled_connections_v1 fails closed even with valid legacy; 1.4.0 legacy migrates only when new key is absent")
     @MainActor
-    func corruptCurrentKeyLegacyFallbackFailClosedAndRecovery() async throws {
+    func corruptCurrentKeyNeverFallsBackToStaleLegacyAndRecoversWhenRepaired() async throws {
         let sessionA = MiSession(userId: "11101", cUserId: "c1", ssecurity: "s1", serviceToken: "t1", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
         let sessionB = MiSession(userId: "22202", cUserId: "c2", ssecurity: "s2", serviceToken: "t2", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
         let acctAId = MiAccount(session: sessionA).id, acctBId = MiAccount(session: sessionB).id
         let miEntityA = "miot:\(MiAccountScope.id("did-1", account: acctAId)):2:1"
         let miEntityB = "miot:\(MiAccountScope.id("did-2", account: acctBId)):2:1"
-        let legacyData = try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1, "migrationComplete": true, "disabledConnections": ["home-assistant"], "disabledConnectionScopes": [acctAId]
+        // Legacy record where HA and both Mi accounts were still enabled before a 1.5.0 disable.
+        let staleLegacyEnabled = try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "migrationComplete": true, "disabledConnections": [], "disabledConnectionScopes": []
         ])
         func seed(_ sessions: [MiSession]) -> (InMemoryUserDefaults, CredentialVault) {
             let defaults = InMemoryUserDefaults(), vault = CredentialVault(storage: MemoryVaultStorage().storage)
@@ -372,15 +373,30 @@ struct FirstRunOnboardingTests {
             return (defaults, vault)
         }
 
+        // Defect A: corrupt/incomplete new key must fail closed and never fall back to stale legacy or overwrite the corrupt blob.
         for bad in [Data("{corrupt".utf8), Data("{\"schemaVersion\":1}".utf8), Data("{\"schemaVersion\":1,\"disabledConnections\":[]}".utf8)] {
             let (defaults, vault) = seed([sessionA, sessionB])
-            defaults.set(legacyData, forKey: ConnectionDisableStore.legacyStorageKey)
+            defaults.set(staleLegacyEnabled, forKey: ConnectionDisableStore.legacyStorageKey)
             defaults.set(bad, forKey: ConnectionDisableStore.storageKey)
-            let haCalls = RequestCounter()
-            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: { _, _ in haCalls.increment(); return MockHomeProvider() }, defaults: defaults)
-            #expect(!store.isIdentityUncertain && store.launchIdentityMode == .explicit && haCalls.requests == 0)
-            #expect(!store.isHAConnectionEnabled && !store.isMiAccountEnabled(acctAId) && store.isMiAccountEnabled(acctBId))
-            #expect(store.haCommandWriteRejection(for: "light.hall") != nil && store.miotCommandWriteRejection(for: miEntityA) != nil && store.miotCommandWriteRejection(for: miEntityB) == nil)
+            let haCalls = RequestCounter(), miCalls = RequestCounter()
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: { miCalls.increment(); return Self.stubMiFactory($0) }, haProviderFactory: { _, _ in haCalls.increment(); return MockHomeProvider() }, defaults: defaults)
+            #expect(store.launchIdentityMode == .uncertainFallback && store.identityMigrationDiagnostic == "corrupt_disabled_connections")
+            #expect(!store.isHAConnectionEnabled && !store.isMiAccountEnabled(acctAId) && !store.isMiAccountEnabled(acctBId))
+            #expect(haCalls.requests == 0 && miCalls.requests == 0)
+            #expect(store.haCommandWriteRejection(for: "light.hall") != nil && store.miotCommandWriteRejection(for: miEntityA) != nil && store.miotCommandWriteRejection(for: miEntityB) != nil)
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == bad && !store.retryIdentityMigration())
+            await store.shutdown()
+        }
+
+        // Absent new key + 1.4.0 legacy (disabledConnectionScopes only, disabledConnections omitted) migrates cleanly; schemaVersion-only fails closed.
+        do {
+            let (defaults, vault) = seed([sessionA, sessionB])
+            let legacyScopesOnly = try JSONSerialization.data(withJSONObject: [
+                "schemaVersion": 1, "migrationComplete": true, "disabledConnectionScopes": [acctAId]
+            ])
+            defaults.set(legacyScopesOnly, forKey: ConnectionDisableStore.legacyStorageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(store.launchIdentityMode == .explicit && !store.isMiAccountEnabled(acctAId) && store.isMiAccountEnabled(acctBId) && store.isHAConnectionEnabled)
             await store.shutdown()
         }
 

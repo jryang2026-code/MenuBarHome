@@ -109,7 +109,6 @@ export interface DisabledConnectionsStorageEnvelope {
 export interface DisabledConnectionsStorageReadResult {
   readonly parsed: DisabledConnectionsStorageEnvelope | null;
   readonly corruptRaw: string | null;
-  readonly corruptShadowRaw: string | null;
   readonly readError: boolean;
   readonly fromLegacy: boolean;
 }
@@ -144,27 +143,26 @@ function parseDisabledConnectionsEnvelope(raw: string): DisabledConnectionsStora
 }
 
 export function readDisabledConnectionsStorage(storage?: HaGateStorageLike | null): DisabledConnectionsStorageReadResult {
-  const empty: DisabledConnectionsStorageReadResult = { parsed: null, corruptRaw: null, corruptShadowRaw: null, readError: false, fromLegacy: false };
+  const empty: DisabledConnectionsStorageReadResult = { parsed: null, corruptRaw: null, readError: false, fromLegacy: false };
   const backing = storage === undefined ? defaultStorage() : storage;
   if (!backing) return empty;
   let currentRaw: string | null = null;
   let legacyRaw: string | null = null;
   try {
     currentRaw = backing.getItem(DISABLED_CONNECTIONS_STORAGE_KEY);
-    if (currentRaw !== null) {
-      const parsed = parseDisabledConnectionsEnvelope(currentRaw);
-      if (parsed !== null) return { ...empty, parsed };
+    if (currentRaw === null) {
+      legacyRaw = backing.getItem(CAPABILITY_SELECTION_STORAGE_KEY);
     }
-    legacyRaw = backing.getItem(CAPABILITY_SELECTION_STORAGE_KEY);
   } catch {
     return { ...empty, readError: true };
   }
+  if (currentRaw !== null) {
+    const parsed = parseDisabledConnectionsEnvelope(currentRaw);
+    return parsed !== null ? { ...empty, parsed } : { ...empty, corruptRaw: currentRaw };
+  }
   if (legacyRaw !== null) {
     const parsed = parseDisabledConnectionsEnvelope(legacyRaw);
-    if (parsed !== null) return { ...empty, parsed, corruptShadowRaw: currentRaw, fromLegacy: true };
-  }
-  if (currentRaw !== null || legacyRaw !== null) {
-    return { ...empty, corruptRaw: currentRaw ?? legacyRaw, fromLegacy: currentRaw === null };
+    return parsed !== null ? { ...empty, parsed, fromLegacy: true } : { ...empty, corruptRaw: legacyRaw, fromLegacy: true };
   }
   return empty;
 }

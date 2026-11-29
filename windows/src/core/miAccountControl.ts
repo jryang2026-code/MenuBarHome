@@ -107,6 +107,7 @@ export interface ParsedCapabilityStorageRecord {
 export interface ResolveMiAccountSelectionOptions { readonly storage?: StorageLike | null; readonly accounts: readonly MiAccount[]; readonly haBaseURL?: string | null; readonly haToken?: string | null; readonly connectionMode?: string; readonly dualSourceEnabled?: boolean; readonly hasExistingPreferences?: boolean; readonly hasPersistedLocalData?: boolean; readonly identityReadFailure?: string | null; }
 export interface MiAccountSelectionState {
   readonly mode: LaunchIdentityMode;
+  readonly connectionStorageBlocked: boolean;
   readonly disabledAccountIds: ReadonlySet<string>;
   readonly disabledHaScopes: ReadonlySet<string>;
   readonly knownDisabledDevices: readonly DisabledMiDeviceSnapshot[];
@@ -265,6 +266,7 @@ export function resolveMiAccountSelectionState(options: ResolveMiAccountSelectio
   // completes, so a restart cannot reconnect the connection that is still being removed (P2c-W).
   for (const scope of pendingConnectionRemovalScopes("mi", storage)) disabledSet.add(miAccountScope(scope));
   for (const scope of pendingConnectionRemovalScopes("ha", storage)) disabledHaSet.add(normalizeHaScopeString(scope));
+  const connectionStorageBlocked = stored.readError || stored.corruptRaw !== null;
   const failure = options.identityReadFailure?.trim() || (stored.readError ? "capability_selection_read_error" : stored.corruptRaw !== null ? "corrupt_capability_selection_storage" : "");
   const mode: LaunchIdentityMode =
     failure.length > 0
@@ -274,12 +276,13 @@ export function resolveMiAccountSelectionState(options: ResolveMiAccountSelectio
         : Boolean(options.hasExistingPreferences) || configuredScopes.length > 0 || Boolean(options.hasPersistedLocalData)
           ? "legacyPreserved"
           : "freshInstall";
-  if (mode === "uncertainFallback") {
+  if (connectionStorageBlocked) {
     for (const scope of miScopes) disabledSet.add(scope);
     if (haScope) disabledHaSet.add(haScope);
   }
   return {
     mode,
+    connectionStorageBlocked,
     disabledAccountIds: disabledSet,
     disabledHaScopes: disabledHaSet,
     knownDisabledDevices: stored.parsed?.knownDisabledDevices ?? [],
@@ -287,7 +290,7 @@ export function resolveMiAccountSelectionState(options: ResolveMiAccountSelectio
     knownDisabledHaDevices: stored.parsed?.knownDisabledHaDevices ?? [],
     knownDisabledHaScenes: stored.parsed?.knownDisabledHaScenes ?? [],
     persistIfMigrationReady(): boolean {
-      if (mode === "uncertainFallback" || stored.corruptRaw !== null || stored.readError) return false;
+      if (mode === "uncertainFallback" || connectionStorageBlocked) return false;
       if (stored.parsed?.migrationComplete && !stored.fromLegacy) return true;
       return writeCapabilityStorageRecord(storage, {
         migrationComplete: true,
@@ -297,33 +300,62 @@ export function resolveMiAccountSelectionState(options: ResolveMiAccountSelectio
         knownDisabledScenes: stored.parsed?.knownDisabledScenes ?? [],
         knownDisabledHaDevices: stored.parsed?.knownDisabledHaDevices ?? [],
         knownDisabledHaScenes: stored.parsed?.knownDisabledHaScenes ?? [],
-      }, stored.corruptShadowRaw);
+      }, null);
     },
   };
 }
 
 export const filterEnabledMiAccounts = (
   accounts: readonly MiAccount[],
-  state: Pick<MiAccountSelectionState, "disabledAccountIds"> & { readonly mode?: LaunchIdentityMode },
+  state: Pick<MiAccountSelectionState, "disabledAccountIds"> & { readonly connectionStorageBlocked?: boolean },
 ): MiAccount[] =>
-  state.mode === "uncertainFallback"
+  state.connectionStorageBlocked
     ? []
     : accounts.filter((acc) => !state.disabledAccountIds.has(miAccountScope(acc.id)));
 export const isMiSessionEnabledInState = (
   session: MiSession,
-  state: Pick<MiAccountSelectionState, "disabledAccountIds"> & { readonly mode?: LaunchIdentityMode },
+  state: Pick<MiAccountSelectionState, "disabledAccountIds"> & { readonly connectionStorageBlocked?: boolean },
 ): boolean =>
-  state.mode !== "uncertainFallback" && !state.disabledAccountIds.has(miAccountScope(miAccountId(session)));
+  !state.connectionStorageBlocked && !state.disabledAccountIds.has(miAccountScope(miAccountId(session)));
 export const isHaScopeEnabledInState = (
   scope: string | null | undefined,
-  state: Pick<MiAccountSelectionState, "disabledHaScopes"> & { readonly mode?: LaunchIdentityMode },
+  state: Pick<MiAccountSelectionState, "disabledHaScopes"> & { readonly connectionStorageBlocked?: boolean },
 ): boolean =>
-  Boolean(scope && state.mode !== "uncertainFallback" && !state.disabledHaScopes.has(normalizeHaScopeString(scope)));
+  Boolean(scope && !state.connectionStorageBlocked && !state.disabledHaScopes.has(normalizeHaScopeString(scope)));
 
-export function writeMiAccountSelectionMutation(options: { readonly storage?: StorageLike | null; readonly mutate: (prev: ParsedCapabilityStorageRecord) => ParsedCapabilityStorageRecord }): boolean {
+export interface CorruptSelectionRecoveryScope {
+  readonly allConfiguredAccountIds: readonly string[];
+  readonly allConfiguredHaScopes: readonly string[];
+}
+
+export function writeMiAccountSelectionMutation(options: {
+  readonly storage?: StorageLike | null;
+  readonly mutate: (prev: ParsedCapabilityStorageRecord) => ParsedCapabilityStorageRecord;
+  readonly recoverFromCorrupt?: CorruptSelectionRecoveryScope;
+}): boolean {
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const current = readCapabilityStorage(storage);
-  if (current.readError || current.corruptRaw !== null) return false;
+  if (current.readError) return false;
+  if (current.corruptRaw !== null) {
+    if (!options.recoverFromCorrupt) return false;
+    const disabledAccountIds = [
+      ...new Set(options.recoverFromCorrupt.allConfiguredAccountIds.filter((x) => x.trim().length > 0).map(miAccountScope)),
+    ];
+    const disabledHaScopes = [
+      ...new Set(options.recoverFromCorrupt.allConfiguredHaScopes.filter((x) => x.trim().length > 0).map(normalizeHaScopeString)),
+    ];
+    if (disabledAccountIds.length === 0 && disabledHaScopes.length === 0) return false;
+    const recoveredBase: ParsedCapabilityStorageRecord = {
+      migrationComplete: true,
+      disabledAccountIds,
+      disabledHaScopes,
+      knownDisabledDevices: [],
+      knownDisabledScenes: [],
+      knownDisabledHaDevices: [],
+      knownDisabledHaScenes: [],
+    };
+    return writeCapabilityStorageRecord(storage, { ...options.mutate(recoveredBase), migrationComplete: true }, current.corruptRaw);
+  }
   const base: ParsedCapabilityStorageRecord = current.parsed ?? {
     migrationComplete: true,
     disabledAccountIds: [],
@@ -333,7 +365,7 @@ export function writeMiAccountSelectionMutation(options: { readonly storage?: St
     knownDisabledHaDevices: [],
     knownDisabledHaScenes: [],
   };
-  return writeCapabilityStorageRecord(storage, options.mutate({ ...base, migrationComplete: true }), current.corruptShadowRaw);
+  return writeCapabilityStorageRecord(storage, options.mutate({ ...base, migrationComplete: true }), null);
 }
 
 export function removeSignedOutMiAccountFromSelection(accountId: string | null, storage?: StorageLike | null): void {
@@ -686,7 +718,7 @@ function evaluateTargetConnectionGate(
 ): ControlTargetRejectionReason | null {
   const target = targets.find((t) => t.id === targetId);
   if (!target) return kind === "scene" ? { code: "sceneNotFound" } : { code: "deviceNotFound" };
-  if (state.mode === "uncertainFallback" && target.sourceScope !== "demo") {
+  if (state.connectionStorageBlocked && target.sourceScope !== "demo") {
     return { code: "connectionUnavailable", connection: target.connection, scope: target.sourceScope };
   }
   if (target.connection === "home-assistant" && state.disabledHaScopes.has(target.sourceScope)) {
@@ -853,7 +885,7 @@ export function evaluateDeviceEntityWriteGateVerdict(options: {
 }): WriteGateRejectionVerdict | null {
   const pref = effectivePref(options.languagePreference);
   if (
-    options.context.state.mode === "uncertainFallback" &&
+    options.context.state.connectionStorageBlocked &&
     !(options.context.connectionMode === "demo" && !options.context.dualSourceEnabled)
   ) {
     return toWriteGateVerdict({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, pref);
@@ -961,7 +993,7 @@ export function planWritableAllOff(
 ): { targets: SmartDevice[]; skipped: number } {
   const candidates = allOffTargets(devices, overrides);
   if (!context || candidates.length === 0) return { targets: candidates, skipped: 0 };
-  if (context.state.mode === "uncertainFallback" && !(context.connectionMode === "demo" && !context.dualSourceEnabled)) {
+  if (context.state.connectionStorageBlocked && !(context.connectionMode === "demo" && !context.dualSourceEnabled)) {
     return { targets: [], skipped: candidates.length };
   }
   const { indexedDevices } = buildIndexedCapabilityDevices(context);
@@ -983,7 +1015,7 @@ export function evaluateIntentsWriteGateVerdict(options: {
   if (options.intents.length === 0) return null;
   const pref = effectivePref(options.languagePreference);
   if (
-    options.context.state.mode === "uncertainFallback" &&
+    options.context.state.connectionStorageBlocked &&
     !(options.context.connectionMode === "demo" && !options.context.dualSourceEnabled)
   ) {
     return toWriteGateVerdict({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, pref);
@@ -1245,7 +1277,7 @@ export function evaluateQuickActionSourceWriteGate(options: {
   if (options.context.connectionMode === "demo" && !options.context.dualSourceEnabled) return null;
   const pref = effectivePref(options.languagePreference);
   const { state } = options.context;
-  if (state.mode === "uncertainFallback") {
+  if (state.connectionStorageBlocked) {
     return controlTargetRejectionMessage({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, pref);
   }
   const currentHaScope = haConnectionScope(options.context.haBaseURL ?? null, options.context.haToken ?? null);
@@ -1291,7 +1323,7 @@ export function evaluateDisabledDeviceUrlGate(
   const accounts = settings.miSession ? [makeMiAccount(settings.miSession)] : [];
   const mode = settings.connectionMode ?? "xiaomiCloud";
   const state = resolveMiAccountSelectionState({ storage, accounts, haBaseURL: settings.haBaseURL ?? null, haToken: settings.haToken ?? null, connectionMode: mode, dualSourceEnabled: Boolean(settings.dualSourceEnabled), hasExistingPreferences: true });
-  if (state.mode === "uncertainFallback") {
+  if (state.connectionStorageBlocked) {
     return controlTargetRejectionMessage({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, effectivePref(settings.interfaceLanguage));
   }
   const aliases = settings.deviceAliases ?? {};
@@ -1351,7 +1383,7 @@ export function evaluateDisabledSceneUrlGate(
     dualSourceEnabled: Boolean(settings.dualSourceEnabled),
     hasExistingPreferences: true,
   });
-  if (state.mode === "uncertainFallback") {
+  if (state.connectionStorageBlocked) {
     return controlTargetRejectionMessage({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, effectivePref(settings.interfaceLanguage));
   }
   const normalizedName = normalizeSceneName(sceneNameOrId).toLocaleLowerCase();

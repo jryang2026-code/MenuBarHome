@@ -8,15 +8,22 @@ import type { Window } from "happy-dom";
 import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { DUAL_SOURCE_ENABLED_STORAGE_KEY } from "../src/core/dualSourceProvider.js";
-import { acquireHaTransportLease, isHaScopeDisabledInStorage } from "../src/core/haTransportGate.js";
+import { acquireHaTransportLease, getHaScopeLifecyclePhase, isHaScopeDisabledInStorage } from "../src/core/haTransportGate.js";
 import {
   CAPABILITY_SELECTION_STORAGE_KEY,
   DISABLED_CONNECTIONS_STORAGE_KEY,
   MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
   evaluateDeviceEntityWriteGate,
   evaluateDisabledDeviceUrlGate,
+  evaluateIntentsWriteGate,
+  evaluateQuickActionSourceWriteGate,
   filterEnabledMiAccounts,
   isHaScopeEnabledInState,
+  isMiSessionEnabledInState,
+  planWritableAllOff,
+  queueMiAccountReenableFromLogin,
+  removeDisconnectedHaFromSelection,
+  removeSignedOutMiAccountFromSelection,
   resolveMiAccountSelectionState,
   writeMiAccountSelectionMutation,
 } from "../src/core/miAccountControl.js";
@@ -25,13 +32,8 @@ import { serializeMiSession } from "../src/core/secureStore.js";
 import { homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
-import {
-  isDualSourceEnabled,
-  isHostHaEnabled,
-  isHostMiSessionEnabled,
-  resolveHostMiSelectionState,
-  setHostDualSourceEnabled,
-} from "../src/ui/cloudRefresh.js";
+import { getHostHaLifecyclePhase, getHostMiAccountsStore, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, resolveHostMiSelectionState, setHostDualSourceEnabled } from "../src/ui/cloudRefresh.js";
+import { setHaConnectionEnabledOnHost, setMiAccountEnabledOnHost } from "../src/ui/connectionsAndDiagView.js";
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
 import {
   detectPersistedLocalData,
@@ -160,43 +162,31 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     assert.equal(readStoredMigrationComplete(), null, "fresh install must not prematurely seal migrationComplete");
   });
 
-  it("falls back to intact legacy disabled lists when disabledConnections.v1 is corrupt/incomplete, else fails closed until repaired", async () => {
+  it("fails closed when disabledConnections.v1 is corrupt/incomplete even with valid legacy, and migrates 1.4.0 legacy only when new key is absent", async () => {
     const haUrl = "http://192.168.1.9:8123", haScope = `ha:${haUrl}`;
     const sessA = { userId: "10086", cUserId: "c1", passToken: "p1", serviceToken: "s1", ssecurity: "k1", region: "cn" };
     const sessB = { userId: "20086", cUserId: "c2", passToken: "p2", serviceToken: "s2", ssecurity: "k2", region: "cn" };
     const acctA = makeMiAccount(sessA), acctB = makeMiAccount(sessB);
-    const legacyValid = JSON.stringify({ schemaVersion: 1, migrationComplete: true, disabledMiAccountIds: [acctA.id], disabledHaScopes: [haScope] });
+    const staleLegacyEnabled = JSON.stringify({ schemaVersion: 1, migrationComplete: true, disabledMiAccountIds: [] });
 
     for (const badNew of ["{corrupt", JSON.stringify({ schemaVersion: 1 })]) {
       localStorage.clear();
-      localStorage.setItem(CAPABILITY_SELECTION_STORAGE_KEY, legacyValid);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "homeAssistant", haBaseURL: haUrl, haToken: "tok", hasCompletedOnboarding: true }));
+      localStorage.setItem(CAPABILITY_SELECTION_STORAGE_KEY, staleLegacyEnabled);
       localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, badNew);
       assert.equal(isHaScopeDisabledInStorage(haUrl, localStorage), true);
       assert.equal(acquireHaTransportLease(haUrl, { storage: localStorage }), null);
-      const state = resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctA, acctB], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true });
-      assert.equal(state.mode, "explicit");
-      assert.deepEqual(filterEnabledMiAccounts([acctA, acctB], state).map((a) => a.id), [acctB.id]);
-      assert.equal(isHaScopeEnabledInState(haScope, state), false);
-      const ctx = { state, accounts: [acctA, acctB], devices: [], scenes: [], haBaseURL: haUrl, haToken: "tok", connectionMode: "xiaomiCloud", dualSourceEnabled: true };
-      assert.notEqual(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: "light.hall", resolvedActiveDeviceId: null, context: ctx }), null);
-      assert.notEqual(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: `${acctA.id}/did-1`, resolvedActiveDeviceId: null, context: ctx }), null);
-      assert.equal(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: `${acctB.id}/did-2`, resolvedActiveDeviceId: null, context: ctx }), null);
-    }
-
-    for (const badOnly of ["{corrupt", JSON.stringify({ schemaVersion: 1 })]) {
-      localStorage.clear();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "homeAssistant", haBaseURL: haUrl, haToken: "tok", hasCompletedOnboarding: true }));
-      localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, badOnly);
-      assert.equal(isHaScopeDisabledInStorage(haUrl, localStorage), true);
-      assert.equal(acquireHaTransportLease(haUrl, { storage: localStorage }), null);
-      const blocked = resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctA], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true });
+      const blocked = resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctA, acctB], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true });
       assert.equal(blocked.mode, "uncertainFallback");
-      assert.deepEqual(filterEnabledMiAccounts([acctA], blocked), []);
+      assert.equal(blocked.connectionStorageBlocked, true);
+      assert.deepEqual(filterEnabledMiAccounts([acctA, acctB], blocked), []);
       assert.equal(isHaScopeEnabledInState(haScope, blocked), false);
       assert.equal(blocked.persistIfMigrationReady(), false);
       assert.equal(writeMiAccountSelectionMutation({ storage: localStorage, mutate: (p) => p }), false);
-      assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), badOnly);
-      assert.notEqual(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: "light.hall", resolvedActiveDeviceId: null, context: { state: blocked, accounts: [acctA], devices: [], scenes: [], haBaseURL: haUrl, haToken: "tok", connectionMode: "homeAssistant", dualSourceEnabled: false } }), null);
+      assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), badNew);
+      const ctx = { state: blocked, accounts: [acctA, acctB], devices: [], scenes: [], haBaseURL: haUrl, haToken: "tok", connectionMode: "xiaomiCloud", dualSourceEnabled: true };
+      assert.notEqual(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: "light.hall", resolvedActiveDeviceId: null, context: ctx }), null);
+      assert.notEqual(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: `${acctA.id}/did-1`, resolvedActiveDeviceId: null, context: ctx }), null);
       assert.notEqual(evaluateDisabledDeviceUrlGate("light.hall", { connectionMode: "homeAssistant", haBaseURL: haUrl, haToken: "tok" }, localStorage), null);
 
       const app = new MenuMijiaWindowsApp(el("#app"));
@@ -205,18 +195,26 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
       assert.equal(resolveConnectionStatus(app).action?.kind, "retryIdentity");
       assert.equal(isHostHaEnabled(app), false);
       assert.equal(isHostMiSessionEnabled(app, sessA), false);
-
       await app.retryIdentityMigration();
       assert.equal(app.identityMigrationDiagnostic, "corrupt_capability_selection_storage");
-
-      localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, migrationComplete: true, disabledMiAccountIds: [] }));
+      localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, staleLegacyEnabled);
       await app.retryIdentityMigration();
       assert.equal(app.identityMigrationDiagnostic, null);
-      assert.equal(isHaScopeDisabledInStorage(haUrl, localStorage), false);
       assert.equal(isHostHaEnabled(app), true);
       assert.equal(isHostMiSessionEnabled(app, sessA), true);
       app.dispose();
     }
+
+    localStorage.clear();
+    localStorage.setItem(CAPABILITY_SELECTION_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, migrationComplete: true, disabledMiAccountIds: [acctA.id] }));
+    const migrated = resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctA, acctB], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true });
+    assert.equal(migrated.mode, "explicit");
+    assert.deepEqual(filterEnabledMiAccounts([acctA, acctB], migrated).map((a) => a.id), [acctB.id]);
+    assert.equal(isHaScopeEnabledInState(haScope, migrated), true);
+
+    localStorage.clear();
+    localStorage.setItem(CAPABILITY_SELECTION_STORAGE_KEY, JSON.stringify({ schemaVersion: 1 }));
+    assert.equal(isHaScopeDisabledInStorage(haUrl, localStorage), true);
 
     localStorage.clear();
     assert.equal(isHaScopeDisabledInStorage(haUrl, localStorage), false);
@@ -225,6 +223,125 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     assert.deepEqual(filterEnabledMiAccounts([acctA], freshConfigured).map((a) => a.id), [acctA.id]);
     assert.equal(isHaScopeEnabledInState(haScope, freshConfigured), true);
     assert.equal(evaluateLegacyOnboardingMigration(loadSettings()).shouldShowOnboarding, true);
+  });
+
+  it("recovers from corrupt disabledConnections.v1 only via explicit Settings enable of one connection, keeping others disabled and quarantining raw", async () => {
+    const haUrl = "http://192.168.1.9:8123", haScope = `ha:${haUrl}`;
+    const sessX = { userId: "10086", cUserId: "c1", passToken: "p1", serviceToken: "s1", ssecurity: "k1", region: "cn" };
+    const sessY = { userId: "20086", cUserId: "c2", passToken: "p2", serviceToken: "s2", ssecurity: "k2", region: "cn" };
+    const acctX = makeMiAccount(sessX), acctY = makeMiAccount(sessY);
+    const vault = new Map([["mi_session", serializeMiSession(sessX)], [`mi_session_${acctX.slotId}`, serializeMiSession(sessX)], [`mi_session_${acctY.slotId}`, serializeMiSession(sessY)], ["ha_token", "tok"]]);
+    const haSetCalls: Array<Record<string, unknown>> = [];
+    let gen = 0;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: { invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === "secure_store_get") return vault.get(String(args["name"] ?? "")) ?? null;
+      if (cmd === "secure_store_list_mi_account_slots") return [acctX.slotId, acctY.slotId];
+      if (cmd === "ha_set_connection") { haSetCalls.push(args); return ++gen; }
+      return null;
+    } } });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", JSON.stringify([acctX, acctY].map(({ id, slotId, region, maskedUserId }) => ({ id, slotId, region, maskedUserId }))));
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, "{corrupt");
+
+    const app = new MenuMijiaWindowsApp(el("#app"));
+    await app.initialCredentialsReady;
+    await getHostMiAccountsStore(app).load();
+    app.openSettingsSheet("connection");
+    await setImmediate();
+
+    for (const sel of [`[data-mi-account-enabled="${acctX.id}"]`, `[data-mi-account-enabled="${acctY.id}"]`, "[data-ha-connection-enabled]"]) {
+      const box = el<HTMLInputElement>(sel);
+      assert.equal(box.checked, false); assert.equal(box.disabled, false);
+    }
+    assert.equal(el<HTMLButtonElement>("[data-ha-reenable]").disabled, false);
+
+    removeSignedOutMiAccountFromSelection(acctX.id, localStorage);
+    removeDisconnectedHaFromSelection(haScope, localStorage);
+    queueMiAccountReenableFromLogin(acctX.id, { storage: localStorage });
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), null);
+
+    const origGetItem = localStorage.getItem.bind(localStorage);
+    Object.defineProperty(localStorage, "getItem", { configurable: true, writable: true, value: (k: string) => { if (k === DISABLED_CONNECTIONS_STORAGE_KEY) throw new Error("EIO"); return origGetItem(k); } });
+    try { assert.equal((await setMiAccountEnabledOnHost(app, acctX.id, true)).status, "blocked"); assert.equal(app.identityMigrationDiagnostic, "corrupt_capability_selection_storage"); }
+    finally { Object.defineProperty(localStorage, "getItem", { configurable: true, writable: true, value: origGetItem }); }
+
+    assert.equal((await setMiAccountEnabledOnHost(app, acctX.id, true)).status, "applied");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), "{corrupt");
+    assert.equal(app.identityMigrationDiagnostic, null);
+    assert.equal(isHostMiSessionEnabled(app, sessX), true);
+    assert.equal(isHostMiSessionEnabled(app, sessY), false);
+    assert.equal(isHostHaEnabled(app), false);
+    assert.equal(getHaScopeLifecyclePhase(haUrl, localStorage), "disabled");
+    assert.equal(acquireHaTransportLease(haUrl, { storage: localStorage, token: "tok" }), null);
+
+    const reResolved = resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctX, acctY], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true });
+    assert.equal(reResolved.mode, "explicit");
+    assert.deepEqual(filterEnabledMiAccounts([acctX, acctY], reResolved).map((a) => a.id), [acctX.id]);
+    assert.equal(isHaScopeEnabledInState(haScope, reResolved), false);
+    const ctxAfterX = { state: reResolved, accounts: [acctX, acctY], devices: [], scenes: [], haBaseURL: haUrl, haToken: "tok", connectionMode: "xiaomiCloud", dualSourceEnabled: true };
+    assert.equal(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: `${acctX.id}/did-1`, resolvedActiveDeviceId: null, context: ctxAfterX }), null);
+    assert.notEqual(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: `${acctY.id}/did-2`, resolvedActiveDeviceId: null, context: ctxAfterX }), null);
+    assert.notEqual(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: "light.hall", resolvedActiveDeviceId: null, context: ctxAfterX }), null);
+
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, "{corrupt-ha");
+    app.identityMigrationDiagnostic = "corrupt_capability_selection_storage";
+    haSetCalls.length = 0;
+    assert.equal((await setHaConnectionEnabledOnHost(app, true)).status, "applied");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable.1`), "{corrupt-ha");
+    assert.equal(app.identityMigrationDiagnostic, null);
+    assert.equal(getHaScopeLifecyclePhase(haUrl, localStorage), "enabled");
+    assert.equal(getHostHaLifecyclePhase(app), "enabled");
+    assert.equal(isHostHaEnabled(app), true);
+    assert.ok(haSetCalls.some((c) => c["baseUrl"] === haUrl));
+    const lease = acquireHaTransportLease(haUrl, { storage: localStorage, token: "tok" });
+    assert.ok(lease);
+    lease?.release();
+    assert.equal(isHostMiSessionEnabled(app, sessX), false);
+    assert.equal(isHostMiSessionEnabled(app, sessY), false);
+    app.dispose();
+  });
+
+  it("keeps healthy accounts and HA usable on partial_mi_accounts_vault and credential_vault_read_failed without sealing migration", async () => {
+    const haUrl = "http://192.168.1.9:8123", haScope = `ha:${haUrl}`;
+    const sessA = { userId: "10086", cUserId: "c1", passToken: "p1", serviceToken: "s1", ssecurity: "k1", region: "cn" };
+    const sessB = { userId: "20086", cUserId: "c2", passToken: "p2", serviceToken: "s2", ssecurity: "k2", region: "cn" };
+    const acctA = makeMiAccount(sessA), acctB = makeMiAccount(sessB);
+    const mkLight = (id: string, name: string, extra: Record<string, unknown>) => ({
+      id, name, roomId: "r1", roomName: "客厅", model: "m", isOnline: true, ...extra,
+      kind: { kind: "light" as const, entityId: id, isOn: true, brightnessPercent: 80, colorTempKelvin: 4000, minKelvin: 2700, maxKelvin: 6500, currentEffect: null, availableEffects: [] },
+    });
+    const devs = [mkLight(`${acctA.id}/did-1`, "灯A", { accountId: acctA.id }), mkLight(`${acctB.id}/did-2`, "灯B", { accountId: acctB.id }), mkLight("light.hall", "玄关灯", { sourceBackend: "homeAssistant" })];
+
+    for (const reason of ["partial_mi_accounts_vault", "credential_vault_read_failed"] as const) {
+      localStorage.clear();
+      const state = resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctA, acctB], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true, identityReadFailure: reason });
+      assert.equal(state.mode, "uncertainFallback");
+      assert.equal(state.connectionStorageBlocked, false);
+      assert.equal(state.persistIfMigrationReady(), false);
+      assert.deepEqual(filterEnabledMiAccounts([acctA, acctB], state).map((a) => a.id), [acctA.id, acctB.id]);
+      assert.equal(isMiSessionEnabledInState(sessA, state) && isMiSessionEnabledInState(sessB, state) && isHaScopeEnabledInState(haScope, state), true);
+      const ctx = { state, accounts: [acctA, acctB], devices: devs, scenes: [], haBaseURL: haUrl, haToken: "tok", connectionMode: "xiaomiCloud", dualSourceEnabled: true };
+      for (const d of devs) assert.equal(evaluateDeviceEntityWriteGate({ targetKind: "device", targetIdOrEntityId: d.id, resolvedActiveDeviceId: d.id, context: ctx }), null);
+      assert.equal(evaluateIntentsWriteGate({ intents: [{ targetId: devs[1]!.id, operation: { kind: "power", isOn: false } }], context: ctx }), null);
+      assert.equal(evaluateQuickActionSourceWriteGate({ actionId: "lightsOff", scopeDevices: devs, context: ctx }), null);
+      assert.equal(planWritableAllOff(devs, {}, ctx).targets.length, 3);
+      assert.equal(evaluateDisabledDeviceUrlGate("light.hall", { connectionMode: "homeAssistant", haBaseURL: haUrl, haToken: "tok" }, localStorage), null);
+
+      localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, migrationComplete: true, disabledMiAccountIds: [acctA.id] }));
+      const withOneDisabled = resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctA, acctB], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true, identityReadFailure: reason });
+      assert.equal(withOneDisabled.mode, "uncertainFallback");
+      assert.deepEqual(filterEnabledMiAccounts([acctA, acctB], withOneDisabled).map((a) => a.id), [acctB.id]);
+      assert.equal(isHaScopeEnabledInState(haScope, withOneDisabled), true);
+    }
+
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    const app = new MenuMijiaWindowsApp(el("#app"));
+    await setImmediate();
+    app.identityMigrationDiagnostic = "credential_vault_read_failed";
+    assert.equal(isHostHaEnabled(app) && isHostMiSessionEnabled(app, sessA) && isHostMiSessionEnabled(app, sessB), true);
+    app.dispose();
   });
 
   it("renders 3 platform cards on fresh install with zero automatic LAN or network requests", async () => {
