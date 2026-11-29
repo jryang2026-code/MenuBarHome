@@ -115,6 +115,7 @@ import {
   syncSensorHistoryHost,
   type SensorHistoryUiState,
 } from "./sensorHistoryView.js";
+import { scheduleUpgradeCleanup150 } from "../core/upgradeCleanup.js";
 import { applyGlobalHotkey, applyInterfaceLanguage, applyTemperatureSetting, bindGlobalKeys, bindLifecycleRecovery, checkForAppUpdate, disposeAppLifecycle, hasAnyConnectedOrSelectedDataSource, initializeCredentials, openSettingsSheet, openUpdatePage, restoreUpdateState, retryIdentityMigration, saveSettings, signOutXiaomiAccount, startTimerLoop, startUpdateInstall, submitServiceEndpoints, syncTimerLoopSchedule } from "./appLifecycle.js";
 import { handleNaturalCommand } from "./naturalCommand.js";
 import type { AssistantDiffPreview } from "../core/assistantDiffPreview.js";
@@ -2741,7 +2742,10 @@ if (typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", () => {
     const root = document.getElementById("app");
     if (root) {
-      new MenuMijiaWindowsApp(root);
+      const app = new MenuMijiaWindowsApp(root);
+      if (!app.isStandaloneSettingsWindow) {
+        scheduleUpgradeCleanup150();
+      }
     }
   });
 }

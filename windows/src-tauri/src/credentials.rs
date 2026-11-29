@@ -1,6 +1,6 @@
 use super::*;
 
-const CREDENTIAL_SERVICE: &str = "com.jryang.menubarmijia";
+pub(crate) const CREDENTIAL_SERVICE: &str = "com.jryang.menubarmijia";
 const CREDENTIAL_NAMES: &[&str] = &["mi_session", "ha_token"];
 
 /// Fixed credential names only: this must not become a generic key/value store (#28).
@@ -48,7 +48,7 @@ fn mi_account_slot_from_target(target: &str) -> Option<String> {
     Some(slot.to_string())
 }
 
-fn credential_target_string(target: *const u16) -> String {
+pub(crate) fn credential_target_string(target: *const u16) -> String {
     if target.is_null() {
         return String::new();
     }
