@@ -1481,14 +1481,10 @@ private struct ConnectionSettingsTab: View {
                                 }
                                 .buttonStyle(PillActionButtonStyle())
                             }
-
-                            Divider().overlay(Color.primary.opacity(0.06))
-
-                            GenericCameraSettings(store: store)
                         }
                         .padding(.top, 6)
                     } label: {
-                        Text(L10n.tr("多账号、多平台与通用摄像机", "Multiple Accounts, Platforms & Generic Cameras"))
+                        Text(L10n.tr("多账号与多平台合并", "Multiple Accounts & Multi-Platform Merge"))
                             .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
@@ -2082,29 +2078,13 @@ struct NotificationRationaleCard: View {
 
 enum SafetySettingsDisclosure {
     struct State: Equatable, Sendable {
-        var isDoorbellAdvancedExpanded: Bool = false
         var isAllOffScopeExpanded: Bool = false
-        private(set) var hasAppliedInitialDefaults = false
 
         init(
-            isDoorbellAdvancedExpanded: Bool = false,
             isAllOffScopeExpanded: Bool = false
         ) {
-            self.isDoorbellAdvancedExpanded = isDoorbellAdvancedExpanded
             self.isAllOffScopeExpanded = isAllOffScopeExpanded
         }
-
-        mutating func applyInitialDefaultsIfNeeded(doorbellPopupSeconds: Int) {
-            guard !hasAppliedInitialDefaults else { return }
-            hasAppliedInitialDefaults = true
-            if SafetySettingsDisclosure.hasNonDefaultDoorbellPopupSeconds(doorbellPopupSeconds) {
-                isDoorbellAdvancedExpanded = true
-            }
-        }
-    }
-
-    static func hasNonDefaultDoorbellPopupSeconds(_ seconds: Int) -> Bool {
-        seconds != HomeStore.defaultDoorbellPopupSeconds
     }
 }
 
@@ -2198,17 +2178,6 @@ private struct PrivacySettingsTab: View {
                 Divider().overlay(Color.primary.opacity(0.06))
 
                 SettingsToggleRow(
-                    title: L10n.tr("门铃响时自动弹出摄像头画面", "Show the doorbell camera when it rings"),
-                    isOn: Binding(
-                        get: { store.doorbellAutoPopup },
-                        set: { enabled in
-                            store.doorbellAutoPopup = enabled
-                            if enabled { askForNotificationsIfNeeded() }
-                        }
-                    )
-                )
-
-                SettingsToggleRow(
                     title: L10n.tr("门铃响时播放提示音", "Play a chime when the doorbell rings"),
                     isOn: Binding(
                         get: { store.doorbellChime },
@@ -2218,46 +2187,6 @@ private struct PrivacySettingsTab: View {
                         }
                     )
                 )
-
-                if !store.hasMiSource && !store.hasHASource && store.homeBackend != .demo {
-                }
-
-                DisclosureGroup(isExpanded: $disclosure.isDoorbellAdvancedExpanded) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(L10n.tr("门铃画面自动收起", "Close the doorbell view after"))
-                                .font(.system(size: DesignTokens.TypeSize.caption))
-                                .foregroundStyle(DesignTokens.secondaryText)
-                            Spacer()
-                            Stepper(
-                                value: Binding(get: { store.doorbellPopupSeconds }, set: { store.doorbellPopupSeconds = $0 }),
-                                in: HomeStore.doorbellPopupSecondsRange,
-                                step: 15
-                            ) {
-                                Text(L10n.tr("\(store.doorbellPopupSeconds) 秒", "\(store.doorbellPopupSeconds) s"))
-                                    .font(.system(size: DesignTokens.TypeSize.caption))
-                                    .monospacedDigit()
-                            }
-                            .fixedSize()
-                        }
-                        .disabled(!store.doorbellAutoPopup)
-
-                        if !store.doorbellAutoPopup {
-                            Text(L10n.tr(
-                                "请先开启「门铃响时自动弹出摄像头画面」。",
-                                "Turn on “Show the doorbell camera when it rings” first."
-                            ))
-                            .font(.system(size: DesignTokens.TypeSize.caption))
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .padding(.top, 4)
-                } label: {
-                    Text(L10n.tr("高级门铃选项", "Advanced Doorbell Options"))
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
 
                 Divider().overlay(Color.primary.opacity(0.06))
 
@@ -2470,9 +2399,6 @@ private struct PrivacySettingsTab: View {
             }
         }
         .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }
-        .onAppear {
-            disclosure.applyInitialDefaultsIfNeeded(doorbellPopupSeconds: store.doorbellPopupSeconds)
-        }
     }
 
     /// In-app explanation first, system prompt second (#55).

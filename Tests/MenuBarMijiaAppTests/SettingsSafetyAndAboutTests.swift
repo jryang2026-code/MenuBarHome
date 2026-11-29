@@ -45,22 +45,10 @@ struct SettingsSafetyAndAboutTests {
         #expect(SettingsAnchor.scanUnsupportedDevices.tab == .about)
     }
 
-    @Test("Safety disclosures auto-expand for non-default doorbell timeout and preserve manual collapse")
-    func disclosuresAutoExpand() {
-        var defaultSafety = SafetySettingsDisclosure.State()
-        defaultSafety.applyInitialDefaultsIfNeeded(doorbellPopupSeconds: HomeStore.defaultDoorbellPopupSeconds)
-        #expect(!defaultSafety.isDoorbellAdvancedExpanded)
+    @Test("Safety disclosures start collapsed by default")
+    func disclosuresDefaultCollapsed() {
+        let defaultSafety = SafetySettingsDisclosure.State()
         #expect(!defaultSafety.isAllOffScopeExpanded)
-
-        var customDoorbellSafety = SafetySettingsDisclosure.State()
-        customDoorbellSafety.applyInitialDefaultsIfNeeded(doorbellPopupSeconds: 30)
-        #expect(customDoorbellSafety.isDoorbellAdvancedExpanded)
-        #expect(!customDoorbellSafety.isAllOffScopeExpanded)
-
-        // Manual collapse after initial load is not overwritten on subsequent onAppear passes.
-        customDoorbellSafety.isDoorbellAdvancedExpanded = false
-        customDoorbellSafety.applyInitialDefaultsIfNeeded(doorbellPopupSeconds: 30)
-        #expect(!customDoorbellSafety.isDoorbellAdvancedExpanded)
     }
 
     @Test("All Off Scope lists configurable devices, keeps closed writable valves configurable, and updates included count")
@@ -378,10 +366,6 @@ struct SettingsSafetyAndAboutTests {
                 "面板执行「全关」时，仅关闭当前房间或筛选范围内已开启的参与设备。",
                 "Running All Off in the panel only turns off participating devices that are currently on in the active room or filter."
             ) == "面板執行「全關」時，僅關閉目前房間或篩選範圍內已開啟的參與裝置。")
-            #expect(L10n.tr(
-                "请先开启「门铃响时自动弹出摄像头画面」。",
-                "Turn on “Show the doorbell camera when it rings” first."
-            ) == "請先開啟「門鈴響時自動彈出攝影機畫面」。")
         }
     }
 }

@@ -44,7 +44,6 @@ extension HomeStore {
     // MARK: - Provider Events
 
     public func startListening() {
-        refreshGenericCameraCards()
         hasReceivedInitialSnapshot = false
         isSwitchingMiHome = false
         homeSwitchTask?.cancel()
@@ -634,7 +633,7 @@ extension HomeStore {
             let facetsChanged = deviceFacets != nextFacets
             if facetsChanged { deviceFacets = nextFacets }
 
-            let nextDevices = devicesWithAliases(merged + genericCameraCards)
+            let nextDevices = devicesWithAliases(merged)
             let devicesChanged = devices != nextDevices
             if devicesChanged {
                 devices = nextDevices
@@ -1795,8 +1794,7 @@ extension HomeStore {
     }
 
     private func cacheCurrentMiHomeSnapshot(forKey key: String) {
-        let genericIds = Set(genericCameraCards.map(\.id))
-        let miDevices = devices.filter { !genericIds.contains($0.id) }
+        let miDevices = devices
         let miIds = Set(miDevices.map(\.id))
         cachedMiHomeSnapshots[key] = CachedMiHomeSnapshot(
             rooms: rooms,
@@ -1816,7 +1814,7 @@ extension HomeStore {
         lightGroupOwners = cached.lightGroupOwners
         environmentReadings = cached.environmentReadings
         scenes = cached.scenes
-        devices = devicesWithAliases(cached.devices + genericCameraCards)
+        devices = devicesWithAliases(cached.devices)
         expandedDeviceId = nil
         focusedDeviceId = nil
     }
@@ -1827,7 +1825,6 @@ extension HomeStore {
         if hasEnabledHASource {
             let keptDeviceIds = Set(devices.compactMap { dev -> String? in
                 if deviceBackends[dev.id] == .homeAssistant { return dev.id }
-                if genericCameraCards.contains(where: { $0.id == dev.id }) { return dev.id }
                 return nil
             })
             devices.removeAll { !keptDeviceIds.contains($0.id) }
@@ -1844,7 +1841,7 @@ extension HomeStore {
             lightGroupOwners = [:]
             environmentReadings = []
             scenes = []
-            devices = devicesWithAliases(genericCameraCards)
+            devices = []
         }
     }
 

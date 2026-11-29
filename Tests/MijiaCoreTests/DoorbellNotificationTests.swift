@@ -90,16 +90,9 @@ struct DoorbellNotificationTests {
         #expect(delivered.items.count == 1, "the same press never posts twice")
 
         store.doorbellChime = false
-        store.doorbellAutoPopup = true
-        #expect(store.wantsDoorbellNotification)
-        let popupPress = DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: "2026-11-05T01:07:00.000+00:00")
-        store.handleDoorbellRing(popupPress)
-        #expect(delivered.items.count == 2)
-
-        store.doorbellAutoPopup = false
         #expect(!store.wantsDoorbellNotification)
         store.handleDoorbellRing(DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: "2026-11-05T01:08:00.000+00:00"))
-        #expect(delivered.items.count == 2)
+        #expect(delivered.items.count == 1)
     }
 
     @Test("A ring for a card that is not loaded still posts, named generically")

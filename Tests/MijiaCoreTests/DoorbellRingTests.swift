@@ -76,62 +76,38 @@ struct DoorbellRingTests {
         return (store, log)
     }
 
-    @Test("Off by default; on opens the camera once per press; off again stops it")
+    @Test("Off by default; on plays chime once per press; off again stops it")
     @MainActor
-    func popupFollowsSettings() {
+    func chimeFollowsSettings() {
         let (store, log) = Self.store()
         let ring = DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: Self.second)
-        #expect(!store.doorbellAutoPopup && !store.doorbellChime)
+        #expect(!store.doorbellChime)
 
         store.handleDoorbellRing(ring)
         #expect(log.items.isEmpty)
         #expect(store.recentDoorbellRings == [ring])
 
-        store.doorbellAutoPopup = true
         store.doorbellChime = true
         let next = DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: "2026-11-05T01:10:00.000+00:00")
         store.handleDoorbellRing(next)
-        #expect(log.items == [DoorbellResponse(cameraDeviceId: "door-device", playsChime: true, dismissAfter: .seconds(60))])
+        #expect(log.items == [DoorbellResponse(playsChime: true)])
 
         store.handleDoorbellRing(next)
-        #expect(log.items.count == 1, "the same press never opens the window twice, even after it was closed")
+        #expect(log.items.count == 1, "the same press never rings twice")
 
-        store.doorbellAutoPopup = false
         store.doorbellChime = false
         store.handleDoorbellRing(DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: "2026-11-05T01:20:00.000+00:00"))
         #expect(log.items.count == 1)
     }
 
-    @Test("The chime is its own switch: it plays without the camera, and on a locked screen")
+    @Test("The chime plays even on a locked screen")
     @MainActor
     func chimeIsIndependent() {
         let (store, log) = Self.store()
         store.doorbellChime = true
         store.setScreenLocked(true)
         store.handleDoorbellRing(DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: Self.second))
-        #expect(log.items == [DoorbellResponse(cameraDeviceId: nil, playsChime: true, dismissAfter: .seconds(60))])
-    }
-
-    @Test("While the screen is locked a press is only recorded")
-    @MainActor
-    func lockedScreenRecordsOnly() {
-        let (store, log) = Self.store()
-        store.doorbellAutoPopup = true
-        store.setScreenLocked(true)
-        let ring = DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: Self.second)
-        store.handleDoorbellRing(ring)
-        #expect(log.items.isEmpty)
-        #expect(store.recentDoorbellRings == [ring])
-    }
-
-    @Test("An offline camera or a ring without a camera card opens nothing")
-    @MainActor
-    func needsOnlineCamera() {
-        let (store, log) = Self.store(cameraOnline: false)
-        store.doorbellAutoPopup = true
-        store.handleDoorbellRing(DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: Self.second))
-        store.handleDoorbellRing(DoorbellRing(deviceId: "other", entityId: "event.other_ring", firedAt: Self.second))
-        #expect(log.items.isEmpty)
+        #expect(log.items == [DoorbellResponse(playsChime: true)])
     }
 
     @Test("A device whose only active entity is a doorbell event is not listed as unsupported")
@@ -173,7 +149,7 @@ struct DoorbellRingTests {
     @MainActor
     func switchingBackendClearsDoorbellRings() {
         let (store, log) = Self.store()
-        store.doorbellAutoPopup = true
+        store.doorbellChime = true
         let ring = DoorbellRing(deviceId: "door-device", entityId: "event.door_ring", firedAt: Self.second)
         store.handleDoorbellRing(ring)
         #expect(store.recentDoorbellRings == [ring])

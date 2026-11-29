@@ -16,7 +16,6 @@ struct HomePreferencesTests {
         #expect(HomePreferences.isCompactGridMode.key == "compact_grid_mode")
         #expect(HomePreferences.enableWeeklyHealthReport.key == "weekly_health_report_enabled_v1")
         #expect(HomePreferences.sensorAlertsOnlyWhenAway.key == "safety_alert_only_when_away_v1")
-        #expect(HomePreferences.doorbellPopupSeconds.key == "doorbell_popup_seconds")
         #expect(HomePreferences.menuBarTargetId.key == "menubar_target_id")
         #expect(HomePreferences.favoriteDeviceIds.key == "favorite_device_ids")
         #expect(HomePreferences.homeName.key == "home_name")
@@ -41,8 +40,6 @@ struct HomePreferencesTests {
         #expect(store.enableVoiceInput == true)
         store.allowAdvancedFacetWrites = false
         #expect(HomePreferences.allowAdvancedFacetWrites.load(from: d) == false)
-        store.doorbellPopupSeconds = 45
-        #expect(HomePreferences.doorbellPopupSeconds.load(from: d) == 45)
     }
 
     @Test("Legacy defaults keep voice input enabled and preserve existing settings; toggling notifies observers and gates voice assistant requests")

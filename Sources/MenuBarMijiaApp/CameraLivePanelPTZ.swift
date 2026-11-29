@@ -18,7 +18,6 @@ extension CameraLivePanelController {
 
     public func ptzDragBegan(at point: CameraPTZPoint) {
         guard isPTZEnabled, let client = ptzClient, let deviceId = activeDeviceId else { return }
-        claimDoorbellWindowForUser(claimsPlacement: false)
         finishPTZMove()
         let dragID = UUID()
         ptzDragID = dragID
@@ -508,15 +507,12 @@ struct CameraControlBar: Equatable {
     }
 
     enum Action: Equatable {
-        case selectLens(String)
         case setQuality(XiaomiCameraStreamQuality)
         case toggleMotion
         case setNightShot(String)
     }
 
     var power: Power?
-    var lensMenuTitle: String?
-    var lensItems: [Item]
     var qualityMenuTitle: String?
     var qualityItems: [Item]
     var moreItems: [Item]
@@ -524,9 +520,7 @@ struct CameraControlBar: Equatable {
     init(
         spec: CameraSpec,
         showsQuality: Bool,
-        currentQuality: XiaomiCameraStreamQuality,
-        showsLens: Bool = true,
-        selectedLens: CameraLens? = nil
+        currentQuality: XiaomiCameraStreamQuality
     ) {
         if spec.powerWritable {
             power = Power(
@@ -536,21 +530,6 @@ struct CameraControlBar: Equatable {
             )
         } else {
             power = nil
-        }
-        if showsLens, spec.lenses.count > 1 {
-            let current = selectedLens ?? spec.lenses[0]
-            lensMenuTitle = "\(Self.lensTitle(current)) ▾"
-            lensItems = spec.lenses.map { lens in
-                Item(
-                    id: "lens.\(lens.id)",
-                    title: Self.lensTitle(lens),
-                    isSelected: lens.id == current.id,
-                    action: .selectLens(lens.id)
-                )
-            }
-        } else {
-            lensMenuTitle = nil
-            lensItems = []
         }
         if showsQuality {
             qualityMenuTitle = "\(Self.qualityTitle(currentQuality)) ▾"
@@ -594,13 +573,6 @@ struct CameraControlBar: Equatable {
         case .max: return L10n.tr("超清", "Ultra")
         }
     }
-
-    static func lensTitle(_ lens: CameraLens) -> String {
-        switch lens.role {
-        case .main: return L10n.tr("主镜头", "Main")
-        case .secondary: return L10n.tr("第二镜头", "Second")
-        }
-    }
 }
 
 struct CameraControlBarView: View {
@@ -618,9 +590,7 @@ struct CameraControlBarView: View {
         return CameraControlBar(
             spec: spec,
             showsQuality: showsQuality,
-            currentQuality: store.cameraStreamQuality(for: deviceId),
-            showsLens: !hasCustomURL,
-            selectedLens: device.flatMap { controller.selectedLens(for: $0) }
+            currentQuality: store.cameraStreamQuality(for: deviceId)
         )
     }
 
@@ -639,7 +609,6 @@ struct CameraControlBarView: View {
                 if let power = bar.power {
                     Button {
                         guard let device else { return }
-                        controller.claimDoorbellWindowForUser(claimsPlacement: false)
                         _ = store.togglePrimary(device)
                     } label: {
                         Label(power.title, systemImage: power.symbol)
@@ -647,19 +616,6 @@ struct CameraControlBarView: View {
                     .buttonStyle(PillActionButtonStyle(isSelected: power.isSelected, tintColor: .cyan))
                     .accessibilityAddTraits(power.isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
                     .accessibilityRemoveTraits(power.isSelected ? AccessibilityTraits() : AccessibilityTraits.isSelected)
-                }
-
-                if let lensMenuTitle = bar.lensMenuTitle {
-                    Menu {
-                        ForEach(bar.lensItems) { item in
-                            menuButton(item)
-                        }
-                    } label: {
-                        CameraMenuPillLabel(title: lensMenuTitle)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
                 }
 
                 if let qualityMenuTitle = bar.qualityMenuTitle {
@@ -717,11 +673,7 @@ struct CameraControlBarView: View {
 
     private func perform(_ item: CameraControlBar.Item) {
         guard let device else { return }
-        controller.claimDoorbellWindowForUser(claimsPlacement: false)
         switch item.action {
-        case .selectLens(let id):
-            guard let lens = spec.lenses.first(where: { $0.id == id }) else { return }
-            controller.selectLens(lens, for: device)
         case .setQuality(let quality):
             store.setCameraStreamQuality(quality, for: device.id)
             controller.reloadStream()
