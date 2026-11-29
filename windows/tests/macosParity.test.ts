@@ -159,8 +159,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
 
     assert.equal(resolveSettingsAnchorTab("miAccount", false), "connection");
     assert.equal(resolveSettingsAnchorTab("miCloudRegion", false), "connection");
-    assert.equal(resolveSettingsAnchorTab("scanUnsupportedDevices", false), "connection");
-    assert.equal(resolveSettingsAnchorTab("copyDiagnostics", false), "connection");
+    assert.equal(resolveSettingsAnchorTab("copyDiagnostics", false), "about");
     assert.equal(resolveSettingsAnchorTab("softwareUpdate", false), "about");
     assert.equal(resolveSettingsAnchorTab("softwareUpdate", true), "general");
 

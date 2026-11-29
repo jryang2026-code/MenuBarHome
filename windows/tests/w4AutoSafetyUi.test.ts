@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
 import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
 import type { DoorbellCoordinatorScheduler } from "../src/core/doorbell.js";
-import { getScopedEnergyHistory } from "../src/core/energyHistory.js";
 import { setLanguage } from "../src/core/i18n.js";
 import {
   makeMiAccount,
@@ -35,7 +33,6 @@ import {
   SAFETY_GUARD_PREFS_KEY,
   loadSafetyGuardPrefs,
 } from "../src/ui/safetySettingsView.js";
-import { syncEnergyHostOnRender } from "../src/ui/energySettingsView.js";
 import { syncSensorHistoryHost } from "../src/ui/sensorHistoryView.js";
 
 class FakeDoorbellScheduler implements DoorbellCoordinatorScheduler {
@@ -65,11 +62,6 @@ class FakeDoorbellScheduler implements DoorbellCoordinatorScheduler {
 }
 
 let dom: Window;
-
-async function click(selector: string): Promise<void> {
-  element(selector).click();
-  await setImmediate();
-}
 
 function toggleCheck(selector: string, checked: boolean): void {
   const input = element<HTMLInputElement>(selector);
@@ -309,122 +301,8 @@ describe("Wave 4 · Active Safety Guard, Security Sensor Alerts & HA Doorbell Se
   });
 });
 
-describe("Wave 4 · Weekly Home Health Report Preview, Clipboard Copy & Search Anchors", () => {
-  it("generates & copies tri-lingual Markdown health report, toggles Sunday schedule, and resets preview on scope switch", async () => {
-    let copiedText = "";
-    const nav = globalThis.navigator as unknown as {
-      clipboard?: { writeText: (txt: string) => Promise<void> };
-    };
-    nav.clipboard = {
-      writeText: async (txt: string) => {
-        copiedText = txt;
-      },
-    };
-
-    const app = createCloudApp();
-    const standbyPlug = makePlug({ id: "plug.tv", name: "电视柜插座", isOn: false, powerWatts: 4.6, energyKwh: 12.5 });
-    const offlinePlug = makePlug({ id: "plug.balcony", name: "阳台洗衣机插座", roomName: "阳台", isOnline: false, isOn: false, powerWatts: 0 });
-    const hotSensor = makeSensor({ id: "sensor.living", name: "客厅温湿度计", roomName: "客厅", temperature: 32, humidity: 76, battery: 12 });
-    app.devices = [standbyPlug, offlinePlug, hotSensor];
-
-    const sundayMs = new Date(2026, 10, 15, 20, 5, 0).getTime();
-    const energy = getScopedEnergyHistory(app.settings);
-    energy.record([standbyPlug], new Date(sundayMs - 2 * 86_400_000));
-    const higherPlug = makePlug({ id: "plug.tv", name: "电视柜插座", isOn: false, powerWatts: 4.6, energyKwh: 16.3 });
-    energy.record([higherPlug], new Date(sundayMs - 86_400_000));
-
-    const sensorStore = sharedSensorHistoryStore();
-    sensorStore.record([hotSensor], { now: sundayMs - 3_600_000 });
-
-    const center = getHostActivityCenter(app);
-    center.offlineHistory.record(app.devices, sundayMs - 3_600_000);
-
-    app.openSettingsSheet("safety");
-    await click("#btn-generate-copy-health-report");
-    await setImmediate();
-
-    const previewEl = element("#settings-health-report-markdown");
-    assert.match(previewEl.textContent ?? "", /# 家庭健康周报/);
-    assert.match(previewEl.textContent ?? "", /电视柜插座/);
-    assert.match(previewEl.textContent ?? "", /客厅温湿度计/);
-    assert.match(previewEl.textContent ?? "", /阳台洗衣机插座/);
-    assert.equal(copiedText, previewEl.textContent);
-    assert.equal(center.lastClipboardMarkdown, copiedText);
-
-    app.settings.interfaceLanguage = "en";
-    setLanguage("en");
-    app.render();
-    await click("#btn-generate-copy-health-report");
-    await setImmediate();
-    assert.match(copiedText, /# Weekly Home Health Report/);
-
-    app.settings.interfaceLanguage = "zh-Hant";
-    setLanguage("zh-Hant");
-    app.render();
-    await click("#btn-generate-copy-health-report");
-    await setImmediate();
-    assert.match(copiedText, /# 家庭健康週報/);
-
-    app.settings.interfaceLanguage = "zh-Hans";
-    setLanguage("zh-Hans");
-    app.render();
-    toggleCheck("#settings-weekly-report-enabled", false);
-    assert.equal(loadSafetyGuardPrefs().enableWeeklyHealthReport, false);
-    tickSafetyAndHealth(app, sundayMs);
-    assert.equal(center.weeklyReportCard, null);
-
-    toggleCheck("#settings-weekly-report-enabled", true);
-    tickSafetyAndHealth(app, sundayMs);
-    assert.ok(center.weeklyReportCard);
-
-    await click("#btn-generate-copy-health-report");
-    assert.ok(document.querySelector("#settings-health-report-preview"));
-    app.settings.selectedHomeId = "home-other";
-    app.sourceEpoch.advance("source");
-    center.weeklyReportCard = null;
-    app.render();
-    assert.equal(document.querySelector("#settings-health-report-preview"), null);
-
-    const dualAcc1 = makeMiAccount({
-      userId: "10001",
-      cUserId: "c1",
-      ssecurity: "AQIDBAUGBwgJCgsMDQ4PEA==",
-      serviceToken: "tok1",
-      passToken: "pass1",
-      region: "cn",
-    });
-    const dualAcc2 = makeMiAccount({
-      userId: "20002",
-      cUserId: "c2",
-      ssecurity: "AQIDBAUGBwgJCgsMDQ4PEA==",
-      serviceToken: "tok2",
-      passToken: "pass2",
-      region: "sg",
-    });
-    app.miAccountsOverride = [dualAcc1, dualAcc2];
-    app.dualSourceEnabledOverride = true;
-    app.settings.haBaseURL = "https://ha.local:8123";
-    app.settings.haToken = "ha-tok";
-    const dualEnergy = getScopedEnergyHistory({
-      connectionMode: app.settings.connectionMode,
-      dualSourceEnabled: true,
-      activeAccountIds: [dualAcc1.id, dualAcc2.id],
-      miSession: app.settings.miSession,
-      haBaseURL: app.settings.haBaseURL,
-      haToken: app.settings.haToken,
-    });
-    const nowMs = Date.now();
-    dualEnergy.record([makePlug({ id: "plug.tv", name: "电视柜插座", isOn: true, powerWatts: 200, energyKwh: 30 })], new Date(nowMs - 2 * 86_400_000));
-    dualEnergy.record([makePlug({ id: "plug.tv", name: "电视柜插座", isOn: true, powerWatts: 200, energyKwh: 36.2 })], new Date(nowMs - 86_400_000));
-    await click("#btn-generate-copy-health-report");
-    await setImmediate();
-    assert.match(copiedText, /本周 6\.2 kWh/);
-  });
-
-});
-
 describe("Wave 4 · Issue #133 Partial-Account Staleness Guard & PM2.5 Sensor Facet Thresholds", () => {
-  it("marks retained cached devices from disconnected Xiaomi accounts as telemetryStale and excludes them from live SensorHistory, EnergyHistory, and SafetyMonitor", async () => {
+  it("marks retained cached devices from disconnected Xiaomi accounts as telemetryStale and excludes them from live SensorHistory and SafetyMonitor", async () => {
     const accFailed = makeMiAccount({
       userId: "10001",
       cUserId: "c1",
@@ -541,20 +419,6 @@ describe("Wave 4 · Issue #133 Partial-Account Staleness Guard & PM2.5 Sensor Fa
       sensorStore.points(activeSensor.id, "24h").filter((pt) => pt.isObserved).length > 0,
     );
 
-    syncEnergyHostOnRender(app);
-    await new Promise((r) => setTimeout(r, 5));
-    app.devices = merged.home.devices.map((d) =>
-      d.id === retainedPlug.id && d.kind.kind === "plug"
-        ? { ...d, kind: { ...d.kind, energyKwh: 55 } }
-        : d.id === activePlug.id && d.kind.kind === "plug"
-          ? { ...d, kind: { ...d.kind, energyKwh: 12.5 } }
-          : d,
-    );
-    syncEnergyHostOnRender(app);
-    const energy = getScopedEnergyHistory(app.settings);
-    assert.equal(energy.todayKwh(retainedPlug.id), null);
-    assert.equal(energy.todayKwh(activePlug.id), 2.5);
-
     const t0 = new Date("2026-11-15T10:00:00Z");
     const policy = loadSensorAlertPolicy();
     policy.enabled.smoke = true;
@@ -591,7 +455,7 @@ describe("Wave 4 · Issue #133 Partial-Account Staleness Guard & PM2.5 Sensor Fa
     assert.equal(sensorEval.alerts.length, 0);
   });
 
-  it("records live sensor and energy telemetry for HA-winning dual-source cards whose canonical ID matches a stale Xiaomi DID", async () => {
+  it("records live sensor telemetry for HA-winning dual-source cards whose canonical ID matches a stale Xiaomi DID", async () => {
     const app = createCloudApp();
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.haBaseURL = "http://192.168.1.10:8123";
@@ -673,31 +537,11 @@ describe("Wave 4 · Issue #133 Partial-Account Staleness Guard & PM2.5 Sensor Fa
 
     app.devices = [haBackedSensor, haBackedPlug];
     syncSensorHistoryHost(app);
-    syncEnergyHostOnRender(app);
 
     const sensorPoints = sharedSensorHistoryStore().points(
       staleXiaomiCanonicalId,
       "24h",
     );
     assert.ok(sensorPoints.some((p) => p.isObserved), "HA-winning sensor must record live points despite Xiaomi canonical ID in staleDeviceIds");
-
-    await new Promise((r) => setTimeout(r, 5));
-    const nextHaPlug: SmartDevice = {
-      ...haBackedPlug,
-      kind:
-        haBackedPlug.kind.kind === "plug"
-          ? { ...haBackedPlug.kind, energyKwh: 5.7 }
-          : haBackedPlug.kind,
-    };
-    app.devices = [haBackedSensor, nextHaPlug];
-    syncEnergyHostOnRender(app);
-
-    const energyHistory = getScopedEnergyHistory({
-      ...app.settings,
-      dualSourceEnabled: true,
-      activeAccountIds: [accA.id, accB.id],
-    });
-    const plugDelta = energyHistory.todayKwh(staleXiaomiPlugCanonicalId) ?? 0;
-    assert.ok(Math.abs(plugDelta - 1.5) < 1e-6, `Expected 1.5 kWh recorded for HA-winning plug, got ${plugDelta}`);
   });
 });

@@ -10,7 +10,14 @@ extension SmartDevice {
 }
 
 extension HomeStore {
+    /// Holds the 撤销 banner open across slow CI runners; tests of real expiry pass an explicit
+    /// `duration` (which takes precedence) or clear `undoBannerSecondsOverride = nil`.
+    static let testUndoBannerSeconds: Double = 600
+
     func waitForTestSnapshot() async throws {
+        if undoBannerSecondsOverride == nil {
+            undoBannerSecondsOverride = Self.testUndoBannerSeconds
+        }
         try await waitForInitialSnapshot(timeout: .seconds(30))
     }
 

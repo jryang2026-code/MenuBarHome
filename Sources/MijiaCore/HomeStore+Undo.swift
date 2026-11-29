@@ -587,6 +587,10 @@ extension HomeStore {
         count >= 3 ? 15 : 10
     }
 
+    func resolvedUndoBannerSeconds(duration: TimeInterval?, deviceCount: Int) -> Double {
+        duration ?? undoBannerSecondsOverride ?? Self.undoBannerSeconds(forDeviceCount: deviceCount)
+    }
+
     /// How long the rows a waiting undo restored stay locked. A bulk action's command can be in
     /// flight for as long as the Home Assistant request timeout (120 s), so the normal 3 s lease
     /// would run out mid-wait and a snapshot could overwrite the restored card. The ceiling keeps a
@@ -619,7 +623,7 @@ extension HomeStore {
         undoTimerTask?.cancel()
         // `duration` overrides the panel's 10/15 s rule for automation, which usually fires while
         // the panel is closed (#59).
-        let seconds = duration ?? Self.undoBannerSeconds(forDeviceCount: deviceCount)
+        let seconds = resolvedUndoBannerSeconds(duration: duration, deviceCount: deviceCount)
         undoTimerTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }

@@ -14,7 +14,6 @@ struct HomePreferencesTests {
     func legacyKeys() {
         #expect(HomePreferences.hideOfflineDevices.key == "hide_offline_devices")
         #expect(HomePreferences.isCompactGridMode.key == "compact_grid_mode")
-        #expect(HomePreferences.enableWeeklyHealthReport.key == "weekly_health_report_enabled_v1")
         #expect(HomePreferences.sensorAlertsOnlyWhenAway.key == "safety_alert_only_when_away_v1")
         #expect(HomePreferences.menuBarTargetId.key == "menubar_target_id")
         #expect(HomePreferences.favoriteDeviceIds.key == "favorite_device_ids")

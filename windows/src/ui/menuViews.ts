@@ -11,7 +11,6 @@ import {
 } from "./panelPrefs.js";
 import { KIND_CHIP } from "./listCut.js";
 import { SF_ICONS } from "./appConstants.js";
-import { energyScopeForHost, syncEnergyHostOnRender } from "./energySettingsView.js";
 import { renderSettingsModal as renderSettingsModalView } from "./settingsViews.js";
 import { deviceTypeSelectionRenderKey, renderDeviceTypeSelectionSection } from "./deviceTypeSelectionView.js";
 import {
@@ -26,7 +25,6 @@ import {
   offlineFallbackBadgeText,
 } from "../core/dualSourceProvider.js";
 import { getHostActivityCenter } from "./activityStackView.js";
-import { getHostAutoSafetySession } from "./safetySettingsView.js";
 import {
   getHostDualSourceCoordinator,
   getHostDualSourceState,
@@ -78,12 +76,6 @@ export function renderHomeMenu(host: MenuMijiaWindowsApp): string {
         </button>
         <button class="cc-menu-item" data-open-conn-diag="title">
           <span>${host.escapeHtml(tr3("自定义面板标题…", "自訂面板標題…", "Custom Panel Title…"))}</span>
-        </button>
-        <button class="cc-menu-item" data-open-conn-diag="scanner">
-          <span>${host.escapeHtml(tr3("扫描未能显示的设备…", "掃描未能顯示的裝置…", "Scan Hidden Devices…"))}</span>
-        </button>
-        <button class="cc-menu-item" data-open-conn-diag="diagnostics">
-          <span>${host.escapeHtml(tr3("复制脱敏诊断报告…", "複製去識別化診斷報告…", "Copy Diagnostics Report…"))}</span>
         </button>
       </div>`;
   }
@@ -310,7 +302,6 @@ export function renderOnboardingModal(_host: MenuMijiaWindowsApp): string {
   }
 
 export function renderSettingsModal(host: MenuMijiaWindowsApp): string {
-    syncEnergyHostOnRender(host);
     return renderSettingsModalView({
       settings: host.settings,
       devices: host.devices,
@@ -333,9 +324,6 @@ export function renderSettingsModal(host: MenuMijiaWindowsApp): string {
       isCheckingUpdate: host.isCheckingUpdate,
       isInstallingUpdate: host.isInstallingUpdate,
       updateStatusMessage: host.updateStatusMessage,
-      energyScope: energyScopeForHost(host),
-      energySession: host.energySession,
-      autoSafetySession: getHostAutoSafetySession(host),
       activityCenter: getHostActivityCenter(host),
       sourceRevision: host.sourceRevision,
       connDiagHost: host,

@@ -12,7 +12,7 @@ import { hasMatchingDomShape, morphMatchingDom, parseSingleElement } from "./dom
 import { getPanelThemeProfile, normalizePanelTheme } from "./panelTheme.js";
 import { hasPendingMiVaultDeletion } from "./speechGuard.js";
 import { environmentReadingPriority, type FacetControl, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
-import { appDiagnosticsLog } from "../core/diagnosticsAndScanner.js";
+import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import {
   DUAL_SOURCE_ENABLED_STORAGE_KEY,
   DualSourceCoordinator,
@@ -39,12 +39,10 @@ import { patchConnectionStatusFooter } from "./connectionStatus.js";
 import { switchLightMarkIds } from "../core/switchLightMarks.js";
 import type { HASnapshotLike } from "../core/doorbell.js";
 import { ingestHostHASnapshotForDoorbell, structuralActivityStackKey } from "./activityStackView.js";
-import { energyScopeForHost, plugTodaySummaryForDrawer, syncEnergyHostOnRender } from "./energySettingsView.js";
 import { structuralSensorHistoryKey, syncSensorHistoryHost } from "./sensorHistoryView.js";
 import { availableQuickActions } from "../core/quickActions.js";
 import { normalizeSearch } from "../core/panelSearch.js";
 import { renderSliderDeck } from "./panelView.js";
-import { getCachedUnsupportedDeviceCountOnHost } from "./connectionsAndDiagView.js";
 import { buildPanelDeviceGridModel, renderLongTailBarHtml } from "./panelSplitTiles.js";
 import { isWorkstationLocked } from "./transport.js";
 import {
@@ -1189,16 +1187,15 @@ export function cloudPanelStructureFingerprint(host: MenuMijiaWindowsApp): strin
                               ? [kind.powerWritable, kind.humidityWritable, kind.minHumidity, kind.maxHumidity, kind.step, kind.availableModes, kind.modeWritable]
                               : kind.kind === "plug"
                             ? (() => {
+                                const hasPower =
+                                  kind.powerWatts !== null &&
+                                  kind.powerWatts !== undefined &&
+                                  Number.isFinite(kind.powerWatts);
                                 const hasEnergy =
                                   kind.energyKwh !== null &&
                                   kind.energyKwh !== undefined &&
                                   Number.isFinite(kind.energyKwh);
-                                const todaySummary = plugTodaySummaryForDrawer(device, hasEnergy, energyScopeForHost(host));
-                                return [
-                                  hasEnergy,
-                                  todaySummary !== null,
-                                  todaySummary?.costText !== null,
-                                ];
+                                return [hasPower, hasEnergy];
                               })()
                             : [];
         const facetIds = (host.deviceFacets[device.id] ?? []).map((facet) => [
@@ -1237,7 +1234,6 @@ export function patchCloudPresentation(host: MenuMijiaWindowsApp): boolean {
       return false;
     }
     syncSensorHistoryHost(host);
-    syncEnergyHostOnRender(host);
 
     const gridModel = buildPanelDeviceGridModel(host);
     const desiredHeaders = gridModel.onlineSections.filter((section) => section.title !== null);
@@ -1255,13 +1251,6 @@ export function patchCloudPresentation(host: MenuMijiaWindowsApp): boolean {
     const domOfflineDrawer = host.root.querySelector<HTMLElement>("[data-offline-drawer]");
     const wantsOfflineDrawer = gridModel.offlineDevices.length > 0;
     if (Boolean(domOfflineDrawer) !== wantsOfflineDrawer) return false;
-    const domUnsupportedRow = host.root.querySelector<HTMLElement>("[data-unsupported-devices-row]");
-    const cachedUnsupportedCount = getCachedUnsupportedDeviceCountOnHost(host);
-    const wantsUnsupportedRow = cachedUnsupportedCount > 0;
-    if (Boolean(domUnsupportedRow) !== wantsUnsupportedRow) return false;
-    if (domUnsupportedRow && domUnsupportedRow.dataset.unsupportedCount !== String(cachedUnsupportedCount)) {
-      return false;
-    }
     if (wantsOfflineDrawer) {
       const domOfflineToggle = domOfflineDrawer?.querySelector<HTMLElement>("[data-offline-drawer-toggle]");
       if (

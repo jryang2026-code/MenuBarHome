@@ -744,7 +744,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
                 _ = store.sensorAlertPreferences
                 _ = store.sensorAlertsOnlyWhenAway
             }
-            _ = store.enableWeeklyHealthReport
             _ = store.automaticallyChecksForUpdates
             _ = store.pollingContext.panelVisible
         } onChange: { [weak self, weak store] in
@@ -763,9 +762,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         for alert in store.evaluateSafetyAlerts(now: now) {
             deliverNotification(for: alert)
         }
-        if let report = store.takeDueWeeklyHealthReport(now: now) {
-            deliverWeeklyHealthReport(report)
-        }
         scheduleSafetyWake()
     }
 
@@ -777,7 +773,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         let alertCheck = store.nextSafetyAlertCheck(now: now)
         guard let wake = nextSafetyWake(
             now: now, alertCheck: alertCheck,
-            weeklyReport: store.nextWeeklyHealthReportCheck(now: now),
             updateCheck: nil, event: event
         ) else { return }
         if wake == now, event != nil {
@@ -817,20 +812,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
 
         let request = UNNotificationRequest(
             identifier: alert.id,
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    /// Weekly home health report summary (#182); the full report is exported from Settings.
-    private func deliverWeeklyHealthReport(_ report: WeeklyHealthReport) {
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let content = notificationContent(for: .weeklyHealthReport)
-        content.title = L10n.tr("家庭健康周报", "Weekly Home Health Report")
-        content.body = report.notificationSummary()
-        let request = UNNotificationRequest(
-            identifier: "weekly-health-report-\(Int(Date().timeIntervalSince1970))",
             content: content,
             trigger: nil
         )

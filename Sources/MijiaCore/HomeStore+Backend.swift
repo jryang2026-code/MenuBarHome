@@ -232,12 +232,14 @@ extension HomeStore {
                 break
             }
             if connectionStatus != status { connectionStatus = status }
-            if case .disconnected = status {
+            if case .disconnected(let reason) = status {
+                if !reason.isEmpty && homeBackend != .demo { lastSyncErrorsBySource[preferredLiveBackend] = reason }
                 connectedBackends = []
                 if isSwitchingMiHome, devices.isEmpty {
                     isSwitchingMiHome = false
                 }
             } else if case .connected = status {
+                lastSyncErrorsBySource.removeValue(forKey: preferredLiveBackend)
                 if connectedBackends.isEmpty {
                     if homeBackend == .demo {
                         connectedBackends = [.demo]
@@ -252,9 +254,22 @@ extension HomeStore {
 
         case .sourceStatusesChanged(let statuses):
             var effective = statuses
-            if !isHAConnectionEnabled { effective.removeValue(forKey: .homeAssistant) }
-            if !hasEnabledMiSource { effective.removeValue(forKey: .xiaomiCloud) }
+            if !isHAConnectionEnabled {
+                effective.removeValue(forKey: .homeAssistant)
+                lastSyncErrorsBySource.removeValue(forKey: .homeAssistant)
+            }
+            if !hasEnabledMiSource {
+                effective.removeValue(forKey: .xiaomiCloud)
+                lastSyncErrorsBySource.removeValue(forKey: .xiaomiCloud)
+            }
             if sourceStatuses != effective { sourceStatuses = effective }
+            for (backend, status) in effective {
+                switch status {
+                case .connected: lastSyncErrorsBySource.removeValue(forKey: backend)
+                case .disconnected(let reason) where !reason.isEmpty: lastSyncErrorsBySource[backend] = reason
+                default: break
+                }
+            }
             if case .connected = effective[.homeAssistant],
                connectedBackends.contains(.homeAssistant) || (!hasMiSource && connectionStatus.isConnected) {
                 localNetworkBlocks.remove(.homeAssistant)
@@ -671,9 +686,7 @@ extension HomeStore {
                 || sampleNow.timeIntervalSince(lastHistoryRecordAt!) >= 30
             if shouldRecordHistory {
                 lastHistoryRecordAt = sampleNow
-                energyHistory.record(devices: devices, deviceBackends: deviceBackends, now: sampleNow)
                 sensorHistory.record(devices: devices, now: sampleNow)
-                offlineHistory.record(devices: devices, now: sampleNow)
             }
 
             if enableSafetyAlerts {
@@ -781,7 +794,6 @@ extension HomeStore {
     func syncHistoryConnectionScopes() {
         let scope = connectionScopeIdentifier ?? "mi:signed-out"
         sensorHistory.setConnectionScope(scope)
-        energyHistory.setConnectionScope(scope)
     }
 
     /// Triggers an on-demand provider fetch for `deviceId`'s historical readings when due.

@@ -424,20 +424,6 @@ struct CoreReleaseAuditTests {
         #expect(try await emptyClient.sensorHistory(did: "sensor.empty", temperatureKey: "2.1", humidityKey: nil, window: .last24Hours, now: now.addingTimeInterval(30)).isEmpty)
         #expect(totalCalls.increment() - 2 == firstProbeCalls)
 
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
-        let energyDefaults = InMemoryUserDefaults()
-        func date(_ day: Int, _ hour: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour))! }
-        func plug(_ kwh: Double) -> SmartDevice {
-            SmartDevice(id: "plug1", name: "桌面插座", roomId: "study", roomName: "书房", model: "cuco.plug.v3", isOnline: true, kind: .plug(PlugSpec(switchEntityId: "switch.plug1", isOn: true, energyKwh: kwh)))
-        }
-        let day1Session = EnergyHistory(defaults: energyDefaults, calendar: cal)
-        day1Session.record(devices: [plug(10.0)], now: date(1, 22))
-        day1Session.record(devices: [plug(10.0)], now: date(2, 8))
-        let relaunched = EnergyHistory(defaults: energyDefaults, calendar: cal)
-        relaunched.record(devices: [plug(11.5)], now: date(2, 12))
-        #expect(abs(relaunched.dailyTotals(dayCount: 2, now: date(2, 12))[1].kwh - 1.5) < 1e-9)
-
         let vault = CredentialVault(storage: MemoryVaultStorage().storage)
         let haDefaults = InMemoryUserDefaults()
         haDefaults.set(HomeBackend.demo.rawValue, forKey: "home_backend")

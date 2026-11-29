@@ -114,10 +114,6 @@ _Avoid_: Sub-entity（子实体）、Virtual plug（虚拟插座）
 按「独立传感器 → 空气净化器 → 空调室温」优先级提取并展示的实时温湿度指标。
 _Avoid_: Weather（天气）、Telemetry（遥测）
 
-**WeeklyHealthReport（家庭健康周报）**：
-纯本机历史数据汇总的用电、温湿度区间、低电量/耗材及离线设备摘要（`OfflineHistory` 保留 14 天）。
-_Avoid_: Analytics（统计）、Telemetry（遥测）
-
 ### 控制与偏好
 
 **Scene（场景）**：

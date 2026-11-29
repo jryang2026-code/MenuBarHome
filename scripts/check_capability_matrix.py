@@ -192,25 +192,6 @@ CODE_ANCHORS = (
         },
     },
     {
-        "id": "plug-energy",
-        "macos": {
-            "path": "Sources/MijiaCore/EnergyHistory.swift",
-            "symbol": "EnergyHistory",
-        },
-        "windows": {
-            "checks": (
-                {
-                    "path": "windows/src/core/energyHistory.ts",
-                    "symbols": ("EnergyHistory", "applyPriceInput"),
-                },
-                {
-                    "path": "windows/src/ui/energySettingsView.ts",
-                    "symbols": ("renderEnergySettingsSection", "bindEnergySettingsEvents"),
-                },
-            ),
-        },
-    },
-    {
         "id": "ha-humidifiers-water-heaters-valves",
         "macos": {
             "path": "Sources/MijiaCore/DeviceSynthesizer.swift",

@@ -42,13 +42,7 @@ import {
 } from "../src/core/pollingPolicy.js";
 import { clearHostSessionAndDualSourceState } from "../src/ui/appLifecycle.js";
 import { homeProviderFor } from "../src/ui/commandDispatch.js";
-import {
-  DIAGNOSTICS_RING_BUFFER_CAPACITY, DIAGNOSTICS_RING_STORAGE_KEY, DiagnosticsLog, DiagnosticsReportBuilder,
-  GITHUB_UNSUPPORTED_DEVICE_ISSUE_URL, UnsupportedDeviceCollector, UnsupportedDeviceFeedbackURL,
-  UnsupportedDeviceScanner, appDiagnosticsLog, assertZeroSensitiveLeaks, deriveCameraDiagnostics,
-  derivePollingBackoffDiagnostics, findSensitiveLeaks, summarizeMiotSpec, summarizeModelCounts,
-} from "../src/core/diagnosticsAndScanner.js";
-import { HomeAssistantSynthesizer } from "../src/core/homeAssistant.js";
+import { appDiagnosticsLog, redactSensitiveText, renderDiagnosticsSummary } from "../src/core/diagnosticsSummary.js";
 import type { CameraSpec, SmartDevice, SynthesizedHome } from "../src/core/models.js";
 
 const SECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
@@ -84,8 +78,6 @@ const LIGHT_MODEL = "yeelink.light.lamp4";
 const COOKER_MODEL = "chunmi.cooker.normal2";
 const SPEAKER_MODEL = "xiaomi.wifispeaker.lx06";
 const CAMERA_MODEL = "isa.camera.hlc7";
-const VALVE_READONLY_MODEL = "aqara.valve.v1";
-const UNKNOWN_GADGET_MODEL = "acme.unknown.mystery1";
 
 const LIGHT_SPEC_RAW = {
   type: "urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
@@ -106,38 +98,6 @@ const LIGHT_SPEC_RAW = {
           format: "uint8",
           access: ["read", "write"],
           valueRange: [1, 100, 1],
-        },
-      ],
-      actions: [],
-    },
-  ],
-};
-
-const VALVE_SPEC_NO_CONTROLLABLE_RAW = {
-  type: "urn:miot-spec-v2:device:valve:0000A0B4:aqara-v1:1",
-  services: [
-    {
-      iid: 1,
-      type: "urn:miot-spec-v2:service:device-information:00007801:aqara-v1:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:manufacturer:00000001:aqara-v1:1",
-          format: "string",
-          access: ["read"],
-        },
-      ],
-      actions: [],
-    },
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:electronic-valve:0000784E:aqara-v1:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:fault:00000009:aqara-v1:1",
-          format: "uint8",
-          access: ["notify"],
         },
       ],
       actions: [],
@@ -1294,198 +1254,8 @@ describe("B7: Home Assistant + Xiaomi Cloud dual-source parallel fusion, 3-tier 
   });
 });
 
-describe("B9: Multi-account unsupported device scanner & zero-leak Markdown diagnostics exporter (ADR-0015)", () => {
-  it("scans unsupported devices across multiple Xiaomi accounts (including shared homes & paginated rooms), attaches sanitized MIoT spec summaries, and builds clean GitHub feedback URLs", async () => {
-    const acc1 = makeMiAccount(SESSION_CN_PRIMARY);
-    const acc2 = makeMiAccount(SESSION_SG_SECONDARY);
-    const fakeLanIp = ["10", "88", "77", "66"].join(".");
-
-    const transport: HttpTransport = async (req: HttpRequest): Promise<HttpResponse> => {
-      if (req.url.includes("miot-spec.org")) {
-        if (req.url.includes("aqara-v1")) {
-          return { status: 200, headers: {}, body: JSON.stringify(VALVE_SPEC_NO_CONTROLLABLE_RAW) };
-        }
-        if (req.url.includes("yeelink-lamp4")) {
-          return { status: 200, headers: {}, body: JSON.stringify(LIGHT_SPEC_RAW) };
-        }
-        return { status: 404, headers: {}, body: "{}" };
-      }
-
-      const { userId, path } = cookieHeaderAccount(req);
-      const payload = req.body ? decryptMiPayload(req.body) : {};
-
-      if (path === "v2/homeroom/gethome_merged" || path === "v2/homeroom/gethome") {
-        if (userId === SESSION_CN_PRIMARY.userId) {
-          return okMi({
-            has_more: true,
-            max_id: "page2-cursor",
-            homelist: [
-              {
-                id: "home-own-1",
-                name: "机密家庭名称一号",
-                roomlist: [{ id: "r-1", name: "厨房", dids: ["did-supported-lamp", "did-valve-ro"] }],
-              },
-            ],
-            share_home_list: [
-              {
-                id: "home-shared-99",
-                name: "父母共享秘密别墅",
-                uid: 44556677,
-                roomlist: [{ id: "r-shared", name: "阳台", dids: ["did-shared-mystery"] }],
-              },
-            ],
-          });
-        }
-        return okMi({
-          has_more: false,
-          homelist: [
-            {
-              id: "home-sg-2",
-              name: "Singapore Secret Condo",
-              roomlist: [{ id: "r-sg", name: "Study", dids: ["did-shared-mystery", "did-sg-plus"] }],
-            },
-          ],
-        });
-      }
-
-      if (path === "v2/homeroom/get_dev_room_page") {
-        return okMi({
-          has_more: false,
-          info: [
-            {
-              id: "home-own-1",
-              roomlist: [{ id: "r-2-paged", name: "次卧分页房间", dids: ["did-wall-parent"] }],
-            },
-          ],
-        });
-      }
-
-      if (path === "v2/home/device_list_page" || path === "home/device_list") {
-        const requestedDids = payload["dids"] as string[] | undefined;
-        if (requestedDids) {
-          return okMi({
-            list: requestedDids.includes("did-shared-mystery")
-              ? [
-                  {
-                    did: "did-shared-mystery",
-                    name: `神秘晾衣架 ${fakeLanIp}`,
-                    model: UNKNOWN_GADGET_MODEL,
-                    mac: "AA:BB:CC:11:22:33",
-                    ip: fakeLanIp,
-                    isOnline: true,
-                  },
-                ]
-              : [],
-          });
-        }
-        if (userId === SESSION_CN_PRIMARY.userId) {
-          return okMi({
-            list: [
-              { did: "did-supported-lamp", name: "吸顶灯", model: LIGHT_MODEL, isOnline: true },
-              {
-                did: "did-valve-ro",
-                name: "机密家庭名称一号 燃气切断阀",
-                model: VALVE_READONLY_MODEL,
-                spec_type: VALVE_SPEC_NO_CONTROLLABLE_RAW.type,
-                mac: "DE:AD:BE:EF:00:11",
-                ip: fakeLanIp,
-                isOnline: true,
-              },
-              { did: "did-wall-parent", name: "双键开关母体", model: UNKNOWN_GADGET_MODEL, isOnline: true },
-              {
-                did: "did-wall-parent.s2",
-                name: "左键灯",
-                model: LIGHT_MODEL,
-                extra: { split: { parentId: "did-wall-parent", moduleId: 2 } },
-                isOnline: true,
-              },
-            ],
-          });
-        }
-        return okMi({
-          list: [
-            {
-              did: "did-sg-plus",
-              name: "Gateway+Sensor",
-              model: "lumi.sensor+v2",
-              isOnline: true,
-            },
-          ],
-        });
-      }
-
-      return okMi({ home_info: { dlist: [] } });
-    };
-
-    const specResolver = new MiotSpecResolver(transport, {
-      [LIGHT_MODEL]: parseMiotDeviceSpec(LIGHT_SPEC_RAW)!,
-    });
-
-    const scanner = new UnsupportedDeviceScanner();
-    const scanResult = await scanner.scan({
-      connectionMode: "xiaomiCloud",
-      miAccounts: [acc1, acc2],
-      transport,
-      specResolver,
-      languagePreference: "zh-Hans",
-    });
-
-    assert.equal(scanResult.miHomeCount, 3);
-    assert.equal(scanResult.miSharedHomeCount, 1);
-    assert.deepEqual(
-      scanResult.devices.map((d) => d.model).sort(),
-      [UNKNOWN_GADGET_MODEL, "lumi.sensor+v2", VALVE_READONLY_MODEL].sort(),
-    );
-
-    const valve = scanResult.devices.find((d) => d.model === VALVE_READONLY_MODEL)!;
-    assert.equal(valve.reason, "noControllableItems");
-    assert.ok(valve.specSummary, "raw MIoT spec summary attached");
-    assert.equal(valve.specSummary.deviceType, "valve");
-    assert.equal(valve.specSummary.propertyCount, 1);
-    assert.equal(valve.specSummary.writablePropertyCount, 0);
-    assert.ok(!valve.name.includes("机密家庭名称一号"), "home name stripped from device label");
-
-    const plusDevice = scanResult.devices.find((d) => d.model === "lumi.sensor+v2")!;
-    assert.equal(plusDevice.reason, "unknownModel");
-    assert.ok(plusDevice.feedbackURL?.startsWith(`${GITHUB_UNSUPPORTED_DEVICE_ISSUE_URL}?`));
-    assert.ok(plusDevice.feedbackURL?.includes("template=unsupported_device.yml"));
-    assert.ok(plusDevice.feedbackURL?.includes("platform=Windows"));
-    assert.ok(plusDevice.feedbackURL?.includes("lumi.sensor%2Bv2"), "`+` encoded as `%2B`");
-
-    for (const item of scanResult.devices) {
-      assert.ok(item.feedbackURL);
-      assertZeroSensitiveLeaks(item.feedbackURL, { allowGitHubIssueURL: true });
-      assert.ok(!item.feedbackURL.includes(item.id));
-      assert.ok(!item.feedbackURL.includes(fakeLanIp));
-      assert.ok(!item.feedbackURL.includes(SESSION_CN_PRIMARY.userId));
-      assert.ok(!item.feedbackURL.includes("父母共享秘密别墅"));
-    }
-
-    const haRaw = {
-      areas: [],
-      devices: [
-        { id: "ha-disabled-1", name: "Disabled Plug", model: "plug.v1", disabled_by: "user" },
-        { id: "ha-dup-1", name: "Apple TV", model: "Apple TV 4K" },
-        { id: "ha-unsup-1", name: "Lawn Mower", model: "gardena.mower.x1" },
-      ],
-      entities: [{ entity_id: "lawn_mower.yard", device_id: "ha-unsup-1", disabled_by: null, hidden_by: null }],
-      states: [{ entity_id: "lawn_mower.yard", state: "docked", attributes: {} }],
-    };
-    const haSkipped = UnsupportedDeviceCollector.homeAssistant(
-      haRaw,
-      HomeAssistantSynthesizer.synthesize(haRaw),
-    );
-    assert.equal(haSkipped.find((d) => d.id === "ha-disabled-1")?.feedbackURL, null);
-    assert.equal(haSkipped.find((d) => d.id === "ha-dup-1")?.feedbackURL, null);
-    const mowerUrl = haSkipped.find((d) => d.id === "ha-unsup-1")?.feedbackURL;
-    assert.ok(mowerUrl?.includes("backend=Home%20Assistant"));
-
-    scanner.invalidateIfContextChanged({ connectionMode: "homeAssistant", haBaseURL: "https://other.local:8123" });
-    assert.equal(scanner.devices.length, 0);
-    assert.equal(scanner.lastScannedAtMs, null);
-  });
-
-  it("caps DiagnosticsLog ring buffer at 50 entries and exports 100% desensitized Markdown reports with zero Token or private IP leaks", async () => {
+describe("B9: Compact local redacted diagnostics summary & dual-source sign-out cleanup", () => {
+  it("redacts tokens, JWTs, private IPs, MACs, DIDs and forbidden literals in diagnosticsSummary with zero persistence", async () => {
     const fakeJwt = [
       "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
       "eyJzdWIiOiI5OTg4Nzc2NjU1IiwibmFtZSI6IlNlY3JldCJ9",
@@ -1497,167 +1267,47 @@ describe("B9: Multi-account unsupported device scanner & zero-leak Markdown diag
     const fakeMac = "AA:BB:CC:DD:EE:99";
     const fakeHomeName = "王五的私密庄园";
 
-    const log = new DiagnosticsLog(localStorage, DIAGNOSTICS_RING_BUFFER_CAPACITY);
-
-    const baseTs = Date.UTC(2026, 10, 14, 8, 30, 0);
-    for (let i = 1; i <= 65; i += 1) {
-      log.record({
-        summary: `Request #${i} to https://${fakeLan192}:8123/api failed (ip=${fakeLan10}, gw=${fakeLan172}, mac=${fakeMac}, Authorization: Bearer ${fakeJwt}, serviceToken=tok_secret_${i}, did=miot:9988776655:2:1, home=${fakeHomeName})`,
-        category: i % 3 === 0 ? "rateLimit" : i % 2 === 0 ? "homeAssistant" : "miCloud",
-        statusCode: i % 3 === 0 ? 429 : 502,
-        timestampMs: baseTs + i * 1000,
-        forbiddenLiterals: [fakeHomeName],
-      });
+    const rawError = `POST https://${fakeLan192}:8123/api failed (ip=${fakeLan10}, gw=${fakeLan172}, mac=${fakeMac}, Authorization: Bearer ${fakeJwt}, serviceToken=tok_secret_1, did=miot:9988776655:2:1, home=${fakeHomeName})`;
+    const redacted = redactSensitiveText(rawError, [fakeHomeName]);
+    for (const secret of [fakeJwt, fakeLan10, fakeLan192, fakeLan172, fakeMac, fakeHomeName, "9988776655", "tok_secret_1"]) {
+      assert.ok(!redacted.includes(secret), `redactSensitiveText must never leak ${secret}`);
     }
 
-    assert.equal(log.count(), 50);
-    const snapshots = log.getSnapshots();
-    assert.equal(snapshots[0]?.timestampMs, baseTs + 16 * 1000);
-    assert.equal(snapshots[49]?.timestampMs, baseTs + 65 * 1000);
-    for (const snap of snapshots) {
-      assert.deepEqual(findSensitiveLeaks(snap.summary), []);
-      assert.ok(!snap.summary.includes(fakeHomeName));
-    }
-
-    const persistedRaw = localStorage.getItem(DIAGNOSTICS_RING_STORAGE_KEY) ?? "";
-    assert.ok(!persistedRaw.includes("summary"));
-    assert.ok(!persistedRaw.includes(fakeLan10));
-
-    const sampleDevices: SmartDevice[] = [
-      {
-        id: "did-cam-1",
-        name: "玄关摄像机",
-        roomId: "r1",
-        roomName: "玄关",
-        model: CAMERA_MODEL,
-        isOnline: true,
-        kind: {
-          kind: "camera",
-          entityId: "miot:did-cam-1:2:1",
-          streamEntityId: null,
-          isOn: true,
-          nightShot: "auto",
-          availableNightShots: ["auto", "off"],
-          isMotionDetectionOn: true,
-          motionDetectionEntityId: "miot:did-cam-1:5:1",
-        },
-      },
-      {
-        id: "ha-cam-2",
-        name: "车库摄像机",
-        roomId: "r2",
-        roomName: "车库",
-        model: "aqara.camera.g3",
-        isOnline: true,
-        kind: {
-          kind: "camera",
-          entityId: "camera.garage_g3",
-          streamEntityId: "camera.garage_g3",
-          isOn: true,
-          nightShot: null,
-          availableNightShots: [],
-          isMotionDetectionOn: null,
-          motionDetectionEntityId: null,
-        },
-      },
-    ];
-
-    const cameras = deriveCameraDiagnostics(sampleDevices, {
-      deviceBackends: { "did-cam-1": "xiaomiCloud", "ha-cam-2": "homeAssistant" },
-    });
-    assert.deepEqual(cameras, [
-      {
-        model: CAMERA_MODEL,
-        streamMode: "idle",
-        audioSupport: "unsupported",
-        isOnline: true,
-      },
-      {
-        model: "aqara.camera.g3",
-        streamMode: "ha_proxy_mjpeg",
-        audioSupport: "none_mjpeg",
-        isOnline: true,
-      },
-    ]);
-
-    const pollingBackoff = derivePollingBackoffDiagnostics({
-      accountBackoffUntilMs: [baseTs + 42_000],
-      cadenceMs: 5_000,
-      nowMs: baseTs,
-    });
-    assert.equal(pollingBackoff.active, true);
-    assert.equal(pollingBackoff.remainingSeconds, 42);
-
-    const valveSpec = parseMiotDeviceSpec(VALVE_SPEC_NO_CONTROLLABLE_RAW)!;
-    const reportZh = DiagnosticsReportBuilder.markdown({
-      appVersion: "1.2.0",
-      buildNumber: "120",
-      osVersion: "Windows 11 24H2",
-      languagePreference: "zh-Hans",
-      backendTitle: `HA + 米家双源 (${fakeLan192})`,
-      miCloudRegions: ["cn", "sg"],
-      miAccountCount: 2,
-      miHomeCount: 3,
-      miSharedHomeCount: 1,
-      isMiHomeFiltered: true,
-      deviceCount: 12,
-      onlineDeviceCount: 11,
-      hiddenDeviceCount: 1,
-      models: summarizeModelCounts(sampleDevices),
-      unsupported: [
-        {
-          id: "9988776655",
-          name: `${fakeHomeName} 燃气切断阀`,
-          model: VALVE_READONLY_MODEL,
-          reason: "noControllableItems",
-          reasonText: "该设备没有向云端开放可控项",
-          specSummary: summarizeMiotSpec(valveSpec),
-          feedbackURL: UnsupportedDeviceFeedbackURL.make({
-            id: "9988776655",
-            name: "燃气切断阀",
-            model: VALVE_READONLY_MODEL,
-            reason: "noControllableItems",
-            specSummary: summarizeMiotSpec(valveSpec),
-          }),
-        },
+    const summaryZh = renderDiagnosticsSummary({
+      appVersion: "1.5.0",
+      osVersion: "Windows 10/11",
+      connections: [
+        { type: "米家云端 (cn)", state: "已连接" },
+        { type: "Home Assistant", state: "已连接" },
       ],
-      cameras,
-      pollingBackoff,
-      errorSnapshots: log.getSnapshots(),
-      extraSettings: [`custom_endpoint=http://${fakeLan10}:8123`, `token=${fakeJwt}`],
+      deviceCounts: [
+        { source: "米家云端", total: 8, online: 7 },
+        { source: "Home Assistant", total: 4, online: 4 },
+      ],
+      lastSyncErrors: [rawError],
       forbiddenLiterals: [fakeHomeName, SESSION_CN_PRIMARY.serviceToken],
+      languagePreference: "zh-Hans",
     });
 
-    assertZeroSensitiveLeaks(reportZh);
-    assert.deepEqual(findSensitiveLeaks(reportZh), []);
-    for (const secret of [fakeJwt, fakeLan10, fakeLan192, fakeLan172, fakeMac, fakeHomeName, "9988776655"]) {
-      assert.ok(!reportZh.includes(secret), `must never leak ${secret}`);
+    for (const secret of [fakeJwt, fakeLan10, fakeLan192, fakeLan172, fakeMac, fakeHomeName, "9988776655", "tok_secret_1"]) {
+      assert.ok(!summaryZh.includes(secret), `summaryZh must never leak ${secret}`);
     }
-    assert.match(reportZh, /## MenuBarHome 诊断信息/);
-    assert.match(reportZh, /版本: 1\.2\.0 \(120\)/);
-    assert.match(reportZh, /语言: zh-Hans/);
-    assert.match(reportZh, /米家地区: cn, sg \(已登录 2 个账号\)/);
-    assert.match(reportZh, /米家家庭: 3 \(共享 1\) · 已筛选单个家庭/);
-    assert.match(reportZh, /限流退避中（剩余 42 秒）/);
-    assert.match(reportZh, /`isa\.camera\.hlc7`: stream_mode=`idle`, audio_support=`unsupported`/);
-    assert.match(reportZh, /`aqara\.camera\.g3`: stream_mode=`ha_proxy_mjpeg`, audio_support=`none_mjpeg`/);
-    assert.match(reportZh, /`aqara\.valve\.v1` — 该设备没有向云端开放可控项 · type=`valve`/);
-    assert.match(reportZh, /50 次（最近一次 2026-11-14 08:31 UTC）/);
+    assert.match(summaryZh, /MenuBarHome 诊断信息/);
+    assert.match(summaryZh, /版本: 1\.5\.0/);
+    assert.match(summaryZh, /系统: Windows 10\/11/);
+    assert.match(summaryZh, /米家云端 \(cn\) \(已连接\), Home Assistant \(已连接\)/);
+    assert.match(summaryZh, /米家云端: 8 \(在线 7\), Home Assistant: 4 \(在线 4\)/);
 
-    const reportEn = DiagnosticsReportBuilder.markdown({
-      appVersion: "1.2.0",
+    const summaryEn = renderDiagnosticsSummary({
+      appVersion: "1.5.0",
+      osVersion: "Windows 10/11",
+      connections: [{ type: "Xiaomi Cloud (cn)", state: "connected" }],
+      deviceCounts: [{ source: "Xiaomi Cloud", total: 2, online: 2 }],
+      lastSyncErrors: [],
       languagePreference: "en",
-      backendTitle: "Xiaomi Cloud",
-      deviceCount: 2,
-      onlineDeviceCount: 2,
-      hiddenDeviceCount: 0,
-      models: summarizeModelCounts(sampleDevices),
-      cameras,
-      errorSnapshots: log.getSnapshots(),
     });
-    assertZeroSensitiveLeaks(reportEn);
-    assert.match(reportEn, /## MenuBarHome Diagnostics/);
-    assert.match(reportEn, /### Camera Diagnostics/);
+    assert.match(summaryEn, /MenuBarHome Diagnostics/);
+    assert.match(summaryEn, /Last sync errors: none/);
 
     const root = document.getElementById("app")!;
     const app = new MenuMijiaWindowsApp(root);

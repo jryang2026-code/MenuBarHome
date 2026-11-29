@@ -135,7 +135,6 @@ struct GenericDeviceCardTests {
         })
         #expect(Set(home.devices.map(\.roomName)) == ["工作室"])
         #expect(home.rooms.contains { $0.name == "工作室" })
-        #expect(UnsupportedDeviceCollector.miCloud(devices: records, specs: specs, synthesized: home).isEmpty)
 
         let router = try #require(home.devices.first { $0.id == "router" })
         guard case .generic(let routerCard) = router.kind else {

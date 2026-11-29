@@ -72,13 +72,6 @@
       "windows": "supported"
     },
     {
-      "id": "plug-energy",
-      "en": "Smart Plug Energy Logs",
-      "zh": "插座电量统计",
-      "macos": "supported",
-      "windows": "supported"
-    },
-    {
       "id": "air-purifiers",
       "en": "Mi Air Purifiers, Air Fresheners & Humidifiers",
       "zh": "米家空净 / 新风机 / 加湿器",

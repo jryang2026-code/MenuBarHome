@@ -24,8 +24,7 @@ import { quickActions } from "./demo.js";
 import { quickActionScopeDevices, reconcileUndoBannerHoverAfterRender } from "./speechGuard.js";
 import { renderProactiveInlinePill } from "./proactive.js";
 import { renderEditLayoutToolbar, renderHiddenDevicesTray } from "./roomOrderEditor.js";
-import { effectivePanelHomeTitle, getCachedUnsupportedDeviceCountOnHost } from "./connectionsAndDiagView.js";
-import { syncEnergyHostOnRender } from "./energySettingsView.js";
+import { effectivePanelHomeTitle } from "./connectionsAndDiagView.js";
 import { syncSensorHistoryHost } from "./sensorHistoryView.js";
 import { getPanelThemeProfile } from "./panelTheme.js";
 import { renderMoodActionsRow } from "./moods.js";
@@ -68,7 +67,6 @@ export function isVerboseConnectionFooter(status: ConnectionStatusPresentation):
 
 export function renderPanel(host: MenuMijiaWindowsApp): void {
   syncSensorHistoryHost(host);
-  syncEnergyHostOnRender(host);
   const isDemo = host.settings.connectionMode === "demo";
   const scheme = host.effectiveAppearance;
   const profile = getPanelThemeProfile(host.settings.panelTheme);
@@ -244,7 +242,6 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
           ${renderEditLayoutToolbar(host)}
           ${host.renderDeviceGrid()}
           ${renderHiddenDevicesTray(host)}
-          ${renderUnsupportedDevicesQuietRow(host)}
         </main>`;
   const verboseFooter = isVerboseConnectionFooter(resolveConnectionStatus(host));
   const footerHtml = `
@@ -643,12 +640,6 @@ function quickStrip(host: MenuMijiaWindowsApp): string {
   return `<section class="cc-quick-strip" data-quick-drawer-item>${allPills.join("")}</section>`;
 }
 
-export function unsupportedDevicesQuietRowText(count: number): string {
-  if (count <= 0) return "";
-  if (count === 1) return t("1 台设备暂不支持显示");
-  return t("{count} 台设备暂不支持显示", { count });
-}
-
 function homeSummaryCapsuleIcon(capsule: HomeSummaryCapsule): string {
   switch (capsule.kind) {
     case "alerts":
@@ -707,24 +698,4 @@ export function renderHomeSummaryRow(host: MenuMijiaWindowsApp): string {
     .join("");
 
   return `<div class="cc-home-summary-row" data-home-summary-row role="toolbar" aria-label="${host.escapeHtml(t("我家现在摘要"))}">${pillsHtml}</div>`;
-}
-
-export function renderUnsupportedDevicesQuietRow(host: MenuMijiaWindowsApp): string {
-  if (host.isEditingLayout || normalizeSearch(host.panelSearch.query)) return "";
-  const count = getCachedUnsupportedDeviceCountOnHost(host);
-  if (count <= 0) return "";
-  const label = unsupportedDevicesQuietRowText(count);
-  const hint = t("在设置中查看未能显示的设备");
-  return `<button
-    type="button"
-    class="cc-unsupported-quiet-row"
-    id="btn-unsupported-devices-row"
-    data-unsupported-devices-row
-    data-unsupported-count="${count}"
-    title="${host.escapeHtml(hint)}"
-    aria-label="${host.escapeHtml(label)}"
-  >
-    <span class="cc-unsupported-quiet-label">${host.escapeHtml(label)}</span>
-    <span class="cc-unsupported-quiet-chevron" aria-hidden="true">${SF_ICONS.chevronRight}</span>
-  </button>`;
 }

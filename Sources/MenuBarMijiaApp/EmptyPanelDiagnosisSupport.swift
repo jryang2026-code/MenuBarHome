@@ -128,43 +128,20 @@ enum EmptyPanelDiagnosisPresenter {
     }
 
     @discardableResult
-    static func copyDiagnosticsToClipboard(store: HomeStore) -> String {
+    static func copyDiagnosticsToClipboard(store: HomeStore, showToast: Bool = true) -> String {
         let info = Bundle.main.infoDictionary
-        let models = Dictionary(grouping: store.devices, by: { $0.model })
-            .map { DiagnosticsReportBuilder.ModelCount(model: $0.key, count: $0.value.count) }
-        let crashTimestamps = DiagnosticsReportBuilder.crashTimestamps(
-            from: AppDiagnosticsLog.crashReportStamps()
+        let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String ?? "-"
+        let summary = store.diagnosticsSummaryText(
+            appVersion: "\(version) (\(build))",
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString
         )
-        let input = DiagnosticsReportBuilder.Input(
-            appVersion: info?["CFBundleShortVersionString"] as? String ?? "dev",
-            buildNumber: info?["CFBundleVersion"] as? String ?? "-",
-            macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            backendTitle: store.connectionSourceSummary,
-            miCloudRegion: store.hasMiSource ? store.miCloudRegion.title : "-",
-            deviceCount: store.devices.count,
-            onlineDeviceCount: store.onlineDeviceCount,
-            hiddenDeviceCount: store.hiddenDevices.count,
-            models: models,
-            unsupported: [],
-            recentErrorCount: AppDiagnosticsLog.shared.errorTimestamps.count,
-            lastErrorAt: AppDiagnosticsLog.shared.errorTimestamps.last,
-            recentCrashTimestamps: crashTimestamps,
-            extraSettings: [
-                L10n.tr("快捷键", "Shortcut") + ": " + HotkeyPreferences.load().displayString,
-            ],
-            miHomeCount: store.hasMiSource ? store.homes.count : nil,
-            miSharedHomeCount: store.hasMiSource ? store.homes.filter(\.isSharedHome).count : nil,
-            isMiHomeFiltered: store.hasMiSource && store.selectedMiHomeId != nil,
-            transportSummary: DeviceTransportSummary.summarize(
-                store.deviceTransportDiagnostics,
-                localNetworkBlocks: store.effectiveLocalNetworkBlocks
-            )
-        )
-        let markdown = DiagnosticsReportBuilder.markdown(input)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(markdown, forType: .string)
-        store.showToast(L10n.tr("已复制脱敏诊断报告到剪贴板", "Copied desensitized diagnostics report to clipboard"))
-        return markdown
+        pasteboard.setString(summary, forType: .string)
+        if showToast {
+            store.showToast(L10n.tr("已复制脱敏诊断信息到剪贴板", "Copied redacted diagnostics to clipboard"))
+        }
+        return summary
     }
 }

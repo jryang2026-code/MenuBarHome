@@ -770,7 +770,7 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
   "升降高度": ["升降高度", "Height"],
   "开合位置": ["开合位置", "Position"],
   "实时功率": ["实时功率", "Live Power"],
-  "累计电量": ["累计电量", "Total Energy"],
+  "累计电量": ["累计电量", "Cumulative"],
   "按键锁：开": ["按键锁：开", "Child Lock: On"],
   "按键锁：关": ["按键锁：关", "Child Lock: Off"],
   "去处理": ["去处理", "Show"],

@@ -83,7 +83,7 @@ public struct DeviceTransportDiagnostics: Codable, Equatable, Sendable {
     }
 }
 
-extension DiagnosticsReportBuilder {
+public enum DeviceTransportSummary {
     public struct TransportSummary: Equatable, Sendable {
         public var lanDeviceCount, cloudDeviceCount, cooldownDeviceCount, blockedDeviceCount, broadcastRecoveredCount: Int
         public var medianLANRTTMs: Int?
@@ -100,12 +100,10 @@ extension DiagnosticsReportBuilder {
             self.isLocalNetworkBlocked = isLocalNetworkBlocked
         }
     }
-}
 
-public enum DeviceTransportSummary {
     public static func summarize(
         _ diagnostics: [String: DeviceTransportDiagnostics], localNetworkBlocks: Set<LocalNetworkBlockedFeature> = []
-    ) -> DiagnosticsReportBuilder.TransportSummary? {
+    ) -> TransportSummary? {
         if diagnostics.isEmpty && localNetworkBlocks.isEmpty { return nil }
         var lan = 0, cloud = 0, cooldown = 0, blocked = 0, recovered = 0, lanRTTs: [Int] = []
         for diag in diagnostics.values {
@@ -119,7 +117,7 @@ public enum DeviceTransportSummary {
         }
         lanRTTs.sort()
         let medianRTT: Int? = lanRTTs.isEmpty ? nil : (lanRTTs.count % 2 == 1 ? lanRTTs[lanRTTs.count / 2] : (lanRTTs[lanRTTs.count / 2 - 1] + lanRTTs[lanRTTs.count / 2]) / 2)
-        return DiagnosticsReportBuilder.TransportSummary(
+        return TransportSummary(
             lanDeviceCount: lan, cloudDeviceCount: cloud, cooldownDeviceCount: cooldown, blockedDeviceCount: blocked,
             broadcastRecoveredCount: recovered, medianLANRTTMs: medianRTT, isLocalNetworkBlocked: !localNetworkBlocks.isEmpty || blocked > 0
         )

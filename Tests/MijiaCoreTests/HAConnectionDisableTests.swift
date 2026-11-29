@@ -700,6 +700,7 @@ struct HAConnectionDisableTests {
 
         let mock = MockHomeProvider(snapshot: snapshot)
         let store = HomeStore(provider: mock, credentialVault: vault, defaults: defaults)
+        store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
         store.assistantAutoResetTiming = .never
         store.hasHASource = true
         store.serverURLString = Self.haURL
@@ -835,7 +836,6 @@ struct HAConnectionDisableTests {
 
         let t0 = Date(timeIntervalSince1970: 1_760_000_000)
         SensorHistory(defaults: defaults, connectionScope: publicScope).record(devices: [haSensor], now: t0)
-        EnergyHistory(defaults: defaults, connectionScope: publicScope).record(devices: [haPlug], now: t0)
 
         _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
         #expect(!store.isHAConnectionEnabled && store.loadHAToken() == Self.haToken && store.serverURLString == publicHTTPURL)
@@ -843,7 +843,6 @@ struct HAConnectionDisableTests {
         #expect(store.favoriteDeviceIds.contains("ha-plug-1") && store.devicesWithAliases([haPlug]).first?.name == "主显示器排插")
         #expect(store.pinnedSource(for: "ha-plug-1") == .homeAssistant)
         #expect(defaults.data(forKey: SensorHistory.storageKey) != nil)
-        #expect(EnergyHistory(defaults: defaults, connectionScope: publicScope).recordingStartedAt != nil)
 
         store.updateConnection(serverURL: publicHTTPURL, token: Self.haToken)
         #expect(!store.isHAConnectionEnabled && createdURLs.isEmpty)

@@ -52,7 +52,7 @@ import {
   nextBackgroundActivityCadenceMs,
   tickSafetyAndHealth,
 } from "./activityStackView.js";
-import { appDiagnosticsLog } from "../core/diagnosticsAndScanner.js";
+import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import {
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,
   DUAL_SOURCE_ENABLED_STORAGE_KEY,

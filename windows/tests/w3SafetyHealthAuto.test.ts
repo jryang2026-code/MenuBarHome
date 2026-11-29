@@ -12,20 +12,14 @@ import {
 import { setLanguage } from "../src/core/i18n.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
 import {
-  OfflineHistory,
   SENSOR_ALERT_KINDS,
   SafetyMonitor,
-  WeeklyHealthReportSchedule,
-  buildWeeklyHealthReport,
   createDefaultSensorAlertPolicy,
   evaluateSensorAlerts,
-  renderWeeklyHealthMarkdown,
   type KeyValueStorageLike,
 } from "../src/core/safetyAndHealth.js";
 import {
   buildActivityFeed,
-  copyWeeklyHealthMarkdown,
-  deliverWeeklyHealthReport,
   dispatchDesktopNotification,
   getHostActivityCenter,
   ingestHostHASnapshotForDoorbell,
@@ -449,114 +443,6 @@ describe("B4 Active Safety Guard, 7-Kind Security Sensor Alerts & Offline/Health
       ["contact", "motion", "vibration", "lock"],
     );
   });
-
-  it("tracks 14-day offline frequency/duration, triggers Sunday 20:00 Weekly Health Report, and exports tri-lingual Markdown", async () => {
-    const kv = new MemoryKV();
-    const history = new OfflineHistory(kv);
-    const sunday20 = new Date(2026, 10, 8, 20, 5, 0).getTime();
-    const dayMs = 24 * 3_600_000;
-
-    const staleDev = makeLight({ id: "l.old", name: "旧灯", isOnline: false });
-    history.record([staleDev], sunday20 - 16 * dayMs);
-
-    const dropA = makeLight({ id: "l.dropA", name: "次卧吸顶灯", roomName: "次卧", isOnline: false });
-    const dropB = makeSensor({ id: "s.dropB", name: "次卧温湿度", roomName: "次卧", isOnline: false });
-    for (const offsetDays of [3, 2, 1]) {
-      const tStart = sunday20 - offsetDays * dayMs;
-      history.record([dropA, dropB], tStart);
-      history.record(
-        [
-          makeLight({ ...dropA, isOnline: true }),
-          makeSensor({ ...dropB, isOnline: true }),
-        ],
-        tStart + 30 * 60_000,
-      );
-    }
-
-    const days7 = history.offlineDays(7, sunday20);
-    assert.equal(days7["l.old"], undefined);
-    assert.equal(days7["l.dropA"], 3);
-    const ledger = history.deviceSummaries(14, sunday20);
-    assert.equal(ledger["l.dropA"]?.outageCount, 3);
-    assert.equal(ledger["l.dropA"]?.offlineDurationMs, 90 * 60_000);
-
-    const standbyPlug = makePlug({
-      id: "p.tv",
-      name: "电视机插座",
-      roomName: "客厅",
-      isOn: false,
-      powerWatts: 4.6,
-    });
-    const lowVacuum: SmartDevice = {
-      id: "v.main",
-      name: "扫拖机器人",
-      roomId: "room_living",
-      roomName: "客厅",
-      model: "roborock.vacuum.a15",
-      isOnline: true,
-      kind: {
-        kind: "vacuum",
-        entityId: "vacuum.main",
-        status: "docked",
-        battery: 15,
-        modeEntityId: null,
-        currentMode: null,
-        availableModes: [],
-      },
-    };
-
-    const report = buildWeeklyHealthReport({
-      devices: [
-        makeLight({ id: "l.dropA", name: "次卧吸顶灯", roomName: "次卧", isOnline: true }),
-        makeSensor({ id: "s.dropB", name: "次卧温湿度", roomName: "次卧", isOnline: true, battery: 80 }),
-        standbyPlug,
-        lowVacuum,
-      ],
-      dailyEnergy: [
-        ...Array.from({ length: 7 }, () => ({ kwh: 4, isObserved: true })),
-        ...Array.from({ length: 7 }, () => ({ kwh: 5, isObserved: true })),
-      ],
-      energyByDevice: [{ name: "电视机插座", kwh: 12.4 }],
-      offlineHistory: history,
-      nowMs: sunday20,
-    });
-
-    assert.equal(report.standbyConsumers.length, 1);
-    assert.equal(report.maintenance.length, 1);
-    assert.deepEqual(report.unreliableRooms, ["次卧"]);
-
-    const mdZhHans = renderWeeklyHealthMarkdown(report, "zh-Hans");
-    const mdZhHant = renderWeeklyHealthMarkdown(report, "zh-Hant");
-    const mdEn = renderWeeklyHealthMarkdown(report, "en");
-
-    assert.match(mdZhHans, /# 家庭健康周报/);
-    assert.match(mdZhHans, /待机耗电提醒：客厅 · 电视机插座 \(关闭状态仍消耗 4\.6 W\)/);
-    assert.match(mdZhHans, /建议排查网络\/网关信号的房间：次卧/);
-    assert.match(mdZhHant, /# 家庭健康週報/);
-    assert.match(mdZhHant, /待機耗電提醒/);
-    assert.match(mdEn, /# Weekly Home Health Report/);
-    assert.match(mdEn, /Standby power alert: 客厅 · 电视机插座/);
-    assert.match(mdEn, /Rooms recommended for Wi-Fi\/gateway check: 次卧/);
-
-    assert.equal(WeeklyHealthReportSchedule.isDue(sunday20, null), true);
-    assert.equal(WeeklyHealthReportSchedule.isDue(sunday20 + 3 * dayMs, null), false);
-
-    const app = createCloudApp();
-    app.devices = [standbyPlug, lowVacuum];
-    deliverWeeklyHealthReport(app, sunday20, { report, storage: kv });
-    app.render();
-
-    assert.ok(document.querySelector("[data-activity-copy-health]"));
-    let clipboardText = "";
-    (globalThis.navigator as unknown as { clipboard: { writeText: (txt: string) => Promise<void> } }).clipboard = {
-      writeText: async (txt: string) => {
-        clipboardText = txt;
-      },
-    };
-    await click("[data-activity-copy-health]");
-    assert.match(clipboardText, /# 家庭健康周报/);
-    assert.equal(await copyWeeklyHealthMarkdown(app), clipboardText);
-  });
 });
 
 describe("B9 Single-Owner Lifecycle, Lock-Screen Interception & Activity Stack UI", () => {
@@ -929,11 +815,11 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     const t0 = new Date(2026, 10, 8, 12, 0, 0).getTime();
 
     tickSafetyAndHealth(app, t0);
-    assert.deepEqual(center.offlineHistory.offlineDays(7, t0), {});
+    assert.equal(center.recentSafetyAlerts.length, 0);
 
     app.haConnectionError = "401 Unauthorized";
     tickSafetyAndHealth(app, t0 + 1_000);
-    assert.deepEqual(center.offlineHistory.offlineDays(7, t0 + 1_000), {});
+    assert.equal(center.recentSafetyAlerts.length, 0);
 
     app.haConnectionError = null;
     app.timerSnapshot = { sourceRevision: app.sourceRevision, devices: [] } as never;
@@ -952,10 +838,6 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     tickSafetyAndHealth(app, t0 + 46 * 60 * 1000);
     assert.equal(center.recentSafetyAlerts.length, 1);
     assert.match(center.recentSafetyAlerts[0]!.alert.title, /吧台烧水壶/);
-    assert.equal(center.offlineHistory.offlineDays(7, t0)[offlinePlug.id], 1);
-
-    const md = await copyWeeklyHealthMarkdown(app);
-    assert.match(md, /西厨岛台 · Raw Plug/);
 
     const baseSnap = {
       entities: [{ entity_id: "event.front_doorbell", device_id: "dev_cam" }, { entity_id: "camera.front_door", device_id: "dev_cam" }],

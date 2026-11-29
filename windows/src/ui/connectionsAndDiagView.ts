@@ -51,7 +51,7 @@ import { CredentialVault, sessionWithoutPassToken } from "../core/secureStore.js
 import { MiAccountScope, MiAccountsStore, clearAccountRateLimitBackoff, formatAccountTokenNotice, getAccountTokenStatus, hasCorruptMiAccountIndex, hasSecondaryMiAccountsInIndex, makeMiAccount, mergeMiAccountSnapshots, miAccountId, type MiAccount, type MiAccountTokenStatus } from "../core/miAccountsStore.js";
 import { cancelDelayedReadBack, type OptimisticLockHost } from "../core/optimisticLock.js";
 import { clearCachedXiaomiTopology } from "../core/pollingPolicy.js";
-import { DiagnosticsReportBuilder, FeedbackBackendOption, FeedbackDiagnosticsBuilder, UnsupportedDeviceScanner, appDiagnosticsLog, countFeedbackBackendDevices, deriveCameraDiagnostics, derivePollingBackoffDiagnostics, feedbackSignals, formatSpecSummaryText, summarizeModelCounts, type FeedbackBackendCount, type FeedbackDiagnosticsInput, type ScanUnsupportedOptions, type UnsupportedDevice } from "../core/diagnosticsAndScanner.js";
+import { appDiagnosticsLog, renderDiagnosticsSummary, type DiagnosticsConnectionEntry, type DiagnosticsSourceCount } from "../core/diagnosticsSummary.js";
 import type { DeviceMergeRoute, DualSourceCoordinator } from "../core/dualSourceProvider.js";
 import { environmentReadingPriority, type EnvironmentReading, type FacetControl, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
@@ -71,7 +71,6 @@ import { createTransport, invokeTauriVoid } from "./transport.js";
 export const CUSTOM_HOME_TITLE_STORAGE_KEY = "menumijia.windows.customHomeTitle.v1";
 
 type MiRegionCode = ReturnType<typeof normalizeMiCloudRegion>;
-type ScannerHAInvoke = NonNullable<ScanUnsupportedOptions["haInvoke"]>;
 
 function activeLanguage(preference?: LanguagePreference): AppLanguage {
   if (preference && preference !== "system") return resolveLanguage(preference, []);
@@ -102,7 +101,7 @@ function escapeFallback(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-type ConnDiagModalSection = "accounts" | "title" | "scanner" | "diagnostics";
+type ConnDiagModalSection = "accounts" | "title";
 
 interface AddAccountQrState {
   open: boolean;
@@ -114,15 +113,11 @@ interface AddAccountQrState {
 }
 
 export interface HostConnDiagSession {
-  readonly scanner: UnsupportedDeviceScanner;
-  lastContextKey: string | null;
   hydratedVaultOnce: boolean;
   hydratingVault: boolean;
   modalSection: ConnDiagModalSection | null;
   titleDraft: string | null;
-  diagMarkdownPreview: string | null;
   diagCopied: boolean;
-  haScannerInvokeOverride: ScannerHAInvoke | null;
   readonly signingOutAccountIds: Set<string>;
   signOutChain: Promise<boolean>;
   readonly addQr: AddAccountQrState;
@@ -213,15 +208,11 @@ type ConnectionsAndDiagViewContext =
 
 export function createDefaultHostConnDiagSession(region?: string): HostConnDiagSession {
   return {
-    scanner: new UnsupportedDeviceScanner(),
-    lastContextKey: null,
     hydratedVaultOnce: false,
     hydratingVault: false,
     modalSection: null,
     titleDraft: null,
-    diagMarkdownPreview: null,
     diagCopied: false,
-    haScannerInvokeOverride: null,
     signingOutAccountIds: new Set<string>(),
     signOutChain: Promise.resolve(false),
     addQr: {
@@ -250,30 +241,8 @@ function isHostAttached(host: ConnectionsAndDiagHost): boolean {
   return typeof document !== "undefined" && Boolean(host.root?.isConnected);
 }
 
-export function getHostUnsupportedScanner(host: ConnectionsAndDiagHost): UnsupportedDeviceScanner {
-  return getHostConnDiagSession(host).scanner;
-}
-
-export function getCachedUnsupportedDeviceCountOnHost(host: ConnectionsAndDiagHost): number {
-  const scanner = host.connDiagSession?.scanner;
-  if (!scanner || scanner.lastScannedAtMs === null || scanner.devices.length === 0) return 0;
-  const rawAccounts = resolveHostMiAccounts(host);
-  const miAccounts = filterEnabledMiAccounts(rawAccounts, resolveHostMiSelectionState(host, rawAccounts));
-  return scanner.cachedUnsupportedCount({
-    connectionMode: host.settings.connectionMode,
-    dualSourceEnabled: isDualSourceEnabled(host),
-    miAccounts,
-    haBaseURL: host.settings.haBaseURL,
-    haToken: host.settings.haToken,
-    haDisabled: !isHostHaEnabled(host),
-  });
-}
-
-function resetHostUnsupportedScanner(host: ConnectionsAndDiagHost): void {
-  const session = getHostConnDiagSession(host);
-  session.scanner.reset();
-  session.diagMarkdownPreview = null;
-  session.diagCopied = false;
+function clearDiagnosticsCopiedState(host: ConnectionsAndDiagHost): void {
+  getHostConnDiagSession(host).diagCopied = false;
 }
 
 export function readCustomHomeTitle(settings: PersistedSettings): string {
@@ -366,7 +335,7 @@ async function ensureHostMiAccountsHydrated(host: ConnectionsAndDiagHost): Promi
       (beforeIds !== loaded.map((a) => a.id).join(",") || beforeReadState !== store.getAccountsReadState()) &&
       isHostAttached(host)
     ) {
-      syncConnectionContextWatcher(host);
+      clearDiagnosticsCopiedState(host);
       host.render();
     }
     return loaded.length > 0 ? loaded : resolveHostMiAccounts(host);
@@ -416,7 +385,7 @@ export async function addOrUpdateMiAccountOnHost(
     host.scenes = [];
   }
   host.settings.hasCompletedOnboarding = true;
-  resetHostUnsupportedScanner(host);
+  clearDiagnosticsCopiedState(host);
   host.saveSettings();
 
   const lang = activeLanguage(host.settings.interfaceLanguage);
@@ -543,7 +512,7 @@ export async function setMiAccountEnabledOnHost(
         host.render();
         return { status: "blocked", verdict: null };
       }
-      resetHostUnsupportedScanner(host);
+      clearDiagnosticsCopiedState(host);
       revalidateAfterMiAccountReenable({
         context: buildHostCapabilityContext(host, resolveHostMiAccounts(host)),
       });
@@ -563,7 +532,7 @@ export async function setMiAccountEnabledOnHost(
       host.render();
       return { status: "blocked", verdict: null };
     }
-    resetHostUnsupportedScanner(host);
+    clearDiagnosticsCopiedState(host);
     if (isDualSourceEnabled(host) || host.settings.connectionMode === "xiaomiCloud") {
       switchHome(host);
       host.render();
@@ -775,7 +744,7 @@ export async function setMiAccountEnabledOnHost(
     switchSource(host, "mi-account-disabled");
     host.clearPendingHighRisk();
   }
-  resetHostUnsupportedScanner(host);
+  clearDiagnosticsCopiedState(host);
   const nextDual = wasDualSource
     ? (host.dualSourceCoordinator?.removeXiaomiAccount(accountId, host.settings.interfaceLanguage, {
         remainingEnabledCount: enabledAfter.length,
@@ -921,7 +890,7 @@ export async function setHaConnectionEnabledOnHost(
         host.render();
         return { status: "blocked", verdict: null };
       }
-      resetHostUnsupportedScanner(host);
+      clearDiagnosticsCopiedState(host);
       const drainRes = await new Promise<{ readonly ready: boolean; readonly timedOut: boolean }>((resolve) => {
         requestHaScopeEnableAfterDrain(haScope, (ready, meta) => {
           resolve({ ready, timedOut: Boolean(meta?.timedOut) });
@@ -951,7 +920,7 @@ export async function setHaConnectionEnabledOnHost(
       host.render();
       return { status: "blocked", verdict: null };
     }
-    resetHostUnsupportedScanner(host);
+    clearDiagnosticsCopiedState(host);
     host.render();
     const drainRes = await new Promise<{ readonly ready: boolean; readonly timedOut: boolean }>((resolve) => {
       requestHaScopeEnableAfterDrain(haScope, (ready, meta) => {
@@ -1191,7 +1160,7 @@ export async function setHaConnectionEnabledOnHost(
       dismissPendingUrlConfirmation(host as unknown as MenuMijiaWindowsApp, false);
     }
   }
-  resetHostUnsupportedScanner(host);
+  clearDiagnosticsCopiedState(host);
   host.haConnectionError = null;
   // A disabled connection keeps no alert-only cards: its sensors were read for that endpoint, and
   // the identity entries would otherwise answer for a connection that is off (P3b-W).
@@ -1499,7 +1468,7 @@ async function performSignOutSingleMiAccountOnHost(
       switchSource(host, "mi-account-removed");
       host.clearPendingHighRisk();
     }
-    resetHostUnsupportedScanner(host);
+    clearDiagnosticsCopiedState(host);
 
     const dualRoutesBeforeRemoval = wasDualSource ? host.dualSourceCoordinator?.getLastMerged()?.routes : undefined;
     const isRouteOwnedByRemovedAccount = (route: DeviceMergeRoute | undefined, dev: SmartDevice): boolean => {
@@ -1833,7 +1802,7 @@ export function finishAllMiAccountsSignedOutOnHost(
       switchSource(host, "sign-out-xiaomi-account");
     }
     host.clearPendingHighRisk();
-    resetHostUnsupportedScanner(host);
+    clearDiagnosticsCopiedState(host);
     host.waitingDeviceIds?.clear();
   }
   applyMiotTypePruneSnapshot(host, null);
@@ -1999,7 +1968,7 @@ export async function disconnectHomeAssistantOnHost(host: ConnectionsAndDiagHost
   // keep alerting from them or answer "该设备类型已关闭" for another connection (P3b-W).
   applyHaTypePruneSnapshot(host, null);
   setHostDualSourceEnabled(host, false, { persist: true });
-  resetHostUnsupportedScanner(host);
+  clearDiagnosticsCopiedState(host);
 
   // Delete exactly this connection's credential slot, then drop the record. Doing it before the
   // selection cleanup keeps the finished removal from looking like a still-disabled connection
@@ -2162,7 +2131,7 @@ async function toggleDualSourceOnHost(
     if (hasHA && hasMi) host.settings.connectionMode = "xiaomiCloud";
   }
   setHostDualSourceEnabled(host, enabled, { persist: true });
-  resetHostUnsupportedScanner(host);
+  clearDiagnosticsCopiedState(host);
   host.saveSettings();
   host.render();
   if (host.settings.connectionMode === "demo") return;
@@ -2240,65 +2209,6 @@ async function startAddAccountQrFlow(host: ConnectionsAndDiagHost): Promise<void
   }
 }
 
-function resolveScannerHAInvoke(host: ConnectionsAndDiagHost): ScannerHAInvoke | undefined {
-  const override = getHostConnDiagSession(host).haScannerInvokeOverride;
-  if (override) return override;
-  const tauriInvoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-  if (!tauriInvoke) return undefined;
-  return <T>(cmd: string, args: Record<string, unknown>) => tauriInvoke<T>(cmd, args);
-}
-
-function buildUnsupportedScanOptions(
-  host: ConnectionsAndDiagHost,
-  accountsOverride?: readonly MiAccount[],
-): ScanUnsupportedOptions {
-  const haInvoke = resolveScannerHAInvoke(host);
-  const rawAccounts = accountsOverride ? [...accountsOverride] : resolveHostMiAccounts(host);
-  const miAccounts = filterEnabledMiAccounts(rawAccounts, resolveHostMiSelectionState(host, rawAccounts));
-  return {
-    connectionMode: host.settings.connectionMode,
-    dualSourceEnabled: isDualSourceEnabled(host),
-    miAccounts,
-    transport: host.transport ?? createTransport(),
-    ...(host.specResolver ? { specResolver: host.specResolver } : {}),
-    haBaseURL: host.settings.haBaseURL,
-    haToken: host.settings.haToken,
-    haDisabled: !isHostHaEnabled(host),
-    ...(haInvoke ? { haInvoke } : {}),
-    languagePreference: host.settings.interfaceLanguage,
-  };
-}
-
-function syncConnectionContextWatcher(host: ConnectionsAndDiagHost): void {
-  const session = getHostConnDiagSession(host);
-  const options = buildUnsupportedScanOptions(host);
-  const nextKey = UnsupportedDeviceScanner.contextKey(options);
-  if (session.lastContextKey !== null && session.lastContextKey !== nextKey) {
-    session.scanner.reset();
-    session.diagMarkdownPreview = null;
-    session.diagCopied = false;
-    if (host.settings.connectionMode === "demo") cancelAddAccountQrFlow(host, false);
-  }
-  session.lastContextKey = nextKey;
-  session.scanner.invalidateIfContextChanged(options);
-}
-
-export async function runUnsupportedDevicesScanOnHost(
-  host: ConnectionsAndDiagHost,
-): Promise<readonly UnsupportedDevice[]> {
-  const session = getHostConnDiagSession(host);
-  const store = getHostMiAccountsStore(host);
-  if (store.getAccounts().length === 0) await store.load();
-  const accounts = resolveHostMiAccounts(host);
-  const options = buildUnsupportedScanOptions(host, accounts);
-  session.lastContextKey = UnsupportedDeviceScanner.contextKey(options);
-  const scanPromise = session.scanner.scan(options);
-  host.render();
-  const outcome = await scanPromise;
-  if (isHostAttached(host)) host.render();
-  return outcome.devices;
-}
-
 function collectForbiddenLiterals(
   host: ConnectionsAndDiagHost,
   accounts: readonly MiAccount[],
@@ -2318,84 +2228,119 @@ function collectForbiddenLiterals(
     );
   }
   for (const home of host.homes) literals.push(home.name, home.id);
-  for (const dev of host.devices) literals.push(dev.id);
+  for (const dev of host.devices) literals.push(dev.id, dev.name);
   return literals.map((item) => item.trim()).filter((item) => item.length >= 2);
 }
 
-function buildDesensitizedDiagnosticsMarkdown(host: ConnectionsAndDiagHost): string {
-  syncConnectionContextWatcher(host);
-  const session = getHostConnDiagSession(host);
+export function buildDiagnosticsSummaryForHost(host: ConnectionsAndDiagHost): string {
   const lang = activeLanguage(host.settings.interfaceLanguage);
-  const accounts = resolveHostMiAccounts(host);
+  const mode = host.settings.connectionMode;
   const dualActive = isDualSourceEnabled(host);
   const dualState = getHostDualSourceState(host);
-  const miState = getHostMiAccountsState(host);
+  const multiState = getHostMiAccountsState(host);
+  const accounts = resolveHostMiAccounts(host);
+  const disabledSet = resolveHostMiSelectionState(host, accounts).disabledAccountIds;
+  const hasHAConfigured = homeAssistantIdentity(host.settings.haBaseURL, host.settings.haToken) !== null;
 
-  const backendTitle =
-    host.settings.connectionMode === "demo"
+  const connections: DiagnosticsConnectionEntry[] = [];
+  const lastSyncErrors: string[] = [];
+  const addError = (msg: string | null | undefined) => {
+    const trimmed = msg?.trim();
+    if (trimmed && !lastSyncErrors.includes(trimmed)) lastSyncErrors.push(trimmed);
+  };
+
+  if (mode === "demo" && !dualActive) {
+    connections.push({
+      type: tr3("离线演示", "離線展示", "Offline Demo", lang),
+      state: tr3("已启用", "已啟用", "active", lang),
+    });
+  } else {
+    if (dualActive || mode === "xiaomiCloud") {
+      if (accounts.length === 0) {
+        connections.push({
+          type: tr3("米家云端", "米家雲端", "Xiaomi Cloud", lang),
+          state: tr3("未登录", "未登入", "signed out", lang),
+        });
+      } else {
+        accounts.forEach((acc, index) => {
+          const isEnabled = !disabledSet.has(acc.id);
+          const rawStatus = getAccountTokenStatus(acc);
+          const expired =
+            rawStatus.kind === "expired" || (index === 0 && Boolean(host.miSessionExpired));
+          const childSnap = multiState?.children[acc.id];
+          const disconnectedReason =
+            isEnabled && childSnap?.status.kind === "disconnected" ? childSnap.status.reason : null;
+          if (disconnectedReason) addError(disconnectedReason);
+          const state = !isEnabled
+            ? tr3("已停用", "已停用", "disabled", lang)
+            : expired
+              ? tr3("已过期", "已過期", "expired", lang)
+              : disconnectedReason
+                ? tr3("异常", "異常", "error", lang)
+                : tr3("已连接", "已連線", "connected", lang);
+          connections.push({
+            type: `${tr3("米家云端", "米家雲端", "Xiaomi Cloud", lang)} (${acc.region})`,
+            state,
+          });
+        });
+      }
+    }
+    if (dualActive || mode === "homeAssistant") {
+      const haEnabled = isHostHaEnabled(host);
+      if (haEnabled && host.haConnectionError) addError(host.haConnectionError);
+      const state = !hasHAConfigured
+        ? tr3("未配置", "未設定", "not configured", lang)
+        : !haEnabled
+          ? tr3("已停用", "已停用", "disabled", lang)
+          : host.haConnectionError
+            ? tr3("异常", "異常", "error", lang)
+            : tr3("已连接", "已連線", "connected", lang);
+      connections.push({ type: "Home Assistant", state });
+    }
+  }
+
+  for (const recent of appDiagnosticsLog.recent()) addError(recent);
+
+  const countBySource = new Map<string, { total: number; online: number }>();
+  const defaultSource =
+    mode === "demo" && !dualActive
       ? tr3("离线演示", "離線展示", "Offline Demo", lang)
-      : dualActive
-        ? tr3(
-            "Home Assistant + 米家云端双源融合",
-            "Home Assistant + 米家雲端雙源融合",
-            "Home Assistant + Xiaomi Cloud Dual-Source",
-            lang,
-          )
-        : host.settings.connectionMode === "homeAssistant"
-          ? "Home Assistant"
-          : tr3("米家云端直连", "米家雲端直連", "Xiaomi Cloud Direct", lang);
+      : mode === "homeAssistant"
+        ? "Home Assistant"
+        : tr3("米家云端", "米家雲端", "Xiaomi Cloud", lang);
+  for (const dev of host.devices) {
+    const backend = dev.sourceBackend ?? dualState?.deviceBackends[dev.id];
+    const sourceLabel =
+      backend === "homeAssistant"
+        ? "Home Assistant"
+        : backend === "xiaomiCloud"
+          ? tr3("米家云端", "米家雲端", "Xiaomi Cloud", lang)
+          : defaultSource;
+    const prev = countBySource.get(sourceLabel) ?? { total: 0, online: 0 };
+    countBySource.set(sourceLabel, {
+      total: prev.total + 1,
+      online: prev.online + (dev.isOnline ? 1 : 0),
+    });
+  }
+  const deviceCounts: DiagnosticsSourceCount[] = [...countBySource.entries()].map(([source, c]) => ({
+    source,
+    total: c.total,
+    online: c.online,
+  }));
 
-  const regions = accounts.map((a) => a.region);
-  const miHomeCount =
-    session.scanner.miHomeCount ??
-    (miState?.merged ? miState.merged.homes.length : host.homes.length > 0 ? host.homes.length : null);
   const osLabel =
     typeof navigator !== "undefined" && /Windows NT 10\.0/i.test(navigator.userAgent ?? "")
       ? "Windows 10/11"
       : "Windows";
 
-  return DiagnosticsReportBuilder.markdown({
+  return renderDiagnosticsSummary({
     appVersion: APP_VERSION,
     osVersion: osLabel,
-    language: lang,
-    languagePreference: host.settings.interfaceLanguage,
-    backendTitle,
-    ...(regions.length > 0 ? { miCloudRegions: regions, miAccountCount: accounts.length } : {}),
-    ...(miHomeCount !== null ? { miHomeCount } : {}),
-    ...(session.scanner.miSharedHomeCount !== null
-      ? { miSharedHomeCount: session.scanner.miSharedHomeCount }
-      : {}),
-    isMiHomeFiltered: host.settings.selectedHomeId !== null,
-    deviceCount: host.devices.length,
-    onlineDeviceCount: host.devices.filter((d) => d.isOnline).length,
-    hiddenDeviceCount: (host.settings.layout.hiddenDeviceIds ?? []).length,
-    models: summarizeModelCounts(host.devices),
-    unsupported: session.scanner.devices,
-    cameras: deriveCameraDiagnostics(host.devices, {
-      defaultBackend: host.settings.connectionMode,
-      deviceBackends: {
-        ...Object.fromEntries(
-          host.devices.flatMap((d) => {
-            const sb = d.sourceBackend;
-            if (sb === "homeAssistant" || sb === "xiaomiCloud") return [[d.id, sb] as const];
-            if (d.kind.kind === "camera" && d.kind.entityId.startsWith("camera.")) {
-              return [[d.id, "homeAssistant"] as const];
-            }
-            return [];
-          }),
-        ),
-        ...(dualState ? dualState.deviceBackends : {}),
-      },
-      activeLiveCameraId: host.cameraLive?.activeLiveCameraId ?? null,
-    }),
-    pollingBackoff: derivePollingBackoffDiagnostics({
-      host,
-      primarySession: host.settings.miSession,
-      sessionExpired: Boolean(host.miSessionExpired),
-      isDemo: host.settings.connectionMode === "demo",
-    }),
-    errorSnapshots: appDiagnosticsLog.getSnapshots(),
+    connections,
+    deviceCounts,
+    lastSyncErrors: lastSyncErrors.slice(0, 5),
     forbiddenLiterals: collectForbiddenLiterals(host, accounts),
+    languagePreference: lang,
   });
 }
 
@@ -2427,123 +2372,19 @@ async function writeTextToClipboard(text: string): Promise<boolean> {
 export async function copyDiagnosticsReportOnHost(host: ConnectionsAndDiagHost): Promise<string> {
   const session = getHostConnDiagSession(host);
   const lang = activeLanguage(host.settings.interfaceLanguage);
-  const markdown = buildDesensitizedDiagnosticsMarkdown(host);
-  session.diagMarkdownPreview = markdown;
-  session.diagCopied = await writeTextToClipboard(markdown);
+  const summary = buildDiagnosticsSummaryForHost(host);
+  session.diagCopied = await writeTextToClipboard(summary);
   host.replyBanner = {
     text: tr3(
-      "已复制脱敏诊断报告到剪贴板",
-      "已複製去識別化診斷報告至剪貼簿",
-      "Copied desensitized diagnostics report to clipboard",
+      "已复制脱敏诊断信息到剪贴板",
+      "已複製去識別化診斷資訊至剪貼簿",
+      "Copied redacted diagnostics to clipboard",
       lang,
     ),
     source: tr3("诊断信息", "診斷資訊", "Diagnostics", lang),
   };
   if (isHostAttached(host)) host.render();
-  return markdown;
-}
-
-/**
- * The redacted block one click of 「反馈问题」 carries into a GitHub issue (#29).
- *
- * Only counts and closed-set labels: the store's device names, home names and HA host are known to
- * the app and none of them is read here, so there is nothing to leak (the builder still scrubs).
- */
-export function feedbackDiagnosticsForHost(host: ConnectionsAndDiagHost): FeedbackDiagnosticsInput {
-  const lang = activeLanguage(host.settings.interfaceLanguage);
-  const mode = host.settings.connectionMode;
-  const isDemo = mode === "demo";
-  const dualActive = isDualSourceEnabled(host);
-  const deviceBackends = getHostDualSourceState(host)?.deviceBackends ?? {};
-  const defaultBackend: HomeBackend = isDemo || mode === "homeAssistant" ? "homeAssistant" : "xiaomiCloud";
-  const hasMi = !isDemo && (dualActive || mode === "xiaomiCloud");
-  const hasHA = !isDemo && (dualActive || mode === "homeAssistant");
-
-  const backends: FeedbackBackendCount[] = [];
-  if (hasMi) {
-    backends.push({
-      label: tr3("米家云端直连", "米家雲端直連", "Xiaomi Cloud Direct", lang),
-      ...countFeedbackBackendDevices(host.devices, "xiaomiCloud", { defaultBackend, deviceBackends }),
-    });
-  }
-  if (hasHA) {
-    backends.push({
-      label: "Home Assistant",
-      ...countFeedbackBackendDevices(host.devices, "homeAssistant", { defaultBackend, deviceBackends }),
-    });
-  }
-  if (backends.length === 0) {
-    backends.push({
-      label: isDemo
-        ? tr3("离线演示", "離線展示", "Offline Demo", lang)
-        : tr3("尚未配置数据源", "尚未設定資料來源", "No data source configured", lang),
-      deviceCount: host.devices.length,
-      onlineDeviceCount: host.devices.filter((device) => device.isOnline).length,
-    });
-  }
-
-  const backendOption = isDemo
-    ? FeedbackBackendOption.demo
-    : dualActive
-      ? FeedbackBackendOption.dual
-      : mode === "homeAssistant"
-        ? FeedbackBackendOption.homeAssistant
-        : FeedbackBackendOption.mi;
-
-  const osLabel =
-    typeof navigator !== "undefined" && /Windows NT 10\.0/i.test(navigator.userAgent ?? "")
-      ? "Windows 10/11"
-      : "Windows";
-
-  return {
-    appVersion: APP_VERSION,
-    osVersion: osLabel,
-    platform: "Windows",
-    backends,
-    signals: feedbackSignals({ sessionExpired: Boolean(host.miSessionExpired) }),
-    backendOption,
-    languagePreference: host.settings.interfaceLanguage,
-    forbiddenLiterals: collectForbiddenLiterals(host, resolveHostMiAccounts(host)),
-  };
-}
-
-/**
- * Opens the prefilled issue in the browser and puts the same block on the clipboard.
- *
- * Nothing is filed here: the person reads the form and presses Submit, which is also why the
- * clipboard copy matters — a form that ignores the prefill would otherwise lose the block.
- */
-export async function reportProblemOnHost(host: ConnectionsAndDiagHost): Promise<string | null> {
-  const input = feedbackDiagnosticsForHost(host);
-  const lang = activeLanguage(host.settings.interfaceLanguage);
-  await writeTextToClipboard(FeedbackDiagnosticsBuilder.block(input));
-  const url = FeedbackDiagnosticsBuilder.issueURL(input);
-  host.replyBanner = {
-    text: url
-      ? tr3(
-          "已把脱敏诊断复制到剪贴板，并在浏览器打开 GitHub 反馈页",
-          "已將去識別化診斷複製到剪貼簿，並在瀏覽器開啟 GitHub 回饋頁",
-          "Copied the desensitized diagnostics and opened the GitHub feedback page",
-          lang,
-        )
-      : tr3(
-          "已复制脱敏诊断；打开 GitHub 新建 Issue 页面失败",
-          "已複製去識別化診斷；開啟 GitHub 新建 Issue 頁面失敗",
-          "Copied the desensitized diagnostics; could not open the GitHub issue page",
-          lang,
-        ),
-    source: tr3("反馈问题", "回饋問題", "Report a problem", lang),
-  };
-  if (url) {
-    const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-    if (invoke) {
-      invokeTauriVoid("open_release_page", { url });
-    } else if (typeof window !== "undefined") {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
-  }
-  if (isHostAttached(host)) host.render();
-  return url;
+  return summary;
 }
 
 export function isConnectionsAndDiagModalOpen(host: ConnectionsAndDiagHost): boolean {
@@ -2566,8 +2407,6 @@ export function openConnectionsAndDiagModal(
   const anchorMap: Record<ConnDiagModalSection, string> = {
     accounts: "#conn-diag-accounts-section",
     title: "#settings-custom-home-title",
-    scanner: "#conn-diag-scanner-section",
-    diagnostics: "#conn-diag-diagnostics-section",
   };
   const target = host.root.querySelector<HTMLElement>(anchorMap[section]);
   for (let cur = target?.parentElement ?? null; cur; cur = cur.parentElement) {
@@ -2662,7 +2501,6 @@ export function renderConnectionsAndDiagSection(
   const includeDashboardTitle = options.includeDashboardTitle ?? !("activeTab" in ctx);
 
   if (host) {
-    syncConnectionContextWatcher(host);
     const s = getHostConnDiagSession(host);
     if (!s.hydratedVaultOnce && !s.hydratingVault && (hasSecondaryMiAccountsInIndex() || hasCorruptMiAccountIndex())) {
       void ensureHostMiAccountsHydrated(host);
@@ -2684,12 +2522,6 @@ export function renderConnectionsAndDiagSection(
     : hasHAConfigured && hasMiConfigured;
   const dualChecked = host ? isDualSourceEnabled(host) : Boolean(ctx.settings.dualSourceEnabled);
   const dualState = host ? getHostDualSourceState(host) : null;
-
-  const scanner = session?.scanner ?? null;
-  const unsupportedDevices = scanner?.devices ?? [];
-  const isScanning = scanner?.isScanning ?? false;
-  const scanError = scanner?.errorMessage ?? null;
-  const lastScannedAtMs = scanner?.lastScannedAtMs ?? null;
 
   const accountsPartial = host?.miAccountsStore?.getAccountsReadState() === "partial";
   const accountIndexWarningHtml = accountsPartial
@@ -2844,52 +2676,6 @@ export function renderConnectionsAndDiagSection(
           ${includeDashboardTitle ? renderCustomHomeTitleField(ctx) : ""}
         </div>
       </details>
-
-      <details class="cc-conn-secondary" data-conn-section="diagnosticsAndScanner">
-        <summary class="cc-conn-secondary-summary">${esc(tr3("设备扫描与排障信息", "裝置掃描與排障資訊", "Device Scan & Diagnostics", lang))}</summary>
-        <div style="display:flex;flex-direction:column;gap:12px;">
-          <div class="cc-field" id="conn-diag-scanner-section" data-settings-anchor="scanUnsupportedDevices">
-            <div class="cc-field-row" style="gap:8px;flex-wrap:wrap;">
-              <label style="margin:0;font-weight:600;">${esc(tr3("未能显示在面板的设备", "未能顯示在面板的裝置", "Devices Not Shown in Panel", lang))}</label>
-              <button type="button" class="cc-btn-secondary" id="btn-scan-unsupported-devices" style="margin-left:auto;" ${isScanning ? "disabled" : ""}>${esc(isScanning ? tr3("正在扫描…", "正在掃描…", "Scanning…", lang) : tr3("扫描未能显示的设备", "掃描未能顯示的裝置", "Scan Hidden Devices", lang))}</button>
-            </div>
-            <p class="cc-field-hint" style="margin-top:4px;">${esc(tr3("查找未在面板显示的设备", "尋找未在面板顯示的裝置", "Find devices not shown in the panel", lang))}</p>
-            ${scanError ? `<p class="cc-field-hint" id="conn-diag-scan-error" style="color:#e67e22;margin-top:4px;">${esc(scanError)}</p>` : ""}
-            ${!isScanning && lastScannedAtMs !== null && unsupportedDevices.length === 0 && !scanError ? `<p class="cc-field-hint" id="conn-diag-scan-empty" style="color:#2ecc71;margin-top:4px;">${esc(tr3("未发现未能显示的设备", "未發現未能顯示的裝置", "No skipped devices found", lang))}</p>` : ""}
-            ${
-              unsupportedDevices.length > 0
-                ? `<div id="conn-diag-unsupported-list" style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-                    ${unsupportedDevices
-                      .map((item) => {
-                        const specLine = item.specSummary ? formatSpecSummaryText(item.specSummary) : "";
-                        const modelText = item.model || tr3("未知型号", "未知型號", "Unknown model", lang);
-                        return `<div data-unsupported-device-row="${esc(item.model)}" style="padding:7px 9px;border-radius:8px;background:rgba(128,128,128,0.08);display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;">
-                          <div style="flex:1;min-width:160px;">
-                            <div style="font-size:12px;font-weight:600;">${esc(item.name)}</div>
-                            <div class="cc-field-hint" style="margin:2px 0 0;"><code>${esc(modelText)}</code> · ${esc(item.reasonText)}${specLine ? ` · ${esc(specLine)}` : ""}</div>
-                          </div>
-                          ${item.feedbackURL ? `<a class="cc-inline-pill" data-feedback-issue-url="${esc(item.feedbackURL)}" href="${esc(item.feedbackURL)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;align-self:center;">${esc(tr3("提交适配反馈（GitHub Issue）", "提交適配回饋（GitHub Issue）", "Report on GitHub", lang))}</a>` : ""}
-                        </div>`;
-                      })
-                      .join("")}
-                  </div>`
-                : ""
-            }
-          </div>
-
-          <div class="cc-field" id="conn-diag-diagnostics-section" data-settings-anchor="copyDiagnostics">
-            <div class="cc-field-row" style="gap:8px;flex-wrap:wrap;">
-              <label style="margin:0;font-weight:600;">${esc(tr3("排障信息", "排障資訊", "Troubleshooting Info", lang))}</label>
-              <div style="margin-left:auto;display:flex;gap:6px;align-items:center;">
-                ${session?.diagCopied ? `<span id="conn-diag-copied-badge" class="cc-field-hint" style="margin:0;color:#2ecc71;">${esc(tr3("已复制", "已複製", "Copied", lang))}</span>` : ""}
-                <button type="button" class="cc-btn-primary" id="btn-copy-diagnostics-report">${esc(tr3("复制脱敏诊断报告", "複製去識別化診斷報告", "Copy Diagnostics Report", lang))}</button>
-              </div>
-            </div>
-            <p class="cc-field-hint" style="margin-top:4px;">${esc(tr3("不含账号、密钥与设备 ID", "不含帳號、金鑰與裝置 ID", "No accounts, keys or device IDs", lang))}</p>
-            ${session?.diagMarkdownPreview ? `<textarea id="conn-diag-markdown-preview" class="cc-input" readonly rows="7" style="margin-top:6px;width:100%;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;resize:vertical;">${esc(session.diagMarkdownPreview)}</textarea>` : ""}
-          </div>
-        </div>
-      </details>
     </div>`;
 }
 
@@ -2899,9 +2685,9 @@ export function renderConnectionsAndDiagModal(host: ConnectionsAndDiagHost): str
   const lang = activeLanguage(host.settings.interfaceLanguage);
   return `
     <div class="cc-sheet-backdrop" id="conn-diag-modal-backdrop">
-      <div class="cc-sheet" id="conn-diag-modal" tabindex="-1" role="dialog" aria-modal="true" aria-label="${esc(tr3("多账号、双源与诊断", "多帳號、雙源與診斷", "Accounts, Dual-Source & Diagnostics", lang))}" style="max-height:86vh;display:flex;flex-direction:column;">
+      <div class="cc-sheet" id="conn-diag-modal" tabindex="-1" role="dialog" aria-modal="true" aria-label="${esc(tr3("多账号与双源连接", "多帳號與雙源連線", "Accounts & Dual-Source", lang))}" style="max-height:86vh;display:flex;flex-direction:column;">
         <div class="cc-sheet-header">
-          <div class="cc-sheet-badge">${esc(tr3("多账号 · 双源融合 · 诊断中心", "多帳號 · 雙源融合 · 診斷中心", "Accounts · Dual-Source · Diagnostics", lang))}</div>
+          <div class="cc-sheet-badge">${esc(tr3("多账号 · 双源融合", "多帳號 · 雙源融合", "Accounts · Dual-Source", lang))}</div>
           <button type="button" class="cc-circle-btn is-small" id="btn-close-conn-diag-modal" aria-label="${esc(tr3("关闭", "關閉", "Close", lang))}">${SF_ICONS.xmark}</button>
         </div>
         <div class="cc-sheet-body" style="overflow-y:auto;padding-right:2px;">
@@ -3087,8 +2873,11 @@ export function syncHaDisconnectRowOnHost(host: ConnectionsAndDiagHost): void {
 
 export function bindConnectionsAndDiagEvents(host: ConnectionsAndDiagHost): void {
   const session = getHostConnDiagSession(host);
-  syncConnectionContextWatcher(host);
-  if (host.activeSheet === "none" && !isConnectionsAndDiagModalOpen(host) && session.addQr.open) {
+  if (
+    ((host.activeSheet === "none" && !isConnectionsAndDiagModalOpen(host)) ||
+      host.settings.connectionMode === "demo") &&
+    session.addQr.open
+  ) {
     cancelAddAccountQrFlow(host, false);
   }
   const onClick = (sel: string, fn: () => void) =>
@@ -3180,18 +2969,6 @@ export function bindConnectionsAndDiagEvents(host: ConnectionsAndDiagHost): void
     );
   });
   onClick("#btn-reset-custom-home-title", () => writeCustomHomeTitle(host, ""));
-  onClick("#btn-scan-unsupported-devices", () => void runUnsupportedDevicesScanOnHost(host));
-  host.root.querySelectorAll<HTMLAnchorElement>("[data-feedback-issue-url]").forEach((link) => {
-    bindElementListener(link, "click", (el, event) => {
-      const url = el.dataset.feedbackIssueUrl;
-      const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-      if (url && invoke) {
-        event.preventDefault();
-        invokeTauriVoid("open_release_page", { url });
-      }
-    });
-  });
-  onClick("#btn-copy-diagnostics-report", () => void copyDiagnosticsReportOnHost(host));
   const haUrlInput = host.root.querySelector<HTMLInputElement>("#settings-ha-url");
   const syncHaUrlControls = (val: string) => {
     const warnEl = host.root.querySelector<HTMLElement>("[data-ha-plaintext-warning]");
@@ -3215,10 +2992,8 @@ export function bindConnectionsAndDiagPanelEvents(host: ConnectionsAndDiagHost):
   host.root.querySelectorAll<HTMLButtonElement>("[data-open-conn-diag]").forEach((btn) => {
     bindElementListener(btn, "click", (el) => {
       const raw = el.dataset.openConnDiag;
-      const section: ConnDiagModalSection =
-        raw === "title" || raw === "scanner" || raw === "diagnostics" ? raw : "accounts";
+      const section: ConnDiagModalSection = raw === "title" ? raw : "accounts";
       openConnectionsAndDiagModal(host, section);
-      if (section === "diagnostics") void copyDiagnosticsReportOnHost(host);
     });
   });
   host.root.querySelectorAll<HTMLButtonElement>("[data-pin-device-source]").forEach((btn) => {

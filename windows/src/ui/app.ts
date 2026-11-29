@@ -94,7 +94,7 @@ import { demoDevices, demoScenes } from "./demo.js";
 import { finishMiSceneConfirmation } from "./sceneConfirmation.js";
 import { createTransport, invokeTauriVoid } from "./transport.js";
 import { evaluateLegacyOnboardingMigration, loadSettings } from "./settings.js";
-import { appDiagnosticsLog } from "../core/diagnosticsAndScanner.js";
+import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import { CameraLiveController } from "./cameraLive.js";
 import { renderDeviceTile as renderDeviceTileView, renderEnvironmentStrip as renderEnvironmentStripView } from "./deviceViews.js";
 import { renderContextMenu, renderHomeMenu, renderOnboardingModal, renderPrompt, renderSettingsModal } from "./menuViews.js";
@@ -105,22 +105,11 @@ import {
   type HostActivityCenter,
 } from "./activityStackView.js";
 import {
-  createDefaultHostAutoSafetySession,
-  type HostAutoSafetySession,
-} from "./safetySettingsView.js";
-import {
   createDefaultHostConnDiagSession,
   isConnectionsAndDiagModalOpen,
   syncHaDisconnectRowOnHost,
   type HostConnDiagSession,
 } from "./connectionsAndDiagView.js";
-import {
-  createDefaultHostEnergySession,
-  energyScopeForHost,
-  notifyEnergyDevicesMutated,
-  syncEnergyHostOnRender,
-  type HostEnergySession,
-} from "./energySettingsView.js";
 import {
   createSensorHistoryUiState,
   syncSensorHistoryHost,
@@ -234,8 +223,6 @@ export class MenuMijiaWindowsApp {
     readonly devices: SmartDevice[];
   } | null = null;
   private devicesMutationScheduled = false;
-  public energySession: HostEnergySession = createDefaultHostEnergySession();
-  public autoSafetySession: HostAutoSafetySession = createDefaultHostAutoSafetySession();
   public connDiagSession: HostConnDiagSession = createDefaultHostConnDiagSession(
     this.settings.miCloudRegion,
   );
@@ -272,14 +259,12 @@ export class MenuMijiaWindowsApp {
   }
   public set devices(next: SmartDevice[]) {
     this._devices = next;
-    notifyEnergyDevicesMutated(this);
     if (!this.devicesMutationScheduled) {
       this.devicesMutationScheduled = true;
       queueMicrotask(() => {
         this.devicesMutationScheduled = false;
         if (this.root.isConnected) {
           syncSensorHistoryHost(this);
-          syncEnergyHostOnRender(this);
         }
       });
     }
@@ -2303,7 +2288,6 @@ export class MenuMijiaWindowsApp {
     if (this.sensorHistoryUi.lastRecordedDevicesRef !== this.devices) {
       syncSensorHistoryHost(this);
     }
-    syncEnergyHostOnRender(this);
     return renderDeviceTileView(dev, {
       span,
       index,
@@ -2323,7 +2307,6 @@ export class MenuMijiaWindowsApp {
       isPinned: isDevicePinned(dev.id, this.layout),
       unsupportedLightEffects: getUnsupportedLightEffects(this, dev.id),
       speakerDrawerState: getSpeakerDrawerItemState(this, dev.id),
-      energyScope: energyScopeForHost(this),
       sensorHistoryUi: this.sensorHistoryUi,
       panelTheme: this.settings.panelTheme,
       isCompactGridMode: this.settings.isCompactGridMode,

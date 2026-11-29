@@ -5,8 +5,8 @@ public enum SafetyWakeEvent: Sendable, CaseIterable {
 }
 
 public func nextSafetyWake(
-    now: Date, alertCheck: Date?, weeklyReport: Date?, updateCheck: Date?, event: SafetyWakeEvent? = nil
+    now: Date, alertCheck: Date?, updateCheck: Date?, event: SafetyWakeEvent? = nil
 ) -> Date? {
     if event != nil { return now }
-    return [alertCheck, weeklyReport, updateCheck].compactMap { $0 }.min().map { max(now, $0) }
+    return [alertCheck, updateCheck].compactMap { $0 }.min().map { max(now, $0) }
 }

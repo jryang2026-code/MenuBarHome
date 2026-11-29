@@ -20,7 +20,6 @@ import {
 } from "../src/ui/cloudRefresh.js";
 import {
   disconnectHomeAssistantOnHost,
-  runUnsupportedDevicesScanOnHost,
   setHaConnectionEnabledOnHost,
   setMiAccountEnabledOnHost,
 } from "../src/ui/connectionsAndDiagView.js";
@@ -431,7 +430,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
 
     await app.refreshHADevices(false);
     await refreshDevices(app, false);
-    await runUnsupportedDevicesScanOnHost(app);
     syncSensorHistoryHost(app);
     const historyPts = await fetchHomeAssistantSensorHistory({
       baseURL: HA_URL,
@@ -674,7 +672,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(h.countCmd("ha_execute"), haExecBefore);
 
     await refreshDevices(app, false);
-    await runUnsupportedDevicesScanOnHost(app);
     assert.equal(h.countCmd("ha_snapshot"), haSnapBefore);
 
     const dualHealthyMiStatus = resolveConnectionStatus(app);

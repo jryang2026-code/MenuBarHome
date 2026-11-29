@@ -30,7 +30,7 @@ extension HomeStore {
         // `deviceCount` is the number of devices the action reached: `restoreCommands` can hold
         // several commands for one device (a quick action sending brightness and colour). Automation
         // banners carry their own window (#59) and keep it here instead of dropping back to the rule.
-        let seconds = banner.duration ?? Self.undoBannerSeconds(forDeviceCount: max(1, banner.deviceCount))
+        let seconds = resolvedUndoBannerSeconds(duration: banner.duration, deviceCount: max(1, banner.deviceCount))
         undoTimerTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }

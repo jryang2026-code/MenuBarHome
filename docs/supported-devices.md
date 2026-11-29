@@ -11,7 +11,7 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 | Device | Status | Notes | Source |
 | :--- | :--- | :--- | :--- |
 | Lights, light groups | Control | Brightness, colour temperature, presets. Group members fold into the group card by default | — |
-| Plugs and switches | Control | Daily energy log; switching one on asks first | `plug-energy` |
+| Plugs and switches | Control | Current power and cumulative kWh; switching one on asks first | — |
 | Air conditioners, heaters, electric blankets | Control | Target temperature, modes. Turning a heater on asks first | — |
 | Fans, dehumidifiers | Control | Speed (`1–100%`), modes the device reports | `dehumidifiers-blankets-diffusers-speakers` |
 | Curtains, window openers, clothes airers | Control | Position (`0–100%`) and travel state. Opening a window or an airer asks first | `covers-curtains` |
@@ -27,7 +27,7 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 | Smart TVs & set-top boxes | Control | HA & Xiaomi TVs with Now Playing, draggable seek (when supported), and D-pad remote | `tv-media` |
 | Door locks | Read only | Battery and, when the model reports it, locked / unlocked. Xiaomi's spec offers no remote unlock | `locks-sensors` |
 | Motion, door/window, water-leak, light and air-quality sensors | Read only | Readings; temperature, humidity, PM2.5 and illuminance also get 24-hour and 7-day charts | `sensor-history` |
-| Gateways, routers, repeaters | Read only | On macOS, a generic card when the model exposes something usable; otherwise listed as skipped | `generic-device-cards` |
+| Gateways, routers, repeaters | Read only | On macOS, a generic card when the model exposes something usable | `generic-device-cards` |
 | Anything else in Mi Home | Generic card | Name, room, up to two readings and one low-risk switch; the rest under More Settings | `generic-device-cards` |
 
 ## What is not covered
@@ -38,5 +38,5 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 
 ## My device is missing or looks wrong
 
-1. Open **Settings → About & Diagnostics → Devices Not Shown in the Panel** and scan. It lists what was skipped and why (macOS).
-2. If it is skipped or wrong, [file a "device not supported" issue](https://github.com/jryang2026-code/MenuBarHome/issues/new?template=unsupported_device.yml). Give the model name; never post your device id or token.
+1. Open **Settings → About → Copy Diagnostics** to copy a locally redacted summary of your connections, device counts, and recent sync errors.
+2. If it is missing or wrong, [file an issue](https://github.com/jryang2026-code/MenuBarHome/issues/new). Give the model name; never post your device id or token.

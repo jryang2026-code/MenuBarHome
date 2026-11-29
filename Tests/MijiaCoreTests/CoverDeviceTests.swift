@@ -197,14 +197,6 @@ struct CoverDeviceTests {
             #expect(spec.closeDescription == "Close")
             #expect(spec.pauseDescription == "Pause")
         }
-
-        let unsupported = UnsupportedDeviceCollector.homeAssistant(
-            devices: raw.devices,
-            entities: raw.entities,
-            states: stateMap,
-            synthesized: home
-        )
-        #expect(unsupported.isEmpty)
     }
 
     @Test("Garage/gate confirms open and close, window confirms open only, curtain confirms neither, and stop never confirms")
@@ -456,14 +448,6 @@ struct CoverDeviceTests {
         } else {
             Issue.record("sheer did not synthesize as .cover")
         }
-
-        let unsupported = UnsupportedDeviceCollector.homeAssistant(
-            devices: [dualDevice],
-            entities: entities,
-            states: states,
-            synthesized: home
-        )
-        #expect(unsupported.isEmpty)
 
         // Tapping a SET_POSITION-only cover expands the drawer instead of sending open_cover/close_cover
         let (store, mock) = try await makeStore([drape, sheer])
