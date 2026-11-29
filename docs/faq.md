@@ -52,13 +52,11 @@ The macOS build is one native AppKit/SwiftUI process, with no bundled browser en
 | --- | --- | --- | --- |
 | Idle, panel closed | 112–113 MB | 1.2% | Measured 2026-11-23 (`1.4.0 (807)`, 139.3s delta) |
 | Panel open, no interaction | To be measured | To be measured | Not re-measured in this pass |
-| Holding Option-M for voice input | To be measured | To be measured | Not re-measured in this pass (2026-11-07 `1.1.7 (426)` baseline: 152 MB / 26%) |
 
 - **RSS** is the resident set size from `ps -o rss=`.
 - **CPU** is a share of one core, computed from the `ps -o cputime=` delta divided by the elapsed wall seconds between samples. `ps %cpu` is a lifetime average and keeps reporting a busy period long after it ended, so it is not used directly.
 - Opening the panel reuses the same process; PR #208 (merged 2026-11-17) fixed an issue where a background breathing animation kept running after closing the panel.
-- Voice input is the only state with noticeable CPU. `AVAudioEngine` streams the microphone and the speech framework transcribes it. The system's `corespeechd` does the recognition, and its CPU is not part of the app's number.
-- Memory depends on what is connected. A camera stream, many MIoT device specs and large scenes all add memory.
+- Memory depends on what is connected. A Home Assistant camera stream, many MIoT device specs, and large scenes all add memory.
 
 ## What about Windows 11?
 
@@ -69,7 +67,6 @@ Windows 11 memory and CPU numbers are not in the table yet. They have to be take
 ```powershell
 python scripts\measure_footprint.py --state idle
 python scripts\measure_footprint.py --state panel
-python scripts\measure_footprint.py --state voice
 ```
 
 ## How do I reproduce these numbers?
@@ -82,9 +79,6 @@ python3 scripts/measure_footprint.py --state idle
 
 # Panel open: press Option-M, leave the panel open, then
 python3 scripts/measure_footprint.py --state panel
-
-# Voice: hold Option-M until the microphone indicator appears, and run this while it listens
-python3 scripts/measure_footprint.py --state voice
 
 # Machine-readable copy of the committed baseline
 python3 scripts/measure_footprint.py --no-live --json

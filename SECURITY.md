@@ -105,9 +105,9 @@ A vulnerability is in scope when it is in one of the four areas below.
 
 ### Credential storage
 
-macOS keeps the Mi session, the Home Assistant token, AI keys, and the LG webOS client key in one Keychain item (`CredentialVault`).
+macOS keeps the Mi session and the Home Assistant token in one Keychain item (`CredentialVault`).
 
-Windows keeps the Mi session, the Home Assistant token, and AI keys in Credential Manager (`windows/src/core/secureStore.ts`).
+Windows keeps the Mi session and the Home Assistant token in Credential Manager (`windows/src/core/secureStore.ts`).
 
 A leak of those secrets is in scope.
 
@@ -133,19 +133,15 @@ Windows also keeps a host allowlist for its native HTTP client.
 
 A vulnerability in those local loopback relays/proxies, or in that allowlist, is in scope.
 
-### AI action policy
+### Action policy
 
-`LocalIntentParser` parses everyday phrases on the device.
+`LocalIntentParser` parses everyday phrases locally on the device.
 
-`ModelIntentResolver` can send your command, a device catalog, the time, the environment, an active-device summary, and `user_habits` when habit learning is on.
+`ManualControlPolicy` and `ModelActionPolicy` hold turning a heater on, switching a plug on, switching a camera's power (on or off), starting a vacuum, turning a water heater on or hotter, opening a window opener or valve, lowering a clothes airer, or opening/closing a garage door until you confirm.
 
-`ModelActionPolicy` holds a low-confidence plan until you confirm it.
+The `menumijia://` / `menubarhome://` URL scheme asks you to confirm unless `allow_url_direct_control` is set, and rejects any link carrying a retired `token=` parameter fail-closed.
 
-It also holds turning a heater on, switching a plug, switching a camera's power, or starting a vacuum, until you confirm.
-
-The `menumijia://` URL scheme asks you to confirm unless `allow_url_direct_control` is set.
-
-Sending data this policy forbids, or skipping a confirmation it requires, is in scope.
+Skipping a confirmation or lock-screen check this policy requires is in scope.
 
 ## Out of scope
 
@@ -154,4 +150,3 @@ These cases are out of scope.
 - Xiaomi cloud, including `account.xiaomi.com` and `api.io.mi.com`. This app is not an official Xiaomi client.
 - Upstream Home Assistant.
 - Your own network and your own devices.
-- A model vendor's own service. A vulnerability in how this app sends data, or in how `ModelActionPolicy` applies a hold, stays in scope.

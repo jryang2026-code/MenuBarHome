@@ -1,6 +1,6 @@
 # ADR-0021：macOS 落地 miIO 局域网优先混合读写与云端自动回退
 
-日期：2026-11-15　状态：已接受（取代 [0007-lan-direct-deferred.md](0007-lan-direct-deferred.md)）
+日期：2026-11-15　状态：已接受（已修订；取代 [0007-lan-direct-deferred.md](0007-lan-direct-deferred.md)）
 
 ## 背景
 
@@ -39,3 +39,7 @@
 - `Sources/MijiaCore/MiCloud/LocalMiIOClient.swift`、`Sources/MijiaCore/MiCloud/MiIOPacket.swift`、`Sources/MijiaCore/MiCloud/MiCloudProvider.swift`
 - `Tests/MijiaCoreTests/LocalMiIOAndHybridTests.swift`、`Tests/MijiaCoreTests/ContractReplayTests.swift`
 - [ADR-0007](0007-lan-direct-deferred.md)、[ADR-0016](0016-central-hub-lan-readonly-verification.md)
+
+## 修订记录
+
+- 2026-11-30（PR #599、#605、#608）：双端米家局域网优先 miIO UDP 54321 混合读写与云端回退、以及 Home Assistant 局域网 WebSocket 边界保持不变；1.5.0 瘦身已移除第 4 节提及的 macOS 内置 LG webOS 局域网直连（`LGWebOSClient`）及双端米家摄像机 P2P / `go2rtc` 流媒体桥接（`XiaomiCameraBridge`）。

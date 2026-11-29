@@ -27,23 +27,18 @@ In `Classic/ClassicControlCenterPanelLayout.swift`, compact tiles follow the 2-c
 - Keep `MijiaCore` free of `AppKit` / `SwiftUI` imports (must build on Linux via `scripts/linux-check/run.sh`). Align domain names with [`GLOSSARY.md`](GLOSSARY.md).
 - Before deleting a stored `HomeStore` property, search every `extension HomeStore`, including files not named `HomeStore+*`.
 - A climate card is heater when model has `heater`/`blanket` or name has `电暖`/`暖气`/`取暖`/`暖风`; 热水器 stays `climate` unless model matches (`deviceCategory.ts:isHeaterDevice`, `CommandIntent.swift:IntentDeviceCategory`).
-- Custom AI preset selection must latch disclosure flags (`showsCustomEndpointFields` / `showsAdvanced`) on explicit picker selection rather than deriving from live URL text, so typing `http://localhost:11434` keeps fields mounted and switching to custom never saves the previous provider's host with an empty key.
 - Decisions read the exact changing value, not a wrapping container (`ManualControlPolicy.facetRequiresConfirmation`, `StatusItemEventDecision.decide`, `PanelKeyRouter.beforeSearch`, `PanelFoldMeasure.Reading.cardTop`).
 
-## §6. Cross-Platform Golden Corpora & Credential Slot Parity
+## §6. Cross-Platform Golden Corpora & Credential Parity
 
-- `PanelTheme` keeps only `.classic` on macOS (legacy stored values such as `"liquidGlass"` decode cleanly to `.classic`).
-- Any change to intent parsing, delay (`<= 86400s`), unknown fallback (`nil`/`null`), MIoT `0`/`1` coercion, confirmation rules, habit memory, proactive top-4, AI provider presets/Jev skeleton, region order, or air quality grade must update the shared golden fixtures (`Tests/Fixtures/*_golden.json`, `miot_facets.json`, `docs/capabilities.json`) and keep `GoldenCorpusTests.swift` + `windows/tests/core.test.ts` / `miotCoverage.test.ts` / `miotFacets.test.ts` in lockstep.
-- Keep `AssistantProviderPreset.allCases` and `ASSISTANT_PROVIDER_PRESETS` identical in order and membership. Migrate credential slots two-phase per owner (pin legacy owner -> `await` replacement write -> only then delete legacy entry; isolate migration errors; store `custom` host binding separately in `assistantCustomKeyEndpoint`).
+- `PanelTheme` keeps only `.classic` on macOS and Windows (legacy stored values such as `"liquidGlass"` or `"fluent"` decode cleanly to `.classic`).
+- Any change to intent parsing, unknown fallback (`nil`/`null`), MIoT `0`/`1` coercion, confirmation rules, recently-used ranking (`habit_golden.json`), URL commands, region order, or air quality grade must update the shared golden fixtures (`Tests/Fixtures/*_golden.json`, `miot_facets.json`, `docs/capabilities.json`) and keep `GoldenCorpusTests.swift` + `windows/tests/core.test.ts` / `miotCoverage.test.ts` / `miotFacets.test.ts` in lockstep.
 - Re-record MIoT fixtures via `RECORD_MIOT_COVERAGE=1 swift test --filter MiotCoverageBaselineTests` / `RECORD_MIOT_FACETS=1 swift test --filter MiotFacetsTests` and prune caught-up `windowsDivergences` manually.
 - Multi-key wall switches inherit parent panel rooms; per-home fallback (`appendMissingDids` / `appendMissingRoomDids`) must skip records whose `splitParentDid` already belongs to a named room.
 
-## §7. Scheduled Command Scope & Single-Owner Async Commit
+## §7. Single-Owner Async Commit
 
-- **单主生命周期 (single-owner async commit)**：跨 `await` 后必须按 `id` 重新查找条目，并在**同一段无 `await` 的同步区间**内完成存在性核查、移除与 `UserDefaults` 持久化，严禁缓存 `await` 前的索引/引用直接执行硬件动作。
-- Persist both `scheduledCommands` and `missedScheduledCommands` (`ScheduledCommand.storageKey`) on every transition. Never auto-execute missed timers silently (including wake-from-sleep > `HomeStore.lateTimerGrace` 60 s); require explicit `runMissedScheduledCommand` or `dismissMissedScheduledCommand`.
-- `sourceScopes` (`ADR-0019`): `schedule(_:after:)` stamps active scopes after `snapshotGeneration` advances past `startListening()` (all-LG LAN plans exempt). `HomeStore.sourceScopesMatch` requires non-empty intersection AND every active `ha:` scope present in the stamp. Preserve `foreignScheduledCommands` across saves; re-partition only at `startListening()`.
-- Firing/manual paths also check `missingPlanTargets(_:)` is empty; on `runMissedScheduledCommand`, run the screen-lock guard **before** removing the entry so refusals remain retryable. Completion clears `scheduledTasks[id]` only if `scheduledTaskTokens[id]` still matches.
+- **单主生命周期 (single-owner async commit)**：跨 `await` 后必须按 `id` 或代次重新校验当前状态，并在**同一段无 `await` 的同步区间**内完成存在性核查、状态更新与持久化，严禁缓存 `await` 前的索引/引用直接执行硬件动作。
 
 ## §8. macOS 14+ Material & Control Labels
 
@@ -52,7 +47,7 @@ Use native SwiftUI `Material` and classic flat fills (`DESIGN.md` / `ClassicThem
 ## §9. Tight Non-Racing Swift Tests & Snapshots
 
 - Use [`StateTestSupport.awaitState`](Tests/StateTestSupport/AwaitState.swift) for observable state transitions and set a suite time limit.
-- Never sleep against product timers (`Task.sleep(for: .milliseconds(...))` or fixed `Task.yield` loops); freeze timers (`pauseUndoBannerCountdown`, `toastAutoDismissInterval = nil`, `assistantNow`, `controlDebounceInterval`) or gate intermediate state deterministically (`AsyncStream` hooks, `SleepGate.waiting`, `FakePTZClient.recordedStops`).
+- Never sleep against product timers (`Task.sleep(for: .milliseconds(...))` or fixed `Task.yield` loops); freeze timers (`pauseUndoBannerCountdown`, `toastAutoDismissInterval = nil`, `assistantNow`, `controlDebounceInterval`) or gate intermediate state deterministically (`AsyncStream` hooks, `SleepGate.waiting`).
 - Snapshots compare with `SnapshotAssertion.Tolerance` (3 of 255 per channel, 96 pixels free), not byte for byte. The budget covers glyph-edge rounding on the reference renderer. Never loosen it to hide a different OS, Xcode, or a real layout change. Re-record instead. Any text or clock that reads the real date (`Text(date, style: .relative)`) must be pinned in the test (`activityTimestampOverride`), because tolerance cannot absorb a changing string.
 - Use `L10n.$overrideLanguage.withValue` (never global `L10n.currentLanguage =`). Call `waitForTestSnapshot()` after `startListening()`. Serialize `hdiutil attach` tests on `UpdateCheckerTests.HdiutilGate` (retry once on `Resource temporarily unavailable`). Wait for camera diagnostics `streamSource != nil` with a 30s `ContinuousClock` deadline.
 - The reference renderer is GitHub-hosted `macos-26-intel` with Xcode 26.6 and the `zh_CN` metric locale. `macos-test` in `.github/workflows/ci.yml` runs both unit tests (`--skip SnapshotTests`) and pixel comparisons (`--filter SnapshotTests`) in one hosted job and uploads `snapshot-failures` on mismatch.
@@ -72,22 +67,22 @@ Keep `SnapshotTests` focused on ~20 core main-screen layouts (control center pan
 
 ## §13. Pending UI State Ends on Every Transition
 
-Pair every pending UI field, toast, consent banner, activity row, hover/expansion flag, or automation-opened window with explicit clearing across backend switch (`invalidateUndoContext()`), panel hide, user PiP/window takeover, and stale events; name the clearing site in diffs. Note `rebuildLiveProvider` (e.g. `allowHAPlaintext`) intentionally skips `invalidateUndoContext` unless resetting home context; `recentSafetyAlerts` caps at 10 newest records/id and drops orphaned devices on accepted snapshots; transient hover re-evaluates on every collection change (`TransientStackExpansion.isExpanded`).
+Pair every pending UI field, toast, consent banner, activity row, or hover/expansion flag with explicit clearing across backend switch (`invalidateUndoContext()`), panel hide, and stale events; name the clearing site in diffs. Note `rebuildLiveProvider` (e.g. `allowHAPlaintext`) intentionally skips `invalidateUndoContext` unless resetting home context; `recentSafetyAlerts` caps at 10 newest records/id and drops orphaned devices on accepted snapshots; transient hover re-evaluates on every collection change (`TransientStackExpansion.isExpanded`).
 
 ## §14. Optimistic Lock Lifecycle
 
 - Per-field/per-facet ownership (`Sources/MijiaCore/HomeStore+ControlWrite.swift:ownsRow`, `revert`, `revertManualSessionPatch`): `beginOptimisticWrite` and `commitManualWrite` create timed `optimisticFieldLocks` leases only when `lock != nil` (covers lock before & after send), whereas any shown write mutating fields (`!fields.isEmpty`) still advances `optimisticFieldRevisions` and `optimisticLockRevision` even when `lock == nil` so an older failed write cannot roll back over a newer write on the same field while disjoint fields/facets roll back independently.
 - Six sites advance `optimisticLockRevision`: `lockOptimistic`, `lockOptimisticFacet` (when `bumpDeviceRevision` is `true`; also updates `optimisticFacetRevisions`), `clearManualWriteSession` (when `bumpRevision` is `true`), `beginOptimisticWrite`, `commitManualWrite`, and `backendChanged` during snapshot adoption (`Sources/MijiaCore/HomeStore+Backend.swift:handleProviderEvent`, after `clearOptimisticRevisions`).
-- Ordinary snapshot adoption (`!backendChanged`), lease expiry (`pruneExpiredOptimisticLocks`), non-cover read-back (`readBackNeedsSnapshot`), `coverTravelTakesOver` (`Sources/MijiaCore/HomeStore+Backend.swift`), and `HomeStore.undoWaitLockCeiling` (`Sources/MijiaCore/HomeStore+Undo.swift`, 120s lock extension then 3s relaxation) never advance revisions. Locked fields/facets remain visible only while present in snapshots (or `latestLGDevice` / local row), unexpired, and not superseded by non-cover read-back or confirmed cover travel.
+- Ordinary snapshot adoption (`!backendChanged`), lease expiry (`pruneExpiredOptimisticLocks`), non-cover read-back (`readBackNeedsSnapshot`), `coverTravelTakesOver` (`Sources/MijiaCore/HomeStore+Backend.swift`), and `HomeStore.undoWaitLockCeiling` (`Sources/MijiaCore/HomeStore+Undo.swift`, 120s lock extension then 3s relaxation) never advance revisions. Locked fields/facets remain visible only while present in snapshots (or local row), unexpired, and not superseded by non-cover read-back or confirmed cover travel.
 
 ## §15. Bulk Write Results
 
-`executeQuickAction` / `turnAllOff` return `BulkWriteOutcome`: owned accepted devices stay in the undo banner; devices taken over by newer writes leave the older batch's banner; Mi-session refusal returns `.refusedByMiSession`; partial/taken-over/stopped batches return `.partial` (stopped batches never overwrite undo); expired Mi sessions never block live LG targets (`executeDeviceCommand`).
+`executeQuickAction` / `turnAllOff` return `BulkWriteOutcome`: owned accepted devices stay in the undo banner; devices taken over by newer writes leave the older batch's banner; Mi-session refusal returns `.refusedByMiSession`; partial/taken-over/stopped batches return `.partial` (stopped batches never overwrite undo).
 
 ## §16. Windows Panel Interaction & Camera Packaging Guardrails
 
-- Background refreshes defer via `MenuMijiaWindowsApp.queueBackgroundRender` during gestures (`hasBlockingPanelInteraction()`); proactive results render only when idle and **drop** (never defer) during gestures (`proactive.ts`).
-- Destructive holds (`bindAllOffControl`) must abort if unfocused; restoring unsaved Settings drafts reconciles `#settings-api-key` via `syncKeyFieldWithEndpoint`; `mountTestWindow()` fails unstubbed `fetch` in 1 ms.
+- Background refreshes defer via `MenuMijiaWindowsApp.queueBackgroundRender` during gestures (`hasBlockingPanelInteraction()`).
+- Destructive holds (`bindAllOffControl`) must abort if unfocused; `mountTestWindow()` fails unstubbed `fetch` in 1 ms.
 - **Subpage & Keyboard Routing (`deviceViews.ts`, `panelKeyboard.ts`, `app.ts`)**: split-pill left half (`[data-toggle-device]`) toggles power directly while the right chevron (`[data-expand-device]`) opens the in-place subpage. Keyboard shortcuts (`Escape` stack pop before search clear, `1`–`9` room jumps, arrow navigation, `Ctrl+F`/`/` search focus) must check `expandedDeviceId` / subpage state and active room/kind/search filters. `PANEL_HEIGHTS` (`580`, `680`, `780`) defines outer Tauri HWND logical heights including `2 * PANEL_PADDING` (`16px` `#app` shadow inset).
 - **Keyed DOM Reconciler (`reconciler.ts`, `bindEvents.ts`)**: `PanelRenderPipeline.commitRender` reconciles keyed controls in place; bind panel events once on the root via delegation or `RenderEventScope` (`scope.on`), never raw `addEventListener` on reconciled child nodes.
 - **Windows Camera (`docs/agents/windows-camera.md`)**: route HA live views through the pure-Rust loopback proxy (`ha_camera_proxy.rs`, `127.0.0.1:0`, 128-bit path token, `EndpointAddressPolicy` DNS pinning, `Policy::none()` redirect rejection, server-side Bearer injection) with host-owned monotonic `generation` scoping across `start_ha_camera_proxy` / `stop_ha_camera_proxy`, and build Windows installers via MSVC `windows/build-win.bat`.
@@ -96,7 +91,7 @@ Pair every pending UI field, toast, consent banner, activity row, hover/expansio
 
 ## §17. Settings Save Model
 
-Switches, pickers and sliders in Settings apply at once. A text form that carries a credential or triggers a reconnect (the Home Assistant address and token, the AI service) is saved explicitly, and it registers with `SettingsUnsavedChanges` so an unsaved edit is flagged with "有未保存的更改" and is never dropped silently: switching pages offers Save / Discard / Cancel, and closing the window (`windowShouldClose`) offers the same three. A form's `save` returns `false` when nothing was stored (a refused Keychain write, a missing address) so the edits stay flagged; an automatic suggestion (a LAN-discovered address) moves the baseline instead of counting as an edit.
+Switches, pickers and sliders in Settings apply at once. A text form that carries a credential or triggers a reconnect (the Home Assistant address and token) is saved explicitly, and it registers with `SettingsUnsavedChanges` so an unsaved edit is flagged with "有未保存的更改" and is never dropped silently: switching pages offers Save / Discard / Cancel, and closing the window (`windowShouldClose`) offers the same three. A form's `save` returns `false` when nothing was stored (a refused Keychain write, a missing address) so the edits stay flagged; an automatic suggestion (a LAN-discovered address) moves the baseline instead of counting as an edit.
 
 ## §18. Text Size And Labels
 

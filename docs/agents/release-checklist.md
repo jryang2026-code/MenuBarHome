@@ -13,7 +13,7 @@
   - [`docs/platform-matrix.md`](../platform-matrix.md) 与 [`docs/platform-matrix.zh-CN.md`](../platform-matrix.zh-CN.md)：逐行核对双端状态标记（`✅` / `⚠️` / `—`）与说明列；**任何平台能力声明必须有真实代码依据**，同步维护 `docs/capabilities.json` 锚点并确认 `python3 scripts/check_capability_matrix.py` 通过。
   - [`GLOSSARY.md`](../../GLOSSARY.md)：核心领域术语、后端实现名、快照与路径约定是否反映最新架构。
 - [ ] **核对首屏 GIF 与截图**：
-  - 检查 `docs/assets/readme-v3/` 下的动图与截图（如 `docs/assets/readme-v3/keyboard-search.gif`、`docs/assets/readme-v3/windows-fluent.png` 等）以及 [`README.md`](../../README.md) / [`README.zh-CN.md`](../../README.zh-CN.md) 中的引用与图注，确认展示的界面、主题与交互流程与本版发布形态一致；如有重大 UI 或平台特性变化，先补录/替换对应素材再打 tag。
+  - 检查 `docs/assets/readme-v3/` 下的动图与截图（如 `docs/assets/readme-v3/keyboard-search.gif`、`docs/assets/readme-v3/all-off-undo.gif` 等）以及 [`README.md`](../../README.md) / [`README.zh-CN.md`](../../README.zh-CN.md) 中的引用与图注，确认展示的界面、主题与交互流程与本版发布形态一致；如有重大 UI 或平台特性变化，先补录/替换对应素材再打 tag。
 - [ ] **运行文档与契约检查**：
   - 执行 `python3 scripts/check_doc_links.py`、`python3 scripts/check_capability_matrix.py`、`python3 scripts/check_supported_devices.py`（或通过 `bash scripts/check.sh --changed` / `bash scripts/check.sh` 统一跑通），确保全部通过且无失效链接或路径引用。
 

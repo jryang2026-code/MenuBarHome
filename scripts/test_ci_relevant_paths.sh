@@ -33,7 +33,7 @@ expect_true_keys "generic root Markdown sets code=true only so doc-link lint run
     code
 
 expect_true_keys "docs/* Markdown and asset paths set code=true only" \
-    "docs/agents/issue-tracker.md\ndocs/assets/readme-v3/windows-fluent.png\n" \
+    "docs/agents/issue-tracker.md\ndocs/assets/readme-v3/keyboard-search.gif\n" \
     code
 
 expect_true_keys "non-Markdown repo metadata skips CI jobs" \

@@ -9,12 +9,12 @@ Cloud agents run on Linux. `scripts/build_app.sh`, `scripts/install_local_app.sh
 - `~/.bashrc` `PATH` exports (`~/.local/swift/usr/bin`, `~/.local/bin`, `/usr/local/go/bin`, `/usr/local/cargo/bin`) for non-interactive command subshells.
 - **Swift 6.1.3** user-space toolchain in `~/.local/swift` (no `sudo` required on Debian 12) plus pinned timestamps on `scripts/linux-check/Shims` so incremental builds reuse cache.
 - **`actionlint`** in `~/.local/bin/actionlint`.
-- **`windows/node_modules`** and **`raycast/node_modules`** via `npm ci` (guarded by `package-lock.json` SHA-256 stamps so waking an existing VM skips redundant installs).
+- **`windows/node_modules`** via `npm ci` (guarded by `package-lock.json` SHA-256 stamps so waking an existing VM skips redundant installs).
 - **Persistent Cloud skills (`~/.gemini/skills/` & `~/.gemini/pstack/pstack-models.md`)**: On Antigravity Cloud, `/shared/user/.gemini` persists all 94 `pstack` and `mp-*` skills across sessions; `.agents/cloud-setup.sh` ensures the default `pstack-models.md` (`inherit`) is present. To rebuild skills from upstream sources, use `~/.gemini/pstack/build-cloud-skills.py`.
 
 ### Linux gates
 
-- `bash scripts/check.sh --skip-snapshots` — full Linux gate: secret scan, mechanical lints, `scripts/linux-check/run.sh` (`MijiaCoreTests`, matching CI's `linux-core` job), Windows frontend unit tests + `tsc && vite build`, and Raycast extension tests + typecheck.
+- `bash scripts/check.sh --skip-snapshots` — full Linux gate: secret scan, mechanical lints, `scripts/linux-check/run.sh` (`MijiaCoreTests`, matching CI's `linux-core` job), and Windows frontend unit tests + `tsc && vite build`.
 - `bash scripts/check.sh --lint-only` (add `--script-tests` when touching `scripts/`) — secret scan and mechanical lints (<0.5s).
 - `actionlint .github/workflows/*.yml` — GitHub Actions workflow validation. UI snapshot baselines are compared on GitHub-hosted `macos-26-intel` (Xcode 26.6, zh_CN) in `ci.yml:macos-test`. A local Mac diff is advisory.
 - `bash scripts/test_nas_setup.sh` — NAS packaging safety (stubs network commands; no NAS host required).

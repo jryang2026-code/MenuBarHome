@@ -1,6 +1,6 @@
 # ADR-0024：进程外适配器协议 v0（Out-of-Process Adapter Protocol v0）
 
-日期：2026-11-24　状态：Proposed（关联 [ADR-0003](0003-core-builds-on-linux.md)、[ADR-0005](0005-update-signing-trust-chain.md)、[ADR-0006](0006-dual-platform-implementation.md)、[ADR-0008](0008-dual-source-device-deduplication.md)、[ADR-0013](0013-raycast-companion-contract.md)、[ADR-0019](0019-scheduled-command-source-scope.md)、[ADR-0020](0020-backend-descriptor-table.md)、[ADR-0023](0023-host-owned-builtin-capabilities.md)）
+日期：2026-11-24　状态：**已取代**（2026-11-30，PR #599：1.5.0 瘦身移除进程外适配器协议契约、`Shared/adapterManifest.schema.json`、测试夹具与静态校验脚本，不再推进进程外适配器；下文保留历史提案原文）
 
 ## 背景
 

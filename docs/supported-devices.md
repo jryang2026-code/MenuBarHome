@@ -22,12 +22,12 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 | Fridges, kettles, cookers, ovens | Control | Temperatures and modes; start/pause where the model offers them | `fridges-kitchen` |
 | Robot vacuums | Control | Starting asks first | — |
 | Speakers | Control | Volume, mute, play state, Now Playing, and XiaoAI TTS / text directives on both platforms | `dehumidifiers-blankets-diffusers-speakers` |
-| Cameras and video doorbells | Control | Live view; pan-tilt on verified models | `camera-live` |
+| Cameras and video doorbells | Control | Home Assistant cameras support live view; Xiaomi Cloud cameras expose power (confirmed on both on and off), night vision, and motion detection without live video; doorbells support chimes and system notifications | `camera-live` |
 | Fish tanks, pet feeders | Control | Through the generic card; feeding asks for the portion | `fish-tanks-pet-feeders` |
 | Smart TVs & set-top boxes | Control | HA & Xiaomi TVs with Now Playing, draggable seek (when supported), and D-pad remote | `tv-media` |
 | Door locks | Read only | Battery and, when the model reports it, locked / unlocked. Xiaomi's spec offers no remote unlock | `locks-sensors` |
 | Motion, door/window, water-leak, light and air-quality sensors | Read only | Readings; temperature, humidity, PM2.5 and illuminance also get 24-hour and 7-day charts | `sensor-history` |
-| Gateways, routers, repeaters | Read only | On macOS, a generic card when the model exposes something usable | `generic-device-cards` |
+| Gateways, routers, repeaters | Read only | Generic card on both platforms when the model exposes something usable | `generic-device-cards` |
 | Anything else in Mi Home | Generic card | Name, room, up to two readings and one low-risk switch; the rest under More Settings | `generic-device-cards` |
 
 ## What is not covered

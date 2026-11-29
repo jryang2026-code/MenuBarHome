@@ -35,7 +35,7 @@ HA 与米家云端同时生效时，按硬件标识或同房间唯一同款/同�
 _Avoid_: Cloud sync（云同步）、Entity bridge（实体桥接）
 
 **deviceBackends（卡片数据源表）**：
-`DeviceDeduplicator.merge` 为结果中每张卡片记录的当前驱动源（演示模式为空；后插入的 LG 电视回退至 `homeBackend`）。
+`DeviceDeduplicator.merge` 为结果中每张卡片记录的当前驱动源（演示模式为空）。
 _Avoid_: activeBackends、pinnedDeviceSources
 
 **MiSession（米家云端会话）**：
@@ -74,16 +74,12 @@ _Avoid_: Humidifier fan（加湿风扇）
 HA `valve` 实体合成的开/关规格（`Models.swift:ValveSpec`；Windows 端判别见 `deviceCategory.ts:isValveDevice`），开启水/气阀须确认，不参与默认「全关」。
 _Avoid_: Switch card（开关卡）
 
-**CameraLens（摄像机镜头）**：
-双摄摄像机在机型能力表或名称明确标识双摄时提供的视频通道切换（默认通道 vs 非零 `channel`）。
-_Avoid_: Camera source（视频源）、Stream profile（流配置）
-
 **ApplianceDevice（家电卡片）**：
 热水器、洗衣机、烘干机、洗碗机、浴霸与油烟机共用的规格驱动家电卡（`ApplianceSpec`，含状态/剩余时间/模式/目标温度及起停确认规则）；主副服务声明见 `deviceProfiles.json` `appliances` 表。
 _Avoid_: Washer card（洗衣机专用卡）、Kitchen appliance（厨房家电专用卡）
 
-**DeviceCardView（通用兜底卡片，`GenericSpec`）**：
-无专用合成器但可通过 `MiotSynthesizer.genericCard`（Windows：`synthesis.ts:genericCard`）与 `MiotFacet` 生成 `GenericSpec`、由 `DeviceCardView` 渲染展示至多两项读数 + 低风险开关或只读状态，并按设备家族规则标红告警的卡片；不参与「全关」。
+**ClassicDeviceCardView（通用兜底卡片，`GenericSpec`）**：
+无专用合成器但可通过 `MiotSynthesizer.genericCard`（Windows：`synthesis.ts:genericCard`）与 `MiotFacet` 生成 `GenericSpec`、由 `ClassicDeviceCardView` 渲染展示至多两项读数 + 低风险开关或只读状态，并按设备家族规则标红告警的卡片；不参与「全关」。
 _Avoid_: Unsupported card（不支持卡片）、Fallback tile（兜底磁贴）
 
 **DeviceProfiles.Override（设备家族覆盖）**：
@@ -109,15 +105,15 @@ _Avoid_: Weather（天气）、Telemetry（遥测）
 ### 控制与偏好
 
 **Scene（场景）**：
-HA 中预定义的 `scene.*`/`script.*` 一键联动动作，面板仅触发不编排。
+Home Assistant 中预定义的 `scene.*`/`script.*` 或米家云端手动场景的一键联动动作，面板仅触发不编排。
 _Avoid_: Automation（后台自动化规则）、Macro（宏）
 
 **QuickAction（内置快捷动作）**：
-按设备类别实时聚合的一键批量领域指令，提供按设备数计时的撤销横幅（1–2 台 10s，3+ 台 15s）与 10 分钟助手回滚。
+按设备类别实时聚合的一键批量领域指令，提供按设备数计时的撤销横幅（1–2 台 10s，3+ 台 15s）。
 _Avoid_: Local scene（本地场景）、Custom script（自定义脚本）
 
 **allOffTargets（全关目标）**：
-当前视图内开启中且允许参与「全关」的 `SmartDevice` 集合（macOS `HomeStore.allOffTargets`；Windows `models.ts:allOffTargets`，插座、扫地机、摄像机等默认不加入，支持单设备覆盖；通用卡不可加入）。
+当前视图内开启中且允许参与「全关」的 `SmartDevice` 集合（macOS `HomeStore.allOffTargets`；Windows `models.ts:allOffTargets`，插座、扫地机、家电与阀门默认不加入并支持单设备覆盖；窗帘开合类、摄像机与通用卡永不加入）。
 _Avoid_: All devices（全部设备）
 
 **DeviceListCut（房间或类型筛选）**：
@@ -125,16 +121,12 @@ _Avoid_: All devices（全部设备）
 _Avoid_: IntentDeviceCategory（意图设备大类）、Persistent filter（持久筛选）
 
 **IntentPlan（意图执行计划）**：
-自然语言经 `LocalIntentParser` 或 `ModelIntentResolver` 解析生成的 `[DeviceIntent]` 与反馈文案。
+自然语言经 `LocalIntentParser` 解析生成的 `[DeviceIntent]` 与反馈文案。
 _Avoid_: Prompt output（模型输出）、Action script（动作脚本）
 
 **BareCategoryCommand（裸类别指令）**：
-仅含类别与动作、未指定房间/设备的指令（按开/关状态、当前显示房间与习惯候选收敛；无界面入口遇歧义不执行）。
+仅含类别与动作、未指定房间/设备的指令（按开/关状态、当前显示房间与「最近常用」频次收敛；无界面入口遇歧义不执行）。
 _Avoid_: Ambiguous command（模糊指令）、Whole-home command（全屋指令）
-
-**ScheduledCommand（定时指令）**：
-带绝对 `fireDate`、`IntentPlan` 与创建时 `sourceScopes` 的本地延时任务（`assistant_scheduled_commands_v1`）；跨启动/睡眠超时转入 `missedScheduledCommands` 等待人工确认，绝不后台静默触发过期动作。
-_Avoid_: Background job（后台任务）、Cron（计划任务）
 
 **SourceEpoch（连接源代际）**：
 `windows/src/ui/sourceEpoch.ts` 中三级嵌套（`source` ⊃ `home` ⊃ `localWrite`）的连接源失效代际：`advance` 按层级向下级联（换源三级全动、换家庭动 home+localWrite、本地写只动 localWrite），异步工作用 `capture()` 取 `EpochToken` 后以 `isCurrent` / `guard`（返回 `STALE`）判弃；`ui/sourceSwitch.ts` 的 `switchSource` / `switchHome` 是仅有的换源/换家庭入口，云端同步接力用 `claimSyncRun` 领取独立于三级的 `SyncRunToken`——新一轮领取、换源或换家庭都会使其失效，本地写不会；领取本身不触碰 home 级（后台刷新不等于换了家庭）。配合双端写入保护（macOS `Sources/MijiaCore/HomeStore+ControlWrite.swift` `writeEpoch` / Windows `windows/src/core/optimisticLock.ts`），防止写入前的旧快照回弹覆盖本地新状态。
@@ -145,7 +137,7 @@ _Avoid_: 裸 revision 计数（手写自增 `sourceRevision` / `syncGeneration` 
 _Avoid_: Online device（在线设备）
 
 **CompactTile（双列紧凑磁贴）**：
-双列紧凑网格卡片；展开详情抽屉时瞬时扩为整行（12 列）宽度。
+双列紧凑网格卡片；展开详情抽屉时瞬时扩为整行宽度。
 _Avoid_: Mini card（迷你卡片）、Widget（小组件）
 
 **ActivityStackView（通知中心）**：
@@ -153,24 +145,24 @@ _Avoid_: Mini card（迷你卡片）、Widget（小组件）
 _Avoid_: Reminder cycle（提醒轮播）、Toast（瞬时提示）
 
 **TransientStackView（瞬时横幅栈）**：
-面板底部共用的撤销与 Toast 浮层（macOS `TransientStackView` 与 `TransientStackExpansion`），与通知中心共享 `StackedCardGeometry`，悬停展开并暂停撤销倒计时。
+面板底部共用的撤销与 Toast 浮层（macOS `TransientStackView` 与 `TransientStackExpansion`），与通知中心共享 `ClassicStackedCardGeometry`，悬停展开并暂停撤销倒计时。
 _Avoid_: Activity feed（持久提醒集合）、Single banner（互斥横幅）
 
 **SafetyAlert（主动守护提醒）**：
-macOS 原生风险通知（插座高功率长开、空调长开、低电量、星标离线及可单独开关的传感器边沿告警；危险传感器报警期间图标变红）。
+双端原生风险通知（插座高功率长开、空调长开、低电量、星标离线及可单独开关的传感器边沿告警；危险传感器报警期间菜单栏图标变红）。
 _Avoid_: Alarm（警报）、Push notification（远程推送）
 
-**ProactiveSuggestion（猜你想控推荐）**：
-基于习惯记忆（ADR-0009）、环境与在线设备生成的可执行 Top-4 候选推荐。
-_Avoid_: Static shortcut（静态快捷方式）、Random tip（随机提示）
+**RecentlyUsed（最近常用）**：
+基于纯频次与最近使用时间排序（`UserHabitMemory`）生成的可执行 Top-4 常用操作（无衰减、无时段分桶与动作序列）。
+_Avoid_: Static shortcut（静态快捷方式）、ProactiveSuggestion（旧版猜你想控）
 
 **pendingSuggestions（待点建议）**：
-Windows 命令栏内等待用户点击执行的计划/确认芯片（`bare:on`/`off`、`confirm:*`），与 `aiProactiveSuggestions` 分离。
-_Avoid_: ProactiveSuggestion（猜你想控）、assistantSuggestions（macOS 命令栏）
+Windows 命令栏内等待用户点击执行的计划/确认芯片（`bare:on`/`off`、`confirm:*`）。
+_Avoid_: RecentlyUsed（最近常用）、assistantSuggestions（macOS 命令栏）
 
 **LightGroupFold（米家灯组折叠）**：
 启用 `hideGroupedLights` 时在展示层隐藏已归属 `group.*` 灯组的单灯，搜索、场景与全关仍计入成员灯。
-_Avoid_: DeviceGroup（本地自定义分组）、Room grouping（房间分组）
+_Avoid_: Room grouping（房间分组）
 
 **RoomOrderDraft（房间排序草稿）**：
 房间与类型胶囊排序会话的内存草稿，隐式退出即合并落盘（`room_custom_order` / `kind_custom_order`），`Esc`/取消回滚。
@@ -180,12 +172,12 @@ _Avoid_: Room order、Layout edit
 面板唯一的三态编辑状态（`none` / `deviceLayout` / `roomOrder`），统一键盘与视图状态。
 _Avoid_: isEditingLayout / isEditingRooms
 
-**内容井（well）**：
-减弱透明度或 macOS 14/15 Material 下的半透明卡片基底（`PanelDesign.swift:TileSurface.fill`），与 macOS 26 原生 `.glassEffect` 互斥。
+**ClassicTileSurface（经典卡片基底）**：
+macOS 经典面板中扁平、中性填充与细描边的卡片表面令牌（`Classic/ClassicPanelDesign.swift:ClassicTileSurface`）。
 _Avoid_: Platter（白色底板）、Card background（卡片底色）
 
 **高光边（Specular Rim）**：
-玻璃内缘立体折射描边（macOS `ThemeAndMotion.swift:specularRim`；Windows `.cc-rim`）。
+控件内缘细描边（macOS `ThemeAndMotion.swift:specularRim`；Windows `.cc-rim`）。
 _Avoid_: Border、Hairline
 
 **ViewPreference（本地视图偏好）**：
@@ -193,11 +185,11 @@ _Avoid_: Border、Hairline
 _Avoid_: Device config（设备配置）、Profile（档案）
 
 **NativeBackdrop（原生背景）**：
-Windows DWM 绘制的 Mica/Acrylic 背景（`data-backdrop="acrylic"` / `none`），区别于 WebView 内模糊与透明度调节。
+Windows DWM 绘制的 Mica（设置窗口）/ TransientAcrylic（经典主面板）背景（`data-native-backdrop="mica"` / `"acrylic"`），区别于 WebView 内模糊与透明度调节。
 _Avoid_: 玻璃皮、壁纸透出
 
 **AssistantDiffPreview（指令变更预览）**：
-语音或文本指令涉及 2 台及以上目标或任意高风险设备时，在命令栏内联展示的「当前状态 → 目标状态」预览确认卡（`Sources/MijiaCore/AssistantDiffPreview.swift`、`windows/src/core/assistantDiffPreview.ts`）。
+本地文本口令涉及 2 台及以上目标或任意高风险设备时，在命令栏内联展示的「当前状态 → 目标状态」预览确认卡（`Sources/MijiaCore/AssistantDiffPreview.swift`、`windows/src/core/assistantDiffPreview.ts`）。
 _Avoid_: Toast（瞬时提示）
 
 **MediaPlaybackState（正在播放与防回跳进度态）**：

@@ -13,7 +13,7 @@ MenuBarHome implements the following accessibility support across its desktop cl
 - **Keyboard-first control:**
   - Open or close the panel globally with `⌥M` on macOS or `Alt+M` on Windows.
   - Type immediately to search by device name, room name, or pinyin initials.
-  - Navigate matches with `↑` / `↓`, toggle or expand with `Return` / `Space`, adjust numeric controls with `←` / `→`, and step back with `Esc` (respecting IME composition before clearing search or dismissing). On macOS, `Tab` cycles through room tabs.
+  - Navigate matches with `↑` / `↓`, toggle or expand with `Return` / `Space`, adjust numeric controls with `←` / `→`, cycle room tabs with `Tab`, toggle the Shortcuts drawer with `⌘K` / `Ctrl+K`, and step back with `Esc` (respecting IME composition before clearing search or dismissing).
 - **Screen-reader and semantic metadata:**
   - **macOS:** Core control-center cards, sliders (`accessibilityAdjustableAction`), camera/climate controls, assistant bar actions, and settings headers expose SwiftUI accessibility labels, values, hints, traits, and grouped containers.
   - **Windows:** Panel controls, filter pills, activity cards, and keyboard-selected tiles expose semantic HTML / ARIA attributes (`aria-label`, `aria-pressed`, `aria-expanded`, `aria-current`, `aria-activedescendant`), with decorative SVG icons marked `aria-hidden="true"`.
@@ -27,8 +27,8 @@ MenuBarHome has **not** yet completed a formal WCAG conformance audit or a full 
 
 - **Screen-reader coverage gaps:** Some custom cards, expanded detail drawers, and live status updates may lack complete spoken state announcements or focus preservation during background device refreshes.
 - **Reduced-motion gaps on macOS:** While main panel presentation respects reduced motion, the Settings window and some subcomponents still contain direct spring or symbol-bounce animations not yet uniformly gated by `effectiveReduceMotion`.
-- **Cross-platform keyboard parity:** Some navigation behaviors (such as `Tab` room switching on macOS) and complex multi-control drawers differ between macOS and Windows.
-- **Camera live feeds and event stills:** Camera previews are visual-only and do not generate automated audio or text descriptions.
+- **Cross-platform keyboard parity:** Some complex multi-control drawers and pointer hold/slide gestures differ between macOS and Windows.
+- **Camera live feeds:** Home Assistant camera live previews are visual-only and do not generate automated audio or text descriptions.
 
 ## Reporting an accessibility barrier
 

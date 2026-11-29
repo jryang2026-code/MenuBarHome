@@ -1,6 +1,6 @@
 # macOS 经典面板设计规范（Classic）
 
-适用范围：`Sources/MenuBarMijiaApp/Classic/` 以及共享组件里 `theme == .classic` 的分支。液态玻璃主题（`.liquidGlass`）不受本规范约束。
+适用范围：`Sources/MenuBarMijiaApp/Classic/` 以及面板共享组件。macOS 端已统一采用经典面板（Classic）。
 
 来源：Zachary Zhang《Frontend Rules That Get AI to Build Clean Interfaces》（2026-11-25）的五个模块，按 macOS 菜单栏原生面板改写。令牌在 `Classic/ClassicPanelDesign.swift` 的 `ClassicDesign`，改数值先改令牌，不在视图里写新魔法数。
 

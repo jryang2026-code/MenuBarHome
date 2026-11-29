@@ -3,7 +3,7 @@
 Paste these lines into every coding task handed to another model, below the task-specific goal. They fix the failures seen when workers ran unattended.
 
 - Start from a fresh `origin/main` in your own worktree; follow main later with `git merge origin/main`, never rebase or force-push.
-- Quote specs instead of paraphrasing them. Upgrade behavior comes from the legacy defaults table in `docs/plans/optional-features/architecture.md` (section B, 升级路径); if the brief and the plan disagree, the plan wins and you say so in the PR.
+- Quote specs instead of paraphrasing them; if the brief and the current code or accepted spec disagree, verify against the code and call it out in the PR.
 - Run tests in the foreground and wait for them to finish before ending your turn. Do not end a turn while a build or test runs in the background.
 - Commit and push after each finished group of fixes, so nothing is left uncommitted if the session stops.
 - Before opening or updating a PR, run `bash scripts/check.sh --changed`; for macOS UI changes, run the full `bash scripts/check.sh`.

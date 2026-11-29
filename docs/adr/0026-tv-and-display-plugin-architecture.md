@@ -1,6 +1,6 @@
 # ADR-0026：跨品牌电视与外接显示器插件架构
 
-日期：2026-11-26　状态：Proposed（关联 [ADR-0006](0006-dual-platform-implementation.md)、[ADR-0020](0020-backend-descriptor-table.md)、[ADR-0023](0023-host-owned-builtin-capabilities.md)、[ADR-0024](0024-out-of-process-adapter-protocol.md)）
+日期：2026-11-26　状态：**已取代**（2026-11-30，PR #599：1.5.0 瘦身移除多品牌电视桥 `mbh-tv-bridge`、共享协议目录与双端外接显示器 DDC/CI，仅保留内置 HA `media_player.*` / `remote.*` 与米家 MIoT 电视的正在播放与遥控板；下文保留历史提案原文）
 
 ## 背景
 

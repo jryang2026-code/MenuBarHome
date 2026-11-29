@@ -1,6 +1,6 @@
 # ADR-0023：宿主拥有内置能力选择、生命周期、引用判决与执行权限
 
-日期：2026-11-18　状态：已接受（关联 ADR-0003、ADR-0005、ADR-0006、ADR-0008、ADR-0013、ADR-0019、ADR-0020）
+日期：2026-11-18　状态：**已取代**（2026-11-30，PR #618：1.5.0 瘦身拆除内置能力清单 `Shared/capability-manifest.json`、功能总开关、设备类型裁剪与引用判决引擎，收敛为仅保留启动身份护栏与连接启停的极简层 `LaunchIdentityStore` / `ConnectionDisableStore` 与 `miAccountControl.ts`；下文保留历史决策原文）
 
 ## 背景
 

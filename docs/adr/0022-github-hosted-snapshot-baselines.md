@@ -1,6 +1,6 @@
 # ADR-0022：UI 快照基准改为 GitHub 托管的 macOS
 
-日期：2026-11-17　状态：已接受（取代 [ADR-0018](0018-back-to-github.md) 第 5 条）
+日期：2026-11-17　状态：已接受（已修订；取代 [ADR-0018](0018-back-to-github.md) 第 5 条）
 
 ## 背景
 
@@ -19,3 +19,7 @@ ADR-0018 把 UI 快照基准放在维护者的 Mac 上，CI 的 `macos-test` 跳
 - 改界面的 PR 多一个 macOS job。
 - 录制工作流的手动按钮要等该文件进入默认分支后才出现。
 - 本机看到的像素和 CI 不同是预期结果。
+
+## 修订记录
+
+- 2026-11-30：CI 已将 Swift 单元测试（`--skip SnapshotTests`）与像素比对（`--filter SnapshotTests`）合并为单个 GitHub 托管 `macos-26-intel`（Xcode 26.6，`zh_CN` 公制摄氏，由 `ci.yml` 内联 `Reference locale` 步骤写入）`macos-test` job；不再保留独立的 `macos-snapshots` job、本地隔离 VM runner（`MACOS_CI_RUNNER`）或手动 `Record snapshots` 工作流。像素不匹配时 `macos-test` 通过 `SNAPSHOT_ARTIFACTS` 上传 `snapshot-failures` artifact；现行基线更新流程为：删视图时同步删断言并 `git rm` PNG，像素变动时仅从该 CI `snapshot-failures` artifact 下载 `macos-26-intel` 渲染图、目视核对后再单独提交（严禁提交本机渲染的 PNG 作为基准）。

@@ -198,8 +198,8 @@ extension SettingsTab {
             return L10n.tr("菜单栏外观、设备卡片与快捷键。",
                            "Menu bar readout, device cards and shortcuts.")
         case .connection:
-            return L10n.tr("连接 Home Assistant、米家云端与局域网电视。",
-                           "Connect Home Assistant, Xiaomi Cloud and LAN TVs.")
+            return L10n.tr("连接 Home Assistant 与米家云端。",
+                           "Connect Home Assistant and Xiaomi Cloud.")
         case .appearance:
             return L10n.tr("面板的明暗与布局。",
                            "The panel's light or dark look and layout.")

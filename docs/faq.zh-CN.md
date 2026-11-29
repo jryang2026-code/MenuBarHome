@@ -53,13 +53,11 @@ macOS 版是单个原生 AppKit / SwiftUI 进程，没有内嵌浏览器内核�
 | --- | --- | --- | --- |
 | 后台静置（面板关闭） | 112–113 MB | 1.2% | 2026-11-23 实测（`1.4.0 (807)`，139.3s 差分） |
 | 面板展开（无操作） | 待测 | 待测 | 未在本轮复测 |
-| 按住 Option-M 语音输入 | 待测 | 待测 | 未在本轮复测（2026-11-07 的 `1.1.7 (426)` 基线为 152 MB / 26%） |
 
 - **RSS** 来自 `ps -o rss=` 的常驻集大小。
 - **CPU** 为单核占比，由两次 `ps -o cputime=` 采样之间的累计 CPU 时间增量除以采样间隔秒数计算得出。`ps %cpu` 是进程全生命周期平均值，忙碌结束后很长时间仍会偏高，因此不直接采用它。
 - 展开面板复用同一进程；2026-11-17 合并的 PR #208 已修复面板关闭后呼吸动画常驻导致 CPU 升高的问题。
-- 只有语音输入期间有明显 CPU 占用：`AVAudioEngine` 采集麦克风音频并交由系统语音框架识别；系统进程 `corespeechd` 负责底层识别，其 CPU 不计入应用自身数字。
-- 实际内存取决于已接入内容：摄像机实时流、大量 MIoT 设备规格书与复杂场景都会增加占用。
+- 实际内存取决于已接入内容：Home Assistant 摄像机实时流、大量 MIoT 设备规格书与复杂场景都会增加占用。
 
 ## Windows 11 端占用如何？
 
@@ -70,7 +68,6 @@ Windows 版基于 Tauri v2 与系统 WebView2：一个宿主进程运行托盘�
 ```powershell
 python scripts\measure_footprint.py --state idle
 python scripts\measure_footprint.py --state panel
-python scripts\measure_footprint.py --state voice
 ```
 
 ## 如何复现这些测量数据？
@@ -83,9 +80,6 @@ python3 scripts/measure_footprint.py --state idle
 
 # 面板展开：按 Option-M 展开面板后采样
 python3 scripts/measure_footprint.py --state panel
-
-# 语音输入：按住 Option-M 出现麦克风提示期间采样
-python3 scripts/measure_footprint.py --state voice
 
 # 输出仓库已记录基线的机器可读 JSON
 python3 scripts/measure_footprint.py --no-live --json
