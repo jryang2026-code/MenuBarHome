@@ -98,8 +98,6 @@ struct MacOSPrivacyAndHUDTests {
         func makeWindows() -> [NSWindow] {
             [
                 MenuBarPanelController.makePanel(theme: .classic, sharingPrivacy: privacy),
-                MenuBarPanelController.makePanel(theme: .liquidGlass, sharingPrivacy: privacy),
-                MenuBarPanelController.makeBackdropWindow(frame: .zero, sharingPrivacy: privacy),
                 camera.makePanel(sharingPrivacy: privacy),
                 hud.makeWindow(),
             ]

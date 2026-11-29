@@ -179,7 +179,6 @@ public struct ClassicDeviceCardView: View {
         DeviceCardContextMenuItems(
             device: device,
             store: store,
-            theme: .classic,
             isExpanded: isExpanded
         )
     }
@@ -411,8 +410,7 @@ public struct ClassicDeviceCardView: View {
                 device: device,
                 store: store,
                 accent: accent,
-                statusColor: statusColor,
-                theme: .classic
+                statusColor: statusColor
             )
         }
     }
@@ -446,8 +444,7 @@ public struct ClassicDeviceCardView: View {
                 spec: spec,
                 store: store,
                 accent: accent,
-                statusColor: statusColor,
-                theme: .classic
+                statusColor: statusColor
             )
         case .appliance(let spec):
             ApplianceDetailDrawer(
@@ -455,8 +452,7 @@ public struct ClassicDeviceCardView: View {
                 spec: spec,
                 store: store,
                 accent: accent,
-                statusColor: statusColor,
-                theme: .classic
+                statusColor: statusColor
             )
         case .generic(let spec):
             GenericDetailDrawer(
@@ -493,18 +489,16 @@ public struct ClassicDeviceCardView: View {
 
             if !spec.availableModes.isEmpty, spec.modeWritable {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    AdaptiveGlassContainer(spacing: 6) {
-                        HStack(spacing: 6) {
-                            ForEach(spec.availableModes, id: \.self) { mode in
-                                Button(SmartDevice.localizeApplianceMode(mode)) {
-                                    store.setHumidifierMode(device.id, mode: mode)
-                                }
-                                .buttonStyle(ClassicPillActionButtonStyle(
-                                    isSelected: spec.currentMode == mode,
-                                    tintColor: accent
-                                ))
-                                .disabled(!device.isOnline)
+                    HStack(spacing: 6) {
+                        ForEach(spec.availableModes, id: \.self) { mode in
+                            Button(SmartDevice.localizeApplianceMode(mode)) {
+                                store.setHumidifierMode(device.id, mode: mode)
                             }
+                            .buttonStyle(ClassicPillActionButtonStyle(
+                                isSelected: spec.currentMode == mode,
+                                tintColor: accent
+                            ))
+                            .disabled(!device.isOnline)
                         }
                     }
                     .padding(6)
@@ -580,16 +574,14 @@ public struct ClassicDeviceCardView: View {
             // Scene Effect Presets (Day / Night / TV / Hospitality)
             if !spec.availableEffects.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    AdaptiveGlassContainer(spacing: 6) {
-                        HStack(spacing: 6) {
-                            ForEach(spec.availableEffects, id: \.self) { effect in
-                                let selected = (spec.currentEffect == effect)
-                                Button(SmartDevice.localizeEffect(effect)) {
-                                    store.setLightEffect(device.id, effect: effect)
-                                }
-                                .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
-                                .disabled(!device.isOnline)
+                    HStack(spacing: 6) {
+                        ForEach(spec.availableEffects, id: \.self) { effect in
+                            let selected = (spec.currentEffect == effect)
+                            Button(SmartDevice.localizeEffect(effect)) {
+                                store.setLightEffect(device.id, effect: effect)
                             }
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
+                            .disabled(!device.isOnline)
                         }
                     }
                     .padding(6)
@@ -656,17 +648,15 @@ public struct ClassicDeviceCardView: View {
             // HVAC Modes
             if !spec.availableModes.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
-                AdaptiveGlassContainer(spacing: 6) {
-                    HStack(spacing: 6) {
-                        ForEach(spec.availableModes, id: \.self) { mode in
-                            let selected = (spec.hvacMode == mode)
-                            Button(SmartDevice.localizeHVACMode(mode)) {
-                                store.setClimateMode(device.id, mode: mode)
-                            }
-                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
-                            .panelControlGesture(.mode(mode), for: device, store: store)
-                            .disabled(!device.isOnline)
+                HStack(spacing: 6) {
+                    ForEach(spec.availableModes, id: \.self) { mode in
+                        let selected = (spec.hvacMode == mode)
+                        Button(SmartDevice.localizeHVACMode(mode)) {
+                            store.setClimateMode(device.id, mode: mode)
                         }
+                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
+                        .panelControlGesture(.mode(mode), for: device, store: store)
+                        .disabled(!device.isOnline)
                     }
                 }
                 .padding(6)
@@ -755,16 +745,14 @@ public struct ClassicDeviceCardView: View {
 
             if !spec.availablePresetModes.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    AdaptiveGlassContainer(spacing: 6) {
-                        HStack(spacing: 6) {
-                            ForEach(spec.availablePresetModes, id: \.self) { mode in
-                                let selected = (spec.presetMode == mode)
-                                Button(SmartDevice.localizeFanPreset(mode)) {
-                                    store.setFanPresetMode(device.id, preset: mode)
-                                }
-                                .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
-                                .disabled(!device.isOnline)
+                    HStack(spacing: 6) {
+                        ForEach(spec.availablePresetModes, id: \.self) { mode in
+                            let selected = (spec.presetMode == mode)
+                            Button(SmartDevice.localizeFanPreset(mode)) {
+                                store.setFanPresetMode(device.id, preset: mode)
                             }
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
+                            .disabled(!device.isOnline)
                         }
                     }
                     .padding(6)
@@ -870,14 +858,12 @@ public struct ClassicDeviceCardView: View {
 
             if !spec.availableModes.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    AdaptiveGlassContainer(spacing: 6) {
-                        HStack(spacing: 6) {
-                            ForEach(spec.availableModes, id: \.self) { mode in
-                                Button(SmartDevice.localizeFridgeMode(mode)) {
-                                    store.setFridgeMode(device.id, mode: mode)
-                                }
-                                .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.currentMode == mode, tintColor: accent))
+                    HStack(spacing: 6) {
+                        ForEach(spec.availableModes, id: \.self) { mode in
+                            Button(SmartDevice.localizeFridgeMode(mode)) {
+                                store.setFridgeMode(device.id, mode: mode)
                             }
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.currentMode == mode, tintColor: accent))
                         }
                     }
                     .padding(6)
@@ -950,29 +936,27 @@ public struct ClassicDeviceCardView: View {
     // MARK: - 6. Vacuum Controls
 
     private func vacuumDrawer(_ spec: VacuumSpec) -> some View {
-        AdaptiveGlassContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    store.performVacuumAction(device.id, action: .start)
-                } label: {
-                    Label(L10n.tr("开始清扫", "Clean"), systemImage: "play.fill")
-                }
-                .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.status == "cleaning", tintColor: accent))
-
-                Button {
-                    store.performVacuumAction(device.id, action: .pause)
-                } label: {
-                    Label(L10n.tr("暂停", "Pause"), systemImage: "pause.fill")
-                }
-                .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.status == "paused", tintColor: accent))
-
-                Button {
-                    store.performVacuumAction(device.id, action: .returnToBase)
-                } label: {
-                    Label(L10n.tr("回充", "Dock"), systemImage: "bolt.house.fill")
-                }
-                .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.status == "returning", tintColor: accent))
+        HStack(spacing: 8) {
+            Button {
+                store.performVacuumAction(device.id, action: .start)
+            } label: {
+                Label(L10n.tr("开始清扫", "Clean"), systemImage: "play.fill")
             }
+            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.status == "cleaning", tintColor: accent))
+
+            Button {
+                store.performVacuumAction(device.id, action: .pause)
+            } label: {
+                Label(L10n.tr("暂停", "Pause"), systemImage: "pause.fill")
+            }
+            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.status == "paused", tintColor: accent))
+
+            Button {
+                store.performVacuumAction(device.id, action: .returnToBase)
+            } label: {
+                Label(L10n.tr("回充", "Dock"), systemImage: "bolt.house.fill")
+            }
+            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.status == "returning", tintColor: accent))
         }
         .disabled(!device.isOnline)
     }
@@ -982,7 +966,7 @@ public struct ClassicDeviceCardView: View {
     private func speakerDrawer(_ spec: SpeakerSpec) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             if let playback = spec.playback, playback.hasContent {
-                MediaNowPlayingView(device: device, mediaEntityId: spec.mediaEntityId, playback: playback, placeholderSymbol: "hifispeaker.fill", store: store, accent: accent, classic: true)
+                MediaNowPlayingView(device: device, mediaEntityId: spec.mediaEntityId, playback: playback, placeholderSymbol: "hifispeaker.fill", store: store, accent: accent)
             }
             HStack(spacing: 6) {
                 if spec.muteSwitchEntityId != nil {
@@ -1017,7 +1001,6 @@ public struct ClassicDeviceCardView: View {
             }
 
             if spec.playMusicButtonId != nil || spec.stopAlarmButtonId != nil {
-            AdaptiveGlassContainer(spacing: 6) {
                 HStack(spacing: 6) {
                     if let musicBtn = spec.playMusicButtonId {
                         Button {
@@ -1037,7 +1020,6 @@ public struct ClassicDeviceCardView: View {
                         .buttonStyle(ClassicPillActionButtonStyle(tintColor: accent))
                     }
                 }
-            }
             }
 
             if spec.directiveNotifyEntityId != nil || spec.ttsNotifyEntityId != nil {
@@ -1086,7 +1068,7 @@ public struct ClassicDeviceCardView: View {
         let showVolume = spec.volumeWritable && spec.volumePresent
         return VStack(alignment: .leading, spacing: 8) {
             if TVDetailDrawer.hasContent(spec) {
-                TVDetailDrawer(device: device, spec: spec, store: store, accent: accent, classic: true)
+                TVDetailDrawer(device: device, spec: spec, store: store, accent: accent)
             }
 
             if showMute || showVolume {
@@ -1124,24 +1106,22 @@ public struct ClassicDeviceCardView: View {
 
             if spec.powerWritable || !spec.availableSources.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    AdaptiveGlassContainer(spacing: 6) {
-                        HStack(spacing: 6) {
-                            if spec.powerWritable {
-                                Button {
-                                    _ = store.togglePrimary(device)
-                                    if device.isOnline { SoundFeedback.playSuccess() }
-                                } label: {
-                                    Label(device.isActiveOn ? L10n.tr("关机待机", "Standby") : L10n.tr("唤醒开机", "Wake"), systemImage: "power")
-                                }
-                                .buttonStyle(ClassicPillActionButtonStyle(isSelected: device.isActiveOn, tintColor: accent))
+                    HStack(spacing: 6) {
+                        if spec.powerWritable {
+                            Button {
+                                _ = store.togglePrimary(device)
+                                if device.isOnline { SoundFeedback.playSuccess() }
+                            } label: {
+                                Label(device.isActiveOn ? L10n.tr("关机待机", "Standby") : L10n.tr("唤醒开机", "Wake"), systemImage: "power")
                             }
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: device.isActiveOn, tintColor: accent))
+                        }
 
-                            ForEach(spec.availableSources, id: \.self) { src in
-                                Button(src) {
-                                    store.selectTVSource(device.id, source: src)
-                                }
-                                .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.currentSource == src, tintColor: accent))
+                        ForEach(spec.availableSources, id: \.self) { src in
+                            Button(src) {
+                                store.selectTVSource(device.id, source: src)
                             }
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.currentSource == src, tintColor: accent))
                         }
                     }
                     .padding(6)

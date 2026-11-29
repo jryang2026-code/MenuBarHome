@@ -11,7 +11,6 @@ struct ApplianceDetailDrawer: View {
     let store: HomeStore
     let accent: Color
     let statusColor: Color
-    var theme: PanelTheme = .liquidGlass
     @State private var copiedFaultCode = false
     @State private var copiedResetTask: Task<Void, Never>?
 
@@ -31,20 +30,17 @@ struct ApplianceDetailDrawer: View {
                     modeMenu
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        AdaptiveGlassContainer(spacing: 6) {
-                            HStack(spacing: 6) {
-                                ForEach(spec.availableModes, id: \.self) { mode in
-                                    Button(SmartDevice.localizeApplianceMode(mode)) {
-                                        store.setApplianceMode(device.id, mode: mode)
-                                    }
-                                    .themedPillButtonStyle(
-                                        theme,
-                                        isSelected: spec.currentMode == mode,
-                                        tintColor: accent
-                                    )
-                                    .panelControlGesture(.mode(mode), for: device, store: store)
-                                    .disabled(!device.isOnline || !spec.modeWritable)
+                        HStack(spacing: 6) {
+                            ForEach(spec.availableModes, id: \.self) { mode in
+                                Button(SmartDevice.localizeApplianceMode(mode)) {
+                                    store.setApplianceMode(device.id, mode: mode)
                                 }
+                                .buttonStyle(ClassicPillActionButtonStyle(
+                                    isSelected: spec.currentMode == mode,
+                                    tintColor: accent
+                                ))
+                                .panelControlGesture(.mode(mode), for: device, store: store)
+                                .disabled(!device.isOnline || !spec.modeWritable)
                             }
                         }
                         .padding(6)
@@ -184,7 +180,7 @@ struct ApplianceDetailDrawer: View {
                 Image(systemName: "minus")
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .bold))
                     .frame(width: 32, height: 28)
-                    .themedAdaptiveGlass(theme, in: Capsule(style: .continuous), interactive: true)
+                    .classicAdaptiveGlass(in: Capsule(style: .continuous), interactive: true)
             }
             .buttonStyle(PressableCardButtonStyle())
             .accessibilityLabel(Text(L10n.tr("降低目标温度", "Lower target temperature")))
@@ -219,7 +215,7 @@ struct ApplianceDetailDrawer: View {
                 Image(systemName: "plus")
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .bold))
                     .frame(width: 32, height: 28)
-                    .themedAdaptiveGlass(theme, in: Capsule(style: .continuous), interactive: true)
+                    .classicAdaptiveGlass(in: Capsule(style: .continuous), interactive: true)
             }
             .buttonStyle(PressableCardButtonStyle())
             .accessibilityLabel(Text(L10n.tr("升高目标温度", "Raise target temperature")))
@@ -231,19 +227,16 @@ struct ApplianceDetailDrawer: View {
 
     private func fanLevelPicker(_ fan: ApplianceFanLevel) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            AdaptiveGlassContainer(spacing: 6) {
-                HStack(spacing: 6) {
-                    ForEach(fan.options, id: \.self) { level in
-                        Button(SmartDevice.localizeApplianceFanLevel(level)) {
-                            store.setApplianceFanLevel(device.id, level: level)
-                        }
-                        .themedPillButtonStyle(
-                            theme,
-                            isSelected: fan.current == level,
-                            tintColor: accent
-                        )
-                        .disabled(!device.isOnline || !fan.writable)
+            HStack(spacing: 6) {
+                ForEach(fan.options, id: \.self) { level in
+                    Button(SmartDevice.localizeApplianceFanLevel(level)) {
+                        store.setApplianceFanLevel(device.id, level: level)
                     }
+                    .buttonStyle(ClassicPillActionButtonStyle(
+                        isSelected: fan.current == level,
+                        tintColor: accent
+                    ))
+                    .disabled(!device.isOnline || !fan.writable)
                 }
             }
             .padding(6)
@@ -269,7 +262,7 @@ struct ApplianceDetailDrawer: View {
         Button(action.title) {
             store.runApplianceAction(device.id, action: action)
         }
-        .themedPillButtonStyle(theme, tintColor: accent)
+        .buttonStyle(ClassicPillActionButtonStyle(tintColor: accent))
         .panelControlGesture(.applianceAction(action), for: device, store: store, label: action.title)
         .disabled(!device.isOnline)
     }

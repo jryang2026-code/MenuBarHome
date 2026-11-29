@@ -9,7 +9,6 @@ struct TVDetailDrawer: View {
     let spec: TVSpec
     let store: HomeStore
     let accent: Color
-    let classic: Bool
 
     static func hasContent(_ spec: TVSpec) -> Bool {
         spec.playback?.hasContent == true || spec.supportsRemotePad
@@ -18,10 +17,10 @@ struct TVDetailDrawer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let playback = spec.playback, playback.hasContent {
-                MediaNowPlayingView(device: device, mediaEntityId: spec.mediaEntityId, playback: playback, placeholderSymbol: playback.title == nil ? "tv" : "play.rectangle.fill", store: store, accent: accent, classic: classic)
+                MediaNowPlayingView(device: device, mediaEntityId: spec.mediaEntityId, playback: playback, placeholderSymbol: playback.title == nil ? "tv" : "play.rectangle.fill", store: store, accent: accent)
             }
             if spec.supportsRemotePad {
-                TVRemotePadView(device: device, spec: spec, store: store, accent: accent, classic: classic)
+                TVRemotePadView(device: device, spec: spec, store: store, accent: accent)
             }
         }
     }
@@ -36,7 +35,6 @@ struct MediaNowPlayingView: View {
     let placeholderSymbol: String
     let store: HomeStore
     let accent: Color
-    let classic: Bool
 
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @State private var seekGuard = MediaSeekGuard()
@@ -259,7 +257,6 @@ private struct TVRemotePadView: View {
     let spec: TVSpec
     let store: HomeStore
     let accent: Color
-    let classic: Bool
 
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @State private var isExpanded = false
@@ -314,7 +311,7 @@ private struct TVRemotePadView: View {
         let size: CGFloat = 104
         return ZStack {
             Circle()
-                .fill(Color.primary.opacity(classic ? 0.07 : 0.05))
+                .fill(Color.primary.opacity(0.07))
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
             padArrow(.up, symbol: "chevron.up", label: L10n.tr("上", "Up")).offset(y: -size * 0.33)
             padArrow(.down, symbol: "chevron.down", label: L10n.tr("下", "Down")).offset(y: size * 0.33)
@@ -348,21 +345,16 @@ private struct TVRemotePadView: View {
         .accessibilityLabel(Text(label))
     }
 
-    @ViewBuilder
     private func sideKey(_ key: TVRemoteKey, symbol: String, label: String) -> some View {
-        let button = Button { send(key) } label: {
+        Button { send(key) } label: {
             Image(systemName: symbol)
                 .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                 .frame(width: 18, height: 14)
         }
+        .buttonStyle(ClassicPillActionButtonStyle(tintColor: accent))
         .disabled(!available(key))
         .accessibilityLabel(Text(label))
         .panelHelp(label)
-        if classic {
-            button.buttonStyle(ClassicPillActionButtonStyle(tintColor: accent))
-        } else {
-            button.buttonStyle(PillActionButtonStyle(tintColor: accent))
-        }
     }
 
     private func send(_ key: TVRemoteKey) {
