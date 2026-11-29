@@ -38,7 +38,7 @@ async function mountHaCameraApp(options: {
   startResult?: (args: Record<string, unknown>) => Promise<unknown> | unknown;
 }) {
   const proxyStarts: Array<Record<string, unknown>> = [];
-  let proxyStops = 0;
+  const proxyStopCalls: Array<Record<string, unknown>> = [];
   let seq = 0;
 
   const invoke = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
@@ -49,12 +49,13 @@ async function mountHaCameraApp(options: {
       seq += 1;
       const tok = String(seq).padStart(32, "a");
       return {
+        generation: seq,
         streamUrl: `http://127.0.0.1:${45000 + seq}/${tok}/stream`,
         snapshotUrl: `http://127.0.0.1:${45000 + seq}/${tok}/snapshot`,
       };
     }
     if (name === "stop_ha_camera_proxy") {
-      proxyStops += 1;
+      proxyStopCalls.push(args);
       return undefined;
     }
     if (name === "ha_snapshot") {
@@ -87,7 +88,7 @@ async function mountHaCameraApp(options: {
 
   const app = new MenuMijiaWindowsApp(element("#app"));
   await waitFor(() => options.cameras.every((c) => app.devices.some((d) => d.id === c.id)));
-  return { app, proxyStarts, getProxyStops: () => proxyStops };
+  return { app, proxyStarts, proxyStopCalls, getProxyStops: () => proxyStopCalls.length };
 }
 
 beforeEach(() => {
@@ -261,5 +262,81 @@ describe("CameraLiveController HA loopback proxy, rotation, HUD & B3 degrade", (
     await click("#btn-copy-camera-diag");
     assert.match(copied, /<redacted-url>/);
     assert.doesNotMatch(copied, /192\.168\.1\.50|0123456789abcdef/);
+  });
+
+  it("keeps camera B live when an earlier camera A proxy start resolves late", async () => {
+    let resolveA!: (value: unknown) => void;
+    const promiseA = new Promise((resolve) => {
+      resolveA = resolve;
+    });
+    const tokA = "a".repeat(32);
+    const tokB = "b".repeat(32);
+    const ctx = await mountHaCameraApp({
+      cameras: [
+        { id: "cam-a", entityId: "camera.entry", name: "玄关摄像机" },
+        { id: "cam-b", entityId: "camera.balcony", name: "阳台摄像机" },
+      ],
+      startResult: (args) => {
+        const path = String(args["path"] ?? "");
+        if (path.includes("camera.entry")) return promiseA;
+        return {
+          generation: 2,
+          streamUrl: `http://127.0.0.1:45002/${tokB}/stream`,
+          snapshotUrl: `http://127.0.0.1:45002/${tokB}/snapshot`,
+        };
+      },
+    });
+
+    await click('[data-open-camera="cam-a"]');
+    await waitFor(() => ctx.proxyStarts.length === 1);
+
+    // Switch to camera B before camera A's proxy finishes starting.
+    await click('[data-cameraswitch="cam-b"]');
+    await waitFor(() => ctx.proxyStarts.length === 2 && document.querySelector("#cc-camera-live-img") !== null);
+    assert.equal(ctx.app.cameraLive.activeLiveCameraId, "cam-b");
+    assert.equal(ctx.app.cameraLive.liveCameraStreamURL, `http://127.0.0.1:45002/${tokB}/stream`);
+    const stopsBeforeLateA = ctx.proxyStopCalls.length;
+
+    // Camera A resolves late: must only stop generation 1, never tear down camera B.
+    resolveA({
+      generation: 1,
+      streamUrl: `http://127.0.0.1:45001/${tokA}/stream`,
+      snapshotUrl: `http://127.0.0.1:45001/${tokA}/snapshot`,
+    });
+    await setImmediate();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(ctx.app.cameraLive.activeLiveCameraId, "cam-b");
+    assert.equal(ctx.app.cameraLive.liveCameraStreamURL, `http://127.0.0.1:45002/${tokB}/stream`);
+    assert.equal(ctx.proxyStopCalls.length, stopsBeforeLateA + 1);
+    assert.deepEqual(ctx.proxyStopCalls.at(-1), { generation: 1 });
+    assert.equal(element<HTMLImageElement>("#cc-camera-live-img").getAttribute("src"), `http://127.0.0.1:45002/${tokB}/stream`);
+  });
+
+  it("switches to the error screen with copy diagnostics after both stream and snapshot fail", async () => {
+    const ctx = await mountHaCameraApp({
+      cameras: [{ id: "cam-fail", entityId: "camera.fail", name: "故障摄像机" }],
+    });
+    ctx.app.settings.interfaceLanguage = "zh-Hans";
+
+    await click('[data-open-camera="cam-fail"]');
+    await waitFor(() => ctx.proxyStarts.length === 1 && document.querySelector("#cc-camera-live-img") !== null);
+    const img = element<HTMLImageElement>("#cc-camera-live-img");
+
+    // First error falls back from /stream to /snapshot.
+    img.dispatchEvent(new window.Event("error"));
+    assert.match(img.src, /\/snapshot\?_t=\d+/);
+    assert.equal(ctx.app.cameraLive.liveCameraError, null);
+    assert.equal(ctx.getProxyStops(), 0);
+
+    // Second error (snapshot also fails) tears down proxy and shows error UI with diagnostics button.
+    img.dispatchEvent(new window.Event("error"));
+    await setImmediate();
+    assert.equal(ctx.app.cameraLive.liveCameraError, "实时画面连接失败，请点右上角重新连接");
+    assert.equal(ctx.getProxyStops(), 1);
+    assert.deepEqual(ctx.proxyStopCalls[0], { generation: 1 });
+    assertMissing(document.querySelector("#cc-camera-live-img"));
+    assert.ok(document.querySelector(".cc-camera-stage.is-error"));
+    assert.ok(document.querySelector("#btn-copy-camera-diag"));
   });
 });

@@ -21,6 +21,7 @@ import { tr3 } from "./undoTracker.js";
 export type CameraRotationDeg = 0 | 90 | 180 | 270;
 
 export interface HaCameraProxySession {
+  readonly generation?: number;
   readonly streamUrl: string;
   readonly snapshotUrl: string;
 }
@@ -69,6 +70,7 @@ export class CameraLiveController {
   private categoryEnabled = true;
   private activeLiveCameraSnapshot: SmartDevice | null = null;
   private proxyActive = false;
+  private activeProxyGeneration: number | null = null;
   private triedSnapshotFallback = false;
   private escapeKeyDisposer: (() => void) | null = null;
 
@@ -338,16 +340,22 @@ export class CameraLiveController {
         return false;
       }
       this.proxyActive = true;
+      this.activeProxyGeneration = null;
       const session = await invoke<HaCameraProxySession>("start_ha_camera_proxy", {
         baseUrl: this.host.settings.haBaseURL,
         path: pathOrUrl,
         token: this.host.settings.haToken || null,
       });
       if (this.liveCameraToken !== token || this.activeLiveCameraId !== devId || !this.categoryEnabled) {
-        invokeTauriVoid("stop_ha_camera_proxy");
+        if (typeof session?.generation === "number") {
+          invokeTauriVoid("stop_ha_camera_proxy", { generation: session.generation });
+        } else if (!this.proxyActive && this.activeLiveCameraId === null) {
+          invokeTauriVoid("stop_ha_camera_proxy");
+        }
         return false;
       }
       if (session && typeof session.streamUrl === "string" && session.streamUrl) {
+        this.activeProxyGeneration = typeof session.generation === "number" ? session.generation : null;
         this.liveCameraStreamURL = session.streamUrl;
         this.liveCameraSnapshotURL = typeof session.snapshotUrl === "string" && session.snapshotUrl
           ? session.snapshotUrl
@@ -359,12 +367,17 @@ export class CameraLiveController {
         return true;
       }
       this.proxyActive = false;
+      this.activeProxyGeneration = null;
+      if (typeof session?.generation === "number") {
+        invokeTauriVoid("stop_ha_camera_proxy", { generation: session.generation });
+      }
       this.liveCameraError = t("实时画面连接失败，请点右上角重新连接");
       this.liveCameraLoading = false;
       this.host.render();
     } catch (err) {
       if (this.liveCameraToken === token && this.activeLiveCameraId === devId) {
         this.proxyActive = false;
+        this.activeProxyGeneration = null;
         this.liveCameraStreamURL = null;
         this.liveCameraSnapshotURL = null;
         this.liveCameraError = err instanceof Error ? err.message : String(err);
@@ -469,23 +482,31 @@ export class CameraLiveController {
   public stopLiveTransport(): void {
     this.liveCameraToken += 1;
     this.triedSnapshotFallback = false;
-    this.liveCameraImgEl?.removeAttribute("src");
-    this.liveCameraImgEl?.remove();
+    const imgEl = this.liveCameraImgEl;
     this.liveCameraImgEl = null;
-    if (this.liveCameraRawMediaEl?.tagName === "VIDEO") {
-      const video = this.liveCameraRawMediaEl as HTMLVideoElement;
+    imgEl?.removeAttribute("src");
+    imgEl?.remove();
+    const rawMedia = this.liveCameraRawMediaEl;
+    this.liveCameraRawMediaEl = null;
+    if (rawMedia?.tagName === "VIDEO") {
+      const video = rawMedia as HTMLVideoElement;
       video.pause();
       video.removeAttribute("src");
       video.load();
     } else {
-      this.liveCameraRawMediaEl?.removeAttribute("src");
+      rawMedia?.removeAttribute("src");
     }
-    this.liveCameraRawMediaEl?.remove();
-    this.liveCameraRawMediaEl = null;
+    rawMedia?.remove();
     this.liveCameraHasAudioTrack = null;
+    const generation = this.activeProxyGeneration;
+    this.activeProxyGeneration = null;
     if (this.proxyActive) {
       this.proxyActive = false;
-      invokeTauriVoid("stop_ha_camera_proxy");
+      if (generation !== null) {
+        invokeTauriVoid("stop_ha_camera_proxy", { generation });
+      } else {
+        invokeTauriVoid("stop_ha_camera_proxy");
+      }
     }
   }
 
@@ -572,7 +593,14 @@ export class CameraLiveController {
         if (this.liveCameraSnapshotURL && !this.triedSnapshotFallback) {
           this.triedSnapshotFallback = true;
           rawMedia.src = `${this.liveCameraSnapshotURL}?_t=${Date.now()}`;
+          return;
         }
+        this.stopLiveTransport();
+        this.liveCameraStreamURL = null;
+        this.liveCameraSnapshotURL = null;
+        this.liveCameraLoading = false;
+        this.liveCameraError = t("实时画面连接失败，请点右上角重新连接");
+        this.host.render();
       });
     }
     this.applyRotationToLiveMedia();
