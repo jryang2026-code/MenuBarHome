@@ -142,6 +142,20 @@ public enum HomeProviderCapability: String, Sendable {
     case cameras
 }
 
+/// Monotonic sequence generator for `nonisolated func events()` streams so out-of-order
+/// `Task { await self.attach(...) }` hops never overwrite a newer consumer's continuation.
+final class EventStreamTokenGenerator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextValue: UInt64 = 0
+
+    func next() -> UInt64 {
+        lock.withLock {
+            nextValue &+= 1
+            return nextValue
+        }
+    }
+}
+
 public protocol HomeProvider: Sendable {
     func events() -> AsyncStream<HomeProviderEvent>
     func execute(_ command: DeviceCommand) async throws
@@ -271,6 +285,8 @@ public actor HAWebSocketProvider: HomeProvider {
     private var session: URLSession?
     private var isShutDown = false
 
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var emitEvent: (@Sendable (HomeAdapterEvent) -> Void)?
     private var finishEvents: (@Sendable () -> Void)?
     private var loopTask: Task<Void, Never>?
@@ -552,21 +568,26 @@ public actor HAWebSocketProvider: HomeProvider {
     nonisolated func eventStream<Event: Sendable>(
         _ transform: @escaping @Sendable (HomeAdapterEvent) -> Event
     ) -> AsyncStream<Event> {
+        let token = eventStreamTokens.next()
         let (stream, continuation) = AsyncStream<Event>.makeStream()
-        Task { await self.attachContinuation(continuation, transform: transform) }
+        Task { await self.attachContinuation(continuation, token: token, transform: transform) }
         return stream
     }
 
     private func attachContinuation<Event: Sendable>(
         _ continuation: AsyncStream<Event>.Continuation,
+        token: UInt64,
         transform: @escaping @Sendable (HomeAdapterEvent) -> Event
     ) {
-        guard !isShutDown else {
+        guard !isShutDown, token > activeEventStreamToken else {
             continuation.finish()
             return
         }
+        activeEventStreamToken = token
+        let previousFinish = finishEvents
         emitEvent = { continuation.yield(transform($0)) }
         finishEvents = { continuation.finish() }
+        previousFinish?()
         restartLoop()
     }
 

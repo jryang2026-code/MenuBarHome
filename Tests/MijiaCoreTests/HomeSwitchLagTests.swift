@@ -91,18 +91,28 @@ private actor GatedMiCloudAPI: MiCloudAPI {
 }
 
 private actor ControlledHomeSwitchProvider: HomeProvider {
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var continuation: AsyncStream<HomeProviderEvent>.Continuation?
     private var attachWaiters: [CheckedContinuation<Void, Never>] = []
     private(set) var switchedGenerations: [UInt64] = []
 
     nonisolated func events() -> AsyncStream<HomeProviderEvent> {
-        AsyncStream { cont in
-            Task { await self.setContinuation(cont) }
+        let token = eventStreamTokens.next()
+        return AsyncStream { cont in
+            Task { await self.setContinuation(cont, token: token) }
         }
     }
 
-    private func setContinuation(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
+    private func setContinuation(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
+        guard token > activeEventStreamToken else {
+            cont.finish()
+            return
+        }
+        activeEventStreamToken = token
+        let previous = continuation
         continuation = cont
+        previous?.finish()
         let waiters = attachWaiters
         attachWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
@@ -140,7 +150,7 @@ private func waitForMainActor(
     condition: @MainActor () -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock.now.advanced(by: timeout)
-    while ContinuousClock.now < deadline {
+    while !Task.isCancelled && ContinuousClock.now < deadline {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
@@ -182,6 +192,7 @@ struct HomeSwitchLagTests {
         initialHomeId: String = "home-a"
     ) -> (HomeStore, MiCloudProvider, InMemoryUserDefaults) {
         let defaults = InMemoryUserDefaults()
+        defaults.set(HomeBackend.xiaomiCloud.rawValue, forKey: "home_backend")
         let defaultsBox = UncheckedUserDefaults(defaults)
         let provider = MiCloudProvider(
             sessionLoader: { Self.sessionA },
@@ -190,13 +201,14 @@ struct HomeSwitchLagTests {
             localClient: nil,
             pollInterval: .seconds(300),
             closedPollInterval: .seconds(300),
-            selectedHomeLoader: { defaultsBox.defaults.string(forKey: MiCloudProvider.selectedHomeKey) }
+            selectedHomeLoader: { defaultsBox.defaults.string(forKey: MiCloudProvider.selectedHomeKey) ?? initialHomeId }
         )
+        // `HomeStore.init(provider:defaults:)` already invokes `startListening()` once; stamp the
+        // bare test home id synchronously on MainActor before returning so the initial poll only
+        // reads `initialHomeId` and never warms another home's properties.
         let store = HomeStore(provider: provider, defaults: defaults)
-        store.homeBackend = .xiaomiCloud
         defaults.set(initialHomeId, forKey: MiCloudProvider.selectedHomeKey)
         store.selectedMiHomeId = initialHomeId
-        store.startListening()
         return (store, provider, defaults)
     }
 
@@ -330,13 +342,11 @@ struct HomeSwitchLagTests {
     @MainActor
     func homeStoreDropsStaleGenerationSnapshot() async {
         let defaults = InMemoryUserDefaults()
-        defaults.set("home-a", forKey: MiCloudProvider.selectedHomeKey)
+        defaults.set(HomeBackend.xiaomiCloud.rawValue, forKey: "home_backend")
         let provider = ControlledHomeSwitchProvider()
         let store = HomeStore(provider: provider, defaults: defaults)
-        store.homeBackend = .xiaomiCloud
         defaults.set("home-a", forKey: MiCloudProvider.selectedHomeKey)
         store.selectedMiHomeId = "home-a"
-        store.startListening()
         defer { Task { await provider.shutdown() } }
         await provider.waitUntilAttached()
 
@@ -407,6 +417,7 @@ struct HomeSwitchLagTests {
         )
         let defaults = InMemoryUserDefaults()
         let defaultsBox = UncheckedUserDefaults(defaults)
+        defaults.set(HomeBackend.xiaomiCloud.rawValue, forKey: "home_backend")
         defaults.set(MiAccountScope.id("home-a", account: accA.id), forKey: MiCloudProvider.selectedHomeKey)
 
         let provider = MiAccountsProvider(
@@ -420,10 +431,6 @@ struct HomeSwitchLagTests {
             clearSelectedHome: { defaultsBox.defaults.removeObject(forKey: MiCloudProvider.selectedHomeKey) }
         )
         let store = HomeStore(provider: provider, defaults: defaults)
-        store.homeBackend = .xiaomiCloud
-        defaults.set(MiAccountScope.id("home-a", account: accA.id), forKey: MiCloudProvider.selectedHomeKey)
-        store.selectedMiHomeId = MiAccountScope.id("home-a", account: accA.id)
-        store.startListening()
         defer { Task { await provider.shutdown() } }
 
         #expect(await waitForMainActor("initial accA home-a") { store.devices.map(\.id) == ["dev-a"] })
@@ -450,5 +457,286 @@ struct HomeSwitchLagTests {
             return false
         })
         await provider.shutdown()
+    }
+
+    private func waitForStreamEvent(
+        _ stream: AsyncStream<HomeProviderEvent>,
+        timeout: Duration = .seconds(3),
+        matching predicate: @escaping @Sendable (HomeProviderEvent) -> Bool
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await event in stream {
+                    if predicate(event) { return true }
+                }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func waitForStreamFinish(
+        _ stream: AsyncStream<HomeProviderEvent>,
+        timeout: Duration = .seconds(3)
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await _ in stream {
+                    if Task.isCancelled { return false }
+                }
+                return !Task.isCancelled
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func waitForTask(
+        _ task: Task<Void, Never>,
+        timeout: Duration = .seconds(3)
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await withTaskCancellationHandler {
+                    await task.value
+                    return !Task.isCancelled
+                } onCancel: {
+                    task.cancel()
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
+    @Test("Re-attaching MiAccountsProvider.events() finishes the superseded stream and replays the cached snapshot")
+    func reattachingMiAccountsEventsReplaysSnapshotAndFinishesPreviousStream() async {
+        let accA = MiAccount(session: Self.sessionA)
+        let accB = MiAccount(session: Self.sessionB)
+        let apiA = GatedMiCloudAPI(
+            devices: [Self.devA],
+            rooms: [MiRoom(id: "room-a", name: "客厅", dids: ["dev-a"], homeId: "home-a", homeName: "A 家")],
+            values: [
+                MiotPropKey(did: "dev-a", siid: 2, piid: 1): .bool(true),
+                MiotPropKey(did: "dev-a", siid: 2, piid: 2): .number(50),
+            ]
+        )
+        let apiB = GatedMiCloudAPI(
+            devices: [Self.devB],
+            rooms: [MiRoom(id: "room-b", name: "卧室", dids: ["dev-b"], homeId: "home-b", homeName: "B 家")],
+            values: [
+                MiotPropKey(did: "dev-b", siid: 2, piid: 1): .bool(true),
+                MiotPropKey(did: "dev-b", siid: 2, piid: 2): .number(77),
+            ]
+        )
+        let scopedHomeA = MiAccountScope.id("home-a", account: accA.id)
+        let provider = MiAccountsProvider(
+            accounts: [accA, accB],
+            apiFactory: { $0.region == "de" ? apiB : apiA },
+            specSource: StubSpecSource(),
+            localClientFactory: { nil },
+            pollInterval: .seconds(300),
+            closedPollInterval: .seconds(300),
+            selectedHomeLoader: { scopedHomeA },
+            clearSelectedHome: {}
+        )
+        defer { Task { await provider.shutdown() } }
+
+        let initialReceived = HomeSwitchGate()
+        let stream1 = provider.events()
+        let stream1Drain = Task {
+            for await event in stream1 {
+                if case .snapshotUpdated(let home) = event, home.devices.map(\.id) == ["dev-a"] {
+                    await initialReceived.release()
+                }
+            }
+        }
+        defer { stream1Drain.cancel() }
+        await initialReceived.enter()
+
+        // Re-subscribe after the initial snapshot already landed and children are sleeping for 300s.
+        let stream2 = provider.events()
+        let replayedToStream2 = await waitForStreamEvent(stream2) { event in
+            if case .snapshotUpdated(let home) = event {
+                return home.devices.map(\.id) == ["dev-a"]
+            }
+            return false
+        }
+        #expect(replayedToStream2)
+        #expect(await waitForTask(stream1Drain))
+        await provider.shutdown()
+    }
+
+    @Test("Rapid repeated MiCloudProvider.events() calls finish superseded streams and deliver snapshots to the latest consumer")
+    func repeatedMiCloudEventsFinishesSupersededStreamsAndDeliversToLatest() async {
+        let api = GatedMiCloudAPI(devices: [Self.devA, Self.devB], rooms: Self.twoHomeRooms, values: Self.twoHomeValues)
+        let provider = MiCloudProvider(
+            sessionLoader: { Self.sessionA },
+            apiFactory: { _ in api },
+            specSource: StubSpecSource(),
+            localClient: nil,
+            pollInterval: .seconds(300),
+            closedPollInterval: .seconds(300),
+            selectedHomeLoader: { "home-a" }
+        )
+        defer { Task { await provider.shutdown() } }
+
+        let streams = (0..<16).map { _ in provider.events() }
+        let deliveredToLatest = await waitForStreamEvent(streams.last!) { event in
+            if case .snapshotUpdated(let home) = event {
+                return home.devices.map(\.id) == ["dev-a"]
+            }
+            return false
+        }
+        #expect(deliveredToLatest)
+
+        let allSupersededFinished = await withTaskGroup(of: Bool.self) { group in
+            for superseded in streams.dropLast() {
+                group.addTask {
+                    await waitForStreamFinish(superseded)
+                }
+            }
+            var allFinished = true
+            for await finished in group {
+                allFinished = allFinished && finished
+            }
+            return allFinished
+        }
+        #expect(allSupersededFinished)
+        await provider.shutdown()
+    }
+
+    @Test("Re-attaching DualSourceHomeProvider.events() finishes the superseded stream and replays merged snapshots")
+    func reattachingDualSourceEventsReplaysSnapshotAndFinishesPreviousStream() async {
+        let haDevice = SmartDevice(
+            id: "ha-light-1",
+            name: "HA 灯",
+            roomId: "ha-room",
+            roomName: "书房",
+            model: "ha.light",
+            isOnline: true,
+            kind: .light(.init(entityId: "light.ha_1", isOn: true))
+        )
+        let haSnap = SynthesizedHome(
+            rooms: [RoomArea(id: "ha-room", name: "书房")],
+            devices: [haDevice]
+        )
+        let haProvider = MockHomeProvider(snapshot: haSnap)
+        let api = GatedMiCloudAPI(devices: [Self.devA], rooms: [Self.twoHomeRooms[0]], values: Self.twoHomeValues)
+        let miProvider = MiCloudProvider(
+            sessionLoader: { Self.sessionA },
+            apiFactory: { _ in api },
+            specSource: StubSpecSource(),
+            localClient: nil,
+            pollInterval: .seconds(300),
+            closedPollInterval: .seconds(300),
+            selectedHomeLoader: { "home-a" }
+        )
+        let dual = DualSourceHomeProvider(homeAssistant: haProvider, xiaomiCloud: miProvider)
+        defer { Task { await dual.shutdown() } }
+
+        let initialMerged = HomeSwitchGate()
+        let stream1 = dual.events()
+        let stream1Drain = Task {
+            for await event in stream1 {
+                if case .snapshotUpdated(let home) = event {
+                    let ids = Set(home.devices.map(\.id))
+                    if ids.contains("ha-light-1") && ids.contains("dev-a") {
+                        await initialMerged.release()
+                    }
+                }
+            }
+        }
+        defer { stream1Drain.cancel() }
+        await initialMerged.enter()
+
+        let stream2 = dual.events()
+        let replayedMerged = await waitForStreamEvent(stream2) { event in
+            if case .snapshotUpdated(let home) = event {
+                let ids = Set(home.devices.map(\.id))
+                return ids.contains("ha-light-1") && ids.contains("dev-a")
+            }
+            return false
+        }
+        #expect(replayedMerged)
+        #expect(await waitForTask(stream1Drain))
+        await dual.shutdown()
+    }
+
+    @Test("Calling HomeStore.startListening() again on a live MiCloudProvider or MiAccountsProvider still publishes initial devices")
+    @MainActor
+    func repeatedStartListeningStillPublishesInitialDevices() async {
+        // Single-account MiCloudProvider: back-to-back startListening() after init must never lose its continuation.
+        let singleAPI = GatedMiCloudAPI(devices: [Self.devA, Self.devB], rooms: Self.twoHomeRooms, values: Self.twoHomeValues)
+        let (singleStore, singleProvider, _) = makeSingleAccountStore(api: singleAPI)
+        defer { Task { await singleProvider.shutdown() } }
+        singleStore.startListening()
+        singleStore.startListening()
+        #expect(await waitForMainActor("single-account after repeated startListening", timeout: .seconds(5)) {
+            singleStore.devices.map(\.id) == ["dev-a"]
+        })
+        await singleProvider.shutdown()
+
+        // Multi-account MiAccountsProvider: startListening() after initial snapshot already landed must replay it.
+        let accA = MiAccount(session: Self.sessionA)
+        let accB = MiAccount(session: Self.sessionB)
+        let apiA = GatedMiCloudAPI(
+            devices: [Self.devA],
+            rooms: [MiRoom(id: "room-a", name: "客厅", dids: ["dev-a"], homeId: "home-a", homeName: "A 家")],
+            values: [
+                MiotPropKey(did: "dev-a", siid: 2, piid: 1): .bool(true),
+                MiotPropKey(did: "dev-a", siid: 2, piid: 2): .number(50),
+            ]
+        )
+        let apiB = GatedMiCloudAPI(
+            devices: [Self.devB],
+            rooms: [MiRoom(id: "room-b", name: "卧室", dids: ["dev-b"], homeId: "home-b", homeName: "B 家")],
+            values: [
+                MiotPropKey(did: "dev-b", siid: 2, piid: 1): .bool(true),
+                MiotPropKey(did: "dev-b", siid: 2, piid: 2): .number(77),
+            ]
+        )
+        let defaults = InMemoryUserDefaults()
+        let defaultsBox = UncheckedUserDefaults(defaults)
+        defaults.set(HomeBackend.xiaomiCloud.rawValue, forKey: "home_backend")
+        defaults.set(MiAccountScope.id("home-a", account: accA.id), forKey: MiCloudProvider.selectedHomeKey)
+        let multiProvider = MiAccountsProvider(
+            accounts: [accA, accB],
+            apiFactory: { $0.region == "de" ? apiB : apiA },
+            specSource: StubSpecSource(),
+            localClientFactory: { nil },
+            pollInterval: .seconds(300),
+            closedPollInterval: .seconds(300),
+            selectedHomeLoader: { defaultsBox.defaults.string(forKey: MiCloudProvider.selectedHomeKey) },
+            clearSelectedHome: { defaultsBox.defaults.removeObject(forKey: MiCloudProvider.selectedHomeKey) }
+        )
+        let multiStore = HomeStore(provider: multiProvider, defaults: defaults)
+        defer { Task { await multiProvider.shutdown() } }
+
+        // Wait for the first stream to finish loading, then re-subscribe via startListening().
+        #expect(await waitForMainActor("multi-account initial before re-listen", timeout: .seconds(5)) {
+            multiStore.devices.map(\.id) == ["dev-a"]
+        })
+        multiStore.startListening()
+        #expect(await waitForMainActor("multi-account replayed after startListening", timeout: .seconds(5)) {
+            multiStore.hasReceivedInitialSnapshot && multiStore.devices.map(\.id) == ["dev-a"]
+        })
+        await multiProvider.shutdown()
     }
 }

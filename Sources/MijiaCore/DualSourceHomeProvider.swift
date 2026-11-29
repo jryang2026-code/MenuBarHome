@@ -335,6 +335,8 @@ public actor DualSourceHomeProvider: HomeProvider {
     private let disabledBackendsGate = DisabledBackendsGate()
     private let disabledXiaomiAccountsGate = DisabledXiaomiAccountsGate()
 
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var continuation: AsyncStream<HomeProviderEvent>.Continuation?
     private var haTask: Task<Void, Never>?
     private var miTask: Task<Void, Never>?
@@ -458,18 +460,34 @@ public actor DualSourceHomeProvider: HomeProvider {
     }
 
     public nonisolated func events() -> AsyncStream<HomeProviderEvent> {
-        AsyncStream { continuation in
-            Task { await self.attach(continuation) }
+        let token = eventStreamTokens.next()
+        return AsyncStream { continuation in
+            Task { await self.attach(continuation, token: token) }
         }
     }
 
-    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
-        guard !isShutDown else {
+    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
+        guard !isShutDown, token > activeEventStreamToken else {
             cont.finish()
             return
         }
+        let wasStarted = started
+        activeEventStreamToken = token
+        let previous = continuation
         continuation = cont
-        start()
+        previous?.finish()
+        if wasStarted {
+            emitStatus(force: true)
+            emitSourceStatuses()
+            if !lastEmittedLocalNetworkBlocks.isEmpty {
+                continuation?.yield(.localNetworkPermissionChanged(lastEmittedLocalNetworkBlocks))
+            }
+            if haSnapshot != nil || miSnapshot != nil {
+                recompute()
+            }
+        } else {
+            start()
+        }
     }
 
     public func start() {

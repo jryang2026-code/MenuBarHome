@@ -75,6 +75,8 @@ public actor MiCloudProvider: HomeProvider {
         var localMiotUnsupported: Bool = false
     }
 
+    private let eventStreamTokens = EventStreamTokenGenerator()
+    private var activeEventStreamToken: UInt64 = 0
     private var continuation: AsyncStream<HomeProviderEvent>.Continuation?
     /// Whether the last status sent to the store was `.connected`; a transient read failure
     /// reports a disconnect that the next successful poll must clear (#201 review).
@@ -247,17 +249,21 @@ public actor MiCloudProvider: HomeProvider {
     }
 
     public nonisolated func events() -> AsyncStream<HomeProviderEvent> {
-        AsyncStream { continuation in
-            Task { await self.attach(continuation) }
+        let token = eventStreamTokens.next()
+        return AsyncStream { continuation in
+            Task { await self.attach(continuation, token: token) }
         }
     }
 
-    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
-        guard !isShutDown else {
+    private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation, token: UInt64) {
+        guard !isShutDown, token > activeEventStreamToken else {
             cont.finish()
             return
         }
+        activeEventStreamToken = token
+        let previous = continuation
         continuation = cont
+        previous?.finish()
         start()
     }
 
