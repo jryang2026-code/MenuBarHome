@@ -1,26 +1,18 @@
-import { getScopedEnergyHistory, type EnergyScopeSource } from "../core/energyHistory.js";
 import { currentLanguage, resolveLanguage, type AppLanguage, type LanguagePreference } from "../core/i18n.js";
 import type { HomeScene, SmartDevice } from "../core/models.js";
 import {
   SENSOR_ALERT_KINDS,
-  WEEKLY_HEALTH_CONSTANTS,
-  buildWeeklyHealthReport,
   defaultSafetyStorage,
   loadSensorAlertPolicy,
-  renderWeeklyHealthMarkdown,
   saveSensorAlertPolicy,
   sensorAlertIsHazard,
   sensorAlertSettingsTitle,
-  type HealthClimateRange,
   type KeyValueStorageLike,
   type SafetyAlert,
   type SensorAlertKind,
-  type WeeklyHealthReport,
 } from "../core/safetyAndHealth.js";
-import { resolveSensorHistoryScope, sharedSensorHistoryStore } from "../core/sensorHistory.js";
-import { getHostMiAccountsState, isDualSourceEnabled, safetyRetainedHADevices } from "./cloudRefresh.js";
+import { safetyRetainedHADevices } from "./cloudRefresh.js";
 import {
-  computeActivityScopeKey,
   getHostActivityCenter,
   isFullPanelHost,
   type HostActivityCenter,
@@ -38,7 +30,6 @@ export interface SafetyGuardPreferences {
   readonly favoriteOffline: boolean;
   readonly lowBattery: boolean;
   readonly doorbellChime: boolean;
-  readonly enableWeeklyHealthReport: boolean;
 }
 
 export const DEFAULT_SAFETY_GUARD_PREFS: SafetyGuardPreferences = {
@@ -48,14 +39,7 @@ export const DEFAULT_SAFETY_GUARD_PREFS: SafetyGuardPreferences = {
   favoriteOffline: true,
   lowBattery: true,
   doorbellChime: false,
-  enableWeeklyHealthReport: true,
 };
-
-export interface HostAutoSafetySession {
-  healthReportPreviewMarkdown: string | null;
-  lastScopeKey: string | null;
-  lastSourceRevision: number | null;
-}
 
 export interface AutoSafetySettingsHost {
   readonly root: HTMLElement;
@@ -71,7 +55,6 @@ export interface AutoSafetySettingsHost {
   readonly multiAccountState?: import("./cloudRefresh.js").HostMultiAccountState | null;
   readonly dualSourceEnabledOverride?: boolean | null;
   readonly dualSourceCoordinator?: import("../core/dualSourceProvider.js").DualSourceCoordinator | null;
-  autoSafetySession?: HostAutoSafetySession;
   activityCenter?: HostActivityCenter | null;
   render(): void;
 }
@@ -87,33 +70,6 @@ function effectiveLanguage(pref?: LanguagePreference): AppLanguage {
 
 function uiText(lang: AppLanguage, zhHans: string, zhHant: string, en: string): string {
   return lang === "en" ? en : lang === "zh-Hant" ? zhHant : zhHans;
-}
-
-export function createDefaultHostAutoSafetySession(): HostAutoSafetySession {
-  return { healthReportPreviewMarkdown: null, lastScopeKey: null, lastSourceRevision: null };
-}
-
-export function syncAutoSafetySessionScope(
-  session: HostAutoSafetySession,
-  scopeKey: string,
-  sourceRevision: number | undefined,
-): void {
-  const rev = sourceRevision ?? 0;
-  if (
-    session.lastScopeKey !== null &&
-    (session.lastScopeKey !== scopeKey ||
-      (session.lastSourceRevision !== null && session.lastSourceRevision !== rev))
-  ) {
-    session.healthReportPreviewMarkdown = null;
-  }
-  session.lastScopeKey = scopeKey;
-  session.lastSourceRevision = rev;
-}
-
-export function getHostAutoSafetySession(host: AutoSafetySettingsHost): HostAutoSafetySession {
-  if (!host.autoSafetySession) host.autoSafetySession = createDefaultHostAutoSafetySession();
-  syncAutoSafetySessionScope(host.autoSafetySession, computeActivityScopeKey(host), host.sourceRevision);
-  return host.autoSafetySession;
 }
 
 function resolveHostActivityCenter(host: AutoSafetySettingsHost): HostActivityCenter | null {
@@ -135,7 +91,6 @@ export function loadSafetyGuardPrefs(storage: KeyValueStorageLike = defaultSafet
       favoriteOffline: b("favoriteOffline"),
       lowBattery: b("lowBattery"),
       doorbellChime: b("doorbellChime"),
-      enableWeeklyHealthReport: b("enableWeeklyHealthReport"),
     };
   } catch {
     return { ...DEFAULT_SAFETY_GUARD_PREFS };
@@ -194,118 +149,14 @@ function aliasedDevicesFor(devices: readonly SmartDevice[], layout: LayoutPrefs 
   });
 }
 
-export function generateLiveWeeklyHealthReport(
-  source: {
-    readonly settings: PersistedSettings & EnergyScopeSource;
-    readonly devices: readonly SmartDevice[];
-    readonly layout?: LayoutPrefs;
-    readonly miAccountsOverride?: readonly import("../core/miAccountsStore.js").MiAccount[] | null;
-    readonly multiAccountState?: import("./cloudRefresh.js").HostMultiAccountState | null;
-    readonly dualSourceEnabledOverride?: boolean | null;
-    readonly dualSourceCoordinator?: import("../core/dualSourceProvider.js").DualSourceCoordinator | null;
-  },
-  _storage: KeyValueStorageLike = defaultSafetyStorage(),
-  offlineHistory?: import("../core/safetyAndHealth.js").OfflineHistory,
-  nowMs = Date.now(),
-): WeeklyHealthReport {
-  const aliased = aliasedDevicesFor(source.devices, source.layout ?? source.settings.layout);
-  const nowDate = new Date(nowMs);
-  const dual = isDualSourceEnabled(source) || Boolean(source.settings.dualSourceEnabled);
-  const accounts = source.miAccountsOverride ?? getHostMiAccountsState(source)?.accounts ?? [];
-  const activeAccountIds = accounts.length > 0 ? accounts.map((a) => a.id) : source.settings.activeAccountIds;
-  const energyHistory = getScopedEnergyHistory({
-    connectionMode: source.settings.connectionMode,
-    dualSourceEnabled: dual,
-    ...(activeAccountIds ? { activeAccountIds } : {}),
-    miSession: source.settings.miSession,
-    haBaseURL: source.settings.haBaseURL,
-    haToken: source.settings.haToken,
-  });
-  const dailyEnergy = energyHistory.dailyTotals(14, nowDate).map((d) => ({ kwh: d.kwh, isObserved: d.isObserved }));
-  const energyByDevice = energyHistory
-    .topDevices(7, WEEKLY_HEALTH_CONSTANTS.topConsumerCount, aliased, nowDate)
-    .map((item) => ({ id: item.deviceId, name: item.name, kwh: item.kwh }));
-
-  const sensorStore = sharedSensorHistoryStore();
-  sensorStore.setConnectionScope(
-    resolveSensorHistoryScope({
-      connectionMode: source.settings.connectionMode,
-      haBaseURL: source.settings.haBaseURL ?? "",
-      miSession: source.settings.miSession ?? null,
-      dualSourceEnabled: dual,
-      ...(activeAccountIds ? { activeAccountIds } : {}),
-    }),
-  );
-  const climate: Record<string, HealthClimateRange> = {};
-  for (const dev of aliased) {
-    const tempSum = sensorStore.summary(dev.id, "7d", "temperature", nowMs);
-    const humSum = sensorStore.summary(dev.id, "7d", "humidity", nowMs);
-    if (tempSum || humSum) {
-      climate[dev.id] = {
-        temperature: tempSum ? { min: tempSum.min, max: tempSum.max } : null,
-        humidity: humSum ? { min: humSum.min, max: humSum.max } : null,
-      };
-    }
-  }
-
-  return buildWeeklyHealthReport({
-    devices: aliased,
-    dailyEnergy,
-    energyByDevice,
-    climate,
-    ...(offlineHistory ? { offlineHistory } : {}),
-    nowMs,
-  });
-}
-
-export async function generateAndCopyWeeklyHealthMarkdown(
-  host: AutoSafetySettingsHost,
-  nowMs = Date.now(),
-): Promise<string> {
-  const session = getHostAutoSafetySession(host);
-  const center = resolveHostActivityCenter(host);
-  const storage = center?.storage ?? defaultSafetyStorage();
-  const lang = effectiveLanguage(host.settings.interfaceLanguage);
-  const report = generateLiveWeeklyHealthReport(host, storage, center?.offlineHistory, nowMs);
-  const markdown = renderWeeklyHealthMarkdown(report, lang);
-
-  session.healthReportPreviewMarkdown = markdown;
-  if (center) center.lastClipboardMarkdown = markdown;
-  try {
-    if (typeof globalThis.navigator?.clipboard?.writeText === "function") {
-      await globalThis.navigator.clipboard.writeText(markdown);
-    }
-  } catch {}
-
-  host.replyBanner = {
-    text: uiText(
-      lang,
-      "已生成并复制家庭健康周报 Markdown",
-      "已產生並複製家庭健康週報 Markdown",
-      "Generated and copied Weekly Home Health Report Markdown",
-    ),
-    source: uiText(lang, "健康周报", "健康週報", "Health Report"),
-  };
-  host.render();
-  return markdown;
-}
-
 export function renderSafetySettingsSections(ctx: SettingsViewContext): string {
   const esc = (v: string) => ctx.escapeHtml(v);
   const center = ctx.activityCenter ?? null;
   const storage = center?.storage ?? defaultSafetyStorage();
   const lang = effectiveLanguage(ctx.settings.interfaceLanguage);
-  const scopeKey = center?.scopeKey ?? computeActivityScopeKey({ settings: ctx.settings });
-  const session = ctx.autoSafetySession ?? null;
-  if (session) syncAutoSafetySessionScope(session, scopeKey, ctx.sourceRevision);
 
   const safetyPrefs = loadSafetyGuardPrefs(storage);
   const sensorPolicy = loadSensorAlertPolicy(storage);
-  const previewMarkdown =
-    session?.healthReportPreviewMarkdown ??
-    (center?.weeklyReportCard && center.weeklyReportCard.scope === scopeKey
-      ? renderWeeklyHealthMarkdown(center.weeklyReportCard.report, lang)
-      : null);
 
   const sensorAlertTogglesHtml = SENSOR_ALERT_KINDS.map((kind) => {
     const checked = sensorPolicy.enabled[kind] ?? false;
@@ -345,24 +196,6 @@ export function renderSafetySettingsSections(ctx: SettingsViewContext): string {
         <input id="settings-doorbell-chime" type="checkbox" ${safetyPrefs.doorbellChime ? "checked" : ""} />
       </div>
     </div>
-
-    <div class="cc-field" data-settings-anchor="weeklyReport" id="settings-weekly-report-section">
-      <div class="cc-field-row">
-        <label for="settings-weekly-report-enabled">${esc(uiText(lang, "每周日家庭健康周报", "每週日家庭健康週報", "Weekly Home Health Report (Sundays)"))}</label>
-        <input id="settings-weekly-report-enabled" type="checkbox" ${safetyPrefs.enableWeeklyHealthReport ? "checked" : ""} />
-      </div>
-      <div class="cc-update-row" style="margin-top: 8px; gap: 6px; flex-wrap: wrap;">
-        <button type="button" class="cc-btn-secondary" id="btn-generate-copy-health-report">${esc(uiText(lang, "导出本周周报", "匯出本週週報", "Export This Week's Report"))}</button>
-        ${previewMarkdown !== null ? `<button type="button" class="cc-btn-secondary" id="btn-clear-health-report-preview">${esc(uiText(lang, "收起预览", "收起預覽", "Hide Preview"))}</button>` : ""}
-      </div>
-      ${
-        previewMarkdown !== null
-          ? `<div id="settings-health-report-preview" style="margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(128, 128, 128, 0.09); max-height: 210px; overflow-y: auto;">
-            <pre id="settings-health-report-markdown" style="margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.45;">${esc(previewMarkdown)}</pre>
-          </div>`
-          : ""
-      }
-    </div>
   `;
 }
 
@@ -370,9 +203,7 @@ const isInputEl = (el: unknown): el is HTMLInputElement =>
   Boolean(el && typeof el === "object" && (el as HTMLElement).tagName === "INPUT");
 
 export function bindSafetySettingsEvents(host: AutoSafetySettingsHost): void {
-  const session = getHostAutoSafetySession(host);
   if (host.activeSheet !== "settings") {
-    session.healthReportPreviewMarkdown = null;
     return;
   }
 
@@ -426,25 +257,6 @@ export function bindSafetySettingsEvents(host: AutoSafetySettingsHost): void {
     if (!target || target.closest("[data-exit-ghost]")) return;
     if (isInputEl(target) && target.id === "settings-doorbell-chime") {
       saveSafetyGuardPrefs({ doorbellChime: target.checked }, storage);
-      host.render();
-    }
-  });
-
-  const weeklySection = host.root.querySelector<HTMLElement>("#settings-weekly-report-section");
-  weeklySection?.addEventListener("change", (event) => {
-    const target = event.target;
-    if (isInputEl(target) && !target.closest("[data-exit-ghost]") && target.id === "settings-weekly-report-enabled") {
-      const saved = saveSafetyGuardPrefs({ enableWeeklyHealthReport: target.checked }, storage);
-      if (!saved.enableWeeklyHealthReport && center) center.weeklyReportCard = null;
-      host.render();
-    }
-  });
-  weeklySection?.addEventListener("click", (event) => {
-    const btn = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>("button");
-    if (!btn || btn.closest("[data-exit-ghost]")) return;
-    if (btn.id === "btn-generate-copy-health-report") void generateAndCopyWeeklyHealthMarkdown(host);
-    else if (btn.id === "btn-clear-health-report-preview") {
-      session.healthReportPreviewMarkdown = null;
       host.render();
     }
   });

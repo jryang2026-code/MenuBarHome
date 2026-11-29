@@ -241,7 +241,7 @@ describe("P5b-W acceptance 2: fresh installs follow the manifest, upgrades keep 
     assert.equal(fresh.mode, "freshInstall");
     assert.deepEqual(
       [...fresh.selection.enabledFeatures].sort(),
-      ["camera-live", "plug-energy", "proactive-suggestions", "sensor-history"],
+      ["camera-live", "proactive-suggestions", "sensor-history"],
     );
   });
 

@@ -12,40 +12,28 @@ import { speechLocale, t } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import {
-  OfflineHistory,
   SafetyMonitor,
-  WeeklyHealthReportSchedule,
-  buildWeeklyHealthReport,
   defaultSafetyStorage,
   loadSensorAlertPolicy,
-  renderWeeklyHealthMarkdown,
   sensorAlertEnabledByDefault,
   sensorAlertIsHazard,
   tr3,
-  weeklyHealthNotificationSummary,
-  type HealthClimateRange,
-  type HealthEnergyDayTotal,
-  type HealthEnergyDeviceTotal,
   type KeyValueStorageLike,
   type RecordedSafetyAlert,
   type SafetyAlert,
   type SensorAlertKind,
   type SensorAlertPolicy,
   type SensorObservation,
-  type WeeklyHealthReport,
 } from "../core/safetyAndHealth.js";
 import { ManualControlPolicy } from "../core/assistant.js";
 import { sensorAlertSeverity, type AlertSeverity } from "../core/alertSeverity.js";
 import { isSwitchMarkedAsLight } from "../core/switchLightMarks.js";
-import { getScopedEnergyHistory } from "../core/energyHistory.js";
-import { resolveSensorHistoryScope, sharedSensorHistoryStore } from "../core/sensorHistory.js";
 import { cameraSupportsLiveView, isDeviceActiveOn, type DeviceCommand, type FacetControl, type SmartDevice } from "../core/models.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import type { ReplyBannerState } from "./appTypes.js";
 import { SF_ICONS } from "./appConstants.js";
 import { filterSafetyAlertsByGuardPrefs, loadSafetyGuardPrefs } from "./safetySettingsView.js";
 import { getHostDualSourceState, getHostMiAccountsState, haCacheIfEnabled, isDualSourceEnabled, safetyRetainedHADeviceFacets, safetyRetainedHADevices } from "./cloudRefresh.js";
-import { energyScopeForHost } from "./energySettingsView.js";
 import { withAliases } from "./panelPrefs.js";
 import { resetPanelSplitTransientState } from "./panelSplitTiles.js";
 import {
@@ -82,18 +70,9 @@ export interface DesktopNotificationRecord {
   readonly timestampMs: number;
 }
 
-export interface WeeklyReportNoticeCard {
-  readonly id: string;
-  readonly slotMs: number;
-  readonly scope: string;
-  readonly summary: string;
-  readonly report: WeeklyHealthReport;
-  readonly createdAtMs: number;
-}
-
 export interface ActivityFeedItem {
   readonly id: string;
-  readonly kind: "miExpiry" | "weeklyReport" | "safety" | "doorbell";
+  readonly kind: "miExpiry" | "safety" | "doorbell";
   readonly badge: string;
   readonly title: string;
   readonly subtitle: string;
@@ -114,12 +93,10 @@ export interface HostActivityCenter {
   /** Ordinary (offline, low battery) reminders only; safety tiering never folds into this list. */
   ordinaryExpanded: boolean;
   recentSafetyAlerts: RecordedSafetyAlert[];
-  weeklyReportCard: WeeklyReportNoticeCard | null;
   readonly dismissedActivityIds: Set<string>;
   readonly dispatchedNotifications: DesktopNotificationRecord[];
   readonly pendingNotificationActions: Map<string, PendingNotificationActionRecord>;
   readonly safetyMonitor: SafetyMonitor;
-  readonly offlineHistory: OfflineHistory;
   readonly doorbellDetector: DoorbellDetector;
   doorbellCoordinator: DoorbellCameraCoordinator;
   sensorPolicyOverride: SensorAlertPolicy | null;
@@ -127,7 +104,6 @@ export interface HostActivityCenter {
   lastEvaluatedAtMs: number;
   lockPollInFlight: boolean;
   lastSampledLockState: boolean | null;
-  lastClipboardMarkdown: string | null;
   dismissedProactiveSignature?: string | null;
 }
 
@@ -298,12 +274,10 @@ function createHostActivityCenter(
     isExpanded: false,
     ordinaryExpanded: false,
     recentSafetyAlerts: [],
-    weeklyReportCard: null,
     dismissedActivityIds: new Set<string>(),
     dispatchedNotifications: [],
     pendingNotificationActions: new Map<string, PendingNotificationActionRecord>(),
     safetyMonitor: new SafetyMonitor(storage, scopeKey),
-    offlineHistory: new OfflineHistory(storage),
     doorbellDetector: new DoorbellDetector(),
     doorbellCoordinator: new DoorbellCameraCoordinator(doorbellScheduler),
     sensorPolicyOverride: null,
@@ -311,7 +285,6 @@ function createHostActivityCenter(
     lastEvaluatedAtMs: 0,
     lockPollInFlight: false,
     lastSampledLockState: null,
-    lastClipboardMarkdown: null,
     dismissedProactiveSignature: null,
   };
 }
@@ -362,7 +335,6 @@ function clearCenterActivities(center: HostActivityCenter): void {
   center.isExpanded = false;
   center.ordinaryExpanded = false;
   center.recentSafetyAlerts = [];
-  center.weeklyReportCard = null;
   center.dismissedActivityIds.clear();
   center.pendingNotificationActions.clear();
   center.doorbellCoordinator.clearAll();
@@ -380,7 +352,6 @@ export function clearHostActivitiesOnSignOut(host: unknown): void {
   center.scopeKey = computeActivityScopeKey(host);
   center.lastSourceRevision = host.sourceRevision ?? 0;
   center.hasObservedNonEmptyDevices = false;
-  center.offlineHistory.clear();
   clearCenterActivities(center);
   // The footer connection dialog is panel state too: a sign-out must not leave it mounted.
   host.connectionDetailsOpen = false;
@@ -679,131 +650,6 @@ export async function executeNotificationActionToken(
   }
   center.pendingNotificationActions.delete(token);
   return "stale";
-}
-
-function buildReportEnergyAndClimateInputs(
-  host: MenuMijiaWindowsApp,
-  aliased: readonly SmartDevice[],
-  nowMs: number,
-): {
-  readonly dailyEnergy: readonly HealthEnergyDayTotal[];
-  readonly energyByDevice: readonly HealthEnergyDeviceTotal[];
-  readonly climate: Readonly<Record<string, HealthClimateRange>>;
-} {
-  const nowDate = new Date(nowMs);
-  const energyHistory = getScopedEnergyHistory(energyScopeForHost(host));
-  const dailyEnergy: HealthEnergyDayTotal[] = energyHistory
-    .dailyTotals(14, nowDate)
-    .map((day) => ({ kwh: day.kwh, isObserved: day.isObserved }));
-  const energyByDevice: HealthEnergyDeviceTotal[] = energyHistory
-    .deviceTotals(7, aliased, nowDate)
-    .map((entry) => ({
-      id: entry.deviceId,
-      name: entry.roomName.trim() ? `${entry.roomName} · ${entry.name}` : entry.name,
-      kwh: entry.kwh,
-    }));
-
-  const sensorStore = sharedSensorHistoryStore();
-  const accounts = host.miAccountsOverride ?? getHostMiAccountsState(host)?.accounts ?? [];
-  sensorStore.setConnectionScope(
-    resolveSensorHistoryScope({
-      connectionMode: host.settings.connectionMode,
-      haBaseURL: host.settings.haBaseURL ?? "",
-      miSession: host.settings.miSession ?? null,
-      dualSourceEnabled: isDualSourceEnabled(host),
-      activeAccountIds: accounts.map((a) => a.id),
-    }),
-  );
-  const climate: Record<string, HealthClimateRange> = {};
-  for (const dev of aliased) {
-    const temp = sensorStore.summary(dev.id, "7d", "temperature", nowMs);
-    const hum = sensorStore.summary(dev.id, "7d", "humidity", nowMs);
-    if (temp || hum) {
-      climate[dev.id] = {
-        ...(temp ? { temperature: { min: temp.min, max: temp.max } } : {}),
-        ...(hum ? { humidity: { min: hum.min, max: hum.max } } : {}),
-      };
-    }
-  }
-  return { dailyEnergy, energyByDevice, climate };
-}
-
-export function deliverWeeklyHealthReport(
-  host: MenuMijiaWindowsApp,
-  nowMs = Date.now(),
-  options?: {
-    readonly report?: WeeklyHealthReport;
-    readonly storage?: KeyValueStorageLike;
-  },
-): WeeklyReportNoticeCard {
-  const center = getHostActivityCenter(host, { storage: options?.storage });
-  const slotMs = WeeklyHealthReportSchedule.latestSlotMs(nowMs);
-  const aliased = aliasedHostDevices(host);
-  const inputs = options?.report ? null : buildReportEnergyAndClimateInputs(host, aliased, nowMs);
-  const report =
-    options?.report ??
-    buildWeeklyHealthReport({
-      devices: aliased,
-      dailyEnergy: inputs?.dailyEnergy,
-      energyByDevice: inputs?.energyByDevice,
-      climate: inputs?.climate,
-      offlineHistory: center.offlineHistory,
-      nowMs,
-    });
-  const summary = weeklyHealthNotificationSummary(report, host.settings.interfaceLanguage);
-  const id = `notice:weeklyHealth:${slotMs}`;
-  center.dismissedActivityIds.delete(id);
-  const card: WeeklyReportNoticeCard = {
-    id,
-    slotMs,
-    scope: center.scopeKey,
-    summary,
-    report,
-    createdAtMs: nowMs,
-  };
-  center.weeklyReportCard = card;
-  WeeklyHealthReportSchedule.markDelivered(nowMs, options?.storage ?? center.storage);
-  return card;
-}
-
-export async function copyWeeklyHealthMarkdown(host: MenuMijiaWindowsApp, nowMs = Date.now()): Promise<string> {
-  const center = getHostActivityCenter(host);
-  const aliased = aliasedHostDevices(host);
-  const inputs = center.weeklyReportCard?.report
-    ? null
-    : buildReportEnergyAndClimateInputs(host, aliased, nowMs);
-  const report =
-    center.weeklyReportCard?.report ??
-    buildWeeklyHealthReport({
-      devices: aliased,
-      dailyEnergy: inputs?.dailyEnergy,
-      energyByDevice: inputs?.energyByDevice,
-      climate: inputs?.climate,
-      offlineHistory: center.offlineHistory,
-      nowMs,
-    });
-  const markdown = renderWeeklyHealthMarkdown(report, host.settings.interfaceLanguage);
-  center.lastClipboardMarkdown = markdown;
-
-  try {
-    if (typeof globalThis.navigator?.clipboard?.writeText === "function") {
-      await globalThis.navigator.clipboard?.writeText(markdown);
-    }
-  } catch {
-  }
-
-  host.replyBanner = {
-    text: tr3(
-      "已复制家庭健康周报 Markdown",
-      "已複製家庭健康週報 Markdown",
-      "Copied Weekly Home Health Report Markdown",
-      undefined,
-      host.settings.interfaceLanguage,
-    ),
-    source: tr3("健康周报", "健康週報", "Health Report", undefined, host.settings.interfaceLanguage),
-  };
-  host.render();
-  return markdown;
 }
 
 export async function executeSafetyTurnOffAction(
@@ -1378,7 +1224,7 @@ export function nextBackgroundActivityCadenceMs(host: unknown): number | null {
   }
   if (isLiveSnapshotReadyForTelemetry(host)) {
     const guardPrefs = loadSafetyGuardPrefs(center.storage);
-    if (guardPrefs.enableSafetyAlerts || guardPrefs.enableWeeklyHealthReport) {
+    if (guardPrefs.enableSafetyAlerts) {
       return 60_000;
     }
   }
@@ -1444,16 +1290,6 @@ export function tickSafetyAndHealth(
     const newAlerts = filterSafetyAlertsByGuardPrefs(rawAlerts, evaluation.devices, guardPrefs);
     if (recordSafetyAlerts(host, newAlerts, nowMs)) {
       needsRender = true;
-    }
-
-    center.offlineHistory.record(aliased, nowMs);
-
-    if (guardPrefs.enableWeeklyHealthReport) {
-      const lastDelivered = WeeklyHealthReportSchedule.loadLastDeliveredAtMs(center.storage);
-      if (WeeklyHealthReportSchedule.isDue(nowMs, lastDelivered)) {
-        deliverWeeklyHealthReport(host, nowMs, { storage: center.storage });
-        needsRender = true;
-      }
     }
   }
 
@@ -1568,29 +1404,6 @@ export function buildActivityFeed(
           }
         : {}),
     });
-  }
-
-  if (center.weeklyReportCard && center.weeklyReportCard.scope === center.scopeKey) {
-    const card = center.weeklyReportCard;
-    if (!center.dismissedActivityIds.has(card.id)) {
-      items.push({
-        id: card.id,
-        kind: "weeklyReport",
-        badge: tr3("健康周报", "健康週報", "Weekly Health", undefined, pref),
-        title: tr3(
-          "家庭健康周报已生成",
-          "家庭健康週報已產生",
-          "Weekly Home Health Report Ready",
-          undefined,
-          pref,
-        ),
-        subtitle: card.summary,
-        tone: "accent",
-        actionLabel: tr3("复制 Markdown", "複製 Markdown", "Copy Markdown", undefined, pref),
-        actionAttr: "data-activity-copy-health",
-        actionValue: card.id,
-      });
-    }
   }
 
   if (items.length <= 1 && host.settings.panelTheme !== "classic") {
@@ -1722,7 +1535,7 @@ export const StackedCardGeometry = {
 
 export type UpperStackCardKind =
   | "haError" | "miExpiry" | "doorbell" | "safety"
-  | "weeklyReport" | "undo" | "reply" | "suggestions" | "proactive"
+  | "undo" | "reply" | "suggestions" | "proactive"
   | "ordinary";
 
 export interface UpperStackCard {
@@ -2016,8 +1829,6 @@ export function dismissActivityById(host: MenuMijiaWindowsApp, activityId: strin
       center.recentSafetyAlerts = center.recentSafetyAlerts.filter((r) => r.alert.id !== rawId);
     } else if (activityId.startsWith("doorbell:")) {
       center.doorbellCoordinator.dismissRingKey(activityId.slice("doorbell:".length));
-    } else if (center.weeklyReportCard?.id === activityId) {
-      center.weeklyReportCard = null;
     }
   }
   const feed = buildActivityFeed(host);
@@ -2034,7 +1845,6 @@ export function dismissAllActivities(host: MenuMijiaWindowsApp): void {
     center.dismissedActivityIds.add(item.id);
   }
   center.recentSafetyAlerts = [];
-  center.weeklyReportCard = null;
   center.doorbellCoordinator.clearAll();
   if (host.settings.panelTheme === "classic") {
     for (const id of ["undo:manual", "proactive:suggestions", "reply:banner", "suggestions:pending"]) dismissActivityById(host, id);
@@ -2185,14 +1995,6 @@ export function bindActivityStackAfterRender(host: MenuMijiaWindowsApp): void {
       const alertId = btn.dataset.activitySafetyOff;
       if (!alertId) return;
       void executeSafetyTurnOffAction(host, alertId);
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-activity-copy-health]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void copyWeeklyHealthMarkdown(host);
     });
   }
 

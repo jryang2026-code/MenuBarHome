@@ -32,7 +32,7 @@ import {
   commandTargetBackend,
 } from "../core/dualSourceProvider.js";
 import { MultiAccountMiCloudProvider, MiAccountScope, miAccountId } from "../core/miAccountsStore.js";
-import { appDiagnosticsLog } from "../core/diagnosticsAndScanner.js";
+import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import {
   buildHostCapabilityContext,
   getHostDualSourceState,

@@ -12,7 +12,6 @@ import {
   UndoPhrase,
 } from "../src/core/assistant.js";
 import { spokenChineseNumber } from "../src/core/assistant/chineseIntentTables.js";
-import { EnergyHistory, type EnergyStorageLike } from "../src/core/energyHistory.js";
 import {
   HAHomeSnapshot,
   HAHomeSnapshotReadError,
@@ -214,7 +213,7 @@ function assertNoNonFiniteNumbers(value: unknown, pathLabel = "root"): void {
   }
 }
 
-class InMemoryStorage implements EnergyStorageLike, StorageLike {
+class InMemoryStorage implements StorageLike {
   private readonly map = new Map<string, string>();
   getItem(key: string): string | null {
     return this.map.get(key) ?? null;
@@ -1165,7 +1164,7 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
     assertNoNonFiniteNumbers(normTemp);
   });
 
-  it("EnergyHistory & SensorHistoryStore survive corrupted storage, rollbacks, spikes & 1e308 timestamps (200 iterations)", () => {
+  it("SensorHistoryStore survives corrupted storage, rollbacks, spikes & 1e308 timestamps (200 iterations)", () => {
     const baseNow = new Date("2026-11-10T12:00:00Z");
 
     for (let iteration = 0; iteration < 200; iteration += 1) {
@@ -1174,20 +1173,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
       const storage = new InMemoryStorage();
 
       if (rng.int(0, 2) === 0) {
-        storage.setItem(
-          "menumijia.windows.energyHistory.v1.fuzz",
-          rng.pick([
-            "{broken-json",
-            "null",
-            JSON.stringify({
-              recordingStartedAtMs: rng.pick(HOSTILE_NUMBERS),
-              baselines: { "plug-1": rng.pick(HOSTILE_NUMBERS) },
-              lastSampleAtMs: { "plug-1": rng.pick(HOSTILE_NUMBERS) },
-              buckets: [{ dayKey: rng.pick(["2026-11-09", "2026-02-31", "NaN-NaN-NaN"]), perDevice: { "plug-1": rng.pick(HOSTILE_NUMBERS) } }],
-              observedDays: ["2026-11-09", "bad-day", 123],
-            }),
-          ]),
-        );
         storage.setItem(
           "menumijia.sensorHistory.v1.fuzz",
           rng.pick([
@@ -1218,7 +1203,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
 
       const seedHex = seed.toString(16).padStart(16, "0");
       FuzzSupport.runIteration(seed, iteration, seedHex, () => {
-        const energy = new EnergyHistory({ scope: "fuzz", storage });
         const sensorStore = new SensorHistoryStore({ connectionScope: "fuzz", storage });
 
         for (let step = 0; step < 3; step += 1) {
@@ -1228,24 +1212,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
               ? new Date(baseNow.getTime() + step * 3_600_000)
               : new Date(rng.pick(HOSTILE_NUMBERS));
 
-          const plugReading = rng.pick(HOSTILE_NUMBERS);
-          const plugDevice: SmartDevice = {
-            id: "plug-1",
-            name: "测试插座",
-            roomId: "r1",
-            roomName: "客厅",
-            model: "chuangmi.plug.v1",
-            isOnline: rng.int(0, 4) !== 0,
-            kind: {
-              kind: "plug",
-              switchEntityId: "switch.p1",
-              isOn: true,
-              powerWatts: rng.pick(HOSTILE_NUMBERS),
-              energyKwh: plugReading,
-              childLockEntityId: null,
-              isChildLocked: false,
-            },
-          };
           const sensorDevice: SmartDevice = {
             id: "sensor-1",
             name: "测试传感器",
@@ -1262,8 +1228,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
             },
           };
 
-          energy.record([plugDevice], sampleDate);
-          energy.applyPriceInput(rng.pick(["", "0.58", "0,62", "-5", "NaN", "1e308", "abc"]));
           sensorStore.record([sensorDevice], { now: sampleDate });
           sensorStore.mergeCloudSamples(
             "sensor-1",
@@ -1284,18 +1248,6 @@ describe("D4 Target 4 · LocalIntentParser, EnergyHistory & SensorHistoryStore f
         }
 
         const queryNow = rng.int(0, 3) === 0 ? new Date(Number.NaN) : baseNow;
-        const daily = energy.dailyTotals(rng.pick([1, 7, 31, -5, Number.NaN, 1e308]), queryNow);
-        for (const row of daily) {
-          assert.ok(Number.isFinite(row.kwh) && row.kwh >= 0);
-          assert.ok(!row.dayKey.includes("NaN"));
-          assert.ok(Number.isFinite(row.day.getTime()));
-        }
-        const top = energy.topDevices(7, rng.pick([6, 0, -1, Number.NaN]), [], queryNow);
-        assertNoNonFiniteNumbers(top);
-        const todayPlug = energy.todayKwh("plug-1", queryNow);
-        if (todayPlug !== null) assert.ok(Number.isFinite(todayPlug) && todayPlug >= 0);
-        const cost = energy.totalCost(7, queryNow);
-        if (cost !== null) assert.ok(Number.isFinite(cost) && cost >= 0);
 
         for (const win of ["24h", "7d"] as const) {
           const pts = sensorStore.points("sensor-1", win, queryNow);

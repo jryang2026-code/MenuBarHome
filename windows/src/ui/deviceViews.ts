@@ -12,7 +12,6 @@ import {
 } from "../core/models.js";
 import { TILE_SIZES, comfort, localizeEffect, localizeFanMode, tr3, type TileSize } from "./panelPrefs.js";
 import { formatTemperature, formatTemperatureValue, getTemperatureUnit, displayStep, temperatureSymbol } from "../core/temperature.js";
-import type { EnergyScopeSource } from "../core/energyHistory.js";
 import { SF_ICONS } from "./appConstants.js";
 import type { PendingHighRiskConfirmation } from "./appTypes.js";
 import { resolveTilePresentation, type PanelTheme } from "./panelTheme.js";
@@ -272,7 +271,6 @@ function renderPrimaryDrawer(
   allowAdvanced = false,
   unsupportedLightEffects?: ReadonlySet<string>,
   speakerDrawerState?: { readonly mode?: SpeakerTextMode; readonly draft?: string },
-  energyScope?: EnergyScopeSource,
 ): string {
     const k = dev.kind;
     if (k.kind === "light") {
@@ -622,7 +620,7 @@ function renderPrimaryDrawer(
       return renderCoverDrawer(dev, k, escapeHtml);
     }
     if (k.kind === "plug") {
-      return renderPlugDrawer(dev, k, escapeHtml, energyScope);
+      return renderPlugDrawer(dev, k, escapeHtml);
     }
     if (k.kind === "generic") {
       return renderGenericDrawer(dev, k, facets, allowAdvanced, escapeHtml);
@@ -639,7 +637,6 @@ export function renderDeviceDrawer(
   pendingHighRisk: PendingHighRiskConfirmation | null = null,
   unsupportedLightEffects?: ReadonlySet<string>,
   speakerDrawerState?: { readonly mode?: SpeakerTextMode; readonly draft?: string },
-  energyScope?: EnergyScopeSource,
 ): string {
   const primary = renderPrimaryDrawer(
     dev,
@@ -649,7 +646,6 @@ export function renderDeviceDrawer(
     allowAdvanced,
     unsupportedLightEffects,
     speakerDrawerState,
-    energyScope,
   );
   const extraConfirm =
     dev.kind.kind !== "climate" || primary === ""
@@ -1096,7 +1092,6 @@ export interface DeviceTileViewState {
   readonly isPinned?: boolean;
   readonly unsupportedLightEffects?: ReadonlySet<string>;
   readonly speakerDrawerState?: { readonly mode?: SpeakerTextMode; readonly draft?: string };
-  readonly energyScope?: EnergyScopeSource;
   readonly sensorHistoryUi?: SensorHistoryUiState;
   readonly panelTheme?: PanelTheme;
   readonly isCompactGridMode?: boolean;
@@ -1596,7 +1591,7 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
               : `<span class="cc-tile-orb win-subpage-power" title="${escape(dev.name)}" aria-hidden="true">${svg}</span>`
           }
         </div>
-        ${renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState, state.energyScope)}
+        ${renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState)}
       </div>
     `;
   }
@@ -1680,7 +1675,7 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
         ${canPlotSensor && !isExpanded && dev.isOnline && staleClass === "" ? renderSensorHoverSparklineLayer(dev, facets, escape, isCapsule) : ""}
         ${
           isExpanded && hasDrawer
-            ? renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState, state.energyScope)
+            ? renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState)
             : ""
         }
         ${isExpanded && canPlotSensor ? `<div class="cc-expander-grid"><div class="cc-expander-clip">${renderSensorHistorySection(dev, facets, escape, state.sensorHistoryUi)}</div></div>` : ""}

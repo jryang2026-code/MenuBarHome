@@ -138,14 +138,24 @@ describe("Windows empty-panel diagnosis UI", () => {
     assert.equal(document.querySelector<HTMLElement>("#empty-mi-diagnosis")?.dataset.emptyReason, "homesWithoutDevices");
     const btn = document.querySelector<HTMLElement>("#btn-empty-copy-diagnostics");
     assert.ok(btn, "expected copy-diagnostics button");
+    let copiedText = "";
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text: string) => {
+          copiedText = text;
+        },
+      },
+      configurable: true,
+    });
     btn.click();
     await new Promise((r) => setTimeout(r, 20));
+    assert.equal(instance.connDiagSession.diagCopied, true);
     assert.ok(
-      (instance.connDiagSession.diagMarkdownPreview ?? "").length > 0,
-      `expected diagnostics preview to be populated, banner=${JSON.stringify(instance.replyBanner)}`,
+      copiedText.includes("MenuBarHome"),
+      `expected diagnostics summary to be copied, copiedText=${JSON.stringify(copiedText)}`,
     );
     assert.ok(
-      instance.replyBanner?.text.includes("诊断报告"),
+      instance.replyBanner?.text.includes("诊断信息"),
       `expected diagnostics copy banner, got ${JSON.stringify(instance.replyBanner)}`,
     );
 

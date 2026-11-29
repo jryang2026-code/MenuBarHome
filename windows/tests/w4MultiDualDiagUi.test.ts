@@ -24,7 +24,6 @@ import {
   addOrUpdateMiAccountOnHost,
   bindConnectionsAndDiagEvents,
   effectivePanelHomeTitle,
-  getHostUnsupportedScanner,
   isConnectionsAndDiagModalOpen,
   openConnectionsAndDiagModal,
   readCustomHomeTitle,
@@ -54,18 +53,13 @@ import {
 } from "../src/core/miAccountsStore.js";
 import { PINNED_DEVICE_SOURCES_STORAGE_KEY } from "../src/core/dualSourceProvider.js";
 import { HomeAssistantSynthesizer, homeAssistantIdentity } from "../src/core/homeAssistant.js";
-import {
-  GITHUB_UNSUPPORTED_DEVICE_ISSUE_URL,
-  appDiagnosticsLog,
-  assertZeroSensitiveLeaks,
-} from "../src/core/diagnosticsAndScanner.js";
+import { appDiagnosticsLog } from "../src/core/diagnosticsSummary.js";
 import {
   getCachedXiaomiTopology,
   getXiaomiBackoffUntilMs,
   miSessionFingerprint,
   storeCachedXiaomiTopology,
 } from "../src/core/pollingPolicy.js";
-import type { SmartDevice } from "../src/core/models.js";
 
 const SECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
 
@@ -90,8 +84,6 @@ const SESSION_SG_SECONDARY: MiSession = {
 const LIGHT_MODEL = "yeelink.light.lamp4";
 const PLUG_MODEL = "chuangmi.plug.v3";
 const CAMERA_MODEL = "isa.camera.hlc7";
-const VALVE_READONLY_MODEL = "aqara.valve.v1";
-const SG_UNSUPPORTED_MODEL = "lumi.sensor+v2";
 
 const LIGHT_SPEC_RAW = {
   type: "urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
@@ -150,25 +142,6 @@ const PAIRED_CAMERA_SPEC_RAW = {
           type: "urn:miot-spec-v2:property:on:00000006:isa-hlc7:1",
           format: "bool",
           access: ["read", "write"],
-        },
-      ],
-      actions: [],
-    },
-  ],
-};
-
-const VALVE_SPEC_NO_CONTROLLABLE_RAW = {
-  type: "urn:miot-spec-v2:device:valve:0000A0B4:aqara-v1:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:electronic-valve:0000784E:aqara-v1:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:fault:00000009:aqara-v1:1",
-          format: "uint8",
-          access: ["notify"],
         },
       ],
       actions: [],
@@ -308,8 +281,6 @@ describe("W4 Contract: zero-conflict exports, deep-link anchors & custom panel t
       "haDisconnect",
       "dualSourceFusion",
       "dashboardTitle",
-      "scanUnsupportedDevices",
-      "copyDiagnostics",
     ]) {
       const el = hostDiv.querySelector(`[data-settings-anchor="${anchor}"]`);
       assert.ok(el, `default Demo DOM must include [data-settings-anchor="${anchor}"]`);
@@ -2569,8 +2540,8 @@ describe("W4 Dual-Source Context Menu: source pinning & tri-lingual '离线，�
   });
 });
 
-describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-clear & zero-leak Markdown export", () => {
-  it("scans skipped devices across all signed-in Xiaomi accounts, exports zero-leak Markdown to clipboard, and clears scan results when switching source/account", async () => {
+describe("W4 Copy Diagnostics UI & dual-source disable serialization", () => {
+  it("exposes a single Copy Diagnostics row on the About tab that copies a locally redacted summary with zero leaks", async () => {
     const fakeLan10 = ["10", "21", "32", "43"].join(".");
     const fakeLan192 = ["192", "168", "50", "88"].join(".");
     const fakeJwt = [
@@ -2584,85 +2555,23 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
     const secure = makeInMemorySecureStore();
     const vault = new CredentialVault(secure.invoke);
 
-    const transport: HttpTransport = async (req: HttpRequest): Promise<HttpResponse> => {
-      if (req.url.includes("miot-spec.org")) {
-        if (req.url.includes("aqara-v1")) {
-          return { status: 200, headers: {}, body: JSON.stringify(VALVE_SPEC_NO_CONTROLLABLE_RAW) };
-        }
-        if (req.url.includes("yeelink-lamp4")) {
-          return { status: 200, headers: {}, body: JSON.stringify(LIGHT_SPEC_RAW) };
-        }
-        return { status: 404, headers: {}, body: "{}" };
-      }
-      const { userId, path } = cookieHeaderAccount(req);
-      if (path === "v2/homeroom/gethome_merged" || path === "v2/homeroom/gethome") {
-        if (userId === SESSION_CN_PRIMARY.userId) {
-          return okMi({
-            has_more: false,
-            homelist: [
-              { id: "home-secret-cn", name: secretHomeName, roomlist: [{ id: "r1", name: "厨房", dids: ["did-cn-valve"] }] },
-            ],
-          });
-        }
-        return okMi({
-          has_more: false,
-          homelist: [
-            { id: "home-secret-sg", name: "SG Private Villa", roomlist: [{ id: "r2", name: "Hall", dids: ["did-sg-sensor"] }] },
-          ],
-        });
-      }
-      if (path === "v2/home/device_list_page" || path === "home/device_list") {
-        if (userId === SESSION_CN_PRIMARY.userId) {
-          return okMi({
-            list: [
-              {
-                did: "did-cn-valve",
-                name: `${secretHomeName} 燃气机械阀 ${fakeLan192}`,
-                model: VALVE_READONLY_MODEL,
-                spec_type: VALVE_SPEC_NO_CONTROLLABLE_RAW.type,
-                ip: fakeLan192,
-                mac: "AA:BB:CC:DD:EE:11",
-                isOnline: true,
-              },
-            ],
-          });
-        }
-        return okMi({
-          list: [
-            {
-              did: "did-sg-sensor",
-              name: "走廊多合一传感器",
-              model: SG_UNSUPPORTED_MODEL,
-              isOnline: true,
-            },
-          ],
-        });
-      }
-      return okMi({ home_info: { dlist: [] } });
-    };
-
+    const app = createMountedApp({ vault, secureInvoke: secure.invoke });
     let clipboardText = "";
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText = async (text: string) => {
-        clipboardText = text;
-      };
-    }
-    (document as unknown as { execCommand?: (cmd: string) => boolean }).execCommand = (cmd: string) => {
-      if (cmd === "copy") {
-        const areas = document.body.querySelectorAll("textarea");
-        clipboardText = areas[areas.length - 1]?.value ?? "";
-      }
-      return true;
-    };
-
-    const app = createMountedApp({ transport, vault, secureInvoke: secure.invoke });
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text: string) => {
+          clipboardText = text;
+        },
+      },
+      configurable: true,
+    });
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = { ...SESSION_CN_PRIMARY };
     const store = getHostMiAccountsStore(app);
     await store.upsertAccount(SESSION_CN_PRIMARY);
     await store.upsertAccount(SESSION_SG_SECONDARY);
 
-    const sampleDevices: SmartDevice[] = [
+    app.devices = [
       {
         id: "did-cam-secret-9988",
         name: "玄关双摄摄像机",
@@ -2670,6 +2579,7 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
         roomName: "玄关",
         model: CAMERA_MODEL,
         isOnline: true,
+        sourceBackend: "xiaomiCloud",
         kind: {
           kind: "camera",
           entityId: "miot:did-cam-secret-9988:2:1",
@@ -2681,27 +2591,8 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
           motionDetectionEntityId: null,
         },
       },
-      {
-        id: "ha:camera.yard_secret",
-        name: "院子摄像机",
-        roomId: "r2",
-        roomName: "院子",
-        model: "rtsp.cam.v2",
-        isOnline: true,
-        kind: {
-          kind: "camera",
-          entityId: "camera.yard_secret",
-          streamEntityId: "camera.yard_secret",
-          isOn: true,
-          nightShot: null,
-          availableNightShots: [],
-          isMotionDetectionOn: null,
-          motionDetectionEntityId: null,
-        },
-      },
     ];
-    app.devices = sampleDevices;
-    app.homes = [{ id: "home-secret-cn", name: secretHomeName, deviceCount: 2 }];
+    app.homes = [{ id: "home-secret-cn", name: secretHomeName, deviceCount: 1 }];
 
     openConnectionsAndDiagModal(app, "title");
     const titleInput = app.root.querySelector<HTMLInputElement>("#settings-custom-home-title")!;
@@ -2715,54 +2606,26 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
       forbiddenLiterals: [secretHomeName, secretCustomTitle],
     });
 
-    app.root.querySelector<HTMLButtonElement>("#btn-scan-unsupported-devices")!.click();
-    await settleUi(12);
+    app.openSettingsSheet("about");
+    assert.equal(app.settingsTab, "about");
+    assertMissing(app.root.querySelector("#btn-scan-unsupported-devices"));
+    assertMissing(app.root.querySelector("#btn-about-report-problem"));
+    assertMissing(app.root.querySelector("#btn-about-jump-scanner"));
+    assert.ok(app.root.querySelector('[data-settings-panel="about"] [data-settings-anchor="copyDiagnostics"]'));
 
-    const rows = app.root.querySelectorAll<HTMLElement>("[data-unsupported-device-row]");
-    assert.equal(rows.length, 2, "unsupported devices from both CN and SG accounts rendered");
-    const renderedModels = Array.from(rows).map((r) => r.getAttribute("data-unsupported-device-row")).sort();
-    assert.deepEqual(renderedModels, [SG_UNSUPPORTED_MODEL, VALVE_READONLY_MODEL].sort());
+    const copyBtn = app.root.querySelector<HTMLButtonElement>('[data-settings-panel="about"] #btn-copy-diagnostics');
+    assert.ok(copyBtn, "About tab renders single Copy Diagnostics button");
+    copyBtn.click();
+    await settleUi(4);
 
-    const listHtml = app.root.querySelector("#conn-diag-unsupported-list")!.innerHTML;
-    assert.ok(!listHtml.includes(secretHomeName), "home name stripped from unsupported device row");
-    assert.ok(!listHtml.includes(fakeLan192), "private IP stripped from unsupported device row");
-    assert.ok(listHtml.includes("valve"), "MIoT spec summary rendered for valve");
-
-    const issueLinks = app.root.querySelectorAll<HTMLAnchorElement>("[data-feedback-issue-url]");
-    assert.equal(issueLinks.length, 2);
-    for (const link of Array.from(issueLinks)) {
-      const href = link.getAttribute("href") ?? "";
-      assert.ok(href.startsWith(`${GITHUB_UNSUPPORTED_DEVICE_ISSUE_URL}?`));
-      assertZeroSensitiveLeaks(href, { allowGitHubIssueURL: true });
-      assert.ok(!href.includes(secretHomeName));
-      assert.ok(!href.includes(SESSION_CN_PRIMARY.userId));
-    }
-    const openedUrls: string[] = [];
-    window.__TAURI_INTERNALS__ = {
-      invoke: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
-        if (cmd === "open_release_page" && typeof args?.["url"] === "string") {
-          openedUrls.push(args["url"]);
-        }
-        return null as unknown as T;
-      },
-    };
-    issueLinks[0]!.click();
-    assert.equal(openedUrls.length, 1);
-    assert.equal(openedUrls[0], issueLinks[0]!.getAttribute("href"));
-    delete window.__TAURI_INTERNALS__;
-
-    app.root.querySelector<HTMLButtonElement>("#btn-copy-diagnostics-report")!.click();
-    await settleUi(6);
-
-    assert.ok(clipboardText.includes("## MenuBarHome 诊断信息"));
-    assert.ok(clipboardText.includes("stream_mode=`idle`"));
-    assert.ok(clipboardText.includes("stream_mode=`ha_proxy_mjpeg`"));
-    assert.ok(clipboardText.includes(VALVE_READONLY_MODEL));
-    assert.ok(clipboardText.includes(SG_UNSUPPORTED_MODEL));
-    assertZeroSensitiveLeaks(clipboardText);
+    assert.ok(clipboardText.includes("MenuBarHome 诊断信息"));
+    assert.ok(clipboardText.includes("米家云端 (cn)"));
+    assert.ok(clipboardText.includes("米家云端 (sg)"));
+    assert.ok(app.root.querySelector('[data-settings-panel="about"] #conn-diag-copied-badge'));
     for (const forbidden of [
       secretHomeName,
       secretCustomTitle,
+      "玄关双摄摄像机",
       fakeLan10,
       fakeLan192,
       fakeJwt,
@@ -2773,47 +2636,9 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
       "did-cam-secret-9988",
       "AA:BB:CC:DD:EE:11",
     ]) {
-      assert.ok(!clipboardText.includes(forbidden), `diagnostics Markdown must not leak: ${forbidden}`);
+      assert.ok(!clipboardText.includes(forbidden), `diagnostics summary must not leak: ${forbidden}`);
     }
 
-    const preview = app.root.querySelector<HTMLTextAreaElement>("#conn-diag-markdown-preview");
-    assert.ok(preview && preview.value === clipboardText);
-    assert.ok(app.root.querySelector("#conn-diag-copied-badge"));
-
-    assert.equal(getHostUnsupportedScanner(app).devices.length, 2);
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = "https://other-ha.example.test:8123";
-    app.render();
-
-    assert.equal(getHostUnsupportedScanner(app).devices.length, 0, "stale scan results cleared on source switch");
-    assertMissing(app.root.querySelector("#conn-diag-unsupported-list"));
-    assertMissing(app.root.querySelector("#conn-diag-markdown-preview"));
-  });
-
-  it("mounts interactively inside real openSettingsSheet('connection') and jumps via About deep-link buttons", async () => {
-    let clipboardText = "";
-    (navigator as unknown as { clipboard?: unknown }).clipboard = {
-      writeText: async (text: string) => {
-        clipboardText = text;
-      },
-    };
-
-    const app = createMountedApp({});
-
-    app.openSettingsSheet("about");
-    assert.equal(app.settingsTab, "about");
-
-    const jumpDiagBtn = app.root.querySelector<HTMLButtonElement>("#btn-about-jump-diagnostics");
-    assert.ok(jumpDiagBtn, "About tab renders diagnostics deep-link button");
-    jumpDiagBtn.click();
-    await settleUi(2);
-
-    assert.equal(app.settingsTab, "connection");
-    const highlighted = app.root.querySelector<HTMLElement>('[data-settings-anchor="copyDiagnostics"]');
-    assert.ok(highlighted);
-    assert.equal(highlighted.getAttribute("data-settings-highlighted"), "copyDiagnostics");
-
-    app.openSettingsSheet("connection");
     const connPanel = app.root.querySelector<HTMLElement>('[data-settings-panel="connection"]');
     const genPanel = app.root.querySelector<HTMLElement>('[data-settings-panel="general"]');
     assert.ok(connPanel && genPanel);
@@ -2822,8 +2647,6 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
       ["haDisconnect", "connection"],
       ["dualSourceFusion", "connection"],
       ["dashboardTitle", "general"],
-      ["scanUnsupportedDevices", "connection"],
-      ["copyDiagnostics", "connection"],
     ] as const) {
       const hostPanel = tab === "general" ? genPanel : connPanel;
       assert.ok(
@@ -2832,19 +2655,14 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
       );
     }
 
-    const titleInput = app.root.querySelector<HTMLInputElement>('[data-settings-panel="general"] #settings-custom-home-title');
-    assert.ok(titleInput);
-    titleInput.value = "书房控制中心";
-    titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const genTitleInput = app.root.querySelector<HTMLInputElement>('[data-settings-panel="general"] #settings-custom-home-title');
+    assert.ok(genTitleInput);
+    genTitleInput.value = "书房控制中心";
+    genTitleInput.dispatchEvent(new Event("input", { bubbles: true }));
     app.root.querySelector<HTMLButtonElement>('[data-settings-panel="general"] #btn-save-custom-home-title')!.click();
     await settleUi(2);
     assert.equal(readCustomHomeTitle(app.settings), "书房控制中心");
     assert.equal(effectivePanelHomeTitle(app), "书房控制中心");
-
-    app.root.querySelector<HTMLButtonElement>('[data-settings-panel="connection"] #btn-copy-diagnostics-report')!.click();
-    await settleUi(4);
-    assert.ok(clipboardText.includes("## MenuBarHome 诊断信息"));
-    assert.ok(app.root.querySelector('[data-settings-panel="connection"] #conn-diag-markdown-preview'));
   });
 
   it("clears retained dual-source state on disable and serializes concurrent multi-account sign-out clicks", async () => {

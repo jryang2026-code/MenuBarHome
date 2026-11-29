@@ -37,8 +37,7 @@ import { setPendingMiVaultDeletion } from "./speechGuard.js";
 import { switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
 import { invokeTauriVoid } from "./transport.js";
 import { bindSafetySettingsEvents } from "./safetySettingsView.js";
-import { bindConnectionsAndDiagEvents, reportProblemOnHost, type ConnectionsAndDiagHost } from "./connectionsAndDiagView.js";
-import { bindEnergySettingsEvents } from "./energySettingsView.js";
+import { bindConnectionsAndDiagEvents, copyDiagnosticsReportOnHost, type ConnectionsAndDiagHost } from "./connectionsAndDiagView.js";
 import { bindDeviceTypeSelectionEvents, clearDeviceTypeSelectionSession } from "./deviceTypeSelectionView.js";
 import {
   clearSettingsHighlight,
@@ -708,15 +707,8 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
   host.root.querySelector("#btn-about-open-update-general")?.addEventListener("click", () => {
     commitAnchorJump("softwareUpdate");
   });
-  host.root.querySelector("#btn-about-jump-scanner")?.addEventListener("click", () => {
-    commitAnchorJump("scanUnsupportedDevices");
-  });
-  host.root.querySelector("#btn-about-jump-diagnostics")?.addEventListener("click", () => {
-    commitAnchorJump("copyDiagnostics");
-  });
-  host.root.querySelector("#btn-about-report-problem")?.addEventListener("click", () => {
-    // The settings host is the app object, which is also the diagnostics host (#29).
-    void reportProblemOnHost(host as unknown as ConnectionsAndDiagHost);
+  host.root.querySelector("#btn-copy-diagnostics")?.addEventListener("click", () => {
+    void copyDiagnosticsReportOnHost(host as unknown as ConnectionsAndDiagHost);
   });
 
   host.root.querySelectorAll<HTMLElement>("[data-settings-tab]").forEach((btn) => {
@@ -819,7 +811,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     });
   }
 
-  bindEnergySettingsEvents(host);
   bindSafetySettingsEvents(host);
   bindConnectionsAndDiagEvents(host);
   bindDeviceTypeSelectionEvents(host);

@@ -143,7 +143,6 @@ export function deviceCategorySelectionModeLabel(
 export const FEATURE_LABELS = {
   "proactive-suggestions": ["主动建议", "主動建議", "Proactive suggestions"],
   "sensor-history": ["温湿度历史", "溫濕度歷史", "Sensor history"],
-  "plug-energy": ["插座用电", "插座用電", "Plug energy"],
   "camera-live": ["摄像机实况", "攝影機實況", "Camera live view"],
 } as const satisfies Record<FeatureID, readonly [string, string, string]>;
 

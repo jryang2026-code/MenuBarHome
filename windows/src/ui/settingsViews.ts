@@ -36,18 +36,16 @@ import {
   type LayoutPrefs,
   type PanelAnchor,
 } from "./panelPrefs.js";
-import type { EnergyScopeSource } from "../core/energyHistory.js";
 import type { HostActivityCenter } from "./activityStackView.js";
 import type { PersistedSettings } from "./appTypes.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
-import { renderSafetySettingsSections, type HostAutoSafetySession } from "./safetySettingsView.js";
+import { renderSafetySettingsSections } from "./safetySettingsView.js";
 import {
   readCustomHomeTitle,
   renderConnectionsAndDiagSection,
   renderCustomHomeTitleField,
   type ConnectionsAndDiagHost,
 } from "./connectionsAndDiagView.js";
-import { renderEnergySettingsSection, type HostEnergySession } from "./energySettingsView.js";
 
 /** The four Settings categories aligned with macOS System Settings. */
 export type SettingsTab = "general" | "connection" | "safety" | "about";
@@ -69,14 +67,12 @@ export function normalizeSettingsTab(raw: unknown): SettingsTab {
 export type SettingsAnchor =
   | "miAccount"
   | "miCloudRegion"
-  | "scanUnsupportedDevices"
   | "copyDiagnostics"
   | "softwareUpdate";
 
 const VALID_SETTINGS_ANCHORS = new Set<SettingsAnchor>([
   "miAccount",
   "miCloudRegion",
-  "scanUnsupportedDevices",
   "copyDiagnostics",
   "softwareUpdate",
 ]);
@@ -92,6 +88,9 @@ export function normalizeSettingsAnchor(raw: unknown): SettingsAnchor | null {
 export function resolveSettingsAnchorTab(anchor: SettingsAnchor, hasAvailableUpdate: boolean): SettingsTab {
   if (anchor === "softwareUpdate") {
     return hasAvailableUpdate ? "general" : "about";
+  }
+  if (anchor === "copyDiagnostics") {
+    return "about";
   }
   return "connection";
 }
@@ -221,9 +220,9 @@ const SETTINGS_TABS: ReadonlyArray<SettingsTabSpec> = [
     color: "#007aff",
     subtitle: () =>
       tr3(
-        "连接 Home Assistant 与米家云端，管理多账号与设备扫描。",
-        "連接 Home Assistant 與米家雲端，管理多帳號與裝置掃描。",
-        "Connect Home Assistant and Xiaomi Cloud, manage accounts, and scan devices.",
+        "连接 Home Assistant 与米家云端，管理多账号与双源。",
+        "連接 Home Assistant 與米家雲端，管理多帳號與雙源。",
+        "Connect Home Assistant and Xiaomi Cloud, and manage accounts.",
       ),
   },
   {
@@ -233,9 +232,9 @@ const SETTINGS_TABS: ReadonlyArray<SettingsTabSpec> = [
     color: "#219e6b",
     subtitle: () =>
       tr3(
-        "锁屏控制、守护提醒、用电统计、定时与全关范围。",
-        "鎖定螢幕控制、守護提醒、用電統計、定時與全關範圍。",
-        "Lock-screen protection, alerts, energy, schedules, and All Off scope.",
+        "锁屏控制、守护提醒与全关范围。",
+        "鎖定螢幕控制、守護提醒與全關範圍。",
+        "Lock-screen protection, alerts, and All Off scope.",
       ),
   },
   {
@@ -361,9 +360,6 @@ export interface SettingsViewContext {
   readonly isInstallingUpdate: boolean;
   readonly updateStatusMessage: { text: string; isError: boolean } | null;
   readonly updateProgress?: UpdateDownloadProgress | null;
-  readonly energyScope?: EnergyScopeSource;
-  readonly energySession?: HostEnergySession;
-  readonly autoSafetySession?: HostAutoSafetySession;
   readonly activityCenter?: HostActivityCenter | null;
   readonly sourceRevision?: number;
   readonly connDiagHost?: ConnectionsAndDiagHost;
@@ -1088,7 +1084,6 @@ function renderSafetyPanel(ctx: SettingsViewContext): string {
       </div>
     </div>
 
-    ${renderEnergySettingsSection(ctx)}
     ${renderSafetySettingsSections(ctx)}
 
     <div class="cc-settings-group-card">
@@ -1141,27 +1136,24 @@ function renderAboutPanel(ctx: SettingsViewContext): string {
     }
 
     <div class="cc-settings-group-card">
-      <div class="cc-field">
-        <label>${ctx.escapeHtml(tr3("诊断与排障工具", "診斷與排障工具", "Diagnostics & Troubleshooting"))}</label>
-        <p class="cc-field-hint" style="margin: 2px 0 6px 0;">${ctx.escapeHtml(
-          tr3("不含账号、密钥与设备 ID", "不含帳號、金鑰與裝置 ID", "No accounts, keys or device IDs"),
-        )}</p>
-        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-          <button type="button" class="cc-btn-secondary" id="btn-about-jump-scanner">${ctx.escapeHtml(
-            tr3("扫描未能显示的设备", "掃描未能顯示的裝置", "Scan Hidden Devices"),
-          )}</button>
-          <button type="button" class="cc-btn-secondary" id="btn-about-jump-diagnostics">${ctx.escapeHtml(
-            tr3("复制脱敏诊断报告", "複製去識別化診斷報告", "Copy Diagnostics Report"),
-          )}</button>
-        </div>
-      </div>
-
-      <div class="cc-field">
-        <div class="cc-field-row">
-          <label>${ctx.escapeHtml(tr3("反馈问题", "回饋問題", "Report a Problem"))}</label>
-          <button type="button" class="cc-btn-primary" id="btn-about-report-problem">${ctx.escapeHtml(
-            tr3("反馈问题", "回饋問題", "Report a Problem"),
-          )}</button>
+      <div class="cc-field" id="settings-copy-diagnostics-row" data-settings-anchor="copyDiagnostics">
+        <div class="cc-field-row" style="gap: 8px;">
+          <div>
+            <label>${ctx.escapeHtml(tr3("复制诊断信息", "複製診斷資訊", "Copy Diagnostics"))}</label>
+            <p class="cc-field-hint" style="margin: 2px 0 0 0;">${ctx.escapeHtml(
+              tr3(
+                "仅在本机生成脱敏摘要并复制到剪贴板，不上传任何数据",
+                "僅在本機產生去識別化摘要並複製到剪貼簿，不上傳任何資料",
+                "Copies a locally redacted summary to the clipboard. Nothing leaves this device.",
+              ),
+            )}</p>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center; flex-shrink: 0;">
+            ${ctx.connDiagHost?.connDiagSession?.diagCopied ? `<span id="conn-diag-copied-badge" class="cc-field-hint" style="margin: 0; color: #2ecc71;">${ctx.escapeHtml(tr3("已复制", "已複製", "Copied"))}</span>` : ""}
+            <button type="button" class="cc-btn-secondary" id="btn-copy-diagnostics">${ctx.escapeHtml(
+              tr3("复制诊断信息", "複製診斷資訊", "Copy Diagnostics"),
+            )}</button>
+          </div>
         </div>
       </div>
     </div>

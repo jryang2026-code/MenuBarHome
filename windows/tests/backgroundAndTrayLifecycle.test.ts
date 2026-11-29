@@ -720,7 +720,6 @@ describe("bindLifecycleRecovery, startTimerLoop & idempotent teardown", () => {
       longRunningClimate: false,
       lowBattery: false,
       favoriteOffline: false,
-      enableWeeklyHealthReport: false,
     }, localStorage);
     syncTimerLoopSchedule(host);
     assert.equal(scheduler.activeTimeoutCount, 1);
@@ -731,7 +730,6 @@ describe("bindLifecycleRecovery, startTimerLoop & idempotent teardown", () => {
       longRunningClimate: false,
       lowBattery: false,
       favoriteOffline: false,
-      enableWeeklyHealthReport: false,
     }, localStorage);
     syncTimerLoopSchedule(host);
     assert.equal(scheduler.activeTimeoutCount, 0);
