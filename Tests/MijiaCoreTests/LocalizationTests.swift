@@ -140,7 +140,6 @@ struct LocalizationTests {
                 ("卧室传感器，离线", "卧室传感器，離線", "Bedroom Sensor, offline"),
                 ("自动择优（默认）", "自動擇優（預設）", "Automatic (Default)"),
                 ("数据来源", "資料來源", "Data Source"),
-                ("当前没有检测到本地网络受阻", "目前沒有偵測到本機網路受阻", "No local network block detected right now"),
                 ("局域网直连", "區域網路直連", "LAN Direct"),
                 ("通信通道：局域网直连（12 ms）", "通訊通道：區域網路直連（12 ms）", "Transport: LAN Direct (12 ms)"),
                 ("通信通道：米家云端", "通訊通道：米家雲端", "Transport: Xiaomi Cloud"),

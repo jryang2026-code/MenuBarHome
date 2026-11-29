@@ -87,10 +87,6 @@ enum DesignTokens {
         static let sidebarIconGlyph: CGFloat = 11
         static let sidebarInset: CGFloat = 10
 
-        // Search
-        static let searchFieldHeight: CGFloat = 28
-        static let searchResultIconSize: CGFloat = 22
-
         // Pane header
         static let headerIconSize: CGFloat = 44
     }

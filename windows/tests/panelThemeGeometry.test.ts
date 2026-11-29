@@ -15,7 +15,6 @@ import {
 } from "../src/ui/panelTheme.js";
 import { loadSettings, writeSettingsForStorage } from "../src/ui/settings.js";
 import { hasUnsavedSettingsChanges, hasUnsavedSettingsDraft } from "../src/ui/settingsEvents.js";
-import { resolveSettingsAnchorTab, searchSettings } from "../src/ui/settingsSearch.js";
 import { buildInactiveTabCacheKey, type SettingsViewContext } from "../src/ui/settingsViews.js";
 
 let dom: Window;
@@ -171,13 +170,5 @@ describe("PanelTheme profile domain, persistence, Settings UI, and dynamic 472px
     assert.equal(hasUnsavedSettingsDraft(app), true);
     assert.equal(hasUnsavedSettingsChanges(app), true);
     assert.equal(root.querySelector(".cc-settings-save-hint")?.getAttribute("data-save-state"), "dirty");
-  });
-
-  it("indexes panelTheme in settingsSearch across zh-Hans and en", () => {
-    assert.equal(resolveSettingsAnchorTab("panelTheme", false), "general");
-    assert.ok(searchSettings("面板风格", undefined, undefined, "zh-Hans").hits.some((h) => h.anchor === "panelTheme" && h.tab === "general"));
-    assert.ok(searchSettings("控制中心", undefined, undefined, "zh-Hans").hits.some((h) => h.anchor === "panelTheme"));
-    assert.ok(searchSettings("macOS Control Center", undefined, undefined, "en").hits.some((h) => h.anchor === "panelTheme" && h.tab === "general"));
-    assert.ok(searchSettings("Panel Style", undefined, undefined, "en").hits.some((h) => h.anchor === "panelTheme"));
   });
 });

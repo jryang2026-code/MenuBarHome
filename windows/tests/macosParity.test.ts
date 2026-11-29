@@ -15,8 +15,7 @@ import { patchCloudPresentation } from "../src/ui/cloudRefresh.js";
 import { DEFAULT_PANEL_THEME, PANEL_THEMES, normalizePanelTheme } from "../src/ui/panelTheme.js";
 import { scheduledCommandIdentity } from "../src/ui/scheduledCommands.js";
 import { loadSettings, writeSettingsForStorage } from "../src/ui/settings.js";
-import { resolveSettingsAnchorTab } from "../src/ui/settingsSearch.js";
-import { getSettingsTabSpec, normalizeSettingsTab } from "../src/ui/settingsViews.js";
+import { getSettingsTabSpec, normalizeSettingsTab, resolveSettingsAnchorTab } from "../src/ui/settingsViews.js";
 import { assertMissing } from "./dom.js";
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 
@@ -159,12 +158,12 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.equal(getSettingsTabSpec("safety").title, "安全与提醒");
     assert.equal(getSettingsTabSpec("about").title, "关于与诊断");
 
-    assert.equal(resolveSettingsAnchorTab("advancedDeviceWrites", false), "safety");
-    assert.equal(resolveSettingsAnchorTab("allOffDevices", false), "safety");
-    assert.equal(resolveSettingsAnchorTab("signOut", false), "about");
-    assert.equal(resolveSettingsAnchorTab("quitApp", false), "about");
-    assert.equal(resolveSettingsAnchorTab("aboutVersion", false), "about");
-    assert.equal(resolveSettingsAnchorTab("aboutVersion", true), "general");
+    assert.equal(resolveSettingsAnchorTab("miAccount", false), "connection");
+    assert.equal(resolveSettingsAnchorTab("miCloudRegion", false), "connection");
+    assert.equal(resolveSettingsAnchorTab("scanUnsupportedDevices", false), "connection");
+    assert.equal(resolveSettingsAnchorTab("copyDiagnostics", false), "connection");
+    assert.equal(resolveSettingsAnchorTab("softwareUpdate", false), "about");
+    assert.equal(resolveSettingsAnchorTab("softwareUpdate", true), "general");
 
     seedSettings();
     app = new MenuMijiaWindowsApp(element("#app"));
@@ -629,13 +628,13 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
       // Already open: switches tab and highlights new anchor.
       window.dispatchEvent(
         new window.CustomEvent("menumijia:select-settings-tab", {
-          detail: { tab: "general", anchor: "panelTheme" },
+          detail: { tab: "about", anchor: "softwareUpdate" },
         }),
       );
-      assert.equal(app.settingsTab, "general");
+      assert.equal(app.settingsTab, "about");
       assert.equal(
-        document.querySelector<HTMLElement>('[data-settings-anchor="panelTheme"]')?.getAttribute("data-settings-highlighted"),
-        "panelTheme",
+        document.querySelector<HTMLElement>('[data-settings-anchor="softwareUpdate"]')?.getAttribute("data-settings-highlighted"),
+        "softwareUpdate",
       );
       assertMissing(document.querySelector('[data-settings-highlighted="miCloudRegion"]'));
 

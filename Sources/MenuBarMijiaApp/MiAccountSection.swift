@@ -109,7 +109,7 @@ public struct MiAccountSection: View {
         }
     }
 
-    @Environment(\.settingsSearchFocus) private var searchFocus
+    @Environment(\.settingsAnchorFocus) private var anchorFocus
     @State private var phase: ScanPhase
     @State private var loginTask: Task<Void, Never>?
     @State private var pendingLogoutConfirmation: LogoutConfirmation?
@@ -332,10 +332,10 @@ public struct MiAccountSection: View {
         }
         .onAppear {
             regionDisclosure.applyInitialNonDefaultIfNeeded(region: store.miCloudRegion)
-            regionDisclosure.expandIfNeeded(forHighlight: searchFocus?.highlight)
+            regionDisclosure.expandIfNeeded(forHighlight: anchorFocus?.highlight)
             regionDisclosure.expandIfNeeded(isScanning: isScanningPhase)
         }
-        .onChange(of: searchFocus?.highlight) { _, highlight in
+        .onChange(of: anchorFocus?.highlight) { _, highlight in
             regionDisclosure.expandIfNeeded(forHighlight: highlight)
         }
         .onChange(of: isScanningPhase) { _, isScanning in

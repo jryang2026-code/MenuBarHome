@@ -21,7 +21,7 @@ struct EnergySettingsSection: View {
         let _ = store.effectiveLanguage
         let dailyTotals = history.dailyTotals(dayCount: 7)
         let rankingTotals = history.deviceTotals(dayCount: 7)
-        SettingsSection(title: L10n.tr("插座用电统计", "Plug Energy"), anchor: .energyHistory) {
+        SettingsSection(title: L10n.tr("插座用电统计", "Plug Energy")) {
 
             if let startedAt = history.recordingStartedAt {
                 Text(L10n.tr(

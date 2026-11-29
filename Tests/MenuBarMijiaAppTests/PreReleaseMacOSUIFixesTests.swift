@@ -127,7 +127,6 @@ struct PreReleaseMacOSUIFixesTests {
         #expect(HAConnectionSaveGuard.effectiveURL("  ") == fallback)
         #expect(!HAConnectionSaveGuard.showsPlaintextWarning(forDraft: "") && !HAConnectionSaveGuard.showsPlaintextWarning(forDraft: "http://localhost:8123"))
         #expect(HAConnectionSaveGuard.showsPlaintextWarning(forDraft: "http://ha.ddns.example:8123"))
-        #expect(HAConnectionSaveGuard.shouldLatchExpansion(forHighlight: .haToken) && !HAConnectionSaveGuard.shouldLatchExpansion(forHighlight: .miAccount))
 
         final class ToggleableVaultBox: @unchecked Sendable {
             private let lock = NSLock()
@@ -176,9 +175,6 @@ struct PreReleaseMacOSUIFixesTests {
         genState.isExpanded = false
         genState.applyInitialNonDefaultIfNeeded(panelTheme: .classic, panelHeight: .standard, isCompactGridMode: true, climatePanelModule: true, hideGroupedLights: true)
         #expect(!genState.isExpanded)
-        genState.expandIfNeeded(forHighlight: .panelHeight)
-        genState.expandIfNeeded(forHighlight: nil)
-        #expect(genState.isExpanded)
 
         var connState = ConnectionSettingsDisclosure.State()
         connState.applyInitialDefaultsIfNeeded(accountCount: 1, isDualSourceActive: true)
@@ -186,8 +182,6 @@ struct PreReleaseMacOSUIFixesTests {
         connState.isExpanded = false
         connState.applyInitialDefaultsIfNeeded(accountCount: 1, isDualSourceActive: true)
         #expect(!connState.isExpanded)
-        connState.expandForHighlightIfNeeded(.miMultiAccounts)
-        #expect(connState.isExpanded)
 
         var regionState = MiAccountSection.RegionDisclosureState()
         regionState.applyInitialNonDefaultIfNeeded(region: .sg)

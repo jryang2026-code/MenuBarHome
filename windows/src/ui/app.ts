@@ -164,11 +164,12 @@ import {
   clearSettingsHighlight,
   highlightSettingsAnchor,
   normalizeSettingsAnchor,
+  normalizeSettingsTab,
   resolveSettingsAnchorTab,
   restoreActiveSettingsHighlight,
   type SettingsAnchor,
-} from "./settingsSearch.js";
-import { normalizeSettingsTab, type SettingsTab } from "./settingsViews.js";
+  type SettingsTab,
+} from "./settingsViews.js";
 import {
   bindUndoBannerHoverGuard, clearUndoHoverPause, copyUndoKindSnapshots, hasPendingMiVaultDeletion, isInsideScheduledTimerTick, isUndoHoverPaused,
   rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, runScheduledCommandWithLockGuard, setRaycastIntegrationEnabled, shouldKeepPopoverPinned, syncUndoBannerClock, toggleVoiceInput, undoButtonVisible,

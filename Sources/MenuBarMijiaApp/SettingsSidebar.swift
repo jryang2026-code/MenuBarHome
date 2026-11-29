@@ -4,14 +4,13 @@ import MijiaCore
 
 // MARK: - Landing Highlight
 
-/// Marks a settings row as a search destination.
+/// Marks a settings row as a deep-link destination.
 ///
-/// A jump from search would otherwise leave the user on a page with no sign of which of forty rows
-/// answered the query. The row that owns the anchor draws a short accent wash, then fades. The pulse
-/// is skipped entirely under Reduce Motion, and it never loops: `SettingsSearchFocus` is the single
-/// owner of when it starts and ends (§13).
+/// The row that owns the anchor draws a short accent wash, then fades. The pulse is skipped
+/// entirely under Reduce Motion, and it never loops: `SettingsAnchorFocus` is the single owner
+/// of when it starts and ends (§13).
 private struct SettingsAnchorHighlight: ViewModifier {
-    @Environment(\.settingsSearchFocus) private var focus
+    @Environment(\.settingsAnchorFocus) private var focus
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
@@ -51,7 +50,7 @@ enum SettingsScrollSpace {
 }
 
 extension View {
-    /// Registers this row as the target of a search hit and draws its landing highlight.
+    /// Registers this row as the target of a deep link and draws its landing highlight.
     func settingsRow(anchor: SettingsAnchor) -> some View {
         modifier(SettingsAnchorHighlight(anchor: anchor))
     }
@@ -66,33 +65,20 @@ extension View {
 struct SettingsSidebar: View {
     @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     @Binding var selection: SettingsTab
-    /// Drives the accent row while the search field is showing results.
-    var isSearching: Bool
-    var searchField: AnyView
     var hasUpdateBadge: Bool
     /// A click on a row. It carries the click itself rather than leaving the window to notice a
     /// changed `selection`, because clicking the category already selected changes nothing.
     var onSelectCategory: (SettingsTab) -> Void
 
-    @Environment(\.effectiveReduceMotion) private var reduceMotion
-    @FocusState private var listFocused: Bool
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            searchField
-                .padding(.horizontal, DesignTokens.Settings.sidebarInset)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 1) {
-                    ForEach(SettingsTab.allCases) { tab in
-                        row(tab)
-                    }
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 1) {
+                ForEach(SettingsTab.allCases) { tab in
+                    row(tab)
                 }
-                .padding(.horizontal, DesignTokens.Settings.sidebarInset - 4)
-                .padding(.vertical, 4)
             }
+            .padding(.horizontal, DesignTokens.Settings.sidebarInset - 4)
+            .padding(.vertical, 10)
         }
         .frame(width: DesignTokens.Settings.sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -106,7 +92,7 @@ struct SettingsSidebar: View {
     }
 
     private func row(_ tab: SettingsTab) -> some View {
-        let selected = tab == selection && !isSearching
+        let selected = tab == selection
         return Button {
             selection = tab
             onSelectCategory(tab)
@@ -175,159 +161,6 @@ private struct SidebarVibrancy: NSViewRepresentable {
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
         view.material = .sidebar
         view.blendingMode = .behindWindow
-    }
-}
-
-// MARK: - Search Field
-
-/// The sidebar's search box.
-///
-/// A plain `TextField` with `.textFieldStyle(.plain)` inside a shaped background, rather than
-/// `.searchable`: the latter installs its own toolbar field, which would fight the reference layout
-/// that keeps search inside the rail.
-struct SettingsSearchField: View {
-    @Binding var text: String
-    /// Return commits the highlighted suggestion.
-    var onSubmit: () -> Void
-    var onMove: (Int) -> Void
-    var onCancel: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            TextField(L10n.tr("搜索设置", "Search"), text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: DesignTokens.TypeSize.body))
-                .focused($isFocused)
-                .onSubmit(onSubmit)
-                .onExitCommand(perform: onCancel)
-                .accessibilityLabel(L10n.tr("搜索设置", "Search settings"))
-
-            if !text.isEmpty {
-                Button(action: onCancel) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("清除搜索", "Clear search"))
-                .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, 6)
-        .frame(height: DesignTokens.Settings.searchFieldHeight)
-        .background {
-            RoundedRectangle(cornerRadius: DesignTokens.Settings.searchFieldHeight / 2, style: .continuous)
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.07))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: DesignTokens.Settings.searchFieldHeight / 2, style: .continuous)
-                .strokeBorder(isFocused ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.08),
-                              lineWidth: isFocused ? 1 : DesignTokens.hairline)
-        }
-        // The arrow keys belong to the suggestion list while the field has text.
-        .onKeyPress(.downArrow) { onMove(1); return .handled }
-        .onKeyPress(.upArrow) { onMove(-1); return .handled }
-    }
-}
-
-// MARK: - Search Results
-
-/// The list of hits that replaces the categories while a query is typed.
-struct SettingsSearchResults: View {
-    let hits: [SettingsSearchHit]
-    let selection: Int?
-    /// The row the query asked for that this window is not drawing, with the condition that hides it.
-    var blocked: SettingsSearchBlocked?
-    var onPick: (SettingsSearchHit) -> Void
-
-    @Environment(\.effectiveReduceMotion) private var reduceMotion
-
-    init(
-        hits: [SettingsSearchHit],
-        selection: Int?,
-        blocked: SettingsSearchBlocked? = nil,
-        onPick: @escaping (SettingsSearchHit) -> Void
-    ) {
-        self.hits = hits
-        self.selection = selection
-        self.blocked = blocked
-        self.onPick = onPick
-    }
-
-    var body: some View {
-        if hits.isEmpty {
-            VStack(spacing: 4) {
-                Text(blocked == nil
-                     ? L10n.tr("没有匹配的设置", "No matching settings")
-                     : L10n.tr("这一项现在不在窗口里", "That setting is not on screen now"))
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    .foregroundStyle(.secondary)
-                // Naming the condition is the difference between "this app has no such setting" and
-                // "turn Demo Mode off and it will be here".
-                Text(blocked?.reason.explanation
-                     ?? L10n.tr("试试「开机」「密钥」「深色」", "Try “login”, “key”, “dark”"))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 18)
-            .accessibilityElement(children: .combine)
-        } else {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 1) {
-                    ForEach(Array(hits.enumerated()), id: \.element.id) { index, hit in
-                        Button { onPick(hit) } label: {
-                            hitRow(hit, highlighted: selection == index)
-                        }
-                        .buttonStyle(SidebarRowButtonStyle())
-                    }
-                }
-                .padding(.horizontal, DesignTokens.Settings.sidebarInset - 4)
-                .padding(.vertical, 4)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(L10n.tr("搜索结果", "Search results"))
-        }
-    }
-
-    private func hitRow(_ hit: SettingsSearchHit, highlighted: Bool) -> some View {
-        HStack(alignment: .center, spacing: 7) {
-            SettingsCategoryTile(tab: hit.anchor.tab,
-                                 size: DesignTokens.Settings.searchResultIconSize)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(hit.title)
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(hit.section)
-                    .font(.system(size: DesignTokens.TypeSize.micro))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 2)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background {
-            if highlighted {
-                RoundedRectangle(cornerRadius: DesignTokens.Settings.sidebarRowRadius, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.18))
-            }
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(hit.title), \(hit.section)")
-        .accessibilityAddTraits(highlighted ? [.isSelected] : [])
     }
 }
 

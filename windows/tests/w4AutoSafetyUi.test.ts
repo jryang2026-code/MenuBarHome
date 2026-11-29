@@ -44,7 +44,6 @@ import {
 } from "../src/ui/automationSettingsView.js";
 import { syncEnergyHostOnRender } from "../src/ui/energySettingsView.js";
 import { syncSensorHistoryHost } from "../src/ui/sensorHistoryView.js";
-import { searchSettings } from "../src/ui/settingsSearch.js";
 
 class FakeDoorbellScheduler implements DoorbellCoordinatorScheduler {
   private nextId = 1;
@@ -735,43 +734,6 @@ describe("Wave 4 · Weekly Home Health Report Preview, Clipboard Copy & Search A
     await click("#btn-generate-copy-health-report");
     await setImmediate();
     assert.match(copiedText, /本周 6\.2 kWh/);
-  });
-
-  it("finds automation, safety guard, sensor alert, doorbell, and weekly health report anchors in search and jumps to highlight", async () => {
-    const queryExpectations: ReadonlyArray<readonly [string, string]> = [
-      ["自动化规则", "automationRules"],
-      ["锁屏自动关灯", "automationRules"],
-      ["离开回来", "automationRules"],
-      ["zidonghua", "automationRules"],
-      ["安全守护", "safetyAlerts"],
-      ["低电量", "safetyAlerts"],
-      ["漏水烟雾提醒", "sensorAlerts"],
-      ["仅在离开", "sensorAlerts"],
-      ["门铃自动弹窗", "doorbellAutoView"],
-      ["doorbell popup", "doorbellAutoView"],
-      ["家庭健康周报", "weeklyReport"],
-      ["zhoubao", "weeklyReport"],
-      ["weekly health report", "weeklyReport"],
-    ];
-
-    for (const [query, expectedAnchor] of queryExpectations) {
-      const outcome = searchSettings(query);
-      assert.ok(
-        outcome.hits.some((h) => h.anchor === expectedAnchor),
-        `Expected query "${query}" to match anchor "${expectedAnchor}", got: ${outcome.hits.map((h) => h.anchor).join(", ")}`,
-      );
-    }
-
-    const app = createCloudApp();
-    app.openSettingsSheet("general");
-    assert.equal(app.settingsTab, "general");
-
-    typeInput("#settings-search-input", "门铃自动弹窗");
-    await click('[data-settings-search-hit="doorbellAutoView"]');
-
-    assert.equal(app.settingsTab, "safety");
-    const highlighted = element('[data-settings-anchor="doorbellAutoView"]');
-    assert.equal(highlighted.getAttribute("data-settings-highlighted"), "doorbellAutoView");
   });
 
   it("supports scheduled weekday triggers, sensor alarm triggers, XSS escaping, and closes cleanly without false unsaved prompts", async () => {

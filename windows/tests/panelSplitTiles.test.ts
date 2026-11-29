@@ -22,7 +22,6 @@ import {
 import { resolveTilePresentation } from "../src/ui/panelTheme.js";
 import { setCustomApplyCommand } from "../src/ui/commandDispatch.js";
 import { loadSettings } from "../src/ui/settings.js";
-import { searchSettings, UNRESTRICTED_SETTINGS_AVAILABILITY } from "../src/ui/settingsSearch.js";
 import { getLockBlockCount } from "../src/ui/speechGuard.js";
 import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
 
@@ -278,7 +277,7 @@ describe("WP5b-2 · 2-column compact split-tile defaults and settings toggle", (
     assert.ok(el('[data-tile-id="light-1"]').classList.contains("is-bento-card"));
   });
 
-  it("exposes compactGridMode in Settings › General › Advanced Display and Settings search", () => {
+  it("exposes compactGridMode in Settings › General › Advanced Display", () => {
     const { host } = startApp([makeLight("light-1", "客厅主灯")]);
     host.openSettingsSheet("general");
 
@@ -289,9 +288,6 @@ describe("WP5b-2 · 2-column compact split-tile defaults and settings toggle", (
     checkbox.checked = false;
     checkbox.dispatchEvent(new window.Event("change", { bubbles: true }));
     assert.equal(host.settings.isCompactGridMode, false);
-
-    const searchOutcome = searchSettings("双列分体", UNRESTRICTED_SETTINGS_AVAILABILITY);
-    assert.ok(searchOutcome.hits.some((hit) => hit.anchor === "compactGridMode"));
   });
 });
 

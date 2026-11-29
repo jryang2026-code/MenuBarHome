@@ -36,70 +36,16 @@ struct SettingsSafetyAndAboutTests {
         }
     }
 
-    @Test("Migrated anchors and All Off Scope route to Safety & Alerts or About & Diagnostics and remain searchable")
-    func anchorRoutingAndSearchReachability() {
-        let safetyAnchors: [SettingsAnchor] = [
-            .blockControlWhileLocked,
-            .safetyAlerts,
-            .sensorAlerts,
-            .alertsOnlyWhenAway,
-            .doorbellAutoView,
-            .doorbellChime,
-            .doorbellAutoCloseSeconds,
-            .notificationPermission,
-            .allOffScope,
-            .advancedDeviceWrites,
-            .allowURLControl,
-        ]
-        for anchor in safetyAnchors {
-            #expect(anchor.tab == .privacy, "\(anchor.rawValue) should route to .privacy")
-        }
-
-        let aboutAnchors: [SettingsAnchor] = [
-            .aboutVersion,
-            .softwareUpdate,
-            .setupGuide,
-            .privacyNotes,
-            .copyDiagnostics,
-            .scanUnsupportedDevices,
-            .signOut,
-            .quitApp,
-        ]
-        for anchor in aboutAnchors {
-            #expect(anchor.tab == .about, "\(anchor.rawValue) should route to .about")
-        }
-
-        let queries: [(String, SettingsAnchor)] = [
-            ("全关范围", .allOffScope),
-            ("all off scope", .allOffScope),
-            ("打开高风险设备的额外控制", .advancedDeviceWrites),
-            ("允许外部链接直接控制设备", .allowURLControl),
-            ("menumijia", .allowURLControl),
-            ("高级门铃选项", .doorbellAutoCloseSeconds),
-            ("守护提醒", .safetyAlerts),
-            ("重新查看初始设置引导", .setupGuide),
-            ("复制排障信息", .copyDiagnostics),
-            ("隐去账号", .copyDiagnostics),
-            ("退出并清除所有账号与密钥", .signOut),
-            ("高级排障", .signOut),
-        ]
-        let demoAvailability = SettingsSearchAvailability(
-            backend: .demo,
-            hiddenDeviceCount: 0,
-            storedPanelTheme: PanelTheme.classic.rawValue,
-            liquidGlassAvailable: true
-        )
-        for (query, expectedAnchor) in queries {
-            let outcome = SettingsSearch.search(query, availability: demoAvailability)
-            #expect(
-                outcome.hits.contains { $0.anchor == expectedAnchor },
-                "「\(query)」should reach \(expectedAnchor.rawValue), got \(outcome.hits.map(\.anchor.rawValue))"
-            )
-            #expect(demoAvailability.isReachable(expectedAnchor))
-        }
+    @Test("Deep-link anchors route to their canonical Settings tabs")
+    func anchorRouting() {
+        #expect(SettingsAnchor.miAccount.tab == .connection)
+        #expect(SettingsAnchor.miCloudRegion.tab == .connection)
+        #expect(SettingsAnchor.advancedDeviceWrites.tab == .privacy)
+        #expect(SettingsAnchor.softwareUpdate.tab == .about)
+        #expect(SettingsAnchor.scanUnsupportedDevices.tab == .about)
     }
 
-    @Test("Safety and About disclosures auto-expand for non-default values and search highlights")
+    @Test("Safety disclosures auto-expand for non-default doorbell timeout and preserve manual collapse")
     func disclosuresAutoExpand() {
         var defaultSafety = SafetySettingsDisclosure.State()
         defaultSafety.applyInitialDefaultsIfNeeded(doorbellPopupSeconds: HomeStore.defaultDoorbellPopupSeconds)
@@ -115,24 +61,6 @@ struct SettingsSafetyAndAboutTests {
         customDoorbellSafety.isDoorbellAdvancedExpanded = false
         customDoorbellSafety.applyInitialDefaultsIfNeeded(doorbellPopupSeconds: 30)
         #expect(!customDoorbellSafety.isDoorbellAdvancedExpanded)
-
-        defaultSafety.expandForHighlightIfNeeded(.safetyAlerts)
-        #expect(!defaultSafety.isDoorbellAdvancedExpanded)
-        #expect(!defaultSafety.isAllOffScopeExpanded)
-
-        defaultSafety.expandForHighlightIfNeeded(.doorbellAutoCloseSeconds)
-        #expect(defaultSafety.isDoorbellAdvancedExpanded)
-        #expect(!defaultSafety.isAllOffScopeExpanded)
-
-        defaultSafety.expandForHighlightIfNeeded(.allOffScope)
-        #expect(defaultSafety.isAllOffScopeExpanded)
-
-        var aboutState = AboutSettingsDisclosure.State()
-        #expect(!aboutState.isResetExpanded)
-        aboutState.expandForHighlightIfNeeded(.copyDiagnostics)
-        #expect(!aboutState.isResetExpanded)
-        aboutState.expandForHighlightIfNeeded(.signOut)
-        #expect(aboutState.isResetExpanded)
     }
 
     @Test("All Off Scope lists configurable devices, keeps closed writable valves configurable, and updates included count")

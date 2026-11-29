@@ -20,7 +20,6 @@ import {
 } from "../src/ui/cloudRefresh.js";
 import { getHostApplyCommand, homeProviderFor } from "../src/ui/commandDispatch.js";
 import {
-  CONNECTIONS_DIAG_SEARCH_ANCHORS,
   CUSTOM_HOME_TITLE_STORAGE_KEY,
   addOrUpdateMiAccountOnHost,
   bindConnectionsAndDiagEvents,
@@ -33,7 +32,6 @@ import {
   resolveHostMiAccounts,
 } from "../src/ui/connectionsAndDiagView.js";
 import { hasPendingMiVaultDeletion } from "../src/ui/speechGuard.js";
-import { searchSettings } from "../src/ui/settingsSearch.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import {
@@ -290,8 +288,8 @@ afterEach(async () => {
   }
 });
 
-describe("W4 Contract: zero-conflict exports, search anchors & custom panel top title", () => {
-  it("exports CONNECTIONS_DIAG_SEARCH_ANCHORS matching rendered [data-settings-anchor] nodes and supports standalone Settings mounting", () => {
+describe("W4 Contract: zero-conflict exports, deep-link anchors & custom panel top title", () => {
+  it("renders expected [data-settings-anchor] nodes and supports standalone Settings mounting", () => {
     const app = createMountedApp({});
     const hostDiv = document.createElement("div");
     document.body.appendChild(hostDiv);
@@ -305,15 +303,16 @@ describe("W4 Contract: zero-conflict exports, search anchors & custom panel top 
       escapeHtml: (v) => app.escapeHtml(v),
     });
 
-    assert.equal(CONNECTIONS_DIAG_SEARCH_ANCHORS.length, 6);
-    for (const spec of CONNECTIONS_DIAG_SEARCH_ANCHORS) {
-      const expectedTab = spec.anchor === "dashboardTitle" ? "general" : "connection";
-      assert.equal(spec.tab, expectedTab, `Anchor "${spec.anchor}" must target [data-settings-panel="${expectedTab}"]`);
-      const el = hostDiv.querySelector(`[data-settings-anchor="${spec.anchor}"]`);
-      assert.ok(el, `default Demo DOM must include [data-settings-anchor="${spec.anchor}"]`);
-      assert.equal(spec.title.length, 3);
-      assert.equal(spec.section.length, 3);
-      assert.ok(spec.synonyms.length >= 5);
+    for (const anchor of [
+      "miMultiAccounts",
+      "haDisconnect",
+      "dualSourceFusion",
+      "dashboardTitle",
+      "scanUnsupportedDevices",
+      "copyDiagnostics",
+    ]) {
+      const el = hostDiv.querySelector(`[data-settings-anchor="${anchor}"]`);
+      assert.ok(el, `default Demo DOM must include [data-settings-anchor="${anchor}"]`);
     }
     assert.equal(
       hostDiv.querySelector<HTMLButtonElement>("#btn-disconnect-ha")?.disabled,
@@ -2809,7 +2808,7 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
     assertMissing(app.root.querySelector("#conn-diag-markdown-preview"));
   });
 
-  it("mounts interactively inside real openSettingsSheet('connection') and jumps via Settings full-text search", async () => {
+  it("mounts interactively inside real openSettingsSheet('connection') and jumps via About deep-link buttons", async () => {
     let clipboardText = "";
     (navigator as unknown as { clipboard?: unknown }).clipboard = {
       writeText: async (text: string) => {
@@ -2819,32 +2818,12 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
 
     const app = createMountedApp({});
 
-    for (const [query, anchor, expectedTab] of [
-      ["多账号", "miMultiAccounts", "connection"],
-      ["断开连接", "haDisconnect", "connection"],
-      ["双源融合", "dualSourceFusion", "connection"],
-      ["面板标题", "dashboardTitle", "general"],
-      ["扫描未能显示的设备", "scanUnsupportedDevices", "connection"],
-      ["复制脱敏诊断报告", "copyDiagnostics", "connection"],
-    ] as const) {
-      const outcome = searchSettings(query);
-      const hit = outcome.hits.find((h) => h.anchor === anchor);
-      assert.ok(hit, `Expected searchSettings("${query}") to match "${anchor}"`);
-      assert.equal(hit.tab, expectedTab);
-    }
+    app.openSettingsSheet("about");
+    assert.equal(app.settingsTab, "about");
 
-    app.openSettingsSheet("general");
-    assert.equal(app.settingsTab, "general");
-
-    const searchInput = app.root.querySelector<HTMLInputElement>("#settings-search-input");
-    assert.ok(searchInput);
-    searchInput.value = "复制脱敏诊断报告";
-    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    await settleUi(2);
-
-    const searchHit = app.root.querySelector<HTMLElement>('[data-settings-search-hit="copyDiagnostics"]');
-    assert.ok(searchHit, "Settings search dropdown renders copyDiagnostics hit");
-    searchHit.click();
+    const jumpDiagBtn = app.root.querySelector<HTMLButtonElement>("#btn-about-jump-diagnostics");
+    assert.ok(jumpDiagBtn, "About tab renders diagnostics deep-link button");
+    jumpDiagBtn.click();
     await settleUi(2);
 
     assert.equal(app.settingsTab, "connection");
@@ -2856,11 +2835,18 @@ describe("W4 Scanner & Diagnostics UI: cross-account scan, context-switch auto-c
     const connPanel = app.root.querySelector<HTMLElement>('[data-settings-panel="connection"]');
     const genPanel = app.root.querySelector<HTMLElement>('[data-settings-panel="general"]');
     assert.ok(connPanel && genPanel);
-    for (const spec of CONNECTIONS_DIAG_SEARCH_ANCHORS) {
-      const hostPanel = spec.tab === "general" ? genPanel : connPanel;
+    for (const [anchor, tab] of [
+      ["miMultiAccounts", "connection"],
+      ["haDisconnect", "connection"],
+      ["dualSourceFusion", "connection"],
+      ["dashboardTitle", "general"],
+      ["scanUnsupportedDevices", "connection"],
+      ["copyDiagnostics", "connection"],
+    ] as const) {
+      const hostPanel = tab === "general" ? genPanel : connPanel;
       assert.ok(
-        hostPanel.querySelector(`[data-settings-anchor="${spec.anchor}"]`),
-        `[data-settings-panel="${spec.tab}"] must contain [data-settings-anchor="${spec.anchor}"]`,
+        hostPanel.querySelector(`[data-settings-anchor="${anchor}"]`),
+        `[data-settings-panel="${tab}"] must contain [data-settings-anchor="${anchor}"]`,
       );
     }
 

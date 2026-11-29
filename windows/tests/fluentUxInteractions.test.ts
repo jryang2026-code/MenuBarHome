@@ -409,12 +409,7 @@ describe("Fluent UX & Interaction Holistic Contract", () => {
     assert.equal(haSecondaryDetails.open, false);
     assert.ok(haSecondaryDetails.querySelector("#settings-ha-url"));
 
-    const searchInput = element<HTMLInputElement>("#settings-search-input");
-    searchInput.value = "Home Assistant URL";
-    searchInput.dispatchEvent(new window.Event("input", { bubbles: true }));
-    element<HTMLButtonElement>('[data-settings-search-hit="haServerAddress"]').click();
-    assert.equal(haSecondaryDetails.open, true);
-
+    haSecondaryDetails.open = true;
     app.render();
     assert.equal(
       element<HTMLDetailsElement>('details.cc-conn-secondary[data-conn-section="homeAssistant"]').open,
