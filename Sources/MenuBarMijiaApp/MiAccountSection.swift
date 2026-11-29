@@ -375,7 +375,6 @@ public struct MiAccountSection: View {
                 role: .destructive
             ) {
                 pendingLogoutConfirmation = nil
-                UnsupportedDeviceScanner.shared.reset()
                 switch confirmation {
                 case .account(let account):
                     store.logoutMiAccount(id: account.id)
@@ -462,7 +461,6 @@ public struct MiAccountSection: View {
         expectedGeneration: Int?,
         expectedPauseItemKeys: Set<String>?
     ) async {
-        UnsupportedDeviceScanner.shared.reset()
         let outcome = await store.removeMiAccount(
             id: accountId,
             pauseConfirmed: pauseConfirmed,

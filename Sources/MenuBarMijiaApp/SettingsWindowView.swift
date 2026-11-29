@@ -127,10 +127,6 @@ public struct SettingsWindowView: View {
         })
         .animation(AppleMotion.resolve(.pressFeedback, reduceMotion: reduceMotion), value: store.toastNotice)
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
-        // Errors shown while the window is open still reach the diagnostics ring buffer (#45).
-        .onChange(of: store.toastNotice?.id) { _, _ in
-            AppDiagnosticsLog.shared.record(store.toastNotice)
-        }
         .onChange(of: tab) { _, newTab in
             if let highlight = anchorFocus.highlight, highlight.tab.canonicalTab != newTab {
                 anchorFocus.endHighlight()
@@ -582,7 +578,6 @@ private struct GeneralSettingsTab: View {
     let store: HomeStore
     @Binding var advancedDisplay: GeneralSettingsDisclosure.State
     @Environment(\.effectiveReduceMotion) private var reduceMotion
-    @State private var showNotificationRationale = false
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
     @AppStorage(PanelTheme.storageKey) private var panelThemeRaw: String = PanelTheme.defaultValue.rawValue
     @AppStorage(PanelHeight.storageKey) private var panelHeightRaw: String = PanelHeight.standard.rawValue
@@ -590,7 +585,6 @@ private struct GeneralSettingsTab: View {
     @AppStorage(SoundFeedback.storageKey) private var soundFeedbackEnabled = false
     @AppStorage(TemperatureUnitPreference.storageKey) private var temperatureUnitRaw = TemperatureUnitPreference.system.rawValue
 
-    private var notifications: NotificationPermissionState { .shared }
     private var hotkey: HotkeySettingsState { .shared }
     @MainActor private var launchAtLogin: LaunchAtLoginCoordinator { .live(store: store) }
 
@@ -914,43 +908,7 @@ private struct GeneralSettingsTab: View {
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
             }
-
-            SettingsSection(title: L10n.tr("家庭健康周报", "Weekly Health Report")) {
-                SettingsToggleRow(
-                    title: L10n.tr("每周日晚发送家庭健康周报", "Send a weekly home health report on Sunday evening"),
-                    isOn: Binding(
-                        get: { store.enableWeeklyHealthReport },
-                        set: { enabled in
-                            store.enableWeeklyHealthReport = enabled
-                            if enabled { askForNotificationsIfNeeded() }
-                        }
-                    )
-                )
-
-                HStack {
-                    Spacer()
-                    Button(L10n.tr("导出本周周报…", "Export This Week's Report…")) {
-                        WeeklyHealthReportExport.save(store.weeklyHealthReport())
-                    }
-                    .buttonStyle(PillActionButtonStyle())
-                }
-
-                if showNotificationRationale {
-                    NotificationRationaleCard(
-                        onDismiss: { showNotificationRationale = false },
-                        onAllow: {
-                            showNotificationRationale = false
-                            Task {
-                                _ = await HotkeyAndNotificationManager.shared.requestNotificationAuthorization()
-                            }
-                        }
-                    )
-                }
-            }
-
-            EnergySettingsSection(store: store)
         }
-        .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }
         .onAppear {
             advancedDisplay.applyInitialNonDefaultIfNeeded(
                 panelTheme: panelTheme,
@@ -965,33 +923,6 @@ private struct GeneralSettingsTab: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin.refresh()
         }
-    }
-
-    /// In-app explanation first, system prompt second (#55).
-    private func askForNotificationsIfNeeded() {
-        if HotkeyAndNotificationManager.hasRequestedNotificationAuthorization {
-            // Asked before: only show the system prompt when macOS can still present it.
-            if notifications.canRequest {
-                Task { _ = await HotkeyAndNotificationManager.shared.requestNotificationAuthorization() }
-            }
-            return
-        }
-        // A denial made in System Settings has nothing left to ask; the permission row offers the repair link.
-        if notifications.isDenied { return }
-        showNotificationRationale = true
-    }
-}
-
-/// Saves the weekly report as Markdown wherever the user picks (#182).
-@MainActor
-enum WeeklyHealthReportExport {
-    static func save(_ report: WeeklyHealthReport, now: Date = Date()) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
-        let stamp = now.formatted(.iso8601.year().month().day())
-        panel.nameFieldStringValue = L10n.tr("家庭健康周报-\(stamp).md", "home-health-\(stamp).md")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? report.markdown().write(to: url, atomically: true, encoding: .utf8)
     }
 }
 
@@ -2362,75 +2293,12 @@ enum AboutSettingsDisclosure {
     }
 }
 
-enum UnsupportedDeviceGrouping {
-    struct Group: Identifiable, Equatable, Sendable {
-        let reason: UnsupportedDevice.Reason
-        let title: String
-        let devices: [UnsupportedDevice]
-
-        var id: String { reason.rawValue }
-        var count: Int { devices.count }
-    }
-
-    static func group(_ devices: [UnsupportedDevice]) -> [Group] {
-        guard !devices.isEmpty else { return [] }
-        let bucketed = Dictionary(grouping: devices, by: \.reason)
-        return UnsupportedDevice.Reason.allCases.compactMap { reason in
-            guard let items = bucketed[reason], let first = items.first else { return nil }
-            return Group(reason: reason, title: first.reasonText, devices: items)
-        }
-    }
-}
-
-private struct ScannerResetKey: Equatable {
-    let homeBackend: HomeBackend
-    let accountIDs: [String]
-    let hasEnabledHASource: Bool
-    let serverURL: String
-}
-
-private struct DiagnosticsRefreshKey: Equatable {
-    let hasHASource: Bool
-    let unsupportedDevices: [UnsupportedDevice]
-    let errorTimestamps: [Date]
-    let deviceCount: Int
-    let onlineCount: Int
-    let hiddenCount: Int
-    let language: AppLanguage
-}
-
 private struct AboutSettingsTab: View {
     let store: HomeStore
     @Binding var disclosure: AboutSettingsDisclosure.State
     @Environment(\.settingsUnsavedChanges) private var unsaved
     @State private var didCopy = false
-    @State private var showsDiagnosticsPreview = false
-    @State private var diagnosticsPreviewMarkdown = ""
     @State private var confirmsRevoke = false
-
-    private var scanner: UnsupportedDeviceScanner { .shared }
-    private var errorLog: AppDiagnosticsLog { .shared }
-
-    private var scannerResetKey: ScannerResetKey {
-        ScannerResetKey(
-            homeBackend: store.homeBackend,
-            accountIDs: store.enabledMiAccounts.map(\.id),
-            hasEnabledHASource: store.hasEnabledHASource,
-            serverURL: store.serverURLString
-        )
-    }
-
-    private var diagnosticsRefreshKey: DiagnosticsRefreshKey {
-        DiagnosticsRefreshKey(
-            hasHASource: store.hasHASource,
-            unsupportedDevices: scanner.devices,
-            errorTimestamps: errorLog.errorTimestamps,
-            deviceCount: store.devices.count,
-            onlineCount: store.onlineDeviceCount,
-            hiddenCount: store.hiddenDevices.count,
-            language: store.effectiveLanguage
-        )
-    }
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -2444,31 +2312,10 @@ private struct AboutSettingsTab: View {
         let _ = store.effectiveLanguage
 
         aboutContent
-            .onAppear {
-                scanner.invalidateIfContextChanged(for: store)
-                refreshDiagnosticsPreviewIfNeeded()
-            }
-            .onChange(of: showsDiagnosticsPreview) { _, isExpanded in
-                guard isExpanded else { return }
-                scanner.invalidateIfContextChanged(for: store)
-                diagnosticsPreviewMarkdown = buildDiagnosticsMarkdown()
-            }
-            .onChange(of: scannerResetKey) { _, _ in
-                scanner.reset()
-                refreshDiagnosticsPreviewIfNeeded()
-            }
-            .onChange(of: diagnosticsRefreshKey) { oldKey, newKey in
-                if oldKey.hasHASource != newKey.hasHASource {
-                    scanner.invalidateIfContextChanged(for: store)
-                }
-                refreshDiagnosticsPreviewIfNeeded()
-            }
             .alert(L10n.tr("退出米家并清除 HA 密钥？", "Sign out of Xiaomi Home and clear HA key?"), isPresented: $confirmsRevoke) {
                 Button(L10n.tr("取消", "Cancel"), role: .cancel) {}
                 Button(L10n.tr("退出并清除", "Sign Out & Clear"), role: .destructive) {
-                    scanner.reset()
                     store.signOutAndRevokeAll()
-                    refreshDiagnosticsPreviewIfNeeded()
                 }
             } message: {
                 Text(L10n.tr(
@@ -2493,8 +2340,6 @@ private struct AboutSettingsTab: View {
             aboutPrivacy
 
             aboutDiagnostics
-
-            aboutUnsupportedDevices
 
             aboutAdvancedReset
 
@@ -2575,56 +2420,20 @@ private struct AboutSettingsTab: View {
 
     private var aboutPrivacy: some View {
         SettingsSection(title: L10n.tr("隐私", "Privacy")) {
-            privacyBullet(L10n.tr("诊断报告不含设备 ID、令牌、服务器地址或账号信息。", "Diagnostics never include device IDs, tokens, server addresses or account info."))
+            privacyBullet(L10n.tr("诊断信息仅在本机脱敏生成并复制到剪贴板，不含设备 ID、令牌或账号信息。", "Diagnostics are redacted locally and copied to the clipboard only; no device IDs, tokens, or account info are included."))
             privacyBullet(L10n.tr("演示模式完全离线，不发起任何网络请求。", "Demo mode is fully offline and sends no requests."))
-            privacyBullet(L10n.tr("最近错误只记录次数与时间，不保存错误原文。", "Recent errors are counted by time only; the raw text is not stored."))
         }
     }
 
-    @ViewBuilder
     private var aboutDiagnostics: some View {
-        let errorTimestamps = errorLog.errorTimestamps
-
         SettingsSection(title: L10n.tr("诊断与排障工具", "Diagnostics & Troubleshooting")) {
-            // One action per row, explanation on the left, like every other settings row.
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("反馈问题", "Report a Problem"))
-                    Text(L10n.tr("打开 GitHub 新建问题，并复制脱敏诊断", "Opens GitHub and copies redacted diagnostics"))
+                    Text(L10n.tr("复制诊断信息", "Copy Diagnostics"))
+                    Text(L10n.tr("仅在本机生成脱敏摘要并复制到剪贴板，不上传任何数据", "Redacts locally and copies a plain-text summary to the clipboard; nothing leaves this Mac"))
                         .font(.system(size: DesignTokens.TypeSize.caption))
                         .foregroundStyle(DesignTokens.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Button {
-                    openFeedbackIssue()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "exclamationmark.bubble")
-                        Text(L10n.tr("反馈问题", "Report a Problem"))
-                    }
-                }
-                .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-            }
-
-            Divider().overlay(Color.primary.opacity(0.06))
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("复制脱敏诊断报告", "Copy Diagnostics Report"))
-                    Text(L10n.tr("不含账号、密钥与设备 ID", "No accounts, keys or device IDs"))
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let lastErrorAt = errorTimestamps.last {
-                        Text(L10n.tr(
-                            "近期错误：\(errorTimestamps.count) 次（最近一次 \(lastErrorAt.formatted(date: .abbreviated, time: .shortened))）",
-                            "Recent errors: \(errorTimestamps.count), latest \(lastErrorAt.formatted(date: .abbreviated, time: .shortened))"
-                        ))
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .monospacedDigit()
-                    }
                 }
                 Spacer(minLength: 8)
                 if didCopy {
@@ -2642,114 +2451,6 @@ private struct AboutSettingsTab: View {
                     }
                 }
                 .buttonStyle(PillActionButtonStyle())
-            }
-
-            DisclosureGroup(isExpanded: $showsDiagnosticsPreview) {
-                Text(diagnosticsPreviewMarkdown)
-                    .font(.system(size: DesignTokens.TypeSize.control, design: .monospaced))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(
-                        Color.primary.opacity(0.04),
-                        in: RoundedRectangle(cornerRadius: DesignTokens.Radius.inset, style: .continuous)
-                    )
-                    .padding(.top, 4)
-            } label: {
-                Text(L10n.tr("预览排障报告内容", "Preview Diagnostics Report"))
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    .foregroundStyle(DesignTokens.secondaryText)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var aboutUnsupportedDevices: some View {
-        let unsupportedGroups = UnsupportedDeviceGrouping.group(scanner.devices)
-
-        SettingsSection(title: L10n.tr("未能显示在面板的设备", "Devices Not Shown in the Panel"), anchor: .scanUnsupportedDevices) {
-            Text(L10n.tr(
-                "查找未在面板显示的设备",
-                "Find devices the panel doesn't show"
-            ))
-            .font(.system(size: DesignTokens.TypeSize.caption))
-            .foregroundStyle(DesignTokens.secondaryText)
-            .fixedSize(horizontal: false, vertical: true)
-
-            HStack {
-                if let scannedAt = scanner.lastScannedAt, !scanner.isScanning {
-                    Text(L10n.tr("上次扫描：\(scannedAt.formatted(date: .abbreviated, time: .shortened))", "Last scan: \(scannedAt.formatted(date: .abbreviated, time: .shortened))"))
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-                Spacer()
-                Button(scanner.isScanning
-                       ? L10n.tr("扫描中…", "Scanning…")
-                       : L10n.tr("扫描未能显示的设备", "Scan Hidden Devices")) {
-                    Task { await scanner.scan(store: store) }
-                }
-                .buttonStyle(PillActionButtonStyle())
-                .disabled(scanner.isScanning)
-            }
-
-            if let error = scanner.errorMessage {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !scanner.isScanning && scanner.lastScannedAt != nil && unsupportedGroups.isEmpty && scanner.errorMessage == nil {
-                Label(L10n.tr("没有发现被跳过的设备", "No skipped devices found"), systemImage: "checkmark.circle.fill")
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.green)
-            }
-
-            ForEach(unsupportedGroups) { group in
-                VStack(alignment: .leading, spacing: 6) {
-                    Divider().overlay(Color.primary.opacity(0.06))
-
-                    HStack(spacing: 6) {
-                        Text(group.title)
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                        Spacer()
-                        Text(L10n.tr("\(group.count) 台", "\(group.count) device(s)"))
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .monospacedDigit()
-                    }
-
-                    ForEach(group.devices) { device in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "questionmark.square.dashed")
-                                .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                                .foregroundStyle(DesignTokens.secondaryText)
-                                .frame(width: 18)
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(device.name)
-                                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                                Text(device.model.isEmpty ? L10n.tr("未知型号", "Unknown model") : device.model)
-                                    .font(.system(size: DesignTokens.TypeSize.caption))
-                                    .foregroundStyle(DesignTokens.secondaryText)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-
-                            Spacer()
-
-                            if let url = UnsupportedDeviceFeedbackURL.make(for: device) {
-                                Link(destination: url) {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "arrow.up.right.square")
-                                        Text(L10n.tr("去 GitHub 反馈", "Report on GitHub"))
-                                    }
-                                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -2821,92 +2522,12 @@ private struct AboutSettingsTab: View {
         }
     }
 
-    private func refreshDiagnosticsPreviewIfNeeded() {
-        guard showsDiagnosticsPreview else { return }
-        diagnosticsPreviewMarkdown = buildDiagnosticsMarkdown()
-    }
-
-    private func buildDiagnosticsMarkdown() -> String {
-        let info = Bundle.main.infoDictionary
-        let models = Dictionary(grouping: store.devices, by: { $0.model })
-            .map { DiagnosticsReportBuilder.ModelCount(model: $0.key, count: $0.value.count) }
-        let crashTimestamps = DiagnosticsReportBuilder.crashTimestamps(
-            from: AppDiagnosticsLog.crashReportStamps()
-        )
-        let input = DiagnosticsReportBuilder.Input(
-            appVersion: info?["CFBundleShortVersionString"] as? String ?? "dev",
-            buildNumber: info?["CFBundleVersion"] as? String ?? "-",
-            macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            backendTitle: store.connectionSourceSummary,
-            miCloudRegion: store.hasMiSource ? store.miCloudRegion.title : "-",
-            deviceCount: store.devices.count,
-            onlineDeviceCount: store.onlineDeviceCount,
-            hiddenDeviceCount: store.hiddenDevices.count,
-            models: models,
-            unsupported: scanner.devices,
-            recentErrorCount: errorLog.errorTimestamps.count,
-            lastErrorAt: errorLog.errorTimestamps.last,
-            recentCrashTimestamps: crashTimestamps,
-            extraSettings: [
-                L10n.tr("快捷键", "Shortcut") + ": " + HotkeyPreferences.load().displayString,
-            ],
-            miHomeCount: store.hasMiSource ? store.homes.count : nil,
-            miSharedHomeCount: store.hasMiSource ? store.homes.filter(\.isSharedHome).count : nil,
-            isMiHomeFiltered: store.hasMiSource && store.selectedMiHomeId != nil,
-            transportSummary: DeviceTransportSummary.summarize(
-                store.deviceTransportDiagnostics,
-                localNetworkBlocks: store.effectiveLocalNetworkBlocks
-            )
-        )
-        return DiagnosticsReportBuilder.markdown(input)
-    }
-
     private func copyDiagnostics() {
-        scanner.invalidateIfContextChanged(for: store)
-        let markdown = buildDiagnosticsMarkdown()
-        if showsDiagnosticsPreview {
-            diagnosticsPreviewMarkdown = markdown
-        }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(markdown, forType: .string)
+        _ = EmptyPanelDiagnosisPresenter.copyDiagnosticsToClipboard(store: store, showToast: false)
         didCopy = true
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
             didCopy = false
         }
-    }
-
-    /// What the one-click feedback link carries into a GitHub issue (#29).
-    ///
-    /// Only counts and closed-set labels: the block cannot name a device, a home, a host or an
-    /// account, so there is nothing here to redact (the builder still runs its scrubber as a backstop).
-    private func buildFeedbackDiagnostics() -> FeedbackDiagnostics {
-        FeedbackDiagnosticsComposer.make(
-            store: store,
-            appVersion: appVersion,
-            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            errorTimestamps: errorLog.errorTimestamps,
-            crashCount: DiagnosticsReportBuilder.crashSummary(
-                DiagnosticsReportBuilder.crashTimestamps(from: AppDiagnosticsLog.crashReportStamps())
-            ).count,
-            transport: DeviceTransportSummary.summarize(
-                store.deviceTransportDiagnostics,
-                localNetworkBlocks: store.effectiveLocalNetworkBlocks
-            )
-        )
-    }
-
-    /// Opens the prefilled issue in the browser and puts the same block on the pasteboard.
-    ///
-    /// Nothing is filed here: the person reads the form and presses Submit, which is also why the
-    /// clipboard copy matters — a form that ignores the prefill would otherwise lose the block.
-    private func openFeedbackIssue() {
-        let diagnostics = buildFeedbackDiagnostics()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(diagnostics.text, forType: .string)
-        guard let url = diagnostics.issueURL() else { return }
-        NSWorkspace.shared.open(url)
     }
 }

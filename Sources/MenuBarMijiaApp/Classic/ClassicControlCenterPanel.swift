@@ -245,7 +245,6 @@ public struct ClassicControlCenterPanel: View {
     }
 
     private func handleToastNotice() {
-        AppDiagnosticsLog.shared.record(store.toastNotice)
         // #54: failures get an audible cue when the user opted into feedback sounds.
         if store.toastNotice?.isError == true {
             SoundFeedback.playFailure()
@@ -633,15 +632,6 @@ public struct ClassicControlCenterPanel: View {
                                                 removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
                                             ))
                                         }
-                                    }
-                                }
-                            }
-
-                            if !search.isSearching, !isEditingLayout {
-                                let unsupportedCount = UnsupportedDeviceScanner.shared.cachedUnsupportedCount(for: store)
-                                if unsupportedCount > 0 {
-                                    UnsupportedDevicesQuietRow(count: unsupportedCount) {
-                                        SettingsWindowOpener.shared.show(tab: .about, anchor: .scanUnsupportedDevices)
                                     }
                                 }
                             }

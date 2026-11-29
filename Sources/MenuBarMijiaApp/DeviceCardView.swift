@@ -806,8 +806,7 @@ public struct DeviceCardView: View {
     // MARK: - 4. Smart Plug (Coffee Machine) Controls
 
     private func plugDrawer(_ spec: PlugSpec) -> some View {
-        let todayKwh = store.energyHistory.todayKwh(forDevice: device.id)
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.tr("实时功率", "Live Power"))
@@ -818,22 +817,11 @@ public struct DeviceCardView: View {
                         .monospacedDigit()
                 }
 
-                Divider().frame(height: 22)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("今日用电", "Today"))
-                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(todayKwh.map { String(format: "%.2f kWh", $0) } ?? "—")
-                        .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                }
-
                 if let totalKwh = spec.energyKwh, totalKwh.isFinite, totalKwh >= 0 {
                     Divider().frame(height: 22)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.tr("累计电量", "Total"))
+                        Text(L10n.tr("累计电量", "Cumulative"))
                             .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                             .foregroundStyle(.secondary)
                         Text(String(format: "%.2f kWh", totalKwh))

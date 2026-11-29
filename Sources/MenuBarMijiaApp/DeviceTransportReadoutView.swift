@@ -454,7 +454,7 @@ struct XiaomiLANTransportSummaryRow: View {
         }
     }
 
-    static func summaryLine(_ summary: DiagnosticsReportBuilder.TransportSummary) -> String {
+    static func summaryLine(_ summary: DeviceTransportSummary.TransportSummary) -> String {
         var parts: [String] = [
             L10n.tr("直连 \(summary.lanDeviceCount) 台", "LAN \(summary.lanDeviceCount)"),
             L10n.tr("云端 \(summary.cloudDeviceCount) 台", "Cloud \(summary.cloudDeviceCount)")

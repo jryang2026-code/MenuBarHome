@@ -3,13 +3,12 @@ import Observation
 import SwiftUI
 
 /// Addressable setting sections that non-search links (empty-panel diagnosis, device drawers,
-/// update banners, and the unsupported-devices row) can jump straight to in the ⌘, window.
+/// and update banners) can jump straight to in the ⌘, window.
 enum SettingsAnchor: String, CaseIterable, Hashable, Sendable {
     case miAccount
     case miCloudRegion
     case advancedDeviceWrites
     case softwareUpdate
-    case scanUnsupportedDevices
 
     /// The category page that renders this row.
     var tab: SettingsTab {
@@ -18,7 +17,7 @@ enum SettingsAnchor: String, CaseIterable, Hashable, Sendable {
             return .connection
         case .advancedDeviceWrites:
             return .privacy
-        case .softwareUpdate, .scanUnsupportedDevices:
+        case .softwareUpdate:
             return .about
         }
     }

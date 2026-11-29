@@ -80,15 +80,6 @@ struct PreReleaseMacOSUIFixesTests {
         #expect(await mock.executedCommands.count == cmdsBeforeLink)
         #expect(store.toastNotice?.isError == false)
 
-        let scanner = UnsupportedDeviceScanner.shared
-        defer { scanner.reset() }
-        store.homeBackend = .demo
-        await scanner.scan(store: store)
-        #expect(scanner.lastScannedAt != nil)
-        store.serverURLString = "https://other-ha.example:8123"
-        scanner.invalidateIfContextChanged(for: store)
-        #expect(scanner.lastScannedAt == nil && !scanner.isScanning)
-
         let rooms = [RoomArea(id: "living", name: "客厅", sortOrder: 0), RoomArea(id: "bedroom", name: "卧室", sortOrder: 1), RoomArea(id: "study", name: "书房", sortOrder: 2)]
         let favDevices = [
             SmartDevice(id: "l1", name: "客厅灯", roomId: "living", roomName: "客厅", model: "m", isOnline: true, kind: .light(LightSpec(entityId: "light.l1", isOn: true))),

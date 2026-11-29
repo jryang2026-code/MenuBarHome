@@ -42,7 +42,6 @@ struct SettingsSafetyAndAboutTests {
         #expect(SettingsAnchor.miCloudRegion.tab == .connection)
         #expect(SettingsAnchor.advancedDeviceWrites.tab == .privacy)
         #expect(SettingsAnchor.softwareUpdate.tab == .about)
-        #expect(SettingsAnchor.scanUnsupportedDevices.tab == .about)
     }
 
     @Test("Safety disclosures start collapsed by default")
@@ -190,28 +189,6 @@ struct SettingsSafetyAndAboutTests {
         store.selectRoom("living")
         #expect(store.allOffIncludedDevices.count == 4)
         #expect(store.allOffTargets.map(\.id) == ["living_on"])
-    }
-
-    @Test("Unsupported device scan results group deterministically by reason with localized titles and counts")
-    func unsupportedDeviceGroupingByReason() {
-        let items: [UnsupportedDevice] = [
-            UnsupportedDevice(id: "d1", name: "客厅蓝牙网关", model: "xiaomi.gateway.v1", reason: .filteredDuplicate),
-            UnsupportedDevice(id: "d2", name: "智能香薰机", model: "hl.aromatherapy.v2", reason: .unknownModel),
-            UnsupportedDevice(id: "d3", name: "厨房燃气表", model: "miot.meter.v1", reason: .noControllableItems),
-            UnsupportedDevice(id: "d4", name: "卧室蓝牙音箱", model: "xiaomi.speaker.v3", reason: .unknownModel),
-        ]
-
-        #expect(UnsupportedDeviceGrouping.group([]).isEmpty)
-
-        L10n.$overrideLanguage.withValue(.zhHans) {
-            let groups = UnsupportedDeviceGrouping.group(items)
-            #expect(groups.map(\.reason) == [.unknownModel, .noControllableItems, .filteredDuplicate])
-            #expect(groups.map(\.count) == [2, 1, 1])
-            #expect(groups[0].title == "没有取到米家设备规格")
-            #expect(groups[0].devices.map(\.id) == ["d2", "d4"])
-            #expect(groups[1].title == "该设备没有向云端开放可控项")
-            #expect(groups[2].devices.map(\.id) == ["d1"])
-        }
     }
 
     @Test("Top update prompt banner covers release badges and update failures on non-About tabs with unified View Update action")

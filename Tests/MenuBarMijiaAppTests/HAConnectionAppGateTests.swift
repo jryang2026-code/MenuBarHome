@@ -149,58 +149,7 @@ struct HAConnectionAppGateTests {
         #expect(await mock.executedCommands.count == commandsBefore)
     }
 
-    // MARK: - 3. UnsupportedDeviceScanner (Disabled HA & Mid-Flight Disable)
-
-    @Test("UnsupportedDeviceScanner skips disabled Home Assistant and drops in-flight HA scan findings when disabled mid-scan")
-    func unsupportedDeviceScannerSkipsDisabledHAAndDropsMidFlightScan() async throws {
-        var snapshot = SynthesizedHome(devices: [])
-        snapshot.isInitialLoadComplete = true
-        let (store, _, _) = try Self.makeHAStore(snapshot: snapshot)
-
-        let scanner = UnsupportedDeviceScanner.shared
-        scanner.reset()
-        defer {
-            scanner.homeAssistantScanOverride = nil
-            scanner.reset()
-        }
-
-        let scanGate = AsyncGate()
-        scanner.homeAssistantScanOverride = { _, _, _ in
-            await scanGate.enterAndWait()
-            return [UnsupportedDevice(id: "ha-unsupported-1", name: "扫地机", model: "roborock.s8", reason: .unsupportedEntities)]
-        }
-
-        // 1. Start scan while HA is enabled, then disable HA mid-flight: late result must be dropped!
-        let midFlightTask = Task {
-            await scanner.scan(store: store)
-        }
-        await scanGate.waitUntilEntered()
-        #expect(await scanGate.callCount == 1)
-
-        _ = store.setHAConnectionEnabled(false)
-        await scanGate.release()
-        await midFlightTask.value
-
-        #expect(scanner.devices.isEmpty)
-        #expect(scanner.errorMessage == nil)
-
-        // 2. Scanning while HA is disabled makes ZERO calls to `homeAssistantScanOverride`!
-        await scanner.scan(store: store)
-        #expect(await scanGate.callCount == 1)
-        #expect(scanner.devices.isEmpty)
-
-        // 3. Re-enabling HA and scanning records findings; disabling HA invalidates cached context!
-        _ = store.setHAConnectionEnabled(true)
-        await scanner.scan(store: store)
-        #expect(await scanGate.callCount == 2)
-        #expect(scanner.devices.map(\.id) == ["ha-unsupported-1"])
-
-        _ = store.setHAConnectionEnabled(false)
-        scanner.invalidateIfContextChanged(for: store)
-        #expect(scanner.devices.isEmpty)
-    }
-
-    // MARK: - 4. CameraLivePanelController Teardown & Confirmation Copy
+    // MARK: - 3. CameraLivePanelController Teardown & Confirmation Copy
 
     @Test("CameraLivePanelController tears down active HA camera on disable and HADisableConnectionConfirmation renders exact copy")
     func cameraTeardownAndConfirmationCopy() async throws {

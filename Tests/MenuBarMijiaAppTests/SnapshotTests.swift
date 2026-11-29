@@ -306,7 +306,6 @@ struct SnapshotFixture {
     private let previousPanelHeight: String?
     private let previousQuickDrawerExpanded: Bool?
     private let previousAllowURLDirectControl: Bool?
-    private let previousErrorTimestamps: [Date]
 
     init(
         miSession: MiSession? = nil,
@@ -325,7 +324,6 @@ struct SnapshotFixture {
         previousPanelHeight = UserDefaults.standard.string(forKey: PanelHeight.storageKey)
         previousQuickDrawerExpanded = UserDefaults.standard.object(forKey: PanelPrefs.quickDrawerExpandedKey) as? Bool
         previousAllowURLDirectControl = UserDefaults.standard.object(forKey: URLDirectControl.allowDirectControlKey) as? Bool
-        previousErrorTimestamps = AppDiagnosticsLog.shared.errorTimestamps
         UserDefaults.standard.set(AppAppearance.system.rawValue, forKey: AppAppearance.storageKey)
         UserDefaults.standard.set(TemperatureUnitPreference.celsius.rawValue, forKey: TemperatureUnitPreference.storageKey)
         UserDefaults.standard.set(PanelTheme.classic.rawValue, forKey: PanelTheme.storageKey)
@@ -339,10 +337,8 @@ struct SnapshotFixture {
         UserDefaults.standard.removeObject(forKey: PanelPrefs.quickDrawerExpandedKey)
         PanelQuickDrawerState.shared.reloadFromDefaults()
         UserDefaults.standard.removeObject(forKey: URLDirectControl.allowDirectControlKey)
-        UnsupportedDeviceScanner.shared.reset()
         #if DEBUG
         LayoutUIState.shared.resetForTesting()
-        AppDiagnosticsLog.shared.replaceTimestampsForTesting([])
         #endif
 
         // One instance for the seed, the store and the assertions: a second
@@ -442,10 +438,8 @@ struct SnapshotFixture {
         } else {
             UserDefaults.standard.removeObject(forKey: URLDirectControl.allowDirectControlKey)
         }
-        UnsupportedDeviceScanner.shared.reset()
         #if DEBUG
         LayoutUIState.shared.resetForTesting()
-        AppDiagnosticsLog.shared.replaceTimestampsForTesting(previousErrorTimestamps)
         #endif
     }
 }
