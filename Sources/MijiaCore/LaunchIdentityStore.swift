@@ -188,33 +188,47 @@ public enum ConnectionDisableStore {
     }
 
     private static func readUnlocked(defaults: UserDefaults) -> ReadRecord {
-        if defaults.object(forKey: storageKey) != nil {
-            guard let env = decodeEnvelope(defaults.data(forKey: storageKey)) else {
-                return ReadRecord(fromCurrentKey: true, isExplicit: false, corruptDiagnostic: "corrupt_disabled_connections", disabledConnections: [], disabledScopes: [])
-            }
+        let hasCurrent = defaults.object(forKey: storageKey) != nil
+        if hasCurrent, let env = decodeEnvelope(defaults.data(forKey: storageKey), requireBothLists: true) {
             return ReadRecord(
-                fromCurrentKey: true, isExplicit: true, corruptDiagnostic: nil,
-                disabledConnections: parseConnections(env), disabledScopes: Set(env.disabledConnectionScopes ?? [])
+                fromCurrentKey: true,
+                isExplicit: true,
+                corruptDiagnostic: nil,
+                disabledConnections: parseConnections(env),
+                disabledScopes: Set(env.disabledConnectionScopes ?? [])
             )
         }
-        if defaults.object(forKey: legacyStorageKey) != nil {
-            guard let env = decodeEnvelope(defaults.data(forKey: legacyStorageKey)) else {
-                return ReadRecord(fromCurrentKey: false, isExplicit: false, corruptDiagnostic: "corrupt_capability_selection", disabledConnections: [], disabledScopes: [])
-            }
+        let hasLegacy = defaults.object(forKey: legacyStorageKey) != nil
+        if hasLegacy, let env = decodeEnvelope(defaults.data(forKey: legacyStorageKey), requireBothLists: false) {
             return ReadRecord(
                 fromCurrentKey: false,
                 isExplicit: env.migrationComplete == true,
                 corruptDiagnostic: nil,
-                disabledConnections: parseConnections(env), disabledScopes: Set(env.disabledConnectionScopes ?? [])
+                disabledConnections: parseConnections(env),
+                disabledScopes: Set(env.disabledConnectionScopes ?? [])
+            )
+        }
+        if hasCurrent || hasLegacy {
+            return ReadRecord(
+                fromCurrentKey: hasCurrent,
+                isExplicit: false,
+                corruptDiagnostic: hasCurrent ? "corrupt_disabled_connections" : "corrupt_capability_selection",
+                disabledConnections: Set(ConnectionSourceKind.allCases),
+                disabledScopes: []
             )
         }
         return ReadRecord(fromCurrentKey: false, isExplicit: false, corruptDiagnostic: nil, disabledConnections: [], disabledScopes: [])
     }
 
-    private static func decodeEnvelope(_ data: Data?) -> StoredEnvelope? {
+    private static func decodeEnvelope(_ data: Data?, requireBothLists: Bool) -> StoredEnvelope? {
         guard let data,
               let env = try? JSONDecoder().decode(StoredEnvelope.self, from: data),
               env.schemaVersion == schemaVersion else { return nil }
+        if requireBothLists {
+            guard env.disabledConnections != nil, env.disabledConnectionScopes != nil else { return nil }
+        } else {
+            guard env.disabledConnections != nil || env.disabledConnectionScopes != nil else { return nil }
+        }
         return env
     }
 

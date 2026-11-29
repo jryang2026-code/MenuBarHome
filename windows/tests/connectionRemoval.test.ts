@@ -548,7 +548,10 @@ describe("P2c-W host removal: retryable cleanup and no restart of a removed conn
     beginConnectionRemoval({ kind: "mi", scope: miConnectionRemovalScope(ACC_A) });
     beginConnectionRemoval({ kind: "ha", scope: HA_SCOPE });
     assert.equal(readConnectionRemovalState().records.length, 2);
-    localStorage.setItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, migrationComplete: true }));
+    localStorage.setItem(
+      MI_ACCOUNT_CAPABILITY_STORAGE_KEY,
+      JSON.stringify({ schemaVersion: 1, migrationComplete: true, disabledMiAccountIds: [] }),
+    );
     clearConnectionRemovals();
     assert.equal(readConnectionRemovalState().records.length, 0);
     assert.equal(

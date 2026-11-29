@@ -58,7 +58,13 @@ import {
 } from "../core/miAccountsStore.js";
 import type { MiSession } from "../core/miCloudClient.js";
 import { removeDisconnectedHaFromSelection, removeSignedOutMiAccountFromSelection } from "../core/miAccountControl.js";
-import { clearHaScopeLifecycle, getHaScopeLifecyclePhase, haConnectionScope, syncHaNativeConnection } from "../core/haTransportGate.js";
+import {
+  clearHaScopeLifecycle,
+  getDisabledConnectionsStorageFailure,
+  getHaScopeLifecyclePhase,
+  haConnectionScope,
+  syncHaNativeConnection,
+} from "../core/haTransportGate.js";
 import {
   haConnectionRemovalScope,
   isConnectionRemovalPending,
@@ -140,6 +146,13 @@ export async function retryIdentityMigration(host: MenuMijiaWindowsApp): Promise
     }
   }
   if (host.identityMigrationDiagnostic === "corrupt_mi_accounts_index" && !hasCorruptMiAccountIndex()) {
+    host.identityMigrationDiagnostic = null;
+  }
+  if (
+    (host.identityMigrationDiagnostic === "corrupt_capability_selection_storage" ||
+      host.identityMigrationDiagnostic === "capability_selection_read_error") &&
+    getDisabledConnectionsStorageFailure() === null
+  ) {
     host.identityMigrationDiagnostic = null;
   }
   if (host.identityMigrationDiagnostic === "credential_vault_read_failed") {

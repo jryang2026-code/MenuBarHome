@@ -352,4 +352,56 @@ struct FirstRunOnboardingTests {
         #expect(corruptStore.identityMigrationDiagnostic == "corrupt_capability_selection")
         #expect(corruptDefaults.object(forKey: ConnectionDisableStore.storageKey) == nil)
     }
+
+    @Test("Corrupt or incomplete disabled_connections_v1 falls back to valid legacy, else fails closed until repaired")
+    @MainActor
+    func corruptCurrentKeyLegacyFallbackFailClosedAndRecovery() async throws {
+        let sessionA = MiSession(userId: "11101", cUserId: "c1", ssecurity: "s1", serviceToken: "t1", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        let sessionB = MiSession(userId: "22202", cUserId: "c2", ssecurity: "s2", serviceToken: "t2", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        let acctAId = MiAccount(session: sessionA).id, acctBId = MiAccount(session: sessionB).id
+        let miEntityA = "miot:\(MiAccountScope.id("did-1", account: acctAId)):2:1"
+        let miEntityB = "miot:\(MiAccountScope.id("did-2", account: acctBId)):2:1"
+        let legacyData = try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "migrationComplete": true, "disabledConnections": ["home-assistant"], "disabledConnectionScopes": [acctAId]
+        ])
+        func seed(_ sessions: [MiSession]) -> (InMemoryUserDefaults, CredentialVault) {
+            let defaults = InMemoryUserDefaults(), vault = CredentialVault(storage: MemoryVaultStorage().storage)
+            for s in sessions { #expect(MiSessionStore.upsert(s, defaults: defaults, vault: vault)) }
+            #expect(KeychainHelper.saveToken("ha-tok", defaults: defaults, vault: vault))
+            defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
+            return (defaults, vault)
+        }
+
+        for bad in [Data("{corrupt".utf8), Data("{\"schemaVersion\":1}".utf8), Data("{\"schemaVersion\":1,\"disabledConnections\":[]}".utf8)] {
+            let (defaults, vault) = seed([sessionA, sessionB])
+            defaults.set(legacyData, forKey: ConnectionDisableStore.legacyStorageKey)
+            defaults.set(bad, forKey: ConnectionDisableStore.storageKey)
+            let haCalls = RequestCounter()
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: { _, _ in haCalls.increment(); return MockHomeProvider() }, defaults: defaults)
+            #expect(!store.isIdentityUncertain && store.launchIdentityMode == .explicit && haCalls.requests == 0)
+            #expect(!store.isHAConnectionEnabled && !store.isMiAccountEnabled(acctAId) && store.isMiAccountEnabled(acctBId))
+            #expect(store.haCommandWriteRejection(for: "light.hall") != nil && store.miotCommandWriteRejection(for: miEntityA) != nil && store.miotCommandWriteRejection(for: miEntityB) == nil)
+            await store.shutdown()
+        }
+
+        for bad in [Data("{corrupt".utf8), Data("{\"schemaVersion\":1}".utf8)] {
+            let (defaults, vault) = seed([sessionA])
+            defaults.set(bad, forKey: ConnectionDisableStore.storageKey)
+            let haCalls = RequestCounter(), miCalls = RequestCounter()
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: { miCalls.increment(); return Self.stubMiFactory($0) }, haProviderFactory: { _, _ in haCalls.increment(); return MockHomeProvider() }, defaults: defaults)
+            #expect(store.launchIdentityMode == .uncertainFallback && store.identityMigrationDiagnostic == "corrupt_disabled_connections")
+            #expect(!store.isHAConnectionEnabled && !store.isMiAccountEnabled(acctAId) && haCalls.requests == 0 && miCalls.requests == 0)
+            #expect(store.haCommandWriteRejection(for: "light.hall") != nil && store.miotCommandWriteRejection(for: miEntityA) != nil)
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == bad && !store.retryIdentityMigration())
+
+            defaults.set(Data("{\"disabledConnectionScopes\":[],\"disabledConnections\":[],\"schemaVersion\":1}".utf8), forKey: ConnectionDisableStore.storageKey)
+            #expect(store.retryIdentityMigration() && !store.isIdentityUncertain && store.isHAConnectionEnabled && store.isMiAccountEnabled(acctAId))
+            #expect(store.haCommandWriteRejection(for: "light.hall") == nil && store.miotCommandWriteRejection(for: miEntityA) == nil && miCalls.requests >= 1)
+            await store.shutdown()
+        }
+
+        let fresh = HomeStore(credentialVault: CredentialVault(storage: MemoryVaultStorage().storage), miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: InMemoryUserDefaults())
+        #expect(fresh.launchIdentityMode == .freshInstall && !fresh.isIdentityUncertain && fresh.isHAConnectionEnabled && fresh.isMiAccountEnabled(acctAId))
+        await fresh.shutdown()
+    }
 }

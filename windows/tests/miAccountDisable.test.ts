@@ -250,7 +250,7 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     localStorage.setItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, "{not-valid-json");
     const corrupted = resolveMiAccountSelectionState({ storage: localStorage, accounts, hasExistingPreferences: true });
     assert.equal(corrupted.mode, "uncertainFallback");
-    assert.equal(filterEnabledMiAccounts(accounts, corrupted).length, 2);
+    assert.equal(filterEnabledMiAccounts(accounts, corrupted).length, 0);
     assert.equal(corrupted.persistIfMigrationReady(), false);
     assert.equal(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY), "{not-valid-json");
 

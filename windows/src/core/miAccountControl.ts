@@ -5,6 +5,7 @@ import {
   CAPABILITY_SELECTION_STORAGE_KEY,
   DISABLED_CONNECTIONS_STORAGE_KEY,
   haConnectionScope,
+  readDisabledConnectionsStorage,
 } from "./haTransportGate.js";
 import { tr3, type LanguagePreference } from "./i18n.js";
 import { MiAccountScope, makeMiAccount, miAccountId, type MiAccount } from "./miAccountsStore.js";
@@ -203,53 +204,22 @@ function parseDisabledHaScene(raw: unknown): DisabledHaSceneSnapshot | null {
   };
 }
 
-function readCapabilityStorage(storage: StorageLike | null): {
-  readonly parsed: ParsedCapabilityStorageRecord | null;
-  readonly corruptRaw: string | null;
-  readonly readError: boolean;
-  readonly fromLegacy: boolean;
-} {
-  if (!storage) return { parsed: null, corruptRaw: null, readError: false, fromLegacy: false };
-  let raw: string | null = null;
-  let fromLegacy = false;
-  try {
-    raw = storage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY);
-    if (raw === null) {
-      raw = storage.getItem(CAPABILITY_SELECTION_STORAGE_KEY);
-      if (raw !== null) fromLegacy = true;
-    }
-  } catch {
-    return { parsed: null, corruptRaw: null, readError: true, fromLegacy: false };
-  }
-  if (raw === null) return { parsed: null, corruptRaw: null, readError: false, fromLegacy: false };
-  try {
-    const val: unknown = JSON.parse(raw);
-    if (!isRecord(val) || val["schemaVersion"] !== 1 || typeof val["migrationComplete"] !== "boolean" ||
-        !Array.isArray(val["disabledMiAccountIds"]) || !val["disabledMiAccountIds"].every((x) => typeof x === "string")) {
-      return { parsed: null, corruptRaw: raw, readError: false, fromLegacy };
-    }
-    if (val["disabledHaScopes"] !== undefined && (!Array.isArray(val["disabledHaScopes"]) || !val["disabledHaScopes"].every((x) => typeof x === "string"))) {
-      return { parsed: null, corruptRaw: raw, readError: false, fromLegacy };
-    }
-    return {
-      parsed: {
-        migrationComplete: val["migrationComplete"],
-        disabledAccountIds: val["disabledMiAccountIds"] as string[],
-        disabledHaScopes: Array.isArray(val["disabledHaScopes"])
-          ? val["disabledHaScopes"].filter((x): x is string => typeof x === "string" && x.length > 0).map(normalizeHaScopeString)
-          : [],
-        knownDisabledDevices: Array.isArray(val["knownDisabledDevices"]) ? val["knownDisabledDevices"].map(parseDisabledDevice).filter((x): x is DisabledMiDeviceSnapshot => x !== null) : [],
-        knownDisabledScenes: Array.isArray(val["knownDisabledScenes"]) ? val["knownDisabledScenes"].map(parseDisabledScene).filter((x): x is DisabledMiSceneSnapshot => x !== null) : [],
-        knownDisabledHaDevices: Array.isArray(val["knownDisabledHaDevices"]) ? val["knownDisabledHaDevices"].map(parseDisabledHaDevice).filter((x): x is DisabledHaDeviceSnapshot => x !== null) : [],
-        knownDisabledHaScenes: Array.isArray(val["knownDisabledHaScenes"]) ? val["knownDisabledHaScenes"].map(parseDisabledHaScene).filter((x): x is DisabledHaSceneSnapshot => x !== null) : [],
-      },
-      corruptRaw: null,
-      readError: false,
-      fromLegacy,
-    };
-  } catch {
-    return { parsed: null, corruptRaw: raw, readError: false, fromLegacy };
-  }
+function readCapabilityStorage(storage: StorageLike | null) {
+  const base = readDisabledConnectionsStorage(storage);
+  if (!base.parsed) return { ...base, parsed: null as ParsedCapabilityStorageRecord | null };
+  const val = base.parsed.rawRecord;
+  return {
+    ...base,
+    parsed: {
+      migrationComplete: base.parsed.migrationComplete,
+      disabledAccountIds: base.parsed.disabledAccountIds,
+      disabledHaScopes: base.parsed.disabledHaScopes,
+      knownDisabledDevices: Array.isArray(val["knownDisabledDevices"]) ? val["knownDisabledDevices"].map(parseDisabledDevice).filter((x): x is DisabledMiDeviceSnapshot => x !== null) : [],
+      knownDisabledScenes: Array.isArray(val["knownDisabledScenes"]) ? val["knownDisabledScenes"].map(parseDisabledScene).filter((x): x is DisabledMiSceneSnapshot => x !== null) : [],
+      knownDisabledHaDevices: Array.isArray(val["knownDisabledHaDevices"]) ? val["knownDisabledHaDevices"].map(parseDisabledHaDevice).filter((x): x is DisabledHaDeviceSnapshot => x !== null) : [],
+      knownDisabledHaScenes: Array.isArray(val["knownDisabledHaScenes"]) ? val["knownDisabledHaScenes"].map(parseDisabledHaScene).filter((x): x is DisabledHaSceneSnapshot => x !== null) : [],
+    },
+  };
 }
 
 let capabilitySelectionGeneration = 1;
@@ -304,6 +274,10 @@ export function resolveMiAccountSelectionState(options: ResolveMiAccountSelectio
         : Boolean(options.hasExistingPreferences) || configuredScopes.length > 0 || Boolean(options.hasPersistedLocalData)
           ? "legacyPreserved"
           : "freshInstall";
+  if (mode === "uncertainFallback") {
+    for (const scope of miScopes) disabledSet.add(scope);
+    if (haScope) disabledHaSet.add(haScope);
+  }
   return {
     mode,
     disabledAccountIds: disabledSet,
@@ -323,22 +297,33 @@ export function resolveMiAccountSelectionState(options: ResolveMiAccountSelectio
         knownDisabledScenes: stored.parsed?.knownDisabledScenes ?? [],
         knownDisabledHaDevices: stored.parsed?.knownDisabledHaDevices ?? [],
         knownDisabledHaScenes: stored.parsed?.knownDisabledHaScenes ?? [],
-      }, null);
+      }, stored.corruptShadowRaw);
     },
   };
 }
 
-export const filterEnabledMiAccounts = (accounts: readonly MiAccount[], state: Pick<MiAccountSelectionState, "disabledAccountIds">): MiAccount[] =>
-  accounts.filter((acc) => !state.disabledAccountIds.has(miAccountScope(acc.id)));
-export const isMiSessionEnabledInState = (session: MiSession, state: Pick<MiAccountSelectionState, "disabledAccountIds">): boolean =>
-  !state.disabledAccountIds.has(miAccountScope(miAccountId(session)));
-export const isHaScopeEnabledInState = (scope: string | null | undefined, state: Pick<MiAccountSelectionState, "disabledHaScopes">): boolean =>
-  Boolean(scope && !state.disabledHaScopes.has(normalizeHaScopeString(scope)));
+export const filterEnabledMiAccounts = (
+  accounts: readonly MiAccount[],
+  state: Pick<MiAccountSelectionState, "disabledAccountIds"> & { readonly mode?: LaunchIdentityMode },
+): MiAccount[] =>
+  state.mode === "uncertainFallback"
+    ? []
+    : accounts.filter((acc) => !state.disabledAccountIds.has(miAccountScope(acc.id)));
+export const isMiSessionEnabledInState = (
+  session: MiSession,
+  state: Pick<MiAccountSelectionState, "disabledAccountIds"> & { readonly mode?: LaunchIdentityMode },
+): boolean =>
+  state.mode !== "uncertainFallback" && !state.disabledAccountIds.has(miAccountScope(miAccountId(session)));
+export const isHaScopeEnabledInState = (
+  scope: string | null | undefined,
+  state: Pick<MiAccountSelectionState, "disabledHaScopes"> & { readonly mode?: LaunchIdentityMode },
+): boolean =>
+  Boolean(scope && state.mode !== "uncertainFallback" && !state.disabledHaScopes.has(normalizeHaScopeString(scope)));
 
 export function writeMiAccountSelectionMutation(options: { readonly storage?: StorageLike | null; readonly mutate: (prev: ParsedCapabilityStorageRecord) => ParsedCapabilityStorageRecord }): boolean {
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const current = readCapabilityStorage(storage);
-  if (current.readError) return false;
+  if (current.readError || current.corruptRaw !== null) return false;
   const base: ParsedCapabilityStorageRecord = current.parsed ?? {
     migrationComplete: true,
     disabledAccountIds: [],
@@ -348,7 +333,7 @@ export function writeMiAccountSelectionMutation(options: { readonly storage?: St
     knownDisabledHaDevices: [],
     knownDisabledHaScenes: [],
   };
-  return writeCapabilityStorageRecord(storage, options.mutate({ ...base, migrationComplete: true }), current.corruptRaw);
+  return writeCapabilityStorageRecord(storage, options.mutate({ ...base, migrationComplete: true }), current.corruptShadowRaw);
 }
 
 export function removeSignedOutMiAccountFromSelection(accountId: string | null, storage?: StorageLike | null): void {
@@ -701,6 +686,9 @@ function evaluateTargetConnectionGate(
 ): ControlTargetRejectionReason | null {
   const target = targets.find((t) => t.id === targetId);
   if (!target) return kind === "scene" ? { code: "sceneNotFound" } : { code: "deviceNotFound" };
+  if (state.mode === "uncertainFallback" && target.sourceScope !== "demo") {
+    return { code: "connectionUnavailable", connection: target.connection, scope: target.sourceScope };
+  }
   if (target.connection === "home-assistant" && state.disabledHaScopes.has(target.sourceScope)) {
     return { code: "connectionDisabled", connection: "home-assistant", scope: target.sourceScope };
   }
@@ -864,6 +852,12 @@ export function evaluateDeviceEntityWriteGateVerdict(options: {
   readonly rejectUnknown?: boolean;
 }): WriteGateRejectionVerdict | null {
   const pref = effectivePref(options.languagePreference);
+  if (
+    options.context.state.mode === "uncertainFallback" &&
+    !(options.context.connectionMode === "demo" && !options.context.dualSourceEnabled)
+  ) {
+    return toWriteGateVerdict({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, pref);
+  }
   const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices(options.context);
   const currentHaScope = haConnectionScope(options.context.haBaseURL, options.context.haToken);
   const isCurrentHaDisabled = Boolean(currentHaScope && options.context.state.disabledHaScopes.has(currentHaScope));
@@ -967,6 +961,9 @@ export function planWritableAllOff(
 ): { targets: SmartDevice[]; skipped: number } {
   const candidates = allOffTargets(devices, overrides);
   if (!context || candidates.length === 0) return { targets: candidates, skipped: 0 };
+  if (context.state.mode === "uncertainFallback" && !(context.connectionMode === "demo" && !context.dualSourceEnabled)) {
+    return { targets: [], skipped: candidates.length };
+  }
   const { indexedDevices } = buildIndexedCapabilityDevices(context);
   const byId = new Map(indexedDevices.map((device) => [device.id, device]));
   const activeIds = new Set(context.devices.map((device) => device.id));
@@ -985,6 +982,12 @@ export function evaluateIntentsWriteGateVerdict(options: {
 }): WriteGateRejectionVerdict | null {
   if (options.intents.length === 0) return null;
   const pref = effectivePref(options.languagePreference);
+  if (
+    options.context.state.mode === "uncertainFallback" &&
+    !(options.context.connectionMode === "demo" && !options.context.dualSourceEnabled)
+  ) {
+    return toWriteGateVerdict({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, pref);
+  }
   const { indexedDevices, sceneRefs } = buildIndexedCapabilityDevices(options.context);
   const currentHaScope = haConnectionScope(options.context.haBaseURL, options.context.haToken);
   const isCurrentHaDisabled = Boolean(currentHaScope && options.context.state.disabledHaScopes.has(currentHaScope));
@@ -1242,6 +1245,9 @@ export function evaluateQuickActionSourceWriteGate(options: {
   if (options.context.connectionMode === "demo" && !options.context.dualSourceEnabled) return null;
   const pref = effectivePref(options.languagePreference);
   const { state } = options.context;
+  if (state.mode === "uncertainFallback") {
+    return controlTargetRejectionMessage({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, pref);
+  }
   const currentHaScope = haConnectionScope(options.context.haBaseURL ?? null, options.context.haToken ?? null);
   const haDisabled = currentHaScope !== null && state.disabledHaScopes.has(currentHaScope);
   const enabledMiCount = options.context.accounts.filter((a) => !state.disabledAccountIds.has(miAccountScope(a.id))).length;
@@ -1285,6 +1291,9 @@ export function evaluateDisabledDeviceUrlGate(
   const accounts = settings.miSession ? [makeMiAccount(settings.miSession)] : [];
   const mode = settings.connectionMode ?? "xiaomiCloud";
   const state = resolveMiAccountSelectionState({ storage, accounts, haBaseURL: settings.haBaseURL ?? null, haToken: settings.haToken ?? null, connectionMode: mode, dualSourceEnabled: Boolean(settings.dualSourceEnabled), hasExistingPreferences: true });
+  if (state.mode === "uncertainFallback") {
+    return controlTargetRejectionMessage({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, effectivePref(settings.interfaceLanguage));
+  }
   const aliases = settings.deviceAliases ?? {};
   // The account check belongs inside the predicate: a same-named device on an enabled account must not shadow the
   // disabled one and turn this into a "device missing" answer.
@@ -1342,6 +1351,9 @@ export function evaluateDisabledSceneUrlGate(
     dualSourceEnabled: Boolean(settings.dualSourceEnabled),
     hasExistingPreferences: true,
   });
+  if (state.mode === "uncertainFallback") {
+    return controlTargetRejectionMessage({ code: "connectionUnavailable", connection: null, scope: "uncertain" }, effectivePref(settings.interfaceLanguage));
+  }
   const normalizedName = normalizeSceneName(sceneNameOrId).toLocaleLowerCase();
   const miHit = state.knownDisabledScenes.find(
     (s) =>

@@ -5,6 +5,7 @@ import {
   PINNED_DEVICE_SOURCES_STORAGE_KEY,
   ROOM_IDENTITY_REGISTRY_STORAGE_KEY,
 } from "../core/dualSourceProvider.js";
+import { getDisabledConnectionsStorageFailure } from "../core/haTransportGate.js";
 import { homeAssistantIdentity, parseCachedHAHome } from "../core/homeAssistant.js";
 import {
   hasCorruptMiAccountIndex,
@@ -146,6 +147,7 @@ export function evaluateLegacyOnboardingMigration(
   const readFailure =
     loaded.settingsReadError ??
     options.identityReadFailure ??
+    getDisabledConnectionsStorageFailure() ??
     (hasCorruptMiAccountIndex() ? "corrupt_mi_accounts_index" : null);
   if (readFailure) {
     return {
