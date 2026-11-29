@@ -168,7 +168,7 @@ struct HAConnectionDisableTests {
         )
     }
 
-    @Test("Legacy upgrade, unknown JSON preservation, uncertain vault fallback, panelHealth, and demo switch")
+    @Test("Legacy upgrade, persisted disable, uncertain vault fallback, panelHealth, and demo switch")
     func legacyUpgradeFallbackPanelHealthAndDemoSwitch() async throws {
         let defaults = InMemoryUserDefaults()
         let mem = MemoryVaultStorage()
@@ -179,16 +179,10 @@ struct HAConnectionDisableTests {
         #expect(first.hasHASource && first.isHAConnectionEnabled && first.hasEnabledHASource)
         #expect(first.activeBackends == [.homeAssistant])
         #expect(first.activeConnectionScopes == [Self.haScope])
-        #expect(CapabilitySelectionStore.hasCompletedMigration(defaults: defaults))
-
-        let rawData = try #require(defaults.data(forKey: CapabilitySelectionStore.storageKey))
-        var json = try #require(try JSONSerialization.jsonObject(with: rawData) as? [String: Any])
-        json["futureTopLevelFlag"] = "keep-ha-future"
-        json["enabledFeatures"] = ((json["enabledFeatures"] as? [String]) ?? []) + ["future.ha.feature"]
-        defaults.set(try JSONSerialization.data(withJSONObject: json), forKey: CapabilitySelectionStore.storageKey)
+        #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) != nil)
 
         first.haPlaintextPrompt = .declined("http://203.0.113.9:8123")
-        #expect(first.setHAConnectionEnabled(false).disposition == .allowed)
+        #expect(first.setHAConnectionEnabled(false))
         #expect(!first.isHAConnectionEnabled && !first.hasEnabledHASource && first.hasHASource)
         #expect(first.activeBackends.isEmpty && first.activeConnectionScopes.isEmpty)
         #expect(first.allConfiguredSourcesTurnedOff && first.haPlaintextPrompt == nil)
@@ -198,10 +192,8 @@ struct HAConnectionDisableTests {
             #expect(first.serverHostSummary.contains("已停用"))
         }
 
-        let updatedData = try #require(defaults.data(forKey: CapabilitySelectionStore.storageKey))
+        let updatedData = try #require(defaults.data(forKey: ConnectionDisableStore.storageKey))
         let updatedJSON = try #require(try JSONSerialization.jsonObject(with: updatedData) as? [String: Any])
-        #expect(updatedJSON["futureTopLevelFlag"] as? String == "keep-ha-future")
-        #expect((updatedJSON["enabledFeatures"] as? [String])?.contains("future.ha.feature") == true)
         #expect((updatedJSON["disabledConnections"] as? [String])?.contains("home-assistant") == true)
 
         let second = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
@@ -213,7 +205,7 @@ struct HAConnectionDisableTests {
             credentialVault: CredentialVault(storage: mem.storage),
             defaults: defaults
         )
-        #expect(fallbackAfterDisable.capabilityResolutionMode == .uncertainFallback)
+        #expect(fallbackAfterDisable.launchIdentityMode == .uncertainFallback)
         fallbackAfterDisable.hasHASource = true
         #expect(!fallbackAfterDisable.isHAConnectionEnabled)
 
@@ -226,8 +218,8 @@ struct HAConnectionDisableTests {
             credentialVault: CredentialVault(storage: unmigratedMem.storage),
             defaults: unmigratedDefaults
         )
-        #expect(!CapabilitySelectionStore.hasCompletedMigration(defaults: unmigratedDefaults))
-        #expect(fallbackBeforeMigration.capabilityResolutionMode == .uncertainFallback)
+        #expect(unmigratedDefaults.object(forKey: ConnectionDisableStore.storageKey) == nil)
+        #expect(fallbackBeforeMigration.launchIdentityMode == .uncertainFallback)
 
         let dualDefaults = InMemoryUserDefaults()
         let dualVault = CredentialVault(storage: MemoryVaultStorage().storage)
@@ -238,7 +230,7 @@ struct HAConnectionDisableTests {
         dualStore.sourceStatuses = [.xiaomiCloud: .connected, .homeAssistant: .disconnected("LAN down")]
         dualStore.connectedBackends = [.xiaomiCloud]
         dualStore.connectionStatus = .connected
-        #expect(dualStore.setHAConnectionEnabled(false).disposition == .allowed)
+        #expect(dualStore.setHAConnectionEnabled(false))
         #expect(dualStore.activeBackends == [.xiaomiCloud] && dualStore.activeConnectionScopes == [Self.miAccount.id])
         L10n.$overrideLanguage.withValue(.zhHans) {
             #expect(dualStore.panelHealth == .ok)
@@ -351,8 +343,7 @@ struct HAConnectionDisableTests {
         let inFlightDiscovery = Task { await store.discoverHomeAssistantOnLAN(autoApplyIfDefault: false) }
         await discoveryGate.waitUntilEntered()
 
-        let disableVerdict = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
-        #expect(disableVerdict.disposition == .requiresPauseConfirmation)
+        #expect(store.setHAConnectionEnabled(false))
         #expect(!store.isHAConnectionEnabled && store.isDisablingHAConnection)
         #expect(disabledCameraCallbacks == [["ha-light", "ha-cam", "ha-sensor"]])
         #expect(store.scenes.isEmpty && store.visibleScenes.isEmpty)
@@ -385,7 +376,7 @@ struct HAConnectionDisableTests {
         #expect(await haStub.shutdownCalls == 1 && !store.isDisablingHAConnection)
 
         #expect(store.devices.map(\.id) == ["mi-plug"] && doorbellResponses.isEmpty)
-        await #expect(throws: CapabilityControlBlockedError.self) {
+        await #expect(throws: ConnectionControlBlockedError.self) {
             _ = try await store.resolveCameraStream(for: "ha-cam")
         }
 
@@ -394,8 +385,7 @@ struct HAConnectionDisableTests {
         _ = await store.togglePrimary(liveMiPlug)?.value
         await waitUntil { await miApi.setPropsCalls.count == 1 }
 
-        let reenabled = store.setHAConnectionEnabled(true)
-        #expect(reenabled.disposition == .allowed && store.isHAConnectionEnabled)
+        #expect(store.setHAConnectionEnabled(true) && store.isHAConnectionEnabled)
         await store.providerShutdownTask?.value
         try await awaitState { store.devices.contains { $0.id == "ha-sensor" } }
         #expect(createdHAProviders == 2)
@@ -404,8 +394,8 @@ struct HAConnectionDisableTests {
         #expect(await haStub.executedCommands.isEmpty)
     }
 
-    @Test("HA disable previews quick actions, enforces M2/M3, and revalidates on fresh snapshot")
-    func referencePreviewPauseAtomicCommitAndFreshSnapshotRevalidation() async throws {
+    @Test("HA disable fails closed on corrupt storage and prunes vanished index entries on fresh snapshot")
+    func corruptStorageFailClosedAndFreshSnapshotRevalidation() async throws {
         let defaults = InMemoryUserDefaults()
         let vault = CredentialVault(storage: MemoryVaultStorage().storage)
         Self.seedHAConfig(defaults, vault)
@@ -421,176 +411,31 @@ struct HAConnectionDisableTests {
 
         try await awaitState { Set(store.devices.map(\.id)) == ["ha-light", "ha-vanished"] }
 
-        let previewGen = store.capabilityGeneration
-        let preview = store.previewSetHAConnectionEnabled(false)
-        #expect(preview.disposition == .requiresPauseConfirmation)
-        #expect(Set(preview.itemsToPause.map(\.kind)) == [.quickAction])
-
-        #expect(store.setHAConnectionEnabled(false, pauseConfirmed: false).disposition == .requiresPauseConfirmation)
+        let validSelectionBytes = try #require(defaults.data(forKey: ConnectionDisableStore.storageKey))
+        defaults.set(Data("{corrupt".utf8), forKey: ConnectionDisableStore.storageKey)
+        #expect(!store.setHAConnectionEnabled(false))
         #expect(store.isHAConnectionEnabled)
-        #expect(store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: previewGen - 1).disposition == .blocked)
+        defaults.set(validSelectionBytes, forKey: ConnectionDisableStore.storageKey)
 
-        let validSelectionBytes = try #require(defaults.data(forKey: CapabilitySelectionStore.storageKey))
-        defaults.set(Data("{corrupt".utf8), forKey: CapabilitySelectionStore.storageKey)
-        #expect(store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration).disposition == .blocked)
-        #expect(store.isHAConnectionEnabled && store.pausedQuickActionIDs.isEmpty)
-        defaults.set(validSelectionBytes, forKey: CapabilitySelectionStore.storageKey)
-
-        let m3Verdict = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration, expectedPauseItemKeys: ["quickAction:stale"])
-        #expect(m3Verdict.disposition == .requiresPauseConfirmation && store.isHAConnectionEnabled)
-
-        let freshPreview = store.previewSetHAConnectionEnabled(false)
-        let confirmed = store.setHAConnectionEnabled(
-            false,
-            pauseConfirmed: true,
-            expectedGeneration: store.capabilityGeneration,
-            expectedPauseItemKeys: Set(freshPreview.itemsToPause.map(\.pauseKey))
-        )
-        #expect(confirmed.disposition == .requiresPauseConfirmation && !store.isHAConnectionEnabled)
-        #expect(store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
+        #expect(store.setHAConnectionEnabled(false) && !store.isHAConnectionEnabled)
         await store.providerShutdownTask?.value
 
         let reconnectedHome = Self.makeLoadedSnapshot(devices: [haLight], scenes: [movieScene])
         await haStub.setInitialSnapshot(nil)
 
-        #expect(store.setHAConnectionEnabled(true).disposition == .allowed)
+        #expect(store.setHAConnectionEnabled(true))
         #expect(store.isHAConnectionEnabled && store.pendingRevalidationScopes.contains(Self.haScope))
 
         store.handleProviderEvent(.statusChanged(.disconnected("Reconnecting")))
         store.reconcileReenabledScopesAfterSnapshot(Self.makeLoadedSnapshot())
-        #expect(store.pendingRevalidationScopes.contains(Self.haScope) && !store.pausedQuickActionIDs.isEmpty)
+        #expect(store.pendingRevalidationScopes.contains(Self.haScope))
 
         store.handleProviderEvent(.statusChanged(.connected))
         store.handleProviderEvent(.snapshotUpdated(reconnectedHome))
 
-        #expect(store.pendingRevalidationScopes.isEmpty && store.pausedQuickActionIDs.isEmpty)
+        #expect(store.pendingRevalidationScopes.isEmpty)
+        #expect(store.indexedDevicesById["ha-vanished"] == nil)
         #expect(await haStub.executedCommands.isEmpty)
-    }
-
-    @Test("Only a fresh snapshot from the original HA URL restores its paused references")
-    func pausedHAReferencesStayBoundAcrossAddressChangesAndRestart() async throws {
-        let defaults = InMemoryUserDefaults()
-        let vault = CredentialVault(storage: MemoryVaultStorage().storage)
-        Self.seedHAConfig(defaults, vault)
-        let otherURL = "http://192.168.1.51:8123"
-        let otherScope = ConnectionRemovalStore.haScope(serverURL: otherURL)
-        let light = Self.makeLight(id: "ha-light", name: "Hall", entityId: "light.hall")
-        let scene = HomeScene(id: "scene.movie", name: "Movie", entityId: "scene.movie")
-        var snapshot = Self.makeLoadedSnapshot(devices: [light], scenes: [scene])
-        snapshot.homeAssistantScope = Self.haScope
-        var otherSnapshot = Self.makeLoadedSnapshot(devices: [light], scenes: [scene])
-        otherSnapshot.homeAssistantScope = otherScope
-        let stub = StubHARuntimeProvider()
-        var store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
-        store.handleProviderEvent(.statusChanged(.connected))
-        store.handleProviderEvent(.snapshotUpdated(snapshot))
-
-        disableHAAndPauseReferences(in: store)
-        #expect(store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
-        seedPausedHAGroup(in: store, defaults: defaults, memberID: light.id)
-        await store.providerShutdownTask?.value
-
-        #expect(store.updateConnection(serverURL: otherURL, token: Self.haToken))
-        #expect(!store.isHAConnectionEnabled)
-        #expect(store.setHAConnectionEnabled(true).disposition == .allowed)
-        store.handleProviderEvent(.statusChanged(.connected))
-        store.handleProviderEvent(.snapshotUpdated(otherSnapshot))
-        #expect(!store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
-        #expect(store.pausedQuickActionIDs.contains("group:hall"))
-
-        // Disabling HA again while pointed at another server must keep the original HA scope intact.
-        disableHAAndPauseReferences(in: store)
-        #expect(store.pausedQuickActionScopes["group:hall"] == [Self.haScope])
-        #expect(store.setHAConnectionEnabled(true).disposition == .allowed)
-        store.handleProviderEvent(.statusChanged(.connected))
-        store.handleProviderEvent(.snapshotUpdated(otherSnapshot))
-        #expect(store.pausedQuickActionIDs.contains("group:hall"))
-
-        store.eventTask?.cancel()
-        store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
-        store.handleProviderEvent(.statusChanged(.connected))
-        store.handleProviderEvent(.snapshotUpdated(Self.makeLoadedSnapshot()))
-        #expect(store.pausedQuickActionIDs.contains("group:hall"))
-
-        #expect(store.updateConnection(serverURL: Self.haURL, token: Self.haToken))
-        store.handleProviderEvent(.statusChanged(.connected))
-        var partial = Self.makeLoadedSnapshot()
-        partial.sourceStatuses = [.homeAssistant: .connected]
-        partial.activeBackends = [.xiaomiCloud]
-        store.handleProviderEvent(.snapshotUpdated(partial))
-        #expect(store.pausedQuickActionIDs.contains("group:hall"))
-
-        // A stale dual-source snapshot from the prior HA address must not unlock references for the new URL.
-        var staleDual = otherSnapshot
-        staleDual.sourceStatuses = [.homeAssistant: .connected, .xiaomiCloud: .connected]
-        staleDual.activeBackends = [.homeAssistant, .xiaomiCloud]
-        store.handleProviderEvent(.snapshotUpdated(staleDual))
-        #expect(store.pausedQuickActionIDs.contains("group:hall"))
-
-        store.handleProviderEvent(.snapshotUpdated(snapshot))
-        #expect(!store.pausedQuickActionIDs.contains("group:hall"))
-        #expect(await stub.executedCommands.isEmpty)
-    }
-
-    enum CredentialRemoval: CaseIterable { case delete, disconnect, clearToken }
-
-    @Test("Removing HA credentials makes previously paused HA groups manual across subsequent connections", arguments: CredentialRemoval.allCases)
-    func removingHAWhileAtAnotherAddressRequiresManualResume(_ removal: CredentialRemoval) async throws {
-        let defaults = InMemoryUserDefaults()
-        let vault = CredentialVault(storage: MemoryVaultStorage().storage)
-        Self.seedHAConfig(defaults, vault)
-        let otherURL = "http://192.168.1.51:8123"
-        let thirdURL = "http://192.168.1.52:8123"
-        let light = Self.makeLight(id: "ha-light", name: "Hall", entityId: "light.hall")
-        let snapshot = Self.makeLoadedSnapshot(devices: [light])
-        let stub = StubHARuntimeProvider()
-        var store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
-        store.handleProviderEvent(.statusChanged(.connected))
-        store.handleProviderEvent(.snapshotUpdated(snapshot))
-        disableHAAndPauseReferences(in: store)
-        seedPausedHAGroup(in: store, defaults: defaults, memberID: light.id)
-        await store.providerShutdownTask?.value
-        #expect(store.updateConnection(serverURL: otherURL, token: Self.haToken))
-
-        switch removal {
-        case .delete:
-            #expect(await store.removeHomeAssistantConnection() == .completed)
-        case .disconnect:
-            #expect(store.disconnectHomeAssistant())
-        case .clearToken:
-            #expect(store.updateConnection(serverURL: thirdURL, token: ""))
-        }
-        #expect(store.loadHAToken().isEmpty)
-        store.eventTask?.cancel()
-        store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
-
-        // Both a different server and a later use of the old URL require manual enablement.
-        for url in [thirdURL, Self.haURL] {
-            #expect(store.updateConnection(serverURL: url, token: Self.haToken))
-            store.handleProviderEvent(.statusChanged(.connected))
-            store.handleProviderEvent(.snapshotUpdated(snapshot))
-            #expect(store.pausedQuickActionIDs.contains("group:hall"))
-        }
-        #expect(await stub.executedCommands.isEmpty)
-    }
-
-    private func disableHAAndPauseReferences(in store: HomeStore) {
-        let preview = store.previewSetHAConnectionEnabled(false)
-        #expect(preview.disposition == .requiresPauseConfirmation)
-        _ = store.setHAConnectionEnabled(
-            false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration,
-            expectedPauseItemKeys: Set(preview.itemsToPause.map(\.pauseKey))
-        )
-        #expect(!store.isHAConnectionEnabled)
-    }
-
-    private func seedPausedHAGroup(in store: HomeStore, defaults: UserDefaults, memberID: String) {
-        defaults.set(#"[{"id":"hall","name":"Hall"}]"#, forKey: "device_groups")
-        defaults.set("{\"\(memberID)\":\"hall\"}", forKey: ViewPreferenceKeys.groupMap)
-        store.pauseAffectedReferences([AffectedReferenceItem(
-            kind: .quickAction, id: "group:hall", name: "Hall", connectionScopes: [Self.haScope],
-            affectedTargetIds: [memberID], affectedCapabilities: [.connection(.homeAssistant)]
-        )])
     }
 
     @Test("Dual-source unpinned paired card fails over to Xiaomi Cloud without pausing references and strips HA facets, while HA-pinned card blocks writes")
@@ -635,7 +480,6 @@ struct HAConnectionDisableTests {
         store.hasHASource = true
         store.serverURLString = Self.haURL
         store.miAccounts = [Self.miAccount]
-        store.syncInMemoryConfiguredCapabilities()
 
         try await awaitState {
             Set(store.devices.map(\.id)) == [haUnpinnedID, haPinnedID]
@@ -646,10 +490,7 @@ struct HAConnectionDisableTests {
 
         store.pinDeviceSource(haPinnedID, to: .homeAssistant)
 
-        let preview = store.previewSetHAConnectionEnabled(false)
-        #expect(!preview.itemsToPause.contains { $0.kind == .quickAction })
-
-        _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
+        #expect(store.setHAConnectionEnabled(false))
         #expect(store.deviceFacets[haUnpinnedID] == nil)
 
         await store.providerShutdownTask?.value
@@ -704,7 +545,6 @@ struct HAConnectionDisableTests {
         store.assistantAutoResetTiming = .never
         store.hasHASource = true
         store.serverURLString = Self.haURL
-        store.syncInMemoryConfiguredCapabilities()
         try await awaitState { store.hasReceivedInitialSnapshot }
         store.pinDeviceSource("ha-pinned-lamp", to: .homeAssistant)
 
@@ -714,7 +554,7 @@ struct HAConnectionDisableTests {
             return true
         }
 
-        _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
+        _ = store.setHAConnectionEnabled(false)
         var pausedPinnedLamp = haPinnedLight
         pausedPinnedLamp.isOnline = false
         store.devices = [pausedPinnedLamp, miLight]
@@ -722,10 +562,10 @@ struct HAConnectionDisableTests {
 
         let commandsBefore = await mock.executedCommands.count
 
-        #expect(store.evaluateDeviceControlGate(deviceId: "ha-lock").rejectionReason?.userMessage == "Home Assistant 已停用")
-        #expect(store.evaluateDeviceControlGate(deviceId: "non-existent-id").rejectionReason?.userMessage == "设备不存在")
-        #expect(store.evaluateSceneControlGate(sceneId: "scene.sleep").rejectionReason?.userMessage == "Home Assistant 已停用")
-        #expect(store.evaluateSceneControlGate(sceneId: "scene.never_existed").rejectionReason?.userMessage == "场景不存在")
+        #expect(store.capabilityWriteRejection(forDeviceId: "ha-lock")?.userMessage == "Home Assistant 已停用")
+        #expect(store.capabilityWriteRejection(forDeviceId: "non-existent-id") == nil)
+        #expect(store.evaluateSceneControlRejection(sceneId: "scene.sleep")?.userMessage == "Home Assistant 已停用")
+        #expect(store.evaluateSceneControlRejection(sceneId: "scene.never_existed")?.userMessage == "场景不存在")
 
         _ = store.togglePrimary(haLock)
         #expect(confirmationPrompts == 0 && store.toastNotice?.message == "Home Assistant 已停用")
@@ -733,7 +573,7 @@ struct HAConnectionDisableTests {
         store.setFacetValue("ha-lock", controlId: "ha.child_lock", value: .bool(false))
         store.runFacetAction("ha-lock", controlId: "ha.calibrate")
         store.pressDeviceButton("button.yard_calibrate", label: "校准")
-        await #expect(throws: CapabilityControlBlockedError(reason: .connectionDisabled(.homeAssistant, scope: Self.haScope))) {
+        await #expect(throws: ConnectionControlBlockedError(reason: .connectionDisabled(.homeAssistant, scope: Self.haScope))) {
             try await store.executeDeviceCommand(.setSwitch(entityId: "switch.unindexed_entity", isOn: true))
         }
         #expect(!(await store.triggerScene(haScene).value))
@@ -784,7 +624,7 @@ struct HAConnectionDisableTests {
         var modalEntered = false
         store.manualControlConfirmationHandler = { _ in
             modalEntered = true
-            _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
+            _ = store.setHAConnectionEnabled(false)
             return true
         }
         #expect(store.togglePrimary(offLock) == nil && modalEntered)
@@ -820,7 +660,7 @@ struct HAConnectionDisableTests {
         let t0 = Date(timeIntervalSince1970: 1_760_000_000)
         SensorHistory(defaults: defaults, connectionScope: publicScope).record(devices: [haSensor], now: t0)
 
-        _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
+        _ = store.setHAConnectionEnabled(false)
         #expect(!store.isHAConnectionEnabled && store.loadHAToken() == Self.haToken && store.serverURLString == publicHTTPURL)
         #expect(HAPlaintextConsent.allowsToken(to: publicHTTPURL, defaults: defaults))
         #expect(store.favoriteDeviceIds.contains("ha-plug-1") && store.devicesWithAliases([haPlug]).first?.name == "主显示器排插")
@@ -830,13 +670,12 @@ struct HAConnectionDisableTests {
         store.updateConnection(serverURL: publicHTTPURL, token: Self.haToken)
         #expect(!store.isHAConnectionEnabled && createdURLs.isEmpty)
 
-        #expect(store.setHAConnectionEnabled(true).disposition == .allowed)
+        #expect(store.setHAConnectionEnabled(true))
         #expect(store.isHAConnectionEnabled && store.pendingRevalidationScopes.contains(publicScope))
 
         store.devices = [haPlug]
         store.pendingRevalidationScopes.removeAll()
-        store.revalidatePausedItems()
-        _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
+        _ = store.setHAConnectionEnabled(false)
         #expect(store.disconnectHomeAssistant())
         #expect(!store.hasHASource && store.loadHAToken().isEmpty)
 

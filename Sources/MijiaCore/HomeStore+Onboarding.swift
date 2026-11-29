@@ -92,7 +92,7 @@ extension HomeStore {
         return false
     }
 
-    static func resolveLaunchCapabilities(
+    static func resolveLaunchIdentity(
         defaults: UserDefaults,
         vault: CredentialVault?,
         accountsResult: MiSessionStore.AccountsLoadResult,
@@ -102,7 +102,7 @@ extension HomeStore {
         checkHATokenVault: Bool,
         pendingMiRemovalScopes: Set<String> = [],
         connectionRemovalReadError: Bool = false
-    ) -> CapabilityInstallResolution {
+    ) -> LaunchIdentityResolution {
         var scopes = accountsResult.accounts.map(\.id).filter { !pendingMiRemovalScopes.contains($0) }
         if hasHASource {
             scopes.append("ha:\(HAWebSocketProvider.canonicalHistoryScopeURL(serverURLString))")
@@ -117,7 +117,7 @@ extension HomeStore {
             || defaults.object(forKey: URLDirectControl.allowDirectControlKey) != nil
         let hasLocalData = !DevicePreferenceIndex.referencedIDs(defaults: defaults).isEmpty
         let checkMiVault = vault != nil || (!isTestEnvironment && defaults === UserDefaults.standard)
-        return CapabilitySelectionStore.resolveAtLaunch(
+        return ConnectionDisableStore.resolveAtLaunch(
             defaults: defaults,
             vault: vault,
             configuredScopes: scopes,
@@ -126,7 +126,6 @@ extension HomeStore {
             checkHATokenVault: checkHATokenVault,
             hasLegacySettingsOrOnboarding: hasLegacySettings,
             hasPersistedLocalData: hasLocalData,
-            legacyFeatureFlags: [:],
             connectionRemovalReadError: connectionRemovalReadError
         )
     }
@@ -185,7 +184,7 @@ extension HomeStore {
             : ""
         let reloadedHasHA = !reloadedHAToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasExplicitOnboardingFlag = userDefaults.object(forKey: "has_completed_onboarding") != nil
-        let resolution = Self.resolveLaunchCapabilities(
+        let resolution = Self.resolveLaunchIdentity(
             defaults: userDefaults,
             vault: credentialVault,
             accountsResult: reloadedAccountsResult,
@@ -199,15 +198,10 @@ extension HomeStore {
         if fromWake, resolution.retryDiagnostic == nil {
             wakeIdentityProviderGeneration = providerGeneration
         }
-        capabilitySelection = resolution.selection
-        capabilityResolutionMode = resolution.mode
+        launchIdentityMode = resolution.mode
         identityMigrationDiagnostic = resolution.retryDiagnostic
-        capabilityStoreRevision = CapabilitySelectionStore.currentRevision(defaults: userDefaults)
-        explicitlyDisabledConnections = CapabilitySelectionStore.explicitlyDisabledConnections(defaults: userDefaults)
-        explicitlyDisabledScopes = CapabilitySelectionStore.explicitlyDisabledScopes(defaults: userDefaults)
-        lastPersistedCapabilitySelection = capabilitySelection
-        lastPersistedDisabledConnections = explicitlyDisabledConnections
-        lastPersistedDisabledScopes = explicitlyDisabledScopes
+        explicitlyDisabledConnections = resolution.disabledConnections
+        explicitlyDisabledScopes = resolution.disabledScopes
 
         guard resolution.retryDiagnostic == nil else {
             if fromWake { return false }
@@ -244,7 +238,6 @@ extension HomeStore {
             break
         }
         syncHistoryConnectionScopes()
-        syncMiotTypePrunePolicy()
         scheduleMiSessionExpiryTransition()
         if fromWake { return true }
         wakeIdentityProviderGeneration = nil
@@ -414,9 +407,7 @@ extension HomeStore {
                                  .sourceStatusesChanged,
                                  .localNetworkPermissionChanged,
                                  .sessionExpired,
-                                 .doorbellRang,
-                                 .miotTypePruneChanged,
-                                 .haTypePruneChanged:
+                                 .doorbellRang:
                                 break
                             }
                         }

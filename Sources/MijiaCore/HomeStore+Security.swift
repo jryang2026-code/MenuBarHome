@@ -54,7 +54,7 @@ struct ManualControlHazardProfile: Equatable, Sendable {
 /// failovers, account changes, session expiry or screen lock can run before confirmation returns.
 struct ModalDeviceContext: Sendable {
     let controlContextID: UUID
-    let capabilityGeneration: Int
+    let connectionStateGeneration: Int
     let deviceId: String
     let backend: HomeBackend
     let accountId: String?
@@ -66,7 +66,7 @@ extension HomeStore {
     func captureModalDeviceContext(for device: SmartDevice) -> ModalDeviceContext {
         ModalDeviceContext(
             controlContextID: controlContextID,
-            capabilityGeneration: capabilityGeneration,
+            connectionStateGeneration: connectionStateGeneration,
             deviceId: device.id,
             backend: deviceBackend(for: device.id),
             accountId: device.accountId,
@@ -85,7 +85,7 @@ extension HomeStore {
             return nil
         }
         guard controlContextID == captured.controlContextID,
-              capabilityGeneration == captured.capabilityGeneration,
+              connectionStateGeneration == captured.connectionStateGeneration,
               let current = devices.first(where: { $0.id == captured.deviceId }),
               deviceBackend(for: captured.deviceId) == captured.backend,
               current.accountId == captured.accountId else {
@@ -108,7 +108,7 @@ extension HomeStore {
     /// True while `deviceId` still exists on the exact control context and source captured in `captured`.
     func matchesModalDeviceContext(_ captured: ModalDeviceContext) -> Bool {
         guard controlContextID == captured.controlContextID,
-              capabilityGeneration == captured.capabilityGeneration,
+              connectionStateGeneration == captured.connectionStateGeneration,
               capabilityWriteRejection(forDeviceId: captured.deviceId) == nil,
               let current = devices.first(where: { $0.id == captured.deviceId }) else {
             return false

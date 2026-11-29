@@ -57,8 +57,6 @@ public struct ConnectionRemovalPreview: Equatable, Sendable {
 public enum ConnectionRemovalOutcome: Equatable, Sendable {
     case completed
     case blockedByUncertainIdentity
-    case blockedByDeactivation(CapabilityDeactivationVerdict)
-    case requiresPauseConfirmation(CapabilityDeactivationVerdict)
     case incomplete(reason: String, remainingSlots: [String])
 }
 

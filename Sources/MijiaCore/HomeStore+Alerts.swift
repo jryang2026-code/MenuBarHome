@@ -10,9 +10,6 @@ extension HomeStore {
     public func setSensorAlertEnabled(_ kind: SensorAlertKind, _ enabled: Bool) {
         sensorAlertPreferences[kind] = enabled
         userDefaults.set(enabled, forKey: kind.defaultsKey)
-        // Turning an alert off ends its exclusive reads; a closed type keeps only the ones still on.
-        syncMiotTypePrunePolicy()
-        // The last enabled kind turned off is what lets an idle poll stretch (ADR-0023 §4).
         refreshPollingContext()
     }
 
@@ -22,8 +19,7 @@ extension HomeStore {
 
     public var menuBarShowsHazard: Bool {
         guard enableSafetyAlerts else { return false }
-        // A closed type keeps its hazard sensors evaluating, so the menu bar must still colour.
-        for device in devices + typeHiddenSafetyDevices {
+        for device in devices {
             for observation in device.freshSafetyObservations
             where observation.alarming && observation.kind.colorsMenuBar && isSensorAlertEnabled(observation.kind) {
                 return true
@@ -33,8 +29,7 @@ extension HomeStore {
     }
 
     /// An enabled alert is read out of the polled snapshots, so the poll cannot slow down for being
-    /// idle: a closed device type still keeps its flood and smoke sensors in `typeHiddenSafetyDevices`
-    /// (ADR-0023 §4). Off when the alerts are off, or when every alert kind is.
+    /// idle. Off when the alerts are off, or when every alert kind is.
     public var safetyAlertsRelyOnPolling: Bool {
         guard enableSafetyAlerts else { return false }
         return SensorAlertKind.allCases.contains { isSensorAlertEnabled($0) }
@@ -42,21 +37,17 @@ extension HomeStore {
 
     public func nextSafetyAlertCheck(now: Date) -> Date? {
         guard enableSafetyAlerts else { return nil }
-        return safetyMonitor.nextTimedCheck(devices: devices + typeHiddenSafetyDevices, now: now)
+        return safetyMonitor.nextTimedCheck(devices: devices, now: now)
     }
 
     @discardableResult
     public func evaluateSafetyAlerts(now: Date = Date()) -> [SafetyAlert] {
         guard enableSafetyAlerts else { return [] }
         let enabled = Dictionary(uniqueKeysWithValues: SensorAlertKind.allCases.map { ($0, isSensorAlertEnabled($0)) })
-        let unavailableActionIds = Set(devices.lazy
-            .filter { !self.capabilitySelection.enabledCategories.contains($0.capabilityCategoryID) }
-            .map(\.id))
-        let retained = typeHiddenSafetyDevices
         let alerts = safetyMonitor.evaluate(
-            devices: devices + retained,
+            devices: devices,
             favorites: favoriteDeviceIds,
-            unavailableActionIds: unavailableActionIds.union(retained.map(\.id)),
+            unavailableActionIds: [],
             sensorPolicy: SensorAlertPolicy(
                 enabled: enabled,
                 onlyWhenAway: sensorAlertsOnlyWhenAway,

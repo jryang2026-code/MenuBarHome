@@ -804,12 +804,6 @@ private struct GeneralSettingsTab: View {
                 }
             }
 
-            if store.homeBackend != .demo {
-                SettingsSection(title: L10n.tr("设备类型", "Device Types")) {
-                    DeviceTypeSelectionView(store: store)
-                }
-            }
-
             SettingsSection(title: L10n.tr("高级显示", "Advanced Display")) {
                 DisclosureGroup(isExpanded: $advancedDisplay.isExpanded) {
                     VStack(alignment: .leading, spacing: DesignTokens.Settings.rowSpacing) {
@@ -1124,27 +1118,6 @@ enum ConnectionSettingsDisclosure {
     }
 }
 
-struct HADisableConnectionConfirmation: Equatable {
-    let itemsToPause: [AffectedReferenceItem]
-    let generation: Int
-
-    /// Exact list shown in the confirmation sheet; M3 re-previews if the live set changes before submit.
-    var pauseItemKeys: Set<String> { Set(itemsToPause.map(\.pauseKey)) }
-
-    var title: String { L10n.tr("停用 Home Assistant 连接？", "Turn off Home Assistant connection?") }
-    var confirmButtonTitle: String { L10n.tr("暂停这些项并关闭", "Pause These & Turn Off") }
-    var messageText: String {
-        let sep = L10n.isEnglish ? ", " : "、"
-        let names = itemsToPause.prefix(6).map(\.name).joined(separator: sep)
-        let suffix = itemsToPause.count > 6 ? "…" : ""
-        return L10n.format(
-            "停用 Home Assistant 连接后，以下受影响的快捷动作将暂停保留，重新启用连接后自动复验恢复：%@%@",
-            "Turning off the Home Assistant connection will pause and keep the following affected quick actions until you turn it back on: %@%@",
-            names, suffix
-        )
-    }
-}
-
 private struct ConnectionSettingsTab: View {
     let store: HomeStore
     @Binding var advancedConnections: ConnectionSettingsDisclosure.State
@@ -1154,11 +1127,9 @@ private struct ConnectionSettingsTab: View {
     /// #143: Home Assistant is the second path, so its form stays folded until it is needed.
     @State private var haExpanded = false
     @State private var addMiAccountTrigger = 0
-    @State private var pendingHADisableConfirmation: HADisableConnectionConfirmation?
     @State private var haRemovalPreview: ConnectionRemovalPreview?
     @State private var showHARemovalDetails = false
     @State private var confirmsDiscardCorruptRemoval = false
-    @State private var pendingHARemovalPauseConfirmation: HADisableConnectionConfirmation?
     @Environment(\.settingsAnchorFocus) private var anchorFocus
     @Environment(\.settingsUnsavedChanges) private var unsaved
     @Environment(\.effectiveReduceMotion) private var reduceMotion
@@ -1202,68 +1173,13 @@ private struct ConnectionSettingsTab: View {
         return true
     }
 
-    private func requestDisableHAConnection() {
-        let generation = store.capabilityGeneration
-        let verdict = store.previewSetHAConnectionEnabled(false)
-        switch verdict.disposition {
-        case .allowed:
-            let applied = store.setHAConnectionEnabled(false, expectedGeneration: generation)
-            if applied.disposition == .blocked {
-                reportBlockedHADisable(applied)
-            } else {
-                presentHADisableConfirmationIfStillNeeded(applied)
-            }
-        case .requiresPauseConfirmation:
-            pendingHADisableConfirmation = HADisableConnectionConfirmation(
-                itemsToPause: verdict.itemsToPause,
-                generation: generation
-            )
-        case .blocked:
-            reportBlockedHADisable(verdict)
-        }
-    }
-
-    private func presentHADisableConfirmationIfStillNeeded(_ verdict: CapabilityDeactivationVerdict) {
-        guard verdict.disposition == .requiresPauseConfirmation,
-              store.isHAConnectionEnabled else { return }
-        let fresh = HADisableConnectionConfirmation(
-            itemsToPause: verdict.itemsToPause,
-            generation: store.capabilityGeneration
-        )
-        Task { @MainActor in pendingHADisableConfirmation = fresh }
-    }
-
-    private func reportBlockedHADisable(_ verdict: CapabilityDeactivationVerdict) {
-        let kinds = Set(verdict.blockingReasons.map(\.kind))
-        let message: String
-        if kinds.contains(.corruptedReferenceStore) {
-            message = L10n.tr(
-                "无法停用该连接：本地保存的快捷动作或布局数据已损坏。请先修复或删除这些数据后重试",
-                "Could not turn off this connection: saved quick actions or layout data are damaged. Fix or delete them and try again"
-            )
-        } else if kinds.contains(.unresolvedReferenceOwnership) {
-            message = L10n.tr(
-                "无法停用该连接：有快捷动作无法确认目标属于哪个连接。请先重新选择目标",
-                "Could not turn off this connection: a quick action has targets that cannot be attributed to a connection. Reselect its targets first"
-            )
-        } else if kinds.contains(.stalePreviewGeneration) {
-            message = L10n.tr(
-                "连接状态刚刚发生变化，请再试一次",
-                "The connection state just changed; try again"
-            )
-        } else {
-            message = L10n.tr("无法停用该连接", "Could not turn off this connection")
-        }
-        store.showToast(message, isError: true)
-    }
-
     private var showsHomeAssistantForm: Bool {
         haExpanded || store.hasHASource
     }
 
     var body: some View {
         let _ = store.effectiveLanguage
-        let _ = store.capabilityGeneration
+        let _ = store.connectionStateGeneration
         VStack(alignment: .leading, spacing: 16) {
             if !store.hasCompletedOnboarding {
                 ContinueOnboardingSection(store: store)
@@ -1376,8 +1292,6 @@ private struct ConnectionSettingsTab: View {
         }
         .onChange(of: haIsDirty) { _, _ in registerUnsavedForm() }
         .onDisappear {
-            pendingHADisableConfirmation = nil
-            pendingHARemovalPauseConfirmation = nil
             haRemovalPreview = nil
             showHARemovalDetails = false
             unsaved?.unregister("home-assistant")
@@ -1394,58 +1308,6 @@ private struct ConnectionSettingsTab: View {
             haBaselineURL = urlDraft
             haBaselineToken = tokenDraft
             registerUnsavedForm()
-        }
-        .alert(
-            pendingHADisableConfirmation?.title ?? "",
-            isPresented: Binding(
-                get: { pendingHADisableConfirmation != nil },
-                set: { if !$0 { pendingHADisableConfirmation = nil } }
-            ),
-            presenting: pendingHADisableConfirmation
-        ) { confirmation in
-            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
-                pendingHADisableConfirmation = nil
-            }
-            Button(confirmation.confirmButtonTitle) {
-                pendingHADisableConfirmation = nil
-                let verdict = store.setHAConnectionEnabled(
-                    false,
-                    pauseConfirmed: true,
-                    expectedGeneration: confirmation.generation,
-                    expectedPauseItemKeys: confirmation.pauseItemKeys
-                )
-                if verdict.disposition == .blocked {
-                    reportBlockedHADisable(verdict)
-                } else {
-                    presentHADisableConfirmationIfStillNeeded(verdict)
-                }
-            }
-        } message: { confirmation in
-            Text(confirmation.messageText)
-        }
-        .alert(
-            pendingHARemovalPauseConfirmation?.title ?? "",
-            isPresented: Binding(
-                get: { pendingHARemovalPauseConfirmation != nil },
-                set: { if !$0 { pendingHARemovalPauseConfirmation = nil } }
-            ),
-            presenting: pendingHARemovalPauseConfirmation
-        ) { confirmation in
-            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
-                pendingHARemovalPauseConfirmation = nil
-            }
-            Button(L10n.tr("暂停这些项并移除", "Pause These & Remove"), role: .destructive) {
-                pendingHARemovalPauseConfirmation = nil
-                Task {
-                    await executeHARemoval(
-                        pauseConfirmed: true,
-                        expectedGeneration: confirmation.generation,
-                        expectedPauseItemKeys: confirmation.pauseItemKeys
-                    )
-                }
-            }
-        } message: { confirmation in
-            Text(confirmation.messageText)
         }
     }
 
@@ -1679,36 +1541,20 @@ private struct ConnectionSettingsTab: View {
                 showHARemovalDetails = false
             },
             onConfirm: {
-                let generation = store.capabilityGeneration
-                Task { await executeHARemoval(pauseConfirmed: false, expectedGeneration: generation, expectedPauseItemKeys: nil) }
+                Task { await executeHARemoval() }
             }
         )
     }
 
-    private func executeHARemoval(
-        pauseConfirmed: Bool,
-        expectedGeneration: Int?,
-        expectedPauseItemKeys: Set<String>?
-    ) async {
-        let outcome = await store.removeHomeAssistantConnection(
-            pauseConfirmed: pauseConfirmed,
-            expectedGeneration: expectedGeneration,
-            expectedPauseItemKeys: expectedPauseItemKeys
-        )
+    private func executeHARemoval() async {
+        let outcome = await store.removeHomeAssistantConnection()
         switch outcome {
-        case .completed:
+        case .completed, .incomplete:
             haRemovalPreview = nil
             showHARemovalDetails = false
             tokenDraft = ""
             haBaselineToken = ""
             tokenLookupWasUnavailable = false
-        case .requiresPauseConfirmation(let verdict):
-            pendingHARemovalPauseConfirmation = HADisableConnectionConfirmation(
-                itemsToPause: verdict.itemsToPause,
-                generation: store.capabilityGeneration
-            )
-        case .blockedByDeactivation(let verdict):
-            reportBlockedHADisable(verdict)
         case .blockedByUncertainIdentity:
             store.showToast(
                 L10n.tr(
@@ -1717,12 +1563,6 @@ private struct ConnectionSettingsTab: View {
                 ),
                 isError: true
             )
-        case .incomplete:
-            haRemovalPreview = nil
-            showHARemovalDetails = false
-            tokenDraft = ""
-            haBaselineToken = ""
-            tokenLookupWasUnavailable = false
         }
     }
 
@@ -1747,11 +1587,7 @@ private struct ConnectionSettingsTab: View {
                 Button(isDisabling
                        ? L10n.tr("停止中…", "Turning Off…")
                        : (isEnabled ? L10n.tr("停用连接", "Turn Off Connection") : L10n.tr("启用连接", "Turn On Connection"))) {
-                    if isEnabled {
-                        requestDisableHAConnection()
-                    } else {
-                        _ = store.setHAConnectionEnabled(true)
-                    }
+                    _ = store.setHAConnectionEnabled(!isEnabled)
                 }
                 .buttonStyle(PillActionButtonStyle(isSelected: !isEnabled && !isDisabling, tintColor: .accentColor))
                 .disabled(isDisabling)

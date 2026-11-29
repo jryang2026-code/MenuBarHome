@@ -61,12 +61,6 @@ public enum HomeProviderEvent: Sendable {
     case sessionExpired(MiSession)
     /// A Home Assistant doorbell was pressed (#308).
     case doorbellRang(DoorbellRing)
-    /// One Mi account's device-type pruning result (P3a-M): the identities a closed type keeps for
-    /// the write gate and the hidden devices whose enabled safety alerts still need evaluating.
-    case miotTypePruneChanged(MiotTypePruneReport)
-    /// The Home Assistant connection's device-type pruning result (P3b-M), in the same report shape
-    /// and scoped to its `ha:` address.
-    case haTypePruneChanged(MiotTypePruneReport)
 }
 
 public enum HomeProviderError: LocalizedError, Equatable, Sendable {
@@ -289,8 +283,6 @@ public actor HAWebSocketProvider: HomeProvider {
     private var hasPendingCoalescedSynthesis = false
     private var lastLiveSynthesisAt: ContinuousClock.Instant?
     var liveEventCoalesceWindowOverride: Duration?
-    /// Read for every frame, so a type the user closes stops re-synthesizing on the next one (P3b-M).
-    private let typePrunePolicyLoader: @Sendable () -> HATypePrunePolicy
     /// Told about another Home Assistant address found after repeated disconnects. The provider never
     /// switches by itself: the token only goes to a new address after the user agrees (#18).
     private let onAddressSuggestion: (@Sendable (HADiscoveredInstance) -> Void)?
@@ -346,10 +338,8 @@ public actor HAWebSocketProvider: HomeProvider {
         rediscover: @escaping @Sendable (String) async -> [HADiscoveredInstance] = { await HADiscovery.discoverOnLAN(currentURLHint: $0) },
         allowsToken: @escaping @Sendable (String) -> Bool = { HAPlaintextConsent.allowsToken(to: $0, defaults: .standard) },
         onPlaintextConsentNeeded: (@Sendable (String) -> Void)? = nil,
-        isNetworkSatisfied: @escaping @Sendable () async -> Bool = { false },
-        typePrunePolicyLoader: @escaping @Sendable () -> HATypePrunePolicy = { .unpruned }
+        isNetworkSatisfied: @escaping @Sendable () async -> Bool = { false }
     ) {
-        self.typePrunePolicyLoader = typePrunePolicyLoader
         self.baseURLString = Self.normalizeBaseURL(baseURLString)
         self.token = token
         self.onAddressSuggestion = onAddressSuggestion
@@ -415,7 +405,6 @@ public actor HAWebSocketProvider: HomeProvider {
 
     public func updateCredentials(baseURLString: String, token: String) {
         let normalizedURL = Self.normalizeBaseURL(baseURLString)
-        publishStaleRetainedDevices()
         lastEmittedHome = nil
         if self.baseURLString == normalizedURL {
             snapshot.resetForReconnect()
@@ -673,7 +662,6 @@ public actor HAWebSocketProvider: HomeProvider {
                     activeWebSocket = nil
                     let msg = Self.describeConnectionError(error, baseURLString: baseURLString, isGeneralNetworkSatisfied: networkSatisfied)
                     logger.error("WebSocket unauthorized: \(msg, privacy: .public)")
-                    publishStaleRetainedDevices()
                     emitEvent?(.statusChanged(.disconnected(msg)))
                     return
                 } else {
@@ -682,7 +670,6 @@ public actor HAWebSocketProvider: HomeProvider {
                     guard !Task.isCancelled else { break }
                     let msg = Self.describeConnectionError(error, baseURLString: baseURLString, isGeneralNetworkSatisfied: networkSatisfied)
                     logger.error("WebSocket disconnected: \(msg, privacy: .public)")
-                    publishStaleRetainedDevices()
                     emitEvent?(.statusChanged(.disconnected(msg)))
                 }
                 let localEndpoint = AssistantEndpoint(baseURLString)?.isLocalNetwork == true
@@ -897,7 +884,6 @@ public actor HAWebSocketProvider: HomeProvider {
                     if let home = try snapshot.receive(
                         msg, isInitialStatesResult: isInitialStates,
                         isRefreshStatesResult: isRefresh,
-                        typePrunePolicy: typePrunePolicyLoader(),
                         pollCapturedEpoch: initialCapturedEpoch ?? refreshCapturedEpoch
                     ) {
                         coalesceTask?.cancel()
@@ -907,12 +893,11 @@ public actor HAWebSocketProvider: HomeProvider {
                         publish(home, force: isRefresh || lastEmittedHome == nil)
                     }
                 } else if msg["type"]?.stringValue == "event" {
-                    let policy = typePrunePolicyLoader()
                     let shouldSynthesize: Bool
                     if msg["id"]?.intValue == Self.compressedSubscriptionID, legacyInitialStatesID == nil {
-                        shouldSynthesize = try snapshot.ingestCompressedStates(msg["event"], typePrunePolicy: policy, capturedEpoch: .now)
+                        shouldSynthesize = try snapshot.ingestCompressedStates(msg["event"], capturedEpoch: .now)
                     } else if let legacySubscriptionID, msg["id"]?.intValue == legacySubscriptionID {
-                        shouldSynthesize = snapshot.ingestStateChangedEvent(msg, typePrunePolicy: policy, capturedEpoch: .now)
+                        shouldSynthesize = snapshot.ingestStateChangedEvent(msg, capturedEpoch: .now)
                     } else {
                         continue
                     }
@@ -923,7 +908,7 @@ public actor HAWebSocketProvider: HomeProvider {
                         scheduleOrRunLiveSynthesis()
                     }
                     continue
-                } else if let home = try snapshot.receive(msg, typePrunePolicy: typePrunePolicyLoader()) {
+                } else if let home = try snapshot.receive(msg) {
                     publish(home)
                 }
                 for ring in snapshot.takeDoorbellRings() {
@@ -969,7 +954,7 @@ public actor HAWebSocketProvider: HomeProvider {
         coalesceTask = nil
         hasPendingCoalescedSynthesis = false
         lastLiveSynthesisAt = now
-        if let home = snapshot.synthesizeCurrent(typePrunePolicy: typePrunePolicyLoader()) {
+        if let home = snapshot.synthesizeCurrent() {
             publish(home, force: false)
         }
     }
@@ -979,23 +964,11 @@ public actor HAWebSocketProvider: HomeProvider {
         if home.homeAssistantScope == nil {
             home.homeAssistantScope = ConnectionRemovalStore.haScope(serverURL: baseURLString)
         }
-        let report = snapshot.takeTypePruneReport()
-        if let report {
-            emitEvent?(.haTypePruneChanged(report))
-        }
-        if !force, report == nil, home == lastEmittedHome {
+        if !force, home == lastEmittedHome {
             return
         }
         lastEmittedHome = home
         emitEvent?(.snapshotUpdated(home))
-    }
-
-    /// A lost connection stops feeding the type-retained devices, so their last reading must not keep
-    /// raising alerts while Home Assistant is away (P3b-M).
-    private func publishStaleRetainedDevices() {
-        if let report = snapshot.staleTypePruneReport() {
-            emitEvent?(.haTypePruneChanged(report))
-        }
     }
 
     private func fetchInitialRegistries(ws: any HAWebSocketConnection) async throws {
@@ -1113,13 +1086,6 @@ public actor HAWebSocketProvider: HomeProvider {
         let requestToken = token
         let remoteProfile: HARemoteProfile? = if case .remoteSendKey(let eid, _) = command { snapshot.remoteProfile(for: eid) } else { nil }
         let (domain, service, payload) = Self.mapCommandToService(command, remoteProfile: remoteProfile)
-        func requireEnabledCategory() throws {
-            if let entityId = payload["entity_id"] as? String,
-               let category = snapshot.closedCategory(for: entityId, policy: typePrunePolicyLoader()) {
-                throw CapabilityControlBlockedError(reason: .categoryDisabled(category))
-            }
-        }
-        try requireEnabledCategory()
         guard let url = URL(string: "\(requestBaseURL)/api/services/\(domain)/\(service)") else {
             throw HomeProviderError.invalidURL(requestBaseURL)
         }
@@ -1128,7 +1094,6 @@ public actor HAWebSocketProvider: HomeProvider {
         guard allowsToken(baseURLString) else {
             throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(baseURLString))
         }
-        try requireEnabledCategory()
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"

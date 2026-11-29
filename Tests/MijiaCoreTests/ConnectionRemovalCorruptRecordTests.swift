@@ -205,11 +205,11 @@ struct ConnectionRemovalCorruptRecordTests {
             #expect(mem.rawBlob == slotsBefore)
         }
 
-        // Corrupt capability selection takes precedence and is not something this action may clear.
+        // Corrupt legacy capability selection takes precedence and is not something this action may clear.
         do {
             let mem = MemoryVaultStorage()
             let defaults = Self.seededDefaults(vault: CredentialVault(storage: mem.storage))
-            defaults.set(Data("{broken-capability".utf8), forKey: CapabilitySelectionStore.storageKey)
+            defaults.set(Data("{broken-capability".utf8), forKey: ConnectionDisableStore.legacyStorageKey)
             let store = Self.makeStore(defaults, CredentialVault(storage: mem.storage))
             #expect(store.hasCorruptConnectionRemovalState)
             #expect(store.identityMigrationDiagnostic == "corrupt_capability_selection")

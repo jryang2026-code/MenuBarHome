@@ -39,8 +39,8 @@ struct FirstRunOnboardingSettingsTests {
         let vault = CredentialVault(storage: mem.storage)
         #expect(KeychainHelper.saveToken("existing-valid-token", defaults: defaults, vault: vault))
         defaults.set("https://existing.example.local:8123", forKey: "ha_server_url")
-        // Corrupt capability selection so launch is fail-closed and has_completed_onboarding remains unset.
-        defaults.set(Data("{corrupt".utf8), forKey: CapabilitySelectionStore.storageKey)
+        // Corrupt disabled-connections store so launch is fail-closed and has_completed_onboarding remains unset.
+        defaults.set(Data("{corrupt".utf8), forKey: ConnectionDisableStore.storageKey)
 
         let loginSystem = SpyLaunchAtLoginSystem()
         let store = HomeStore(

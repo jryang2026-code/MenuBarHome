@@ -142,7 +142,7 @@ struct DualSourceFallbackGraceTests {
                 latestSourceStatuses = statuses
             case .sessionExpired(let session):
                 expiredSessions.append(session)
-            case .statusChanged, .doorbellRang, .localNetworkPermissionChanged, .miotTypePruneChanged, .haTypePruneChanged:
+            case .statusChanged, .doorbellRang, .localNetworkPermissionChanged:
                 break
             }
         }
@@ -897,7 +897,7 @@ struct DualSourceFallbackGraceTests {
             if signOut {
                 store.logoutMiAccount(id: accountA.id)
             } else {
-                #expect(store.setMiAccountEnabled(false, id: accountA.id).disposition == .allowed)
+                #expect(store.setMiAccountEnabled(false, id: accountA.id))
             }
             await haMock.updateSnapshot(haInitial)
             await waitUntil(timeout: .seconds(5)) { store.deviceBackends[Self.haID] == .homeAssistant }

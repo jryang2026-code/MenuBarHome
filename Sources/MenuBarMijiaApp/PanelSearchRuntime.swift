@@ -58,7 +58,7 @@ final class PanelSearchState {
         let order = DeviceLayoutPrefs.decodeOrder(
             store.userDefaults.string(forKey: DeviceLayoutPrefs.orderKey) ?? "[]"
         )
-        return DeviceLayoutPrefs.apply(order: order, to: store.categoryVisibleDevices)
+        return DeviceLayoutPrefs.apply(order: order, to: store.devices)
     }
 
     /// Search results for the current query: hidden and (optionally) offline devices are excluded,
@@ -158,7 +158,7 @@ enum PanelSearchKeyboard {
             hasSelection: state.selected(in: results) != nil,
             hasExplicitSelection: state.isExplicitSelection,
             queryKind: state.isSearching
-                ? PanelSearch.kind(of: state.query, devices: store.categoryVisibleDevices, scenes: store.scenes)
+                ? PanelSearch.kind(of: state.query, devices: store.devices, scenes: store.scenes)
                 : .filter
         )
 

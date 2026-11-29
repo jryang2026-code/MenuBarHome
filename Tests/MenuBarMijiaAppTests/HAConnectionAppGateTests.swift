@@ -102,11 +102,7 @@ struct HAConnectionAppGateTests {
         }
 
         // 1. Disable HA BEFORE link arrives -> 0 confirmation prompts, "Home Assistant 已停用", 0 writes!
-        _ = store.setHAConnectionEnabled(
-            false,
-            pauseConfirmed: true,
-            expectedGeneration: store.capabilityGeneration
-        )
+        _ = store.setHAConnectionEnabled(false)
         let commandsBefore = await mock.executedCommands.count
 
         let toggleURL = try #require(URL(string: "menumijia://toggle?device=ha-lamp-1&request_id=req-1"))
@@ -136,11 +132,7 @@ struct HAConnectionAppGateTests {
         store.scenes = [movieScene]
         handler.confirmationHandler = { _ in
             promptCount += 1
-            _ = store.setHAConnectionEnabled(
-                false,
-                pauseConfirmed: true,
-                expectedGeneration: store.capabilityGeneration
-            )
+            _ = store.setHAConnectionEnabled(false)
             return true
         }
         await handler.handle(sceneURL, in: store)
@@ -151,8 +143,8 @@ struct HAConnectionAppGateTests {
 
     // MARK: - 3. CameraLivePanelController Teardown & Confirmation Copy
 
-    @Test("CameraLivePanelController tears down active HA camera on disable and HADisableConnectionConfirmation renders exact copy")
-    func cameraTeardownAndConfirmationCopy() async throws {
+    @Test("CameraLivePanelController tears down active HA camera on disable")
+    func cameraTeardownOnHADisable() async throws {
         let haCam = SmartDevice(
             id: "ha-cam-1",
             name: "门廊摄像头",
@@ -186,30 +178,7 @@ struct HAConnectionAppGateTests {
         controller.present(device: haCam)
         #expect(controller.activeDeviceId == "ha-cam-1")
 
-        let previewGen = store.capabilityGeneration
-        let preview = store.previewSetHAConnectionEnabled(false)
-        #expect(preview.disposition == .requiresPauseConfirmation)
-
-        let confirmation = HADisableConnectionConfirmation(
-            itemsToPause: preview.itemsToPause,
-            generation: previewGen
-        )
-        L10n.$overrideLanguage.withValue(.zhHans) {
-            #expect(confirmation.title == "停用 Home Assistant 连接？")
-            #expect(confirmation.confirmButtonTitle == "暂停这些项并关闭")
-            #expect(confirmation.messageText.contains(QuickAction.lightsOff.title))
-        }
-        L10n.$overrideLanguage.withValue(.en) {
-            #expect(confirmation.confirmButtonTitle == "Pause These & Turn Off")
-        }
-
-        let commit = store.setHAConnectionEnabled(
-            false,
-            pauseConfirmed: true,
-            expectedGeneration: confirmation.generation,
-            expectedPauseItemKeys: confirmation.pauseItemKeys
-        )
-        #expect(commit.disposition == .requiresPauseConfirmation)
+        #expect(store.setHAConnectionEnabled(false))
         #expect(!store.isHAConnectionEnabled)
         #expect(controller.activeDeviceId == nil)
         #expect(!controller.isVisible)

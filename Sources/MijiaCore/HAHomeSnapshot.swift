@@ -29,12 +29,8 @@ struct HAHomeSnapshot {
     /// Last valid press timestamp per doorbell entity. It survives `unavailable`, so a doorbell
     /// coming back with a press already seen is not a new press.
     private var doorbellTimestamps: [String: String] = [:]
-    /// The type-pruning policy the last published round was built under (P3b-M).
-    private var appliedPrunePolicy: HATypePrunePolicy?
+    private var hasSynthesized = false
     private var consumedEntityIds: Set<String> = []
-    private var cardCategoriesByEntityId: [String: Set<DeviceCategoryID>] = [:]
-    private var lastPruneReport: MiotTypePruneReport?
-    private var pendingPruneReport: MiotTypePruneReport?
 
     static let supportedSmartHomeDomains: Set<String> = [
         "light", "switch", "climate", "cover", "fan", "humidifier",
@@ -56,9 +52,7 @@ struct HAHomeSnapshot {
     }
 
     mutating func resetForReconnect() {
-        let knownCategories = cardCategoriesByEntityId
         self = HAHomeSnapshot()
-        cardCategoriesByEntityId = knownCategories
     }
 
     /// Doorbell presses seen since the last call. Initial loads and `get_states` refreshes never ring.
@@ -67,34 +61,10 @@ struct HAHomeSnapshot {
         return rings
     }
 
-    /// The pruning result of the round just returned, when it differs from the one reported last.
-    /// The first round of a connection always reports, so a fresh connection replaces whatever the
-    /// host kept from the previous one.
-    mutating func takeTypePruneReport() -> MiotTypePruneReport? {
-        defer { pendingPruneReport = nil }
-        return pendingPruneReport
-    }
-
-    /// The last report with its retained devices marked stale, once the connection is lost: they no
-    /// longer receive state, so `SafetyMonitor` must skip them as it skips the visible cards after the
-    /// fallback grace. The next connection's first round reports fresh values again.
-    mutating func staleTypePruneReport() -> MiotTypePruneReport? {
-        guard let last = lastPruneReport, last.safetyDevices.contains(where: { !$0.telemetryStale }) else { return nil }
-        let stale = MiotTypePruneReport(
-            scope: last.scope,
-            hiddenIndexedDevices: last.hiddenIndexedDevices,
-            hiddenDeviceIds: last.hiddenDeviceIds,
-            safetyDevices: last.safetyDevices.map { var device = $0; device.telemetryStale = true; return device }
-        )
-        lastPruneReport = stale
-        return stale
-    }
-
     mutating func receive(
         _ message: [String: JSONValue],
         isInitialStatesResult: Bool = false,
         isRefreshStatesResult: Bool = false,
-        typePrunePolicy: HATypePrunePolicy = .unpruned,
         pollCapturedEpoch: ContinuousClock.Instant? = nil
     ) throws -> SynthesizedHome? {
         if message["type"]?.stringValue == "result", let id = message["id"]?.intValue {
@@ -136,13 +106,13 @@ struct HAHomeSnapshot {
             }
             pendingInitialResults.remove(id)
         } else if message["type"]?.stringValue == "event" {
-            guard ingestStateChangedEvent(message, typePrunePolicy: typePrunePolicy) else {
+            guard ingestStateChangedEvent(message) else {
                 return nil
             }
         } else {
             return nil
         }
-        guard var home = synthesizeCurrent(typePrunePolicy: typePrunePolicy) else { return nil }
+        guard var home = synthesizeCurrent() else { return nil }
         if let pollCapturedEpoch {
             home.devicePollCapturedEpochs = home.devicePollCapturedEpochs.mapValues { min($0, pollCapturedEpoch) }
         }
@@ -151,7 +121,6 @@ struct HAHomeSnapshot {
 
     mutating func ingestStateChangedEvent(
         _ message: [String: JSONValue],
-        typePrunePolicy: HATypePrunePolicy = .unpruned,
         capturedEpoch: ContinuousClock.Instant? = nil
     ) -> Bool {
         guard message["type"]?.stringValue == "event",
@@ -162,18 +131,17 @@ struct HAHomeSnapshot {
         }
         if let newState = data["new_state"], let state = Self.parseState(newState) {
             guard Self.isSupportedSmartHomeDomain(state.entityId) else { return false }
-            return ingestLiveState(state, typePrunePolicy: typePrunePolicy, capturedEpoch: capturedEpoch)
+            return ingestLiveState(state, capturedEpoch: capturedEpoch)
         } else if data["new_state"] == .null {
             let entityId = data["entity_id"]?.stringValue ?? data["old_state"]?["entity_id"]?.stringValue
             guard let entityId, Self.isSupportedSmartHomeDomain(entityId) else { return false }
-            return removeLiveState(entityId, typePrunePolicy: typePrunePolicy, capturedEpoch: capturedEpoch)
+            return removeLiveState(entityId, capturedEpoch: capturedEpoch)
         }
         return false
     }
 
     mutating func ingestCompressedStates(
         _ event: JSONValue?,
-        typePrunePolicy: HATypePrunePolicy,
         capturedEpoch: ContinuousClock.Instant? = nil
     ) throws -> Bool {
         guard case .object(let updates) = event else { throw ReadError.invalidResponse }
@@ -199,11 +167,11 @@ struct HAHomeSnapshot {
         } else if case .object(let additions) = updates["a"] {
             for (entityId, value) in additions {
                 let state = try Self.parseCompressedState(entityId, value)
-                if ingestLiveState(state, typePrunePolicy: typePrunePolicy, capturedEpoch: capturedEpoch) { needsSynthesis = true }
+                if ingestLiveState(state, capturedEpoch: capturedEpoch) { needsSynthesis = true }
             }
         }
         for entityId in updates["r"]?.stringArrayValue ?? [] {
-            if removeLiveState(entityId, typePrunePolicy: typePrunePolicy, capturedEpoch: capturedEpoch) { needsSynthesis = true }
+            if removeLiveState(entityId, capturedEpoch: capturedEpoch) { needsSynthesis = true }
         }
         if case .object(let changes) = updates["c"] {
             for (entityId, diff) in changes {
@@ -227,7 +195,7 @@ struct HAHomeSnapshot {
                 } else if let lastUpdated = Self.parseCompressedTimestamp(additions?["lu"]) {
                     state.lastUpdated = lastUpdated
                 }
-                if ingestLiveState(state, typePrunePolicy: typePrunePolicy, capturedEpoch: capturedEpoch) { needsSynthesis = true }
+                if ingestLiveState(state, capturedEpoch: capturedEpoch) { needsSynthesis = true }
             }
         }
         return needsSynthesis
@@ -235,7 +203,6 @@ struct HAHomeSnapshot {
 
     private mutating func ingestLiveState(
         _ state: HAEntityState,
-        typePrunePolicy: HATypePrunePolicy,
         capturedEpoch: ContinuousClock.Instant? = nil
     ) -> Bool {
         let entityId = state.entityId
@@ -254,7 +221,7 @@ struct HAHomeSnapshot {
             let wasDoorbell = previous.map(DoorbellRing.isDoorbellEvent) ?? false
             return wasDoorbell != DoorbellRing.isDoorbellEvent(state)
         }
-        if appliedPrunePolicy == typePrunePolicy, let previous {
+        if hasSynthesized, let previous {
             if previous.state == state.state && previous.attributes == state.attributes {
                 return false
             }
@@ -270,7 +237,6 @@ struct HAHomeSnapshot {
 
     private mutating func removeLiveState(
         _ entityId: String,
-        typePrunePolicy: HATypePrunePolicy,
         capturedEpoch: ContinuousClock.Instant? = nil
     ) -> Bool {
         let removed = states.removeValue(forKey: entityId)
@@ -282,19 +248,24 @@ struct HAHomeSnapshot {
         }
         doorbellTimestamps.removeValue(forKey: entityId)
         guard pendingInitialResults.isEmpty else { return false }
-        return appliedPrunePolicy != typePrunePolicy || consumedEntityIds.contains(entityId)
+        return !hasSynthesized || consumedEntityIds.contains(entityId)
     }
 
-    mutating func synthesizeCurrent(
-        typePrunePolicy: HATypePrunePolicy = .unpruned
-    ) -> SynthesizedHome? {
+    mutating func synthesizeCurrent() -> SynthesizedHome? {
         guard pendingInitialResults.isEmpty else { return nil }
+        hasSynthesized = true
         var home = DeviceSynthesizer.synthesize(areas: areas, devices: devices, entities: entities, states: states)
-        home = applyTypePruning(to: home, policy: typePrunePolicy)
+        let cardEntities = DeviceSynthesizer.haCardEntities(cardIds: Set(home.devices.map(\.id)), entities: entities)
+        consumedEntityIds = Self.collectConsumedEntityIds(
+            home: home,
+            cardEntities: cardEntities,
+            entities: entities,
+            states: states
+        )
         for device in home.devices {
             let keys = DeviceSynthesizer.haCardReadKeys(
                 for: device,
-                entities: DeviceSynthesizer.haCardEntities(cardIds: [device.id], entities: entities)[device.id] ?? [],
+                entities: cardEntities[device.id] ?? [],
                 facets: home.deviceFacets[device.id] ?? []
             )
             home.devicePollCapturedEpochs[device.id] = keys.compactMap { stateCaptureEpochs[$0] }.max()
@@ -302,72 +273,14 @@ struct HAHomeSnapshot {
         return home
     }
 
-    /// Closed types leave synthesis while the subscription still tracks entities for policy changes.
-    private mutating func applyTypePruning(to home: SynthesizedHome, policy: HATypePrunePolicy) -> SynthesizedHome {
-        appliedPrunePolicy = policy
-        var home = home
-        let cardEntities = DeviceSynthesizer.haCardEntities(cardIds: Set(home.devices.map(\.id)), entities: entities)
-        cardCategoriesByEntityId.removeAll(keepingCapacity: true)
-        for index in home.devices.indices {
-            let device = home.devices[index]
-            let rows = cardEntities[device.id] ?? []
-            for entityId in DeviceSynthesizer.haCardReadKeys(
-                for: device, entities: rows, facets: home.deviceFacets[device.id] ?? []
-            ) {
-                cardCategoriesByEntityId[entityId, default: []].insert(device.capabilityCategoryID)
-            }
-            home.devices[index].providerSafetySignals = DeviceSynthesizer.haSafetySignals(
-                for: device, entities: rows, states: states
-            )
-        }
-        guard let plan = DeviceSynthesizer.haTypePrunePlan(
-            home: home, cardEntities: cardEntities, states: states, policy: policy
-        ) else {
-            consumedEntityIds = Self.collectConsumedEntityIds(
-                home: home,
-                cardEntities: cardEntities,
-                entities: entities,
-                states: states,
-                droppedCardIds: []
-            )
-            if let scope = policy.sourceScope.isEmpty ? lastPruneReport?.scope : policy.sourceScope {
-                stagePruneReport(MiotTypePruneReport(scope: scope, hiddenIndexedDevices: [], hiddenDeviceIds: [], safetyDevices: []))
-            }
-            return home
-        }
-        let dropped = Set(plan.hiddenIndexedDevices.map(\.id)).subtracting(plan.safetyRetainedDeviceIds)
-        consumedEntityIds = Self.collectConsumedEntityIds(
-            home: home,
-            cardEntities: cardEntities,
-            entities: entities,
-            states: states,
-            droppedCardIds: dropped
-        )
-        stagePruneReport(MiotTypePruneReport(
-            scope: policy.sourceScope,
-            hiddenIndexedDevices: plan.hiddenIndexedDevices,
-            hiddenDeviceIds: dropped,
-            safetyDevices: home.devices.filter { plan.safetyRetainedDeviceIds.contains($0.id) }
-        ))
-        return DeviceSynthesizer.applying(plan, to: home)
-    }
-
-    func closedCategory(for entityId: String, policy: HATypePrunePolicy) -> DeviceCategoryID? {
-        guard !policy.prunesNothing,
-              let categories = cardCategoriesByEntityId[entityId],
-              categories.isDisjoint(with: policy.selection.enabledCategories) else { return nil }
-        return DeviceCategoryID.allCases.first(where: categories.contains)
-    }
-
     private static func collectConsumedEntityIds(
         home: SynthesizedHome,
         cardEntities: [String: [HAEntityEntry]],
         entities: [HAEntityEntry],
-        states: [String: HAEntityState],
-        droppedCardIds: Set<String>
+        states: [String: HAEntityState]
     ) -> Set<String> {
         var consumed: Set<String> = []
-        for device in home.devices where !droppedCardIds.contains(device.id) {
+        for device in home.devices {
             consumed.formUnion(device.referencedEntityIds)
             if let rows = cardEntities[device.id] {
                 for row in rows {
@@ -390,12 +303,6 @@ struct HAHomeSnapshot {
             consumed.insert(entityId)
         }
         return consumed
-    }
-
-    private mutating func stagePruneReport(_ report: MiotTypePruneReport) {
-        guard report != lastPruneReport else { return }
-        lastPruneReport = report
-        pendingPruneReport = report
     }
 
     private func isActiveEntity(_ entityId: String) -> Bool {

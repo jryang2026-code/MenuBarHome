@@ -296,8 +296,6 @@ public final class HomeStore {
     public var favoriteDeviceIds: Set<String> {
         didSet {
             HomePreferences.favoriteDeviceIds.save(favoriteDeviceIds, to: userDefaults)
-            // 收藏设备离线提醒 reads favourites, so a hidden type keeps or drops their reads here.
-            syncMiotTypePrunePolicy()
         }
     }
 
@@ -349,7 +347,6 @@ public final class HomeStore {
     public var enableSafetyAlerts: Bool {
         didSet {
             HomePreferences.enableSafetyAlerts.save(enableSafetyAlerts, to: userDefaults)
-            syncMiotTypePrunePolicy()
             refreshPollingContext()
         }
     }
@@ -358,7 +355,6 @@ public final class HomeStore {
     public var doorbellChime: Bool {
         didSet {
             HomePreferences.doorbellChime.save(doorbellChime, to: userDefaults)
-            syncMiotTypePrunePolicy()
         }
     }
 
@@ -577,13 +573,10 @@ public final class HomeStore {
 
     public internal(set) var miSessionMaskedUserId: String? {
         didSet {
-            // Computed before `syncInMemoryConfiguredCapabilities()` so it reflects the pre-change
-            // capability state.
             let previousEffective = effectiveLocalNetworkBlocks(
                 for: localNetworkBlocks,
                 hasMi: oldValue != nil
             )
-            syncInMemoryConfiguredCapabilities()
             syncLocalNetworkBlockedNoticeDismissal(from: previousEffective)
         }
     }
@@ -591,7 +584,6 @@ public final class HomeStore {
     /// more than one, and adding an account never replaces the ones already signed in.
     public internal(set) var miAccounts: [MiAccount] = [] {
         didSet {
-            syncInMemoryConfiguredCapabilities()
             if !miAccounts.isEmpty {
                 miSessionExpiresAt = enabledMiAccounts.compactMap(\.session.expiresAt).min()
             }
@@ -613,7 +605,6 @@ public final class HomeStore {
     var miSessionExpiryTimerTask: Task<Void, Never>?
     var miSessionScopeIdentifier: String? {
         didSet {
-            syncInMemoryConfiguredCapabilities()
             syncHistoryConnectionScopes()
         }
     }
@@ -625,7 +616,6 @@ public final class HomeStore {
                 for: localNetworkBlocks,
                 hasHA: oldValue
             )
-            syncInMemoryConfiguredCapabilities()
             syncLocalNetworkBlockedNoticeDismissal(from: previousEffective)
         }
     }
@@ -680,14 +670,6 @@ public final class HomeStore {
         }
     }
     @ObservationIgnored let pinnedDeviceSourcesBox: DeviceSourcePinBox
-    /// Host's enabled device types and safety switches, read by the Mi provider off the main actor
-    /// (P3a-M). Updated by `syncMiotTypePrunePolicy()`.
-    @ObservationIgnored let miotTypePruneBox = MiotTypePrunePolicyBox()
-    /// The same policy for the Home Assistant provider, scoped to its address (P3b-M).
-    @ObservationIgnored let haTypePruneBox = HATypePrunePolicyBox()
-    /// One entry per Mi account that currently hides cards: the identities a closed type keeps for
-    /// the write gate and the hidden devices whose enabled alerts still need evaluating.
-    var miotTypePruneReports: [String: MiotTypePruneReport] = [:]
     /// Sources that contributed the latest merged snapshot.
     public internal(set) var connectedBackends: Set<HomeBackend> = []
 
@@ -1048,29 +1030,13 @@ public final class HomeStore {
     var lastManuallyUsedLightId: String?
     /// A legacy 主卧/阳台 menu-bar mode was migrated; pick the first temperature sensor when readings arrive.
     var pendingLegacyMenuBarTargetMigration = false
-    public internal(set) var capabilitySelection = CapabilitySelection(
-        enabledConnections: [],
-        enabledConnectionScopes: [],
-        enabledFeatures: Set(FeatureID.allCases),
-        enabledCategories: Set(DeviceCategoryID.allCases)
-    ) {
-        didSet {
-            guard oldValue.enabledCategories.contains(.camera),
-                  !capabilitySelection.enabledCategories.contains(.camera) else { return }
-            // The cards are still in `devices` here; the next refresh prunes them, so the stop requests
-            // have to carry the devices themselves.
-            onCameraCategoryDisabled?(devices.filter { if case .camera = $0.kind { true } else { false } })
-        }
-    }
-    public internal(set) var capabilityResolutionMode: CapabilityInstallResolutionMode = .freshInstall
+    public internal(set) var launchIdentityMode: LaunchIdentityMode = .freshInstall
     public internal(set) var identityMigrationDiagnostic: String?
-    public internal(set) var capabilityGeneration: Int = 0
+    public internal(set) var connectionStateGeneration: Int = 0
     public internal(set) var haCredentialGeneration: Int = 0
     #if DEBUG
     public func bumpHACredentialGenerationForTesting() { haCredentialGeneration &+= 1 }
     #endif
-    public internal(set) var capabilityMergeConflictCount: Int = 0
-    public internal(set) var lastCapabilityMergeDiagnostic: String?
     public internal(set) var isVerifyingHAOnboarding: Bool = false
     /// Unfinished single-connection removal records (P2c-M); surfaced in Settings for retry.
     public internal(set) var pendingConnectionRemovals: [ConnectionRemovalRecord] = []
@@ -1084,7 +1050,6 @@ public final class HomeStore {
     public internal(set) var isRemovingConnectionScopes: Set<String> = []
     /// Test seam invoked right after drain completes and before credential slots are mutated.
     @ObservationIgnored var connectionRemovalBeforeSlotDeleteHook: (@MainActor (ConnectionRemovalRecord) async -> Void)?
-    @ObservationIgnored var capabilityStoreRevision: Int?
     @ObservationIgnored let usesInjectedProvider: Bool
     @ObservationIgnored var preDemoBackend: HomeBackend?
     @ObservationIgnored var haOnboardingVerifier: (@Sendable (String, String) async throws -> Void)?
@@ -1092,23 +1057,14 @@ public final class HomeStore {
     @ObservationIgnored var activeHAOnboardingTask: Task<HAOnboardingConnectOutcome, Never>?
     public var onMiAccountDisabled: (@MainActor (String, Set<String>) -> Void)?
     public var onHAConnectionDisabled: (@MainActor (Set<String>) -> Void)?
-    /// Fires once when the camera type closes, with the camera cards still on the panel (P3c-CM).
-    public var onCameraCategoryDisabled: (@MainActor ([SmartDevice]) -> Void)?
     @ObservationIgnored var miAccountsProviderFactory: (@MainActor ([MiAccount]) -> MiAccountsProvider)?
     @ObservationIgnored var haProviderFactory: (@MainActor (String, String) -> any HomeProvider)?
-    @ObservationIgnored var explicitlyDisabledConnections: Set<ConnectionCapabilityID> = []
-    @ObservationIgnored var explicitlyDisabledScopes: Set<String> = []
-    @ObservationIgnored var lastPersistedCapabilitySelection: CapabilitySelection?
-    @ObservationIgnored var lastPersistedDisabledConnections: Set<ConnectionCapabilityID> = []
-    @ObservationIgnored var lastPersistedDisabledScopes: Set<String> = []
+    var explicitlyDisabledConnections: Set<ConnectionSourceKind> = []
+    var explicitlyDisabledScopes: Set<String> = []
     @ObservationIgnored var revokedMiAccountScopes: Set<String> = []
-    @ObservationIgnored var indexedDevicesById: [String: CapabilityIndexedDevice] = [:]
-    @ObservationIgnored var indexedScenesById: [String: SceneReference] = [:]
+    @ObservationIgnored var indexedDevicesById: [String: KnownSourceRecord] = [:]
+    @ObservationIgnored var indexedScenesById: [String: KnownSourceRecord] = [:]
     @ObservationIgnored var miotDidToAccountScopes: [String: Set<String>] = [:]
-    @ObservationIgnored var pausedQuickActionIDs: Set<String> = []
-    /// Scopes each paused quick action lost, so its resume decision can be per-item instead of
-    /// waiting for every account.
-    @ObservationIgnored var pausedQuickActionScopes: [String: [String]] = [:]
     @ObservationIgnored var pendingRevalidationScopes: Set<String> = []
 
     public init(
@@ -1242,7 +1198,7 @@ public final class HomeStore {
 
         let initialHasHASource = !initialHAToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasExplicitOnboardingFlag = ud.object(forKey: "has_completed_onboarding") != nil
-        let capResolution = Self.resolveLaunchCapabilities(
+        let identityResolution = Self.resolveLaunchIdentity(
             defaults: ud,
             vault: credentialVault,
             accountsResult: initialAccountsResult,
@@ -1253,44 +1209,31 @@ public final class HomeStore {
             pendingMiRemovalScopes: pendingMiScopesAtLaunch,
             connectionRemovalReadError: initialRemovalState.readError
         )
-        self.capabilitySelection = capResolution.selection
-        self.capabilityResolutionMode = capResolution.mode
-        self.identityMigrationDiagnostic = capResolution.retryDiagnostic
-        self.capabilityStoreRevision = CapabilitySelectionStore.currentRevision(defaults: ud)
+        self.launchIdentityMode = identityResolution.mode
+        self.identityMigrationDiagnostic = identityResolution.retryDiagnostic
         self.selectedMiHomeId = Self.resolveSelectedMiHomeId(
             defaults: ud,
             accountsResult: initialAccountsResult,
-            canMigrateLegacySelection: capResolution.retryDiagnostic == nil
+            canMigrateLegacySelection: identityResolution.retryDiagnostic == nil
         )
-        switch capResolution.mode {
+        switch identityResolution.mode {
         case .freshInstall:
-            // Record explicit `false` so a second launch before connecting/skipping still opens
-            // first-run onboarding even after `capability_selection_v1` seals `migrationComplete`.
             if !hasExplicitOnboardingFlag {
                 ud.set(false, forKey: "has_completed_onboarding")
             }
         case .legacyPreserved, .explicit:
-            // Upgraded installs (including demo-only or capability-selection-only records) migrate
-            // silently without popping onboarding or registering launch-at-login.
             if !hasExplicitOnboardingFlag {
                 self.hasCompletedOnboarding = true
                 ud.set(true, forKey: "has_completed_onboarding")
             }
         case .uncertainFallback:
-            // Fail-closed: never seal onboarding or migration state while reads are uncertain.
             break
         }
-        // Bookkeeping is loaded whenever the envelope is readable, including `uncertainFallback`
-        // caused by an unavailable credential slot: dropping the explicit disables there would
-        // re-enable an account the user turned off as soon as `miAccounts` loads (H4).
-        self.explicitlyDisabledConnections = CapabilitySelectionStore.explicitlyDisabledConnections(defaults: ud)
-        self.explicitlyDisabledScopes = CapabilitySelectionStore.explicitlyDisabledScopes(defaults: ud)
-        self.lastPersistedCapabilitySelection = capResolution.selection
-        self.lastPersistedDisabledConnections = self.explicitlyDisabledConnections
-        self.lastPersistedDisabledScopes = self.explicitlyDisabledScopes
+        self.explicitlyDisabledConnections = identityResolution.disabledConnections
+        self.explicitlyDisabledScopes = identityResolution.disabledScopes
         let initialEnabledAccounts = initialAccounts.filter {
-            capResolution.selection.enabledConnections.contains(.xiaomiCloud)
-                && capResolution.selection.enabledConnectionScopes.contains($0.id)
+            !identityResolution.disabledConnections.contains(.xiaomiCloud)
+                && !identityResolution.disabledScopes.contains($0.id)
         }
         self.miSessionExpiresAt = initialEnabledAccounts.compactMap(\.session.expiresAt).min()
         self.miSessionScopeIdentifier = initialEnabledAccounts.first?.session.historyScopeIdentifier
@@ -1307,7 +1250,7 @@ public final class HomeStore {
             )
         } else if initialBackend == .demo {
             initialProvider = DemoHomeProvider()
-        } else if capResolution.retryDiagnostic != nil {
+        } else if identityResolution.retryDiagnostic != nil {
             initialProvider = Self.makeComposite(
                 homeAssistant: nil,
                 xiaomiCloud: nil,
@@ -1343,7 +1286,6 @@ public final class HomeStore {
         accounts: [MiAccount],
         defaults: UserDefaults,
         topologyCache: MiTopologyCache?,
-        typePrunePolicyLoader: @escaping @Sendable () -> MiotTypePrunePolicy,
         initialHomeGeneration: UInt64 = 0
     ) -> MiAccountsProvider {
         nonisolated(unsafe) let ud = defaults
@@ -1352,7 +1294,6 @@ public final class HomeStore {
             topologyCache: topologyCache,
             selectedHomeLoader: { ud.string(forKey: MiCloudProvider.selectedHomeKey) },
             clearSelectedHome: { ud.removeObject(forKey: MiCloudProvider.selectedHomeKey) },
-            typePrunePolicyLoader: typePrunePolicyLoader,
             initialHomeGeneration: initialHomeGeneration
         )
     }
@@ -1366,12 +1307,10 @@ public final class HomeStore {
         if let factory = miAccountsProviderFactory {
             return factory(enabled)
         }
-        let box = miotTypePruneBox
         return Self.makeMiAccountsProvider(
             accounts: enabled,
             defaults: userDefaults,
             topologyCache: topologyCache,
-            typePrunePolicyLoader: { box.get() },
             initialHomeGeneration: miHomeGeneration
         )
     }

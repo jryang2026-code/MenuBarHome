@@ -1,42 +1,23 @@
 import Foundation
 
-public struct CapabilityControlBlockedError: LocalizedError, Equatable, Sendable {
-    public let reason: ControlTargetRejectionReason
-    public init(reason: ControlTargetRejectionReason) { self.reason = reason }
-    public var errorDescription: String? { reason.userMessage }
-}
-
-private extension CapabilityDeactivationVerdict {
-    /// Same preview, but refused: the capability selection store refused a write.
-    func withBlockingReason(_ reason: CapabilityBlockingReason) -> CapabilityDeactivationVerdict {
-        CapabilityDeactivationVerdict(
-            disposition: .blocked, cascadedCapabilities: cascadedCapabilities, itemsToPause: itemsToPause,
-            softNotices: softNotices, blockingReasons: [reason],
-            preservedPreferenceDeviceIds: preservedPreferenceDeviceIds, partition: partition
-        )
-    }
+struct KnownSourceRecord: Codable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let connection: ConnectionSourceKind?
+    let sourceScope: String
 }
 
 extension HomeStore {
     static let capabilityDeviceIndexKey = "capability_device_index_v1"
     static let capabilitySceneIndexKey = "capability_scene_index_v1"
     static let capabilityMiotDidScopesKey = "capability_miot_did_scopes_v1"
-    static let pausedQuickActionsKey = "paused_quick_actions_v1"
-    static let pausedQuickActionScopesKey = "paused_quick_action_scopes_v1"
-    /// Device groups were quick actions in older releases, so their pause markers share this store.
-    static let pausedQuickActionGroupIDPrefix = "group:"
-
-    private struct StoredDeviceGroupItem: Decodable {
-        let id: String
-        let name: String
-    }
 
     // MARK: - Connection & Account Enablement Queries
 
     public func isMiAccountEnabled(_ accountId: String) -> Bool {
         guard !isMiAccountPendingRemoval(accountId) else { return false }
-        return capabilitySelection.enabledConnections.contains(.xiaomiCloud)
-            && capabilitySelection.enabledConnectionScopes.contains(accountId)
+        return !explicitlyDisabledConnections.contains(.xiaomiCloud)
+            && !explicitlyDisabledScopes.contains(accountId)
     }
 
     public var enabledMiAccounts: [MiAccount] {
@@ -55,11 +36,8 @@ extension HomeStore {
 
     public var isHAConnectionEnabled: Bool {
         if hasPendingHARemoval { return false }
-        if explicitlyDisabledConnections.contains(.homeAssistant) { return false }
-        guard hasHASource else {
-            return !explicitlyDisabledScopes.contains(homeAssistantScopeIdentifier)
-        }
-        return capabilitySelection.isSourceEnabled(connection: .homeAssistant, scope: homeAssistantScopeIdentifier)
+        return !explicitlyDisabledConnections.contains(.homeAssistant)
+            && !explicitlyDisabledScopes.contains(homeAssistantScopeIdentifier)
     }
 
     public var hasEnabledHASource: Bool {
@@ -98,283 +76,45 @@ extension HomeStore {
         !explicitlyDisabledConnections.contains(.xiaomiCloud)
     }
 
-    func syncInMemoryConfiguredCapabilities() {
-        var next = capabilitySelection
-        if (!miAccounts.isEmpty || miSessionScopeIdentifier != nil || hasMiSource),
-           !explicitlyDisabledConnections.contains(.xiaomiCloud) {
-            next.enabledConnections.insert(.xiaomiCloud)
-            for account in miAccounts where !explicitlyDisabledScopes.contains(account.id) {
-                next.enabledConnectionScopes.insert(account.id)
-            }
-            if miAccounts.isEmpty, let scope = miSessionScopeIdentifier, !explicitlyDisabledScopes.contains(scope) {
-                next.enabledConnectionScopes.insert(scope)
-            }
-        }
-        if hasHASource, !explicitlyDisabledConnections.contains(.homeAssistant) {
-            next.enabledConnections.insert(.homeAssistant)
-            let haScope = homeAssistantScopeIdentifier
-            if !explicitlyDisabledScopes.contains(haScope) {
-                next.enabledConnectionScopes.insert(haScope)
-            }
-        }
-        let normalized = next.normalized(with: .shared)
-        if normalized != capabilitySelection { capabilitySelection = normalized }
-        syncMiotTypePrunePolicy()
-    }
-
-    func configuredConnectionScopes() -> Set<String> {
-        var scopes = Set(miAccounts.map(\.id))
-        if scopes.isEmpty, let singleMi = miSessionScopeIdentifier { scopes.insert(singleMi) }
-        if hasHASource { scopes.insert(homeAssistantScopeIdentifier) }
-        return scopes
-    }
-
-    /// Publishes the enabled types and safety switches to the Mi and Home Assistant providers. Mi
-    /// reads its box before every plan, so a closed type stops being polled on the next refresh
-    /// (P3a-M); Home Assistant reads its box for every frame (P3b-M). In dual-source mode, starred
-    /// canonical IDs are expanded with each source's native IDs so paired cards keep their offline
-    /// alerts even when the canonical ID belongs to the other source (#303, #325).
-    func syncMiotTypePrunePolicy() {
-        let baseSafetyPolicy = effectiveSafetyRetentionPolicy()
-        let dual = activeDualProvider ?? (provider as? DualSourceHomeProvider)
-        var miSafetyPolicy = baseSafetyPolicy
-        var haSafetyPolicy = baseSafetyPolicy
-        if let dual, !baseSafetyPolicy.starredDeviceIds.isEmpty {
-            miSafetyPolicy.starredDeviceIds.formUnion(dual.miSourceIDs(forCanonicalIDs: baseSafetyPolicy.starredDeviceIds))
-            haSafetyPolicy.starredDeviceIds.formUnion(dual.haSourceIDs(forCanonicalIDs: baseSafetyPolicy.starredDeviceIds))
-        }
-        miotTypePruneBox.update(MiotTypePrunePolicy(
-            selection: capabilitySelection,
-            safetyPolicy: miSafetyPolicy,
-            sourceScope: miSessionScopeIdentifier ?? ""
-        ))
-        haTypePruneBox.update(HATypePrunePolicy(
-            selection: capabilitySelection,
-            safetyPolicy: haSafetyPolicy,
-            sourceScope: homeAssistantScopeIdentifier
-        ))
-    }
-
-    /// A closed Mi type keeps its hidden identities in the index so every write entry answers
-    /// 「该设备类型已关闭」 instead of「设备不存在」, and keeps the hidden devices whose enabled alerts
-    /// still need evaluating. Keyed by account scope: one account's empty report never clears another.
-    func applyMiotTypePruneReport(_ report: MiotTypePruneReport) {
-        let key = report.scope.isEmpty ? (miSessionScopeIdentifier ?? "") : report.scope
-        guard !key.isEmpty else { return }
-        let previousSafetyDevices = miotTypePruneReports[key]?.safetyDevices ?? []
-        if report.isEmpty {
-            miotTypePruneReports.removeValue(forKey: key)
-        } else {
-            miotTypePruneReports[key] = report
-        }
-        var changed = false
-        for entry in report.hiddenIndexedDevices {
-            let mergedEntry = Self.mergedHiddenIndexedDevice(entry, existing: indexedDevicesById[entry.id])
-            if indexedDevicesById[entry.id] != mergedEntry {
-                indexedDevicesById[entry.id] = mergedEntry
-                changed = true
-            }
-        }
-        if changed { persistIndexedDevices() }
-        if enableSafetyAlerts,
-           snapshotGeneration != listeningSnapshotGeneration,
-           !report.safetyDevices.isEmpty,
-           report.safetyDevices != previousSafetyDevices {
-            let alerts = evaluateSafetyAlerts(now: Date())
-            if let handler = onSafetyAlert {
-                for alert in alerts {
-                    handler(alert)
-                }
-            }
-        }
-    }
-
-    private static func mergedHiddenIndexedDevice(
-        _ incoming: CapabilityIndexedDevice,
-        existing: CapabilityIndexedDevice?
-    ) -> CapabilityIndexedDevice {
-        guard let existing, existing.connection != incoming.connection else { return incoming }
-        var readKeys = incoming.readKeys
-        for key in existing.readKeys where !readKeys.contains(key) { readKeys.append(key) }
-        var safetyReadKeys = incoming.safetyReadKeys
-        for key in existing.safetyReadKeys where !safetyReadKeys.contains(key) { safetyReadKeys.append(key) }
-        return CapabilityIndexedDevice(
-            id: incoming.id,
-            name: incoming.name,
-            category: incoming.category,
-            connection: incoming.connection,
-            sourceScope: incoming.sourceScope,
-            isSourceAvailable: incoming.isSourceAvailable || existing.isSourceAvailable,
-            upstreamHiddenOrDisabled: incoming.upstreamHiddenOrDisabled && existing.upstreamHiddenOrDisabled,
-            participatesInAllOff: incoming.participatesInAllOff || existing.participatesInAllOff,
-            safetySignals: existing.safetySignals.union(incoming.safetySignals),
-            readKeys: readKeys,
-            safetyReadKeys: safetyReadKeys
-        )
-    }
-
-    /// Drops one account's (or the Home Assistant address's) retained safety set. Its index entries
-    /// stay: a disabled source must keep answering「该米家账号已停用」 for its devices.
-    func dropMiotTypePruneReport(scope: String) {
-        miotTypePruneReports.removeValue(forKey: scope)
-    }
-
-    /// Drops every account's retained set; called when the Mi provider is rebuilt or replaced, and
-    /// when the store leaves for Home Assistant or the demo home.
-    func clearMiotTypePruneReports() {
-        guard !miotTypePruneReports.isEmpty else { return }
-        miotTypePruneReports.removeAll()
-    }
-
-    /// Devices a closed type keeps only for enabled alerts: evaluated for safety, never drawn, listed
-    /// or controlled (architecture.md §D 安全保留集).
-    public var typeHiddenSafetyDevices: [SmartDevice] {
-        guard !miotTypePruneReports.isEmpty else { return [] }
-        let visible = Set(devices.map(\.id))
-        var order: [String] = []
-        var freshest: [String: SmartDevice] = [:]
-        for scope in miotTypePruneReports.keys.sorted() {
-            guard let report = miotTypePruneReports[scope] else { continue }
-            for device in report.safetyDevices where !visible.contains(device.id) {
-                guard let kept = freshest[device.id] else {
-                    freshest[device.id] = device
-                    order.append(device.id)
-                    continue
-                }
-                // One shared home can hand the same device to two accounts; the stale account must not
-                // shadow a fresh reading, or a live alarm is never evaluated (same rule as
-                // `MiAccountsProvider.deviceFreshnessRank` for visible cards).
-                if Self.hiddenSafetyFreshnessRank(device) < Self.hiddenSafetyFreshnessRank(kept) {
-                    freshest[device.id] = device
-                }
-            }
-        }
-        return order.compactMap { freshest[$0] }
-    }
-
-    /// Lower is fresher: unverified telemetry first, then an offline card.
-    private static func hiddenSafetyFreshnessRank(_ device: SmartDevice) -> Int {
-        (device.telemetryStale ? 2 : 0) + (device.isOnline ? 0 : 1)
-    }
-
     @discardableResult
-    func persistCapabilitySelection(
-        proposed: CapabilitySelection? = nil,
-        removingScopes: Set<String> = [],
-        patch: CapabilitySelectionPatch? = nil
+    func updateDisabledConnections(
+        _ mutate: (inout Set<ConnectionSourceKind>, inout Set<String>) -> Void
     ) -> Bool {
-        let selection = proposed ?? capabilitySelection
-        let configured = configuredConnectionScopes()
-        let effectivePatch: CapabilitySelectionPatch = if let patch {
-            patch
-        } else {
-            CapabilitySelectionPatch.diff(
-                from: lastPersistedCapabilitySelection ?? capabilitySelection,
-                baseDisabledConnections: lastPersistedDisabledConnections,
-                baseDisabledScopes: lastPersistedDisabledScopes,
-                to: selection,
-                targetDisabledConnections: explicitlyDisabledConnections,
-                targetDisabledScopes: explicitlyDisabledScopes,
-                configuredScopes: configured,
-                removingScopes: removingScopes
-            )
-        }
-        let result = CapabilitySelectionStore.saveMergingConflicts(
-            selection: selection,
-            configuredScopes: configured,
-            explicitlyDisabledConnections: explicitlyDisabledConnections,
-            removingScopes: removingScopes,
-            patch: effectivePatch,
-            expectedRevision: capabilityStoreRevision,
-            defaults: userDefaults
-        )
+        let result = ConnectionDisableStore.update(defaults: userDefaults, mutate)
         if result.succeeded {
-            capabilityStoreRevision = result.revision
-            if let persisted = result.persistedState {
-                applyPersistedCapabilityState(
-                    persisted,
-                    candidateScopes: configured.union(selection.enabledConnectionScopes)
-                )
-            } else {
-                lastPersistedCapabilitySelection = capabilitySelection
-                lastPersistedDisabledConnections = explicitlyDisabledConnections
-                lastPersistedDisabledScopes = explicitlyDisabledScopes
+            if explicitlyDisabledConnections != result.disabledConnections
+                || explicitlyDisabledScopes != result.disabledScopes {
+                explicitlyDisabledConnections = result.disabledConnections
+                explicitlyDisabledScopes = result.disabledScopes
             }
-            if result.hadConflict {
-                capabilityMergeConflictCount &+= 1
-                lastCapabilityMergeDiagnostic = result.diagnostic
-            }
-            syncMiotTypePrunePolicy()
-        } else if let diagnostic = result.diagnostic {
-            lastCapabilityMergeDiagnostic = diagnostic
+            connectionStateGeneration &+= 1
         }
         return result.succeeded
     }
 
-    private func applyPersistedCapabilityState(
-        _ persisted: CapabilitySelectionPersistedState,
-        candidateScopes: Set<String>
-    ) {
-        explicitlyDisabledConnections = persisted.disabledConnections
-        explicitlyDisabledScopes = persisted.disabledScopes
-        for scope in persisted.disabledScopes {
-            dropMiotTypePruneReport(scope: scope)
-        }
-        let enabledConnections = persisted.enabledConnections.subtracting(persisted.disabledConnections)
-        let enabledScopes = candidateScopes.subtracting(persisted.disabledScopes).filter { scope in
-            CapabilityReferenceEngine.connectionCapability(forScope: scope)
-                .map { enabledConnections.contains($0) && !persisted.disabledConnections.contains($0) } ?? true
-        }
-        let synced = CapabilitySelection(
-            enabledConnections: enabledConnections,
-            enabledConnectionScopes: enabledScopes,
-            enabledFeatures: persisted.enabledFeatures,
-            enabledCategories: persisted.enabledCategories
-        ).normalized(with: .shared)
-        if synced != capabilitySelection {
-            capabilitySelection = synced
-            capabilityGeneration &+= 1
-        }
-        lastPersistedCapabilitySelection = capabilitySelection
-        lastPersistedDisabledConnections = explicitlyDisabledConnections
-        lastPersistedDisabledScopes = explicitlyDisabledScopes
+    func canPersistDisabledConnections() -> Bool {
+        ConnectionDisableStore.canPersist(defaults: userDefaults)
     }
 
-    /// Commit order for a disable: the selection must be writable before any reference is paused, or
-    /// a refused write would leave paused timers and rules behind for an account that stays enabled (M2).
-    func canPersistCapabilitySelection() -> Bool {
-        CapabilitySelectionStore.canPersist(defaults: userDefaults)
-    }
-
-    // MARK: - Preview & Apply Xiaomi Account Enablement
-
-    public func previewSetMiAccountEnabled(_ enabled: Bool, id: String) -> CapabilityDeactivationVerdict {
-        guard !enabled, isMiAccountEnabled(id) else {
-            return allowedDeactivationVerdict(for: proposedSelectionForMiAccount(id: id, enabled: enabled))
-        }
-        return evaluateCapabilityDeactivation(proposed: proposedSelectionForMiAccount(id: id, enabled: false), expectedGeneration: nil)
-    }
+    // MARK: - Xiaomi Account & Home Assistant Connection Enablement
 
     @discardableResult
-    public func setMiAccountEnabled(
-        _ enabled: Bool,
-        id: String,
-        pauseConfirmed: Bool = false,
-        expectedGeneration: Int? = nil,
-        expectedPauseItemKeys: Set<String>? = nil
-    ) -> CapabilityDeactivationVerdict {
+    public func setMiAccountEnabled(_ enabled: Bool, id: String) -> Bool {
         if enabled {
-            guard !isMiAccountPendingRemoval(id) else { return allowedDeactivationVerdict(for: capabilitySelection) }
-            let next = proposedSelectionForMiAccount(id: id, enabled: true).normalized(with: .shared)
-            guard next != capabilitySelection else { return allowedDeactivationVerdict(for: capabilitySelection) }
-            explicitlyDisabledConnections.remove(.xiaomiCloud)
-            explicitlyDisabledScopes.remove(id)
+            guard !isMiAccountPendingRemoval(id) else { return false }
+            let wasDisabled = explicitlyDisabledConnections.contains(.xiaomiCloud)
+                || explicitlyDisabledScopes.contains(id)
+            guard wasDisabled else { return true }
+            guard updateDisabledConnections({ conns, scopes in
+                conns.remove(.xiaomiCloud)
+                scopes.remove(id)
+            }) else {
+                showToast(L10n.tr("无法保存连接状态，请重试", "Could not save connection state; try again"), isError: true)
+                return false
+            }
             revokedMiAccountScopes.remove(id)
             (activeDualProvider ?? (provider as? DualSourceHomeProvider))?.markXiaomiAccountEnabled(id)
             activeMiAccountsProvider?.markAccountEnabled(id)
-            capabilitySelection = next
-            capabilityGeneration &+= 1
-            persistCapabilitySelection()
             miSessionExpiresAt = enabledMiAccounts.compactMap(\.session.expiresAt).min()
             miSessionScopeIdentifier = enabledMiAccounts.first?.session.historyScopeIdentifier
             if provider is DualSourceHomeProvider || provider is MiAccountsProvider {
@@ -382,51 +122,24 @@ extension HomeStore {
                 rebuildLiveProvider()
             } else {
                 syncHistoryConnectionScopes()
-                revalidatePausedItems()
             }
-            return allowedDeactivationVerdict(for: capabilitySelection)
+            return true
         }
 
-        guard isMiAccountEnabled(id) else { return allowedDeactivationVerdict(for: capabilitySelection) }
-        let proposed = proposedSelectionForMiAccount(id: id, enabled: false)
-        let verdict = evaluateCapabilityDeactivation(proposed: proposed, expectedGeneration: expectedGeneration)
-        if verdict.disposition == .blocked { return verdict }
-        if !canPersistCapabilitySelection() {
-            return blockedSelectionVerdict(proposed: proposed, storeKey: CapabilitySelectionStore.storageKey)
+        guard isMiAccountEnabled(id) else { return true }
+        guard !isIdentityUncertain, canPersistDisabledConnections() else {
+            showToast(L10n.tr("无法停用该连接：本地配置无法读取或保存", "Could not turn off this connection: settings could not be read or saved"), isError: true)
+            return false
         }
-        let freshPauseKeys = Set(verdict.itemsToPause.map(\.pauseKey))
-        if pauseConfirmed {
-            // The user confirmed a specific list. If a timer, rule or quick action appeared since the
-            // preview, returning the fresh verdict re-previews instead of silently pausing a
-            // different set (M3). An empty fresh list has nothing to pause, so the disable proceeds.
-            if let expectedPauseItemKeys, !freshPauseKeys.isEmpty, expectedPauseItemKeys != freshPauseKeys {
-                return verdict
-            }
-        } else if verdict.disposition == .requiresPauseConfirmation {
-            return verdict
-        }
-        if !verdict.itemsToPause.isEmpty {
-            pauseAffectedReferences(verdict.itemsToPause, fallbackCapabilities: [.connection(.xiaomiCloud)])
+        if !devices.isEmpty { syncIndexedDevices(from: devices) }
+        if !scenes.isEmpty { syncIndexedScenes(from: scenes) }
+        guard updateDisabledConnections({ _, scopes in scopes.insert(id) }) else {
+            showToast(L10n.tr("无法停用该连接：本地配置无法保存", "Could not turn off this connection: settings could not be saved"), isError: true)
+            return false
         }
         pendingRevalidationScopes.remove(id)
-        explicitlyDisabledScopes.insert(id)
-        capabilitySelection = proposed.normalized(with: .shared)
-        capabilityGeneration &+= 1
-        persistCapabilitySelection()
         applyMiAccountDisabledRuntimeState(id: id)
-        return verdict
-    }
-
-    // MARK: - Preview & Apply Home Assistant Connection Enablement
-
-    public func previewSetHAConnectionEnabled(_ enabled: Bool) -> CapabilityDeactivationVerdict {
-        guard !enabled, isHAConnectionEnabled else {
-            return allowedDeactivationVerdict(for: proposedSelectionForHAConnection(enabled: enabled))
-        }
-        return evaluateCapabilityDeactivation(
-            proposed: proposedSelectionForHAConnection(enabled: false),
-            expectedGeneration: nil
-        )
+        return true
     }
 
     var hasManagedHAProvider: Bool {
@@ -437,82 +150,54 @@ extension HomeStore {
     }
 
     @discardableResult
-    public func setHAConnectionEnabled(
-        _ enabled: Bool,
-        pauseConfirmed: Bool = false,
-        expectedGeneration: Int? = nil,
-        expectedPauseItemKeys: Set<String>? = nil
-    ) -> CapabilityDeactivationVerdict {
+    public func setHAConnectionEnabled(_ enabled: Bool) -> Bool {
         let haScope = homeAssistantScopeIdentifier
         if enabled {
-            guard !hasPendingHARemoval else { return allowedDeactivationVerdict(for: capabilitySelection) }
-            let next = proposedSelectionForHAConnection(enabled: true).normalized(with: .shared)
+            guard !hasPendingHARemoval else { return false }
             let wasDisabled = explicitlyDisabledConnections.contains(.homeAssistant)
                 || explicitlyDisabledScopes.contains(haScope)
-            guard next != capabilitySelection || wasDisabled else {
-                return allowedDeactivationVerdict(for: capabilitySelection)
+            guard wasDisabled else { return true }
+            guard updateDisabledConnections({ conns, scopes in
+                conns.remove(.homeAssistant)
+                scopes.remove(haScope)
+            }) else {
+                showToast(L10n.tr("无法保存连接状态，请重试", "Could not save connection state; try again"), isError: true)
+                return false
             }
             clearHATeardownState()
-            explicitlyDisabledConnections.remove(.homeAssistant)
-            explicitlyDisabledScopes.remove(haScope)
-            capabilitySelection = next
-            capabilityGeneration &+= 1
-            persistCapabilitySelection(removingScopes: [haScope])
             if homeBackend != .demo, hasManagedHAProvider {
                 pendingRevalidationScopes.insert(haScope)
                 if activeDualProvider != nil || provider.haWebSocketProvider != nil || haProviderFactory != nil {
                     rebuildLiveProvider()
                 } else {
-                    // `provider is DualSourceHomeProvider` is the only remaining way into
-                    // `hasManagedHAProvider`, so this branch mirrors it: nothing to rebuild here, but
-                    // the paused references must still get the same revalidation as the neighbours.
                     syncHistoryConnectionScopes()
-                    revalidatePausedItems()
                 }
             } else {
                 syncHistoryConnectionScopes()
-                revalidatePausedItems()
             }
-            return allowedDeactivationVerdict(for: capabilitySelection)
+            return true
         }
 
-        guard isHAConnectionEnabled else { return allowedDeactivationVerdict(for: capabilitySelection) }
-        let proposed = proposedSelectionForHAConnection(enabled: false)
-        let verdict = evaluateCapabilityDeactivation(proposed: proposed, expectedGeneration: expectedGeneration)
-        if verdict.disposition == .blocked { return verdict }
-        if !canPersistCapabilitySelection() {
-            return blockedSelectionVerdict(proposed: proposed, storeKey: CapabilitySelectionStore.storageKey)
+        guard isHAConnectionEnabled else { return true }
+        guard !isIdentityUncertain, canPersistDisabledConnections() else {
+            showToast(L10n.tr("无法停用该连接：本地配置无法读取或保存", "Could not turn off this connection: settings could not be read or saved"), isError: true)
+            return false
         }
-        let freshPauseKeys = Set(verdict.itemsToPause.map(\.pauseKey))
-        if pauseConfirmed {
-            if let expectedPauseItemKeys, !freshPauseKeys.isEmpty, expectedPauseItemKeys != freshPauseKeys {
-                return verdict
-            }
-        } else if verdict.disposition == .requiresPauseConfirmation {
-            return verdict
-        }
-        // Snapshot live device and scene indexes before mutating selection or clearing rows so post-disable
-        // control gates recognize every HA device and scene ID immediately.
         if !devices.isEmpty { syncIndexedDevices(from: devices) }
         if !scenes.isEmpty { syncIndexedScenes(from: scenes) }
-        if !verdict.itemsToPause.isEmpty {
-            pauseAffectedReferences(verdict.itemsToPause, fallbackCapabilities: [.connection(.homeAssistant)])
+        guard updateDisabledConnections({ conns, scopes in
+            conns.insert(.homeAssistant)
+            scopes.remove(haScope)
+        }) else {
+            showToast(L10n.tr("无法停用该连接：本地配置无法保存", "Could not turn off this connection: settings could not be saved"), isError: true)
+            return false
         }
         pendingRevalidationScopes.remove(haScope)
-        explicitlyDisabledConnections.insert(.homeAssistant)
-        explicitlyDisabledScopes.remove(haScope)
-        capabilitySelection = proposed.normalized(with: .shared)
-        capabilityGeneration &+= 1
-        persistCapabilitySelection(removingScopes: [haScope])
         applyHADisabledRuntimeState()
-        return verdict
+        return true
     }
 
-    func registerNewlyConfiguredScope(_ scope: String, connection: ConnectionCapabilityID) {
-        // A scope the user had explicitly turned off and now re-enables (a second QR scan, or
-        // connecting the same account again) still owns the paused timers, rules and quick actions
-        // recorded before, so it has to go through the same fresh-snapshot revalidation as
-        // `setMiAccountEnabled(true, ...)`. Without that the pause markers survive forever.
+    func registerNewlyConfiguredScope(_ scope: String, connection: ConnectionSourceKind) {
         explicitlyDisabledConnections.remove(connection)
         explicitlyDisabledScopes.remove(scope)
         if connection == .xiaomiCloud {
@@ -520,61 +205,34 @@ extension HomeStore {
             (activeDualProvider ?? (provider as? DualSourceHomeProvider))?.markXiaomiAccountEnabled(scope)
             activeMiAccountsProvider?.markAccountEnabled(scope)
         }
-        var next = capabilitySelection
-        next.enabledConnections.insert(connection)
-        next.enabledConnectionScopes.insert(scope)
-        capabilitySelection = next.normalized(with: .shared)
-        capabilityGeneration &+= 1
-        // Always wait for this scope's first fresh snapshot before deciding about paused items: it may
-        // be a re-added account whose paused quick actions lost their targets when it was removed, and
-        // that removal already cleared the explicit-disable marker this check used to look at.
         pendingRevalidationScopes.insert(scope)
-        // Explicit re-login/re-connect must emit a non-empty re-enable patch even when the local
-        // baseline already had this scope enabled, so a cross-store revision conflict after another
-        // store disabled the scope still re-enables it.
-        persistCapabilitySelection(
-            patch: CapabilitySelectionPatch(
-                addedConnections: [connection],
-                removedDisabledConnections: [connection],
-                enabledScopes: [scope]
-            )
-        )
+        _ = updateDisabledConnections { conns, scopes in
+            conns.remove(connection)
+            scopes.remove(scope)
+        }
     }
 
-    /// Carries the Home Assistant scope over when the saved address changes. The stored selection
-    /// names addresses, so without this the freshly accepted address is absent from
-    /// `enabledConnectionScopes`: `isHAConnectionEnabled` reads false and the next write records the
-    /// new address as explicitly disabled (H1).
     func migrateHomeAssistantScope(from oldServerURL: String) {
         let oldScope = "ha:\(HAWebSocketProvider.canonicalHistoryScopeURL(oldServerURL))"
         let newScope = homeAssistantScopeIdentifier
         guard oldScope != newScope else { return }
-        dropMiotTypePruneReport(scope: oldScope)
-        let carriesEnablement = capabilitySelection.enabledConnections.contains(.homeAssistant)
-        var next = capabilitySelection
-        next.enabledConnectionScopes.remove(oldScope)
-        if carriesEnablement, !explicitlyDisabledScopes.contains(newScope) {
-            next.enabledConnectionScopes.insert(newScope)
+        let removedOld = explicitlyDisabledScopes.remove(oldScope) != nil
+        let removedNew = explicitlyDisabledScopes.remove(newScope) != nil
+        if removedOld || removedNew {
+            _ = updateDisabledConnections { _, scopes in
+                scopes.remove(oldScope)
+                scopes.remove(newScope)
+            }
         }
-        explicitlyDisabledScopes.remove(oldScope)
-        if carriesEnablement { explicitlyDisabledScopes.remove(newScope) }
-        let selectionChanged = next != capabilitySelection
-        if selectionChanged { capabilitySelection = next; capabilityGeneration &+= 1 }
-        // Never leave either address behind as an explicit scope disable: the connection-level flag
-        // carries the user's decision, and `save` skips scopes of an explicitly disabled connection.
-        persistCapabilitySelection(removingScopes: [oldScope, newScope])
     }
 
     func purgeRemovedAccountCapabilities(scopes: Set<String>) {
         guard !scopes.isEmpty else { return }
-        for scope in scopes { dropMiotTypePruneReport(scope: scope) }
         pendingRevalidationScopes.subtract(scopes)
         explicitlyDisabledScopes.subtract(scopes)
-        var next = capabilitySelection
-        next.enabledConnectionScopes.subtract(scopes)
-        capabilitySelection = next.normalized(with: .shared)
-        capabilityGeneration &+= 1
-        persistCapabilitySelection(removingScopes: scopes)
+        _ = updateDisabledConnections { _, disabledScopes in
+            disabledScopes.subtract(scopes)
+        }
         let beforeCount = indexedDevicesById.count
         indexedDevicesById = indexedDevicesById.filter { !scopes.contains($0.value.sourceScope) }
         if indexedDevicesById.count != beforeCount { persistIndexedDevices() }
@@ -592,45 +250,6 @@ extension HomeStore {
             miotDidToAccountScopes = updatedDidScopes
             persistMiotDidScopes()
         }
-    }
-
-    func requireManualResumeAfterHARemoval() {
-        var groupsChanged = false
-        for id in pausedQuickActionIDs where id.hasPrefix("group:") {
-            guard pausedQuickActionScopes[id]?.contains(where: { $0.hasPrefix("ha:") }) == true else { continue }
-            // Keep the group paused without an eligible source for automatic recovery.
-            pausedQuickActionScopes[id] = []
-            groupsChanged = true
-        }
-        if groupsChanged { persistPausedQuickActionScopes() }
-    }
-
-    func blockedSelectionVerdict(proposed: CapabilitySelection, storeKey: String) -> CapabilityDeactivationVerdict {
-        allowedDeactivationVerdict(for: proposed).withBlockingReason(
-            CapabilityBlockingReason(kind: .corruptedReferenceStore, referenceId: storeKey, detail: storeKey)
-        )
-    }
-
-    private func proposedSelectionForMiAccount(id: String, enabled: Bool) -> CapabilitySelection {
-        var next = capabilitySelection
-        next.enabledConnections.insert(.xiaomiCloud)
-        if enabled { next.enabledConnectionScopes.insert(id) } else { next.enabledConnectionScopes.remove(id) }
-        return next
-    }
-
-    private func proposedSelectionForHAConnection(enabled: Bool) -> CapabilitySelection {
-        var next = capabilitySelection
-        let haScope = homeAssistantScopeIdentifier
-        if enabled {
-            next.enabledConnections.insert(.homeAssistant)
-            next.enabledConnectionScopes.insert(haScope)
-        } else {
-            next.enabledConnections.remove(.homeAssistant)
-            next.enabledConnectionScopes = next.enabledConnectionScopes.filter {
-                CapabilityReferenceEngine.connectionCapability(forScope: $0) != .homeAssistant
-            }
-        }
-        return next
     }
 
     /// A paired card copies the Xiaomi `accountId` even when Home Assistant drives it or can take over
@@ -705,8 +324,6 @@ extension HomeStore {
         // Synchronously seal off reads, writes, and events on the active dual provider before any
         // async shutdown task runs so no refresh or history fetch can slip through the window.
         (activeDualProvider ?? (provider as? DualSourceHomeProvider))?.markBackendDisabled(.homeAssistant)
-        // A disabled connection evaluates nothing; its retained safety set goes with it (P3b-M).
-        dropMiotTypePruneReport(scope: homeAssistantScopeIdentifier)
 
         guard homeBackend != .demo else {
             clearHATeardownState()
@@ -840,7 +457,6 @@ extension HomeStore {
     }
 
     private func applyMiAccountDisabledRuntimeState(id: String) {
-        dropMiotTypePruneReport(scope: id)
         let dual = activeDualProvider ?? (provider as? DualSourceHomeProvider)
         let revocations = dual?.markXiaomiAccountDisabled(id) ?? [:]
         if !hasEnabledMiSource {
@@ -958,46 +574,48 @@ extension HomeStore {
 
     // MARK: - Host Control Write Gate
 
-    public func evaluateDeviceControlGate(deviceId: String, expectedGeneration: Int? = nil) -> ControlTargetGateVerdict {
-        deviceControlGate(for: resolvedIndexedDevice(for: deviceId), deviceId: deviceId, expectedGeneration: expectedGeneration)
-    }
-
-    private func deviceControlGate(
-        for indexed: CapabilityIndexedDevice?, deviceId: String, expectedGeneration: Int? = nil
-    ) -> ControlTargetGateVerdict {
-        var selection = capabilitySelection
-        if let indexed, homeBackend == .demo, provider is DemoHomeProvider,
-           indexed.sourceScope == "demo", deviceBackends[indexed.id] == .demo {
-            selection.enabledCategories.insert(indexed.category)
+    func isConnectionEnabled(_ connection: ConnectionSourceKind) -> Bool {
+        switch connection {
+        case .xiaomiCloud: !explicitlyDisabledConnections.contains(.xiaomiCloud)
+        case .homeAssistant: !hasPendingHARemoval && !explicitlyDisabledConnections.contains(.homeAssistant)
         }
-        return CapabilityReferenceEngine.evaluateControlTargetGate(
-            targetKind: .device, targetId: deviceId, expectedGeneration: expectedGeneration,
-            currentGeneration: capabilityGeneration, selection: selection,
-            devices: indexed.map { [$0] } ?? [], scenes: []
-        )
     }
 
-    public func evaluateSceneControlGate(sceneId: String, expectedGeneration: Int? = nil) -> ControlTargetGateVerdict {
-        let scene = resolvedSceneReference(for: sceneId)
-        return CapabilityReferenceEngine.evaluateControlTargetGate(
-            targetKind: .scene, targetId: sceneId, expectedGeneration: expectedGeneration,
-            currentGeneration: capabilityGeneration, selection: capabilitySelection,
-            devices: [], scenes: scene.map { [$0] } ?? []
-        )
+    func isSourceEnabled(connection: ConnectionSourceKind?, scope: String) -> Bool {
+        guard let resolved = connection ?? ConnectionSourceKind.forScope(scope) else { return true }
+        switch resolved {
+        case .xiaomiCloud: return isMiAccountEnabled(scope)
+        case .homeAssistant: return !hasPendingHARemoval && !explicitlyDisabledConnections.contains(.homeAssistant) && !explicitlyDisabledScopes.contains(scope)
+        }
+    }
+
+    private func sourceRejection(connection: ConnectionSourceKind?, scope: String) -> ControlTargetRejectionReason? {
+        let conn = connection ?? ConnectionSourceKind.forScope(scope)
+        if let conn, !isConnectionEnabled(conn) { return .connectionDisabled(conn, scope: scope) }
+        if !isSourceEnabled(connection: conn, scope: scope) { return .connectionScopeDisabled(conn, scope: scope) }
+        return isScopeConfiguredAndAvailable(connection: conn, scope: scope) ? nil : .connectionUnavailable(conn, scope: scope)
+    }
+
+    private func deviceControlRejection(for indexed: KnownSourceRecord?) -> ControlTargetRejectionReason? {
+        guard let indexed else { return .deviceNotFound }
+        return sourceRejection(connection: indexed.connection, scope: indexed.sourceScope)
+    }
+
+    public func evaluateSceneControlRejection(sceneId: String) -> ControlTargetRejectionReason? {
+        guard let scene = resolvedSceneReference(for: sceneId) else { return .sceneNotFound }
+        return sourceRejection(connection: scene.connection, scope: scene.sourceScope)
     }
 
     public func capabilityControlRejectionMessage(forDeviceId deviceId: String, allowNameMatch: Bool = false) -> String? {
-        let gate = evaluateDeviceControlGate(deviceId: deviceId)
-        if !gate.allowed, let reason = gate.rejectionReason, reason != .deviceNotFound {
+        if let reason = deviceControlRejection(for: resolvedIndexedDevice(for: deviceId)), reason != .deviceNotFound {
             return reason.userMessage
         }
         guard allowNameMatch else { return nil }
         let trimmed = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let matched = currentIndexedDevicesList().filter { $0.name == trimmed }
-        guard matched.count == 1, let single = matched.first else { return nil }
-        let byNameGate = evaluateDeviceControlGate(deviceId: single.id)
-        guard !byNameGate.allowed, let reason = byNameGate.rejectionReason, reason != .deviceNotFound else { return nil }
+        guard matched.count == 1, let single = matched.first,
+              let reason = deviceControlRejection(for: single), reason != .deviceNotFound else { return nil }
         return reason.userMessage
     }
 
@@ -1012,8 +630,7 @@ extension HomeStore {
                 || IntentValidator.normalizedSceneName($0.name).caseInsensitiveCompare(normalizedNeedle) == .orderedSame
                 || "scene.\($0.name)".caseInsensitiveCompare(needle) == .orderedSame
         }) {
-            let gate = evaluateSceneControlGate(sceneId: matched.id)
-            guard !gate.allowed, let reason = gate.rejectionReason, reason != .sceneNotFound else { return nil }
+            guard let reason = evaluateSceneControlRejection(sceneId: matched.id), reason != .sceneNotFound else { return nil }
             return reason.userMessage
         }
         return nil
@@ -1032,18 +649,15 @@ extension HomeStore {
         return nil
     }
 
-    /// O(1) single-device write gate for hot list loops (`allOffTargets`, `controllableDevices`)
-    /// without scanning `devices` or sorting the full device index.
+    /// O(1) single-device write gate for hot list loops (`allOffTargets`, `controllableDevices`).
     func capabilityWriteRejection(for device: SmartDevice) -> ControlTargetRejectionReason? {
-        deviceControlGate(for: makeIndexedDevice(from: device), deviceId: device.id).rejectionReason
+        deviceControlRejection(for: makeIndexedDevice(from: device))
     }
 
-    /// Capability rejection for a command target, resolved from the live rows as well as the persisted
-    /// index. A stale index entry must not let a command slip past the gate that the panel applies
-    /// (Bugbot #275: write gate skipped without index entry).
+    /// Fail-closed write gate for a command target, resolved from live rows as well as the persisted index.
     func capabilityWriteRejection(forDeviceId deviceId: String) -> ControlTargetRejectionReason? {
         guard let indexed = resolvedIndexedDevice(for: deviceId) else { return nil }
-        return deviceControlGate(for: indexed, deviceId: deviceId).rejectionReason
+        return deviceControlRejection(for: indexed)
     }
 
     /// Fail-closed write gate for Home Assistant domain entities (`light.*`, `switch.*`, `scene.*`,
@@ -1093,7 +707,7 @@ extension HomeStore {
             || explicitlyDisabledConnections.contains(.xiaomiCloud)
         guard isXiaomiManaged else { return nil }
 
-        if !capabilitySelection.enabledConnections.contains(.xiaomiCloud) {
+        if explicitlyDisabledConnections.contains(.xiaomiCloud) {
             let fallbackScope = miAccounts.first?.id ?? miSessionScopeIdentifier ?? "xiaomi"
             return .connectionDisabled(.xiaomiCloud, scope: fallbackScope)
         }
@@ -1181,10 +795,8 @@ extension HomeStore {
 
     @discardableResult
     func rejectDeviceWriteIfCapabilityDisabled(deviceId: String) -> ControlTargetRejectionReason? {
-        guard let indexed = resolvedIndexedDevice(for: deviceId),
-              indexed.connection != nil || !capabilitySelection.enabledCategories.contains(indexed.category) else { return nil }
-        let verdict = deviceControlGate(for: indexed, deviceId: deviceId)
-        guard !verdict.allowed, let reason = verdict.rejectionReason else { return nil }
+        guard let indexed = resolvedIndexedDevice(for: deviceId), indexed.connection != nil,
+              let reason = deviceControlRejection(for: indexed) else { return nil }
         showToast(reason.userMessage, isError: true)
         return reason
     }
@@ -1219,38 +831,24 @@ extension HomeStore {
             }
             return parsed.did
         }
-        if indexedDevicesById[entityId] != nil { return entityId }
-        // A closed Home Assistant type keeps its cards' entities as read keys (P3b-M), so a stored
-        // entity command still meets「该设备类型已关闭」 instead of slipping past the gate.
-        return indexedDevicesById.values
-            .filter { $0.readKeys.contains(entityId) }
-            .map(\.id).min()
+        return indexedDevicesById[entityId] != nil ? entityId : nil
     }
 
-    // MARK: - Device Indexing & Reference Graph
+    // MARK: - Persisted Source Index for Disabled-Connection Write Gates
 
     func loadPersistedCapabilityState() {
         if let data = userDefaults.data(forKey: Self.capabilityDeviceIndexKey),
-           let decoded = try? JSONDecoder().decode([String: CapabilityIndexedDevice].self, from: data) {
+           let decoded = try? JSONDecoder().decode([String: KnownSourceRecord].self, from: data) {
             indexedDevicesById = decoded
         }
         if let data = userDefaults.data(forKey: Self.capabilitySceneIndexKey),
-           let decoded = try? JSONDecoder().decode([String: SceneReference].self, from: data) {
+           let decoded = try? JSONDecoder().decode([String: KnownSourceRecord].self, from: data) {
             indexedScenesById = decoded
         }
         if let data = userDefaults.data(forKey: Self.capabilityMiotDidScopesKey),
            let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
             miotDidToAccountScopes = decoded.mapValues(Set.init)
         }
-        pausedQuickActionIDs = Set(userDefaults.stringArray(forKey: Self.pausedQuickActionsKey) ?? [])
-        if let data = userDefaults.data(forKey: Self.pausedQuickActionScopesKey),
-           let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
-            pausedQuickActionScopes = decoded.filter { pausedQuickActionIDs.contains($0.key) }
-        }
-        // `pendingRevalidationScopes` is in memory only, so a relaunch between "enable" and the first
-        // fresh snapshot would leave paused items paused forever. Rebuild the work from the pause
-        // markers themselves: every enabled scope is revalidated once it is fresh again.
-        if !pausedQuickActionIDs.isEmpty { pendingRevalidationScopes.formUnion(capabilitySelection.enabledConnectionScopes) }
     }
 
     func syncIndexedDevices(from currentDevices: [SmartDevice]) {
@@ -1354,12 +952,12 @@ extension HomeStore {
         let presentSceneIds = Set(snapshot.scenes.map(\.id))
         var completedScopes: Set<String> = []
         for scope in pendingRevalidationScopes {
-            if !capabilitySelection.isSourceEnabled(connection: nil, scope: scope) {
+            if !isSourceEnabled(connection: nil, scope: scope) {
                 completedScopes.insert(scope)
                 continue
             }
             let accountReady: Bool
-            if CapabilityReferenceEngine.connectionCapability(forScope: scope) != .xiaomiCloud {
+            if ConnectionSourceKind.forScope(scope) != .xiaomiCloud {
                 let haConnected: Bool
                 if let status = snapshot.sourceStatuses[.homeAssistant] ?? sourceStatuses[.homeAssistant] {
                     haConnected = status.isConnected
@@ -1368,8 +966,6 @@ extension HomeStore {
                 } else {
                     haConnected = true
                 }
-                // A merged snapshot may arrive after HA reports connected but before HA supplies data,
-                // or still carry an older HA instance's snapshot across a URL change.
                 let includesHA = snapshot.sourceStatuses[.homeAssistant] == nil
                     || snapshot.activeBackends.contains(.homeAssistant)
                 let matchesHAScope = snapshot.homeAssistantScope == nil || snapshot.homeAssistantScope == scope
@@ -1391,203 +987,30 @@ extension HomeStore {
             let beforeCount = indexedDevicesById.count
             indexedDevicesById = indexedDevicesById.filter { $0.value.sourceScope != scope || presentIds.contains($0.key) }
             if indexedDevicesById.count != beforeCount { persistIndexedDevices() }
-            if CapabilityReferenceEngine.connectionCapability(forScope: scope) == .homeAssistant {
+            if ConnectionSourceKind.forScope(scope) == .homeAssistant {
                 let beforeSceneCount = indexedScenesById.count
                 indexedScenesById = indexedScenesById.filter { $0.value.sourceScope != scope || presentSceneIds.contains($0.key) }
                 if indexedScenesById.count != beforeSceneCount { persistIndexedScenes() }
             }
             completedScopes.insert(scope)
         }
-        guard !completedScopes.isEmpty else { return }
-        pendingRevalidationScopes.subtract(completedScopes)
-        revalidatePausedItems(snapshot: snapshot)
+        if !completedScopes.isEmpty {
+            pendingRevalidationScopes.subtract(completedScopes)
+        }
     }
 
-    /// True while any Mi home is selected. A selected home filters the provider's device list to that
-    /// home — for the owning account and (with everything) for the others — so its snapshot is not an
-    /// inventory of the account. Only "all homes" can prune targets or finish pending revalidation.
     private func selectedHomeHidesScope(_ scope: String) -> Bool {
-        guard CapabilityReferenceEngine.connectionCapability(forScope: scope) == .xiaomiCloud else { return false }
-        return selectedMiHomeId != nil
+        ConnectionSourceKind.forScope(scope) == .xiaomiCloud && selectedMiHomeId != nil
     }
 
     /// The scope still exists in the user's configuration, whether or not it is turned on.
-    private func isCapabilityScopeConfigured(_ connection: ConnectionCapabilityID, scope: String) -> Bool {
+    private func isCapabilityScopeConfigured(_ connection: ConnectionSourceKind, scope: String) -> Bool {
         switch connection {
         case .xiaomiCloud:
             return miAccounts.isEmpty ? miSessionScopeIdentifier == scope : miAccounts.contains { $0.id == scope }
         case .homeAssistant:
             return (hasHASource || explicitlyDisabledConnections.contains(.homeAssistant))
                 && homeAssistantScopeIdentifier == scope
-        }
-    }
-
-    /// Timers classify foreign ownership separately. Manual quick actions use the current connections.
-    private func pausedItemScopesAreSettled(_ scopes: [String], requiresOriginalHA: Bool = false) -> Bool {
-        scopes.allSatisfy { scope in
-            guard let connection = CapabilityReferenceEngine.connectionCapability(forScope: scope) else { return true }
-            guard isCapabilityScopeConfigured(connection, scope: scope) else {
-                return !requiresOriginalHA || connection != .homeAssistant
-            }
-            return capabilitySelection.isSourceEnabled(connection: connection, scope: scope)
-                && !pendingRevalidationScopes.contains(scope)
-        }
-    }
-
-    /// The toast a paused quick action shows when someone runs it. Device groups are display stacks
-    /// now, so no runtime path runs a paused `group:` marker through this text: a group that no
-    /// automatic pass can clear is released from its settings row (`pausedQuickActionsRequiringManualResume`).
-    func pausedQuickActionMessage(for action: QuickAction) -> String {
-        let id = action.rawValue
-        let categories = QuickActionReferenceKind(rawValue: id)?.targetCategories ?? []
-        let hasDisabledScope = (pausedQuickActionScopes[id] ?? []).contains { scope in
-            guard let connection = CapabilityReferenceEngine.connectionCapability(forScope: scope),
-                  isCapabilityScopeConfigured(connection, scope: scope) else { return false }
-            return !capabilitySelection.isSourceEnabled(connection: connection, scope: scope)
-        }
-        if !hasDisabledScope, !categories.isSubset(of: capabilitySelection.enabledCategories) {
-            return L10n.tr("该快捷动作因设备类型关闭已暂停", "This quick action is paused while a device type is turned off")
-        }
-        return L10n.tr("该快捷动作因连接停用已暂停", "This quick action is paused while its connection is disabled")
-    }
-
-    /// A paused group or quick action that no automatic pass can clear. `requireManualResumeAfterHARemoval`
-    /// writes a group with no scope so it never resumes against an HA server it was never paused for,
-    /// and releases before #389 left the same shape behind; either way only the user can release it.
-    func pausedQuickActionRequiresManualResume(_ id: String) -> Bool {
-        guard pausedQuickActionIDs.contains(id), id.hasPrefix(Self.pausedQuickActionGroupIDPrefix) else {
-            return false
-        }
-        let scopes = pausedQuickActionScopes[id] ?? []
-        return scopes.isEmpty || scopes.contains { scope in
-            guard let connection = CapabilityReferenceEngine.connectionCapability(forScope: scope) else { return false }
-            // A configured HA scope is only waiting for its connection, which settles on its own.
-            return connection == .homeAssistant && !isCapabilityScopeConfigured(connection, scope: scope)
-        }
-    }
-
-    /// A paused quick action keeps its raw id: `QuickAction` cases and legacy `group:` ids share the store.
-    public struct PausedQuickAction: Identifiable, Equatable, Sendable {
-        public let id: String
-        public let title: String
-        public init(id: String, title: String) {
-            self.id = id
-            self.title = title
-        }
-    }
-
-    /// Paused quick actions and groups the user has to release by hand; the settings list shows them.
-    public var pausedQuickActionsRequiringManualResume: [PausedQuickAction] {
-        pausedQuickActionIDs
-            .filter(pausedQuickActionRequiresManualResume)
-            .sorted()
-            .map { PausedQuickAction(id: $0, title: pausedQuickActionTitle($0)) }
-    }
-
-    private func pausedQuickActionTitle(_ id: String) -> String {
-        guard id.hasPrefix(Self.pausedQuickActionGroupIDPrefix) else {
-            return QuickAction(rawValue: id)?.title ?? id
-        }
-        let groupId = String(id.dropFirst(Self.pausedQuickActionGroupIDPrefix.count))
-        return loadDeviceGroupReferences().groups.first { $0.id == groupId }?.name ?? groupId
-    }
-
-    /// True when a `group:` pause marker has nothing left to resume: the group was deleted, or it lost
-    /// every member. Only the marker is left, so both the manual release and revalidation drop it.
-    private static func pausedGroupIsGone(_ id: String, groupById: [String: DeviceGroupReference]) -> Bool {
-        let groupId = String(id.dropFirst(Self.pausedQuickActionGroupIDPrefix.count))
-        guard let group = groupById[groupId] else { return true }
-        return group.memberDeviceIds.isEmpty
-    }
-
-    /// Resumes one paused quick action or group on the user's word. Its pause markers cannot settle
-    /// once the connection they were paused for is gone, so the user replaces them; the targets are
-    /// still re-checked with the availability rule auto-resume uses, never a fresh write gate. A group
-    /// the user deleted or emptied has no targets left to check, so the same word drops its stale marker.
-    @discardableResult
-    public func resumePausedQuickAction(id: String) -> Bool {
-        guard pausedQuickActionIDs.contains(id) else { return false }
-        let indexed = currentIndexedDevicesList()
-        let (groupRefs, corruptedGroupStores) = loadDeviceGroupReferences()
-        let groupById = Dictionary(
-            groupRefs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }
-        )
-        let title = pausedQuickActionTitle(id)
-        if id.hasPrefix(Self.pausedQuickActionGroupIDPrefix), Self.pausedGroupIsGone(id, groupById: groupById) {
-            // A deleted or emptied group leaves its marker with nothing left to resume, so the manual
-            // action is the only cleanup path. An unreadable group store cannot prove either is gone.
-            guard corruptedGroupStores.isEmpty else {
-                showToast(
-                    L10n.format(
-                        "「%@」的分组记录无法读取，暂时无法恢复",
-                        "“%@” cannot resume yet; its device group record is unreadable",
-                        title
-                    ),
-                    isError: true
-                )
-                return false
-            }
-            clearPausedQuickActionMarkers(id)
-            return true
-        }
-        let availableSet = Set(CapabilityReferenceEngine.partitionDevices(
-            devices: indexed, selection: capabilitySelection, safetyPolicy: effectiveSafetyRetentionPolicy()
-        ).availableDeviceIds)
-        guard pausedQuickActionTargetsAreAvailable(
-            id, indexed: indexed, availableSet: availableSet, groupById: groupById
-        ) else {
-            showToast(
-                L10n.format(
-                    "「%@」的目标仍不可用，暂时无法恢复",
-                    "“%@” cannot resume yet; its targets are still unavailable",
-                    title
-                ),
-                isError: true
-            )
-            return false
-        }
-        clearPausedQuickActionMarkers(id)
-        return true
-    }
-
-    /// Drops one pause marker from both stores. The only writes a manual resume makes.
-    private func clearPausedQuickActionMarkers(_ id: String) {
-        pausedQuickActionIDs.remove(id)
-        pausedQuickActionScopes.removeValue(forKey: id)
-        if pausedQuickActionIDs.isEmpty {
-            userDefaults.removeObject(forKey: Self.pausedQuickActionsKey)
-        } else {
-            userDefaults.set(pausedQuickActionIDs.sorted(), forKey: Self.pausedQuickActionsKey)
-        }
-        persistPausedQuickActionScopes()
-    }
-
-    /// One availability rule for paused quick actions and groups: auto-resume and the manual resume
-    /// button share it, so a manual resume cannot revive a target the automatic path still refuses.
-    private func pausedQuickActionTargetsAreAvailable(
-        _ id: String,
-        indexed: [CapabilityIndexedDevice],
-        availableSet: Set<String>,
-        groupById: [String: DeviceGroupReference]
-    ) -> Bool {
-        if id.hasPrefix(Self.pausedQuickActionGroupIDPrefix) {
-            let groupId = String(id.dropFirst(Self.pausedQuickActionGroupIDPrefix.count))
-            guard let group = groupById[groupId], !group.memberDeviceIds.isEmpty else { return false }
-            return group.memberDeviceIds.allSatisfy(availableSet.contains)
-        }
-        guard let kind = QuickActionReferenceKind(rawValue: id) else { return true }
-        let categories = kind.targetCategories
-        return categories.allSatisfy(capabilitySelection.enabledCategories.contains)
-            && indexed.contains { availableSet.contains($0.id) && categories.contains($0.category) }
-    }
-
-    private func persistPausedQuickActionScopes() {
-        if pausedQuickActionScopes.isEmpty {
-            userDefaults.removeObject(forKey: Self.pausedQuickActionScopesKey)
-            return
-        }
-        if let data = try? JSONEncoder().encode(pausedQuickActionScopes) {
-            userDefaults.set(data, forKey: Self.pausedQuickActionScopesKey)
         }
     }
 
@@ -1618,42 +1041,23 @@ extension HomeStore {
         }
     }
 
-    private func materializeIndexedDevice(_ stored: CapabilityIndexedDevice) -> CapabilityIndexedDevice {
-        CapabilityIndexedDevice(
-            id: stored.id, name: stored.name, category: stored.category,
-            connection: stored.connection, sourceScope: stored.sourceScope,
-            isSourceAvailable: isScopeConfiguredAndAvailable(connection: stored.connection, scope: stored.sourceScope),
-            upstreamHiddenOrDisabled: stored.upstreamHiddenOrDisabled,
-            participatesInAllOff: (stored.category == .cover || stored.category == .camera)
-                ? false
-                : (allOffOverrides[stored.id] ?? stored.participatesInAllOff),
-            safetySignals: stored.safetySignals, readKeys: stored.readKeys, safetyReadKeys: stored.safetyReadKeys
-        )
-    }
-
-    private func resolvedIndexedDevice(for deviceId: String) -> CapabilityIndexedDevice? {
+    private func resolvedIndexedDevice(for deviceId: String) -> KnownSourceRecord? {
         if let live = devices.first(where: { $0.id == deviceId }) { return makeIndexedDevice(from: live) }
-        return indexedDevicesById[deviceId].map(materializeIndexedDevice)
+        return indexedDevicesById[deviceId]
     }
 
-    func currentIndexedDevicesList() -> [CapabilityIndexedDevice] {
-        var map = indexedDevicesById.mapValues(materializeIndexedDevice)
+    func currentIndexedDevicesList() -> [KnownSourceRecord] {
+        var map = indexedDevicesById
         for live in devices { map[live.id] = makeIndexedDevice(from: live) }
         return map.values.sorted { $0.id < $1.id }
     }
 
-    private func makeIndexedDevice(from device: SmartDevice) -> CapabilityIndexedDevice {
+    private func makeIndexedDevice(from device: SmartDevice) -> KnownSourceRecord {
         let (connection, scope) = inferSource(for: device)
-        return CapabilityIndexedDevice(
-            id: device.id, name: device.name, category: device.capabilityCategoryID,
-            connection: connection, sourceScope: scope,
-            isSourceAvailable: isScopeConfiguredAndAvailable(connection: connection, scope: scope),
-            upstreamHiddenOrDisabled: false, participatesInAllOff: joinsAllOff(device),
-            safetySignals: safetySignals(for: device), readKeys: [device.id], safetyReadKeys: []
-        )
+        return KnownSourceRecord(id: device.id, name: device.name, connection: connection, sourceScope: scope)
     }
 
-    func inferSource(for device: SmartDevice) -> (ConnectionCapabilityID?, String) {
+    func inferSource(for device: SmartDevice) -> (ConnectionSourceKind?, String) {
         let haManaged = hasHASource || explicitlyDisabledConnections.contains(.homeAssistant)
         let miManaged = !miAccounts.isEmpty || hasMiSource || explicitlyDisabledConnections.contains(.xiaomiCloud)
         if homeBackend != .demo {
@@ -1718,8 +1122,8 @@ extension HomeStore {
         return (nil, "local")
     }
 
-    private func isScopeConfiguredAndAvailable(connection: ConnectionCapabilityID?, scope: String) -> Bool {
-        switch connection ?? CapabilityReferenceEngine.connectionCapability(forScope: scope) {
+    private func isScopeConfiguredAndAvailable(connection: ConnectionSourceKind?, scope: String) -> Bool {
+        switch connection ?? ConnectionSourceKind.forScope(scope) {
         case .xiaomiCloud:
             return !miAccounts.isEmpty ? miAccounts.contains { $0.id == scope } : (miSessionScopeIdentifier == scope)
         case .homeAssistant:
@@ -1730,277 +1134,26 @@ extension HomeStore {
         }
     }
 
-    private func safetySignals(for device: SmartDevice) -> Set<SafetySignalKind> {
-        if let providerSignals = device.providerSafetySignals { return providerSignals }
-        var signals: Set<SafetySignalKind> = [.starredOffline]
-        switch device.kind {
-        case .plug: signals.formUnion([.longRunningPlug, .highPower])
-        case .climate: signals.insert(.longRunningClimate)
-        case .sensor(let spec):
-            if spec.battery != nil { signals.insert(.lowBattery) }
-        default: break
-        }
-        for observation in device.safetyObservations {
-            signals.insert(SafetySignalKind(sensorAlertKind: observation.kind))
-        }
-        return signals
-    }
-
-    func effectiveSafetyRetentionPolicy() -> SafetyRetentionPolicy {
-        var enabled: Set<SafetySignalKind> = []
-        if enableSafetyAlerts {
-            enabled = [.lowBattery, .longRunningPlug, .longRunningClimate, .highPower, .starredOffline]
-            for kind in SensorAlertKind.allCases where isSensorAlertEnabled(kind) {
-                enabled.insert(SafetySignalKind(sensorAlertKind: kind))
-            }
-        }
-        if doorbellChime { enabled.insert(.doorbell) }
-        return SafetyRetentionPolicy(enabledSignals: enabled, starredDeviceIds: favoriteDeviceIds)
-    }
-
-    private func makeSceneReference(from scene: HomeScene) -> SceneReference {
+    private func makeSceneReference(from scene: HomeScene) -> KnownSourceRecord {
         if let scope = MiCloudScene.accountID(for: scene.entityId) {
-            return SceneReference(
-                id: scene.id, name: scene.name, connection: .xiaomiCloud, sourceScope: scope,
-                isSourceAvailable: isScopeConfiguredAndAvailable(connection: .xiaomiCloud, scope: scope)
-            )
+            return KnownSourceRecord(id: scene.id, name: scene.name, connection: .xiaomiCloud, sourceScope: scope)
         }
         let haManaged = hasHASource || explicitlyDisabledConnections.contains(.homeAssistant)
-        let conn: ConnectionCapabilityID? = (homeBackend != .demo && haManaged) ? .homeAssistant : nil
+        let conn: ConnectionSourceKind? = (homeBackend != .demo && haManaged) ? .homeAssistant : nil
         let scope = (homeBackend != .demo && haManaged)
             ? homeAssistantScopeIdentifier
             : (homeBackend == .demo ? "demo" : "local")
-        return SceneReference(
-            id: scene.id, name: scene.name, connection: conn, sourceScope: scope,
-            isSourceAvailable: isScopeConfiguredAndAvailable(connection: conn, scope: scope)
-        )
+        return KnownSourceRecord(id: scene.id, name: scene.name, connection: conn, sourceScope: scope)
     }
 
-    private func materializeSceneReference(_ stored: SceneReference) -> SceneReference {
-        SceneReference(
-            id: stored.id, name: stored.name, connection: stored.connection, sourceScope: stored.sourceScope,
-            isSourceAvailable: isScopeConfiguredAndAvailable(connection: stored.connection, scope: stored.sourceScope)
-        )
-    }
-
-    private func resolvedSceneReference(for sceneId: String) -> SceneReference? {
+    private func resolvedSceneReference(for sceneId: String) -> KnownSourceRecord? {
         if let live = scenes.first(where: { $0.id == sceneId }) { return makeSceneReference(from: live) }
-        return indexedScenesById[sceneId].map(materializeSceneReference)
+        return indexedScenesById[sceneId]
     }
 
-    private func currentSceneReferences() -> [SceneReference] {
-        var map = indexedScenesById.mapValues(materializeSceneReference)
+    private func currentSceneReferences() -> [KnownSourceRecord] {
+        var map = indexedScenesById
         for scene in scenes { map[scene.id] = makeSceneReference(from: scene) }
         return map.values.sorted { $0.id < $1.id }
-    }
-
-    private func loadDeviceGroupReferences() -> (groups: [DeviceGroupReference], corrupted: [String]) {
-        var corrupted: [String] = []
-        var rawGroups: [StoredDeviceGroupItem] = []
-        if let raw = userDefaults.string(forKey: "device_groups") {
-            if let decoded = try? JSONDecoder().decode([StoredDeviceGroupItem].self, from: Data(raw.utf8)) {
-                rawGroups = decoded
-            } else {
-                corrupted.append("device_groups")
-            }
-        }
-        var groupMap: [String: String] = [:]
-        if let rawMap = userDefaults.string(forKey: ViewPreferenceKeys.groupMap) {
-            if let decoded = try? JSONDecoder().decode([String: String].self, from: Data(rawMap.utf8)) {
-                groupMap = decoded
-            } else {
-                corrupted.append(ViewPreferenceKeys.groupMap)
-            }
-        }
-        let groups = rawGroups.map { item in
-            DeviceGroupReference(
-                id: item.id, name: item.name,
-                memberDeviceIds: groupMap.compactMap { $1 == item.id ? $0 : nil }.sorted()
-            )
-        }
-        return (groups, corrupted)
-    }
-
-    private func proposedMiFailoverScope(for deviceId: String, proposed: CapabilitySelection) -> String? {
-        guard pairedDeviceIDs.contains(deviceId),
-              pinnedSource(for: deviceId) != .homeAssistant else {
-            return nil
-        }
-        if let hint = devices.first(where: { $0.id == deviceId })?.accountId,
-           !hint.isEmpty,
-           isCapabilityScopeConfigured(.xiaomiCloud, scope: hint),
-           proposed.isSourceEnabled(connection: .xiaomiCloud, scope: hint) {
-            return hint
-        }
-        if let enabledAcc = miAccounts.first(where: { proposed.isSourceEnabled(connection: .xiaomiCloud, scope: $0.id) }) {
-            return enabledAcc.id
-        }
-        if miAccounts.isEmpty,
-           let singleScope = miSessionScopeIdentifier,
-           proposed.isSourceEnabled(connection: .xiaomiCloud, scope: singleScope) {
-            return singleScope
-        }
-        return nil
-    }
-
-    func evaluateCapabilityDeactivation(
-        proposed: CapabilitySelection,
-        expectedGeneration: Int?
-    ) -> CapabilityDeactivationVerdict {
-        let haScope = homeAssistantScopeIdentifier
-        let haServesFailover = hasEnabledHASource
-            && proposed.isSourceEnabled(connection: .homeAssistant, scope: haScope)
-        let indexed = currentIndexedDevicesList().map { dev -> CapabilityIndexedDevice in
-            if haServesFailover,
-               pairedDeviceIDs.contains(dev.id),
-               pinnedSource(for: dev.id) != .xiaomiCloud,
-               dev.connection == .xiaomiCloud,
-               !proposed.isSourceEnabled(connection: dev.connection, scope: dev.sourceScope) {
-                return CapabilityIndexedDevice(
-                    id: dev.id,
-                    name: dev.name,
-                    category: dev.category,
-                    connection: .homeAssistant,
-                    sourceScope: haScope,
-                    isSourceAvailable: true,
-                    upstreamHiddenOrDisabled: dev.upstreamHiddenOrDisabled,
-                    participatesInAllOff: dev.participatesInAllOff,
-                    safetySignals: dev.safetySignals,
-                    readKeys: dev.readKeys,
-                    safetyReadKeys: dev.safetyReadKeys
-                )
-            }
-            if dev.connection == .homeAssistant,
-               !proposed.isSourceEnabled(connection: .homeAssistant, scope: dev.sourceScope),
-               let miScope = proposedMiFailoverScope(for: dev.id, proposed: proposed) {
-                return CapabilityIndexedDevice(
-                    id: dev.id,
-                    name: dev.name,
-                    category: dev.category,
-                    connection: .xiaomiCloud,
-                    sourceScope: miScope,
-                    isSourceAvailable: true,
-                    upstreamHiddenOrDisabled: dev.upstreamHiddenOrDisabled,
-                    participatesInAllOff: dev.participatesInAllOff,
-                    safetySignals: dev.safetySignals,
-                    readKeys: dev.readKeys,
-                    safetyReadKeys: dev.safetyReadKeys
-                )
-            }
-            return dev
-        }
-        let graph = buildCapabilityReferenceGraph(indexedDevices: indexed, expectedGeneration: expectedGeneration)
-        return CapabilityReferenceEngine.evaluateDeactivation(
-            current: capabilitySelection, proposed: proposed, manifest: .shared,
-            devices: indexed, safetyPolicy: effectiveSafetyRetentionPolicy(), references: graph
-        )
-    }
-
-    private func buildCapabilityReferenceGraph(
-        indexedDevices: [CapabilityIndexedDevice],
-        expectedGeneration: Int?
-    ) -> CapabilityReferenceGraph {
-        let sceneRefs = currentSceneReferences()
-        let (groups, _) = loadDeviceGroupReferences()
-        let quickActions = QuickAction.allCases.map { qa in
-            QuickActionReference(
-                id: qa.rawValue, name: qa.title,
-                kind: QuickActionReferenceKind(rawValue: qa.rawValue) ?? .lightsOff,
-                targetIds: [], isEnabled: !pausedQuickActionIDs.contains(qa.rawValue)
-            )
-        }
-
-        return CapabilityReferenceGraph(
-            quickActions: quickActions,
-            scenes: sceneRefs, deviceGroups: groups,
-            preferences: .fromUserDefaults(userDefaults), corruptedStoreReasons: [],
-            expectedGeneration: expectedGeneration, currentGeneration: capabilityGeneration
-        )
-    }
-
-    // MARK: - Pause & Re-Enable Revalidation
-
-    /// Preserves an existing `ha:` pause scope when an already-paused item is paused again under a
-    /// different HA address, avoiding an unsatisfiable multi-HA scope set while still merging non-HA scopes.
-    private func mergePausedScopes(existing: [String], adding: [String]) -> [String] {
-        let hasExistingHA = existing.contains { $0.hasPrefix("ha:") }
-        let filteredAdding = hasExistingHA ? adding.filter { !$0.hasPrefix("ha:") } : adding
-        return Array(Set(existing).union(filteredAdding)).sorted()
-    }
-
-    func pauseAffectedReferences(
-        _ items: [AffectedReferenceItem],
-        fallbackCapabilities: [CapabilityID] = [.connection(.xiaomiCloud)]
-    ) {
-        var quickActionScopes: [String: [String]] = [:]
-        for item in items {
-            switch item.kind {
-            case .quickAction:
-                quickActionScopes[item.id] = item.connectionScopes
-            }
-        }
-
-        if !quickActionScopes.isEmpty {
-            pausedQuickActionIDs.formUnion(quickActionScopes.keys)
-            for (id, scopes) in quickActionScopes {
-                pausedQuickActionScopes[id] = mergePausedScopes(
-                    existing: pausedQuickActionScopes[id] ?? [],
-                    adding: scopes
-                )
-            }
-            userDefaults.set(pausedQuickActionIDs.sorted(), forKey: Self.pausedQuickActionsKey)
-            persistPausedQuickActionScopes()
-        }
-    }
-
-    func revalidatePausedItems(snapshot: SynthesizedHome? = nil) {
-        guard !pausedQuickActionIDs.isEmpty else { return }
-        let indexed = currentIndexedDevicesList()
-        let (groups, corruptedGroupStores) = loadDeviceGroupReferences()
-        let groupById = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
-        let availableSet = Set(CapabilityReferenceEngine.partitionDevices(
-            devices: indexed, selection: capabilitySelection, safetyPolicy: effectiveSafetyRetentionPolicy()
-        ).availableDeviceIds)
-
-        var remainingQA: Set<String> = []
-        for qaId in pausedQuickActionIDs {
-            let isGroup = qaId.hasPrefix(Self.pausedQuickActionGroupIDPrefix)
-            // A group that was deleted, or lost every member, has nothing left to resume: its marker
-            // is stale bookkeeping rather than a pause, so no pass and no settings row needs it. An
-            // unreadable group store cannot prove either, so its markers stay for the manual path.
-            if isGroup, corruptedGroupStores.isEmpty,
-               Self.pausedGroupIsGone(qaId, groupById: groupById) {
-                continue
-            }
-            let scopes = pausedQuickActionScopes[qaId] ?? []
-            guard (!isGroup || !scopes.isEmpty),
-                  pausedItemScopesAreSettled(scopes, requiresOriginalHA: isGroup),
-                  pausedQuickActionTargetsAreAvailable(
-                      qaId, indexed: indexed, availableSet: availableSet, groupById: groupById
-                  ) else {
-                remainingQA.insert(qaId)
-                continue
-            }
-        }
-        if remainingQA != pausedQuickActionIDs {
-            pausedQuickActionIDs = remainingQA
-            pausedQuickActionScopes = pausedQuickActionScopes.filter { remainingQA.contains($0.key) }
-            if remainingQA.isEmpty {
-                userDefaults.removeObject(forKey: Self.pausedQuickActionsKey)
-            } else {
-                userDefaults.set(remainingQA.sorted(), forKey: Self.pausedQuickActionsKey)
-            }
-            persistPausedQuickActionScopes()
-        }
-    }
-
-    private func allowedDeactivationVerdict(for selection: CapabilitySelection) -> CapabilityDeactivationVerdict {
-        let partition = CapabilityReferenceEngine.partitionDevices(
-            devices: currentIndexedDevicesList(), selection: selection, safetyPolicy: effectiveSafetyRetentionPolicy()
-        )
-        return CapabilityDeactivationVerdict(
-            disposition: .allowed, cascadedCapabilities: [], itemsToPause: [],
-            softNotices: [], blockingReasons: [], preservedPreferenceDeviceIds: [], partition: partition
-        )
     }
 }

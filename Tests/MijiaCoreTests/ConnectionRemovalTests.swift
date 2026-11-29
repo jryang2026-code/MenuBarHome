@@ -463,19 +463,10 @@ struct ConnectionRemovalTests {
             let haLight = SmartDevice(id: "light.desk", name: "书桌灯", roomId: "r1", roomName: "书房", model: "ha.light", isOnline: true, kind: .light(LightSpec(entityId: "light.desk", isOn: true)))
             store.deviceBackends = ["light.desk": .homeAssistant]
             store.devices = [haLight]
-            let previewOutcome = await store.removeHomeAssistantConnection(pauseConfirmed: false)
-            if case .requiresPauseConfirmation(let verdict) = previewOutcome {
-                #expect(!verdict.itemsToPause.isEmpty)
-                #expect(ConnectionRemovalStore.readState(defaults: defaults).records.isEmpty)
-                let confirmed = await store.removeHomeAssistantConnection(
-                    pauseConfirmed: true, expectedGeneration: store.capabilityGeneration,
-                    expectedPauseItemKeys: Set(verdict.itemsToPause.map(\.pauseKey))
-                )
-                #expect(confirmed == .completed)
-                #expect(vault.lookup("ha_access_token") == .missing)
-            } else {
-                Issue.record("expected .requiresPauseConfirmation, got \(previewOutcome)")
-            }
+            let outcome = await store.removeHomeAssistantConnection()
+            #expect(outcome == .completed)
+            #expect(ConnectionRemovalStore.readState(defaults: defaults).records.isEmpty)
+            #expect(vault.lookup("ha_access_token") == .missing)
         }
     }
 }

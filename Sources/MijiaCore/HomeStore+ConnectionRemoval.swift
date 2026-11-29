@@ -38,7 +38,7 @@ extension HomeStore {
     }
 
     private func identityReadFailureIgnoringRemovalRecord() -> String? {
-        if !CapabilitySelectionStore.canPersist(defaults: userDefaults) { return "corrupt_capability_selection" }
+        if !ConnectionDisableStore.canPersist(defaults: userDefaults) { return "corrupt_disabled_connections" }
         let checkMiVault = credentialVault != nil || (!isTestEnvironment && userDefaults === UserDefaults.standard)
         if checkMiVault, case .unavailable = MiSessionStore.loadAccountsResult(
             defaults: userDefaults, vault: credentialVault, migrateLegacyEnvelope: false
@@ -188,9 +188,7 @@ extension HomeStore {
     // MARK: - Two-Phase Retryable Removal
 
     @discardableResult
-    public func removeHomeAssistantConnection(
-        pauseConfirmed: Bool = false, expectedGeneration: Int? = nil, expectedPauseItemKeys: Set<String>? = nil
-    ) async -> ConnectionRemovalOutcome {
+    public func removeHomeAssistantConnection() async -> ConnectionRemovalOutcome {
         guard !isIdentityUncertain, !hasCorruptConnectionRemovalState else { return .blockedByUncertainIdentity }
         syncPendingConnectionRemovals()
         if let pending = pendingConnectionRemovals.first(where: { $0.kind == .ha }) {
@@ -202,11 +200,10 @@ extension HomeStore {
             showToast(L10n.tr("暂时无法读取钥匙串，未移除连接，请授权钥匙串访问后重试", "Keychain is unavailable; the connection was not removed. Allow Keychain access and try again"), isError: true)
             return .incomplete(reason: "keychain_unavailable", remainingSlots: [KeychainHelper.tokenAccount])
         }
-        if isHAConnectionEnabled, let stop = preflightDeactivation(
-            preview: previewSetHAConnectionEnabled(false), pauseConfirmed: pauseConfirmed,
-            expectedPauseItemKeys: expectedPauseItemKeys,
-            blockedFallback: { setHAConnectionEnabled(false, pauseConfirmed: pauseConfirmed, expectedGeneration: expectedGeneration, expectedPauseItemKeys: expectedPauseItemKeys) }
-        ) { return stop }
+        if isHAConnectionEnabled, !canPersistDisabledConnections() {
+            showToast(L10n.tr("无法停用该连接：本地配置无法读取或保存", "Could not turn off this connection: settings could not be read or saved"), isError: true)
+            return .incomplete(reason: "disabled_connections_unwritable", remainingSlots: [KeychainHelper.tokenAccount])
+        }
 
         let normalizedURL = HAWebSocketProvider.normalizeBaseURL(serverURLString)
         let token = KeychainHelper.loadToken(defaults: userDefaults, vault: credentialVault)
@@ -218,22 +215,17 @@ extension HomeStore {
         ) else {
             return .incomplete(reason: "removal_record_write_failed", remainingSlots: [KeychainHelper.tokenAccount])
         }
-        if isHAConnectionEnabled {
-            let applied = setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: expectedGeneration, expectedPauseItemKeys: expectedPauseItemKeys)
-            if applied.disposition == .blocked {
-                _ = ConnectionRemovalStore.completeRemoval(scope: record.scope, ownerVersion: record.ownerVersion, defaults: userDefaults)
-                syncPendingConnectionRemovals()
-                return .blockedByDeactivation(applied)
-            }
+        if isHAConnectionEnabled, !setHAConnectionEnabled(false) {
+            _ = ConnectionRemovalStore.completeRemoval(scope: record.scope, ownerVersion: record.ownerVersion, defaults: userDefaults)
+            syncPendingConnectionRemovals()
+            return .incomplete(reason: "connection_disable_failed", remainingSlots: [KeychainHelper.tokenAccount])
         }
         syncPendingConnectionRemovals()
         return await drainAndCleanRemoval(record)
     }
 
     @discardableResult
-    public func removeMiAccount(
-        id: String, pauseConfirmed: Bool = false, expectedGeneration: Int? = nil, expectedPauseItemKeys: Set<String>? = nil
-    ) async -> ConnectionRemovalOutcome {
+    public func removeMiAccount(id: String) async -> ConnectionRemovalOutcome {
         guard !isIdentityUncertain, !hasCorruptConnectionRemovalState else { return .blockedByUncertainIdentity }
         let scope = ConnectionRemovalStore.miScope(accountId: id)
         syncPendingConnectionRemovals()
@@ -241,11 +233,10 @@ extension HomeStore {
             return await retryConnectionRemoval(scope: scope)
         }
         guard miAccounts.contains(where: { $0.id == scope }) else { return .completed }
-        if isMiAccountEnabled(scope), let stop = preflightDeactivation(
-            preview: previewSetMiAccountEnabled(false, id: scope), pauseConfirmed: pauseConfirmed,
-            expectedPauseItemKeys: expectedPauseItemKeys,
-            blockedFallback: { setMiAccountEnabled(false, id: scope, pauseConfirmed: pauseConfirmed, expectedGeneration: expectedGeneration, expectedPauseItemKeys: expectedPauseItemKeys) }
-        ) { return stop }
+        if isMiAccountEnabled(scope), !canPersistDisabledConnections() {
+            showToast(L10n.tr("无法停用该连接：本地配置无法读取或保存", "Could not turn off this connection: settings could not be read or saved"), isError: true)
+            return .incomplete(reason: "disabled_connections_unwritable", remainingSlots: [MiSessionStore.keychainAccount])
+        }
 
         let account = miAccounts.first { $0.id == scope }
         guard let record = ConnectionRemovalStore.beginRemoval(
@@ -256,13 +247,10 @@ extension HomeStore {
         ) else {
             return .incomplete(reason: "removal_record_write_failed", remainingSlots: [MiSessionStore.keychainAccount])
         }
-        if isMiAccountEnabled(scope) {
-            let applied = setMiAccountEnabled(false, id: scope, pauseConfirmed: true, expectedGeneration: expectedGeneration, expectedPauseItemKeys: expectedPauseItemKeys)
-            if applied.disposition == .blocked {
-                _ = ConnectionRemovalStore.completeRemoval(scope: record.scope, ownerVersion: record.ownerVersion, defaults: userDefaults)
-                syncPendingConnectionRemovals()
-                return .blockedByDeactivation(applied)
-            }
+        if isMiAccountEnabled(scope), !setMiAccountEnabled(false, id: scope) {
+            _ = ConnectionRemovalStore.completeRemoval(scope: record.scope, ownerVersion: record.ownerVersion, defaults: userDefaults)
+            syncPendingConnectionRemovals()
+            return .incomplete(reason: "connection_disable_failed", remainingSlots: [MiSessionStore.keychainAccount])
         }
         syncPendingConnectionRemovals()
         return await drainAndCleanRemoval(record)
@@ -298,27 +286,6 @@ extension HomeStore {
         }
         syncPendingConnectionRemovals()
         return await drainAndCleanRemoval(refreshed)
-    }
-
-    private func preflightDeactivation(
-        preview: CapabilityDeactivationVerdict,
-        pauseConfirmed: Bool,
-        expectedPauseItemKeys: Set<String>?,
-        blockedFallback: () -> CapabilityDeactivationVerdict
-    ) -> ConnectionRemovalOutcome? {
-        if preview.disposition == .blocked { return .blockedByDeactivation(preview) }
-        if !CapabilitySelectionStore.canPersist(defaults: userDefaults) {
-            return .blockedByDeactivation(blockedFallback())
-        }
-        let freshKeys = Set(preview.itemsToPause.map(\.pauseKey))
-        if pauseConfirmed {
-            if let expectedPauseItemKeys, !freshKeys.isEmpty, expectedPauseItemKeys != freshKeys {
-                return .requiresPauseConfirmation(preview)
-            }
-        } else if preview.disposition == .requiresPauseConfirmation {
-            return .requiresPauseConfirmation(preview)
-        }
-        return nil
     }
 
     private func drainAndCleanRemoval(_ record: ConnectionRemovalRecord) async -> ConnectionRemovalOutcome {
@@ -378,8 +345,7 @@ extension HomeStore {
             clearHATeardownState()
             hasHASource = false
             explicitlyDisabledConnections.remove(.homeAssistant)
-            capabilitySelection.enabledConnections.insert(.homeAssistant)
-            requireManualResumeAfterHARemoval()
+            _ = updateDisabledConnections { conns, _ in conns.remove(.homeAssistant) }
             purgeRemovedAccountCapabilities(scopes: [record.scope])
             pendingHAAddressSuggestion = nil
             haPlaintextPrompt = nil
@@ -390,7 +356,6 @@ extension HomeStore {
                 if hasMiSource { homeBackend = .xiaomiCloud }
                 else if !hasManagedHAProvider { connectionStatus = .disconnected(L10n.tr("未配置", "Not configured")) }
             }
-            revalidatePausedItems()
 
         case .mi:
             let accountId = record.accountId ?? record.scope
@@ -410,7 +375,6 @@ extension HomeStore {
                 localNetworkBlocks.remove(.xiaomiLAN)
                 if homeBackend == .xiaomiCloud, hasHASource { homeBackend = .homeAssistant }
             }
-            revalidatePausedItems()
         }
     }
 }

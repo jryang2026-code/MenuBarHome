@@ -42,7 +42,7 @@ extension HomeStore {
 
     func recentSuggestions() -> [AssistantSuggestion] {
         userHabitMemory.topSuggestions(
-            devices: categoryVisibleDevices,
+            devices: devices,
             scenes: scenes
         )
     }
@@ -79,7 +79,7 @@ extension HomeStore {
     /// latest marks, device categories, and source contexts.
     private func hazardApprovedIntents(_ intents: [DeviceIntent]) -> [DeviceIntent] {
         let contextBeforeModal = controlContextID
-        let generationBeforeModal = capabilityGeneration
+        let generationBeforeModal = connectionStateGeneration
         var capturedContexts: [String: ModalDeviceContext] = [:]
         var capturedSceneEntities: [String: String] = [:]
         var promptedProfiles: [Int: ManualControlHazardProfile] = [:]
@@ -91,7 +91,7 @@ extension HomeStore {
         repeat {
             didPresentModalInPass = false
             guard controlContextID == contextBeforeModal,
-                  capabilityGeneration == generationBeforeModal else { return [] }
+                  connectionStateGeneration == generationBeforeModal else { return [] }
             if didPresentAnyModal, rejectControlWhileLocked() { return [] }
             for idx in intents.indices where !rejectedIndices.contains(idx) {
                 let intent = intents[idx]
@@ -166,7 +166,7 @@ extension HomeStore {
         } while didPresentModalInPass
 
         guard controlContextID == contextBeforeModal,
-              capabilityGeneration == generationBeforeModal else { return [] }
+              connectionStateGeneration == generationBeforeModal else { return [] }
         if didPresentAnyModal, rejectControlWhileLocked() { return [] }
         return intents.enumerated().compactMap { idx, intent in
             guard approvedIndices.contains(idx), !rejectedIndices.contains(idx) else {
@@ -225,7 +225,7 @@ extension HomeStore {
         let utterance = spoken
         if let query = LocalIntentParser.stateQuery(in: utterance) {
             assistantSuggestions = []
-            let plan = query.answer(devices: categoryVisibleDevices)
+            let plan = query.answer(devices: devices)
             if let plan {
                 setAssistantState(.done(plan.reply))
             } else {
@@ -235,7 +235,7 @@ extension HomeStore {
         }
         setAssistantState(.thinking)
 
-        let catalogDevices = categoryVisibleDevices
+        let catalogDevices = devices
         var plan: IntentPlan
         let localOutcome = LocalIntentParser.parseWithDiagnostic(
             utterance,
@@ -288,7 +288,7 @@ extension HomeStore {
                         utterance: utterance,
                         startedAt: startedAt,
                         controlContextID: controlContext,
-                        capabilityGeneration: capabilityGeneration
+                        connectionStateGeneration: connectionStateGeneration
                     )
                     pendingDiffPreview = preview
                     isShowingAssistantBar = true
@@ -366,7 +366,7 @@ extension HomeStore {
         guard let preview = pendingDiffPreview else { return nil }
         pendingDiffPreview = nil
         guard controlContextID == preview.controlContextID,
-              capabilityGeneration == preview.capabilityGeneration else {
+              connectionStateGeneration == preview.connectionStateGeneration else {
             setAssistantState(.done(L10n.tr("已取消", "Cancelled")))
             return nil
         }
@@ -568,9 +568,8 @@ extension HomeStore {
             if let capabilityMessage = capabilitySceneControlRejectionMessage(forSceneIdOrName: intent.targetId) {
                 return .failed(capabilityMessage)
             }
-            let gate = evaluateSceneControlGate(sceneId: intent.targetId)
-            if !gate.allowed {
-                return .failed(gate.rejectionReason?.userMessage ?? intent.targetId)
+            if let reason = evaluateSceneControlRejection(sceneId: intent.targetId) {
+                return .failed(reason.userMessage)
             }
             guard let scene = scenes.first(where: { $0.id == intent.targetId }) else { return .skipped }
             do {

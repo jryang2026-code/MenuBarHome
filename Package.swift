@@ -24,7 +24,6 @@ let package = Package(
                 .copy("Resources/Localizations"),
                 .copy("Resources/fallbackSpecs.json"),
                 .copy("Resources/deviceProfiles.json"),
-                .copy("Resources/capability-manifest.json"),
                 .copy("Resources/deviceLabels.json"),
                 .copy("Resources/deviceClaims.json"),
                 .copy("Resources/specPatches.json"),

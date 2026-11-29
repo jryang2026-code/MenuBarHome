@@ -43,15 +43,10 @@ struct FirstRunOnboardingTests {
         driver.fetchData = { _ in counter.increment(); throw URLError(.notConnectedToInternet) }
         store.updater = AppUpdater(currentVersion: "1.0.0", driver: driver)
 
-        let expectedFresh = CapabilityReferenceEngine.resolveInstallSelection(
-            evidence: CapabilityInstallEvidence(),
-            manifest: .shared
-        ).selection
-        #expect(store.capabilityResolutionMode == .freshInstall)
+        #expect(store.launchIdentityMode == .freshInstall)
         #expect(store.showsFullOnboardingGuide && store.shouldShowOnboarding)
         #expect(!store.shouldAutoDiscoverHomeAssistantOnLAN && !store.isDiscoveringHA && store.discoveredHAInstances.isEmpty)
         #expect(store.shouldSuppressBackgroundNetworkWork)
-        #expect(store.capabilitySelection.enabledCategories == expectedFresh.enabledCategories)
 
         await store.checkForUpdatesIfNeeded()
         #expect(counter.requests == 0)
@@ -94,21 +89,20 @@ struct FirstRunOnboardingTests {
                 haProviderFactory: Self.stubHAFactory,
                 defaults: defaults
             )
-            #expect(store.capabilityResolutionMode == .legacyPreserved && store.homeBackend == .demo)
+            #expect(store.launchIdentityMode == .legacyPreserved && store.homeBackend == .demo)
             #expect(store.hasCompletedOnboarding && !store.showsFullOnboardingGuide && !store.shouldShowOnboarding)
         }
 
         do {
             let defaults = InMemoryUserDefaults()
-            let fresh = CapabilityReferenceEngine.resolveInstallSelection(evidence: CapabilityInstallEvidence(), manifest: .shared).selection
-            #expect(CapabilitySelectionStore.save(selection: fresh, configuredScopes: [], defaults: defaults))
+            #expect(ConnectionDisableStore.save(disabledConnections: [], disabledScopes: [], defaults: defaults))
             let store = HomeStore(
                 credentialVault: CredentialVault(storage: MemoryVaultStorage().storage),
                 miAccountsProviderFactory: Self.stubMiFactory,
                 haProviderFactory: Self.stubHAFactory,
                 defaults: defaults
             )
-            #expect(store.capabilityResolutionMode == .explicit && store.hasCompletedOnboarding && !store.showsFullOnboardingGuide)
+            #expect(store.launchIdentityMode == .explicit && store.hasCompletedOnboarding && !store.showsFullOnboardingGuide)
         }
 
         do {
@@ -122,7 +116,7 @@ struct FirstRunOnboardingTests {
                 haProviderFactory: Self.stubHAFactory,
                 defaults: defaults
             )
-            #expect(store.capabilityResolutionMode == .legacyPreserved && store.hasCompletedOnboarding && !store.showsFullOnboardingGuide)
+            #expect(store.launchIdentityMode == .legacyPreserved && store.hasCompletedOnboarding && !store.showsFullOnboardingGuide)
         }
     }
 
@@ -161,7 +155,7 @@ struct FirstRunOnboardingTests {
         store.resumeScheduler = DebouncedResumeScheduler(now: { fixedNow }, sleep: { _ in })
         store.onDebouncedResumeHook = { _ in resumeHookCalls.increment() }
 
-        #expect(store.capabilityResolutionMode == .uncertainFallback && store.identityMigrationDiagnostic != nil)
+        #expect(store.launchIdentityMode == .uncertainFallback && store.identityMigrationDiagnostic != nil)
         #expect(!store.shouldShowOnboarding && !store.showsFullOnboardingGuide)
         #expect(store.shouldSuppressBackgroundNetworkWork && !store.shouldAutoDiscoverHomeAssistantOnLAN)
         #expect(defaults.object(forKey: "has_completed_onboarding") == nil)
@@ -198,15 +192,15 @@ struct FirstRunOnboardingTests {
 
         let corruptDefaults = InMemoryUserDefaults()
         let corrupt = Data("{not valid json".utf8)
-        corruptDefaults.set(corrupt, forKey: CapabilitySelectionStore.storageKey)
+        corruptDefaults.set(corrupt, forKey: ConnectionDisableStore.storageKey)
         let corruptStore = HomeStore(
             credentialVault: CredentialVault(storage: MemoryVaultStorage().storage),
             miAccountsProviderFactory: Self.stubMiFactory,
             haProviderFactory: Self.stubHAFactory,
             defaults: corruptDefaults
         )
-        #expect(corruptStore.capabilityResolutionMode == .uncertainFallback && corruptStore.identityMigrationDiagnostic != nil)
-        #expect(corruptDefaults.data(forKey: CapabilitySelectionStore.storageKey) == corrupt)
+        #expect(corruptStore.launchIdentityMode == .uncertainFallback && corruptStore.identityMigrationDiagnostic != nil)
+        #expect(corruptDefaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
     }
 
     @Test("Adding HA for dual-source verifies snapshot before commit, rolls back on failure/cancel, and shuts down probe on timeout/error/cancel")
@@ -227,7 +221,7 @@ struct FirstRunOnboardingTests {
             haProviderFactory: Self.stubHAFactory,
             defaults: defaults
         )
-        _ = store.setHAConnectionEnabled(false, pauseConfirmed: true)
+        _ = store.setHAConnectionEnabled(false)
 
         let emptyURL = await store.connectHomeAssistantForOnboarding(serverURL: " ", token: "bad")
         if case .failed = emptyURL {} else { Issue.record("expected .failed") }
@@ -305,9 +299,9 @@ struct FirstRunOnboardingTests {
         }
     }
 
-    @Test("CapabilitySelectionStore merges concurrent revision conflicts across stores, preserves unknown fields, and honors explicit re-login")
+    @Test("Upgrading from a 1.4.x capability_selection_v1 blob preserves disabled connections and accounts, ignores retired fields, and fails closed when corrupt")
     @MainActor
-    func capabilitySelectionRevisionConflictMergeAndRelogin() async throws {
+    func legacy14xCapabilitySelectionMigration() async throws {
         let defaults = InMemoryUserDefaults()
         let vault = CredentialVault(storage: MemoryVaultStorage().storage)
         let sessionA = MiSession(userId: "11101", cUserId: "c1", ssecurity: "s1", serviceToken: "t1", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
@@ -316,39 +310,46 @@ struct FirstRunOnboardingTests {
         #expect(MiSessionStore.upsert(sessionB, defaults: defaults, vault: vault))
         #expect(KeychainHelper.saveToken("ha-tok", defaults: defaults, vault: vault))
         defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
-        defaults.set(true, forKey: "has_completed_onboarding")
+        let acctAId = MiAccount(session: sessionA).id
+        let acctBId = MiAccount(session: sessionB).id
 
-        let seedStore = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
-        let acctA = try #require(seedStore.miAccounts.first { $0.session.userId == "11101" })
-        let baseRev = try #require(seedStore.capabilityStoreRevision)
+        let legacy14x: [String: Any] = [
+            "schemaVersion": 1,
+            "revision": 4,
+            "migrationComplete": true,
+            "enabledConnections": ["xiaomi-cloud"],
+            "disabledConnections": ["home-assistant"],
+            "disabledConnectionScopes": [acctAId],
+            "enabledFeatures": ["dashboard"],
+            "enabledCategories": ["light"],
+            "futureFlag": "ignored-in-1.5"
+        ]
+        defaults.set(try JSONSerialization.data(withJSONObject: legacy14x), forKey: ConnectionDisableStore.legacyStorageKey)
 
-        let rawSeed = try #require(defaults.data(forKey: CapabilitySelectionStore.storageKey))
-        var seedJSON = try #require(try JSONSerialization.jsonObject(with: rawSeed) as? [String: Any])
-        seedJSON["futureFlag"] = "keep-me"
-        defaults.set(try JSONSerialization.data(withJSONObject: seedJSON), forKey: CapabilitySelectionStore.storageKey)
+        let upgraded = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
+        #expect(upgraded.launchIdentityMode == .explicit && upgraded.hasCompletedOnboarding)
+        #expect(!upgraded.isHAConnectionEnabled)
+        #expect(!upgraded.isMiAccountEnabled(acctAId))
+        #expect(upgraded.isMiAccountEnabled(acctBId))
+        #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) != nil)
 
-        let storeA = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
-        let storeB = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
-        #expect(storeA.capabilityStoreRevision == baseRev && storeB.capabilityStoreRevision == baseRev)
+        let relaunched = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
+        #expect(!relaunched.isHAConnectionEnabled && !relaunched.isMiAccountEnabled(acctAId) && relaunched.isMiAccountEnabled(acctBId))
 
-        #expect(storeA.setMiAccountEnabled(false, id: acctA.id, pauseConfirmed: true).disposition == .allowed)
-        storeB.capabilitySelection.enabledFeatures.remove(.sensorHistory)
-        #expect(storeB.persistCapabilitySelection())
-
-        #expect(!storeB.isMiAccountEnabled(acctA.id) && storeB.explicitlyDisabledScopes.contains(acctA.id))
-        #expect(!storeB.capabilitySelection.enabledFeatures.contains(.sensorHistory))
-        #expect(storeB.capabilityStoreRevision == baseRev + 2 && storeB.capabilityMergeConflictCount == 1)
-
-        let storeC = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
-        storeA.capabilitySelection.enabledFeatures.remove(.cameraLive)
-        #expect(storeA.persistCapabilitySelection())
         let refreshedA = MiSession(userId: "11101", cUserId: "c1", ssecurity: "s1-new", serviceToken: "t1-new", expiresAt: Date(timeIntervalSince1970: 4_100_000_000))
-        storeC.completeMiLogin(refreshedA)
+        relaunched.completeMiLogin(refreshedA)
+        #expect(relaunched.isMiAccountEnabled(acctAId) && !relaunched.isHAConnectionEnabled)
 
-        #expect(storeC.isMiAccountEnabled(acctA.id) && !storeC.explicitlyDisabledScopes.contains(acctA.id))
-        #expect(!storeC.capabilitySelection.enabledFeatures.contains(.cameraLive))
-        let rawPersisted = try #require(defaults.data(forKey: CapabilitySelectionStore.storageKey))
-        let persisted = try #require(try JSONSerialization.jsonObject(with: rawPersisted) as? [String: Any])
-        #expect(persisted["futureFlag"] as? String == "keep-me")
+        let corruptDefaults = InMemoryUserDefaults()
+        corruptDefaults.set(Data("{broken-1.4x".utf8), forKey: ConnectionDisableStore.legacyStorageKey)
+        let corruptStore = HomeStore(
+            credentialVault: CredentialVault(storage: MemoryVaultStorage().storage),
+            miAccountsProviderFactory: Self.stubMiFactory,
+            haProviderFactory: Self.stubHAFactory,
+            defaults: corruptDefaults
+        )
+        #expect(corruptStore.launchIdentityMode == .uncertainFallback)
+        #expect(corruptStore.identityMigrationDiagnostic == "corrupt_capability_selection")
+        #expect(corruptDefaults.object(forKey: ConnectionDisableStore.storageKey) == nil)
     }
 }

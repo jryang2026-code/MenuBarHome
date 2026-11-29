@@ -659,33 +659,8 @@ struct PanelAlertsAndStatusTests {
         }
     }
 
-    @Test("DisableConnectionConfirmation list separator and Add Account Traditional Chinese copy match locale rules")
-    func disableConfirmationListSeparatorAndZhHantAddAccountCopy() {
-        let account = MiAccount(session: Self.validMiSession())
-        let confirmation = MiAccountSection.DisableConnectionConfirmation(
-            account: account,
-            itemsToPause: [
-                AffectedReferenceItem(
-                    kind: .quickAction, id: "qa1", name: "Action One",
-                    connectionScopes: [account.id], affectedTargetIds: ["d1"],
-                    affectedCapabilities: [.connection(.xiaomiCloud)]
-                ),
-                AffectedReferenceItem(
-                    kind: .quickAction, id: "qa2", name: "Action Two",
-                    connectionScopes: [account.id], affectedTargetIds: ["d1"],
-                    affectedCapabilities: [.connection(.xiaomiCloud)]
-                ),
-            ],
-            generation: 1
-        )
-
-        L10n.$overrideLanguage.withValue(.en) {
-            #expect(confirmation.messageText.contains("Action One, Action Two"))
-            #expect(!confirmation.messageText.contains("、"))
-        }
-        L10n.$overrideLanguage.withValue(.zhHans) {
-            #expect(confirmation.messageText.contains("Action One、Action Two"))
-        }
+    @Test("Add Account Traditional Chinese copy matches locale rules")
+    func zhHantAddAccountCopy() {
         L10n.$overrideLanguage.withValue(.zhHant) {
             #expect(L10n.tr("添加账号", "Add Account") == "新增帳號")
         }

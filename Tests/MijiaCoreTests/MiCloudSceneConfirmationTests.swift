@@ -29,7 +29,6 @@ struct MiCloudSceneConfirmationTests {
         store.miAccounts = [Self.account]
         store.miSessionMaskedUserId = Self.account.maskedUserId
         store.homeBackend = .xiaomiCloud
-        store.syncInMemoryConfiguredCapabilities()
         return (store, mock)
     }
 
@@ -37,7 +36,7 @@ struct MiCloudSceneConfirmationTests {
     func declineIsSilent() async throws {
         let (store, mock) = try await makeStore()
         #expect(store.scenes.contains(Self.scene))
-        #expect(store.evaluateSceneControlGate(sceneId: Self.scene.id).allowed)
+        #expect(store.evaluateSceneControlRejection(sceneId: Self.scene.id) == nil)
         store.manualControlConfirmationHandler = { _ in false }
 
         let triggered = await store.triggerScene(Self.scene).value

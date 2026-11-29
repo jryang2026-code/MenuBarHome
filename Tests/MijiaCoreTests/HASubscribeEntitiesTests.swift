@@ -13,7 +13,7 @@ struct HASubscribeEntitiesTests {
     func appliesEntityDiffs() throws {
         let frames = try Self.frames()
         var snapshot = HAHomeSnapshot()
-        #expect(try !snapshot.ingestCompressedStates(frames[0]["event"], typePrunePolicy: .unpruned))
+        #expect(try !snapshot.ingestCompressedStates(frames[0]["event"]))
         let initial = try #require(snapshot.states["light.desk"])
         #expect(initial.context == ["id": .string("01J00000000000000000000001"), "parent_id": .null, "user_id": .null])
         #expect(initial.lastChanged == Date(timeIntervalSince1970: 1730000000.125))
@@ -25,7 +25,7 @@ struct HASubscribeEntitiesTests {
                                       "success": .bool(true), "result": .array([])])
         }
         #expect(snapshot.synthesizeCurrent()?.devices.map(\.id) == ["light.desk"])
-        #expect(try snapshot.ingestCompressedStates(frames[1]["event"], typePrunePolicy: .unpruned))
+        #expect(try snapshot.ingestCompressedStates(frames[1]["event"]))
         let changed = try #require(snapshot.states["light.desk"])
         #expect(changed.state == "on")
         #expect(changed.attributes == ["friendly_name": .string("Desk"), "brightness": .number(128)])
@@ -35,7 +35,7 @@ struct HASubscribeEntitiesTests {
             "id": .string("01J00000000000000000000002"), "parent_id": .string("parent"), "user_id": .string("user")
         ])
 
-        #expect(try snapshot.ingestCompressedStates(frames[2]["event"], typePrunePolicy: .unpruned))
+        #expect(try snapshot.ingestCompressedStates(frames[2]["event"]))
         let updated = try #require(snapshot.states["light.desk"])
         #expect(updated.attributes["brightness"] == .number(192))
         #expect(updated.lastChanged == changed.lastChanged)
@@ -44,10 +44,10 @@ struct HASubscribeEntitiesTests {
             "id": .string("01J00000000000000000000003"), "parent_id": .string("parent"), "user_id": .string("user")
         ])
 
-        #expect(try snapshot.ingestCompressedStates(frames[3]["event"], typePrunePolicy: .unpruned))
+        #expect(try snapshot.ingestCompressedStates(frames[3]["event"]))
         #expect(snapshot.states.isEmpty)
         #expect(snapshot.synthesizeCurrent()?.devices.isEmpty == true)
-        #expect(try snapshot.ingestCompressedStates(frames[4]["event"], typePrunePolicy: .unpruned))
+        #expect(try snapshot.ingestCompressedStates(frames[4]["event"]))
         let added = try #require(snapshot.states["light.hall"])
         #expect(added.lastChanged == Date(timeIntervalSince1970: 1730000003.125))
         #expect(added.lastUpdated == Date(timeIntervalSince1970: 1730000004.125))
@@ -121,8 +121,8 @@ struct HASubscribeEntitiesTests {
         for id in 1...3 {
             _ = try snapshot.receive(["id": .number(Double(id)), "type": .string("result"), "success": .bool(true), "result": .array([])])
         }
-        #expect(try snapshot.ingestCompressedStates(frames[0]["event"], typePrunePolicy: .unpruned, capturedEpoch: t0))
-        #expect(try snapshot.ingestCompressedStates(frames[1]["event"], typePrunePolicy: .unpruned, capturedEpoch: tEvent))
+        #expect(try snapshot.ingestCompressedStates(frames[0]["event"], capturedEpoch: t0))
+        #expect(try snapshot.ingestCompressedStates(frames[1]["event"], capturedEpoch: tEvent))
         #expect(snapshot.states["light.desk"]?.state == "on")
 
         let staleRefresh: [String: JSONValue] = [
@@ -132,7 +132,7 @@ struct HASubscribeEntitiesTests {
         let refreshedHome = try #require(try snapshot.receive(staleRefresh, isRefreshStatesResult: true, pollCapturedEpoch: tPoll))
         #expect(snapshot.states["light.desk"]?.state == "on" && refreshedHome.devices.first?.isActiveOn == true)
 
-        #expect(try snapshot.ingestCompressedStates(frames[3]["event"], typePrunePolicy: .unpruned, capturedEpoch: t0.advanced(by: .seconds(3))))
+        #expect(try snapshot.ingestCompressedStates(frames[3]["event"], capturedEpoch: t0.advanced(by: .seconds(3))))
         let afterRemove = try #require(try snapshot.receive(staleRefresh, isRefreshStatesResult: true, pollCapturedEpoch: tPoll))
         #expect(snapshot.states["light.desk"] == nil && afterRemove.devices.isEmpty)
     }
@@ -143,12 +143,12 @@ struct HASubscribeEntitiesTests {
         for id in 1...3 {
             _ = try snapshot.receive(["id": .number(Double(id)), "type": .string("result"), "success": .bool(true), "result": .array([])])
         }
-        #expect(try snapshot.ingestCompressedStates(.object([:]), typePrunePolicy: .unpruned, capturedEpoch: .now))
+        #expect(try snapshot.ingestCompressedStates(.object([:]), capturedEpoch: .now))
         #expect(snapshot.states.isEmpty && snapshot.synthesizeCurrent()?.devices.isEmpty == true)
 
         var malformed = HAHomeSnapshot()
         #expect(throws: HAHomeSnapshot.ReadError.invalidResponse) {
-            _ = try malformed.ingestCompressedStates(.object(["a": .string("bad")]), typePrunePolicy: .unpruned)
+            _ = try malformed.ingestCompressedStates(.object(["a": .string("bad")]))
         }
 
         let socket = FixtureSocket(compressedSnapshot: ["id": .number(4), "type": .string("event"), "event": .object([:])])
@@ -175,13 +175,12 @@ struct HASubscribeEntitiesTests {
                 "success": .bool(true), "result": .array([]),
             ])
         }
-        #expect(try snapshot.ingestCompressedStates(frames[0]["event"], typePrunePolicy: .unpruned, capturedEpoch: t0))
+        #expect(try snapshot.ingestCompressedStates(frames[0]["event"], capturedEpoch: t0))
         #expect(snapshot.stateCaptureEpochs.keys.sorted() == ["light.desk"])
 
         // Removing non-existent entity IDs must not grow stateCaptureEpochs.
         _ = try snapshot.ingestCompressedStates(
             .object(["r": .array([.string("light.nonexistent_1"), .string("switch.nonexistent_2")])]),
-            typePrunePolicy: .unpruned,
             capturedEpoch: tRemove
         )
         _ = snapshot.ingestStateChangedEvent(
@@ -195,13 +194,12 @@ struct HASubscribeEntitiesTests {
                     ]),
                 ]),
             ],
-            typePrunePolicy: .unpruned,
             capturedEpoch: tRemove
         )
         #expect(snapshot.stateCaptureEpochs.keys.sorted() == ["light.desk"])
 
         // Removing an existing entity records a tombstone that blocks stale get_states resurrection.
-        #expect(try snapshot.ingestCompressedStates(frames[3]["event"], typePrunePolicy: .unpruned, capturedEpoch: tRemove))
+        #expect(try snapshot.ingestCompressedStates(frames[3]["event"], capturedEpoch: tRemove))
         #expect(snapshot.states["light.desk"] == nil)
         #expect(snapshot.stateCaptureEpochs["light.desk"] == tRemove)
 
@@ -240,5 +238,101 @@ struct HASubscribeEntitiesTests {
             if case .snapshotUpdated(let home) = event { return home }
         }
         throw CancellationError()
+    }
+}
+
+/// Answers the four startup requests from a fixture and then delivers pushed frames in order.
+actor FixtureSocket: HAWebSocketConnection {
+    private let results: [String: JSONValue]
+    private let compressedSnapshot: [String: JSONValue]?
+    private var phase = 0
+    private var pending: [Data] = []
+    private var waiter: CheckedContinuation<Data, Error>?
+    private var isCancelled = false
+    private var legacySubscriptionID: JSONValue?
+    private var pendingLegacyEvents: [[String: JSONValue]] = []
+    private(set) var commands: [[String: JSONValue]] = []
+
+    init(root: [String: JSONValue] = [:], compressedSnapshot: [String: JSONValue]? = nil) {
+        self.compressedSnapshot = compressedSnapshot
+        results = [
+            "config/area_registry/list": root["areas"] ?? .array([]),
+            "config/device_registry/list": root["devices"] ?? .array([]),
+            "config/entity_registry/list": root["entities"] ?? .array([]),
+            "get_states": root["states"] ?? .array([]),
+            "subscribe_events": .null
+        ].merging(root.filter { $0.key == "camera/stream" }) { _, custom in custom }
+    }
+
+    nonisolated func resume() {}
+
+    func send(_ text: String) async throws {
+        let command = try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
+        guard let id = command["id"], let type = command["type"]?.stringValue else { return }
+        commands.append(command)
+        var reply: [String: JSONValue] = ["id": id, "type": .string("result"), "success": .bool(true)]
+        if type == "subscribe_entities" {
+            if var compressedSnapshot {
+                reply["result"] = .null
+                try push(reply)
+                compressedSnapshot["id"] = id
+                try push(compressedSnapshot)
+            } else {
+                reply["success"] = .bool(false)
+                reply["error"] = .object(["code": .string("unknown_command"), "message": .string("Unknown command.")])
+                try push(reply)
+            }
+        } else if let result = results[type] {
+            reply["result"] = result
+            try push(reply)
+            if type == "subscribe_events" {
+                legacySubscriptionID = id
+                for var event in pendingLegacyEvents {
+                    event["id"] = id
+                    try push(event)
+                }
+                pendingLegacyEvents.removeAll()
+            }
+        }
+    }
+
+    func push(_ text: String) {
+        do {
+            var message = try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
+            if let legacySubscriptionID {
+                message["id"] = legacySubscriptionID
+                try push(message)
+            } else {
+                pendingLegacyEvents.append(message)
+            }
+        } catch {
+            Issue.record("Invalid legacy fixture frame: \(error)")
+        }
+    }
+
+    func push(_ message: [String: JSONValue]) throws {
+        let data = try JSONEncoder().encode(message)
+        if let waiter { self.waiter = nil; waiter.resume(returning: data) } else { pending.append(data) }
+    }
+
+    func disconnect() {
+        close(with: URLError(.networkConnectionLost))
+    }
+
+    func receive() async throws -> Data {
+        guard !isCancelled else { throw CancellationError() }
+        phase += 1
+        if phase == 1 { return Data(#"{"type":"auth_required"}"#.utf8) }
+        if phase == 2 { return Data(#"{"type":"auth_ok"}"#.utf8) }
+        if !pending.isEmpty { return pending.removeFirst() }
+        return try await withCheckedThrowingContinuation { waiter = $0 }
+    }
+
+    nonisolated func cancel() { Task { await self.close(with: CancellationError()) } }
+
+    private func close(with error: any Error) {
+        isCancelled = true
+        waiter?.resume(throwing: error)
+        waiter = nil
     }
 }

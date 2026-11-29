@@ -54,35 +54,4 @@ struct MiAccountAutoLoginTests {
             #expect(allMany.confirmButtonTitle(accountCount: 2) == "Sign Out of All")
         }
     }
-
-    @Test("Disable connection confirmation previews affected items using 连接 copy without technical jargon")
-    func disableConnectionConfirmationCopy() {
-        let account = MiAccount(session: MiSession(
-            userId: "123456789", cUserId: "c1", ssecurity: "s1", serviceToken: "t1", region: "cn"
-        ))
-        let items = [
-            AffectedReferenceItem(
-                kind: .quickAction, id: "lightsOff", name: "一键全关灯",
-                connectionScopes: [account.id], affectedTargetIds: ["d1"], affectedCapabilities: [.connection(.xiaomiCloud)]
-            ),
-            AffectedReferenceItem(
-                kind: .quickAction, id: "softNightLight", name: "夜灯柔光",
-                connectionScopes: [account.id], affectedTargetIds: ["d1"], affectedCapabilities: [.connection(.xiaomiCloud)]
-            ),
-        ]
-        let confirmation = MiAccountSection.DisableConnectionConfirmation(
-            account: account, itemsToPause: items, generation: 1
-        )
-        L10n.$overrideLanguage.withValue(.zhHans) {
-            #expect(confirmation.title == "停用米家账号连接？")
-            #expect(confirmation.confirmButtonTitle == "暂停并停用连接")
-            #expect(confirmation.messageText.contains("连接"))
-            #expect(confirmation.messageText.contains("一键全关灯"))
-            #expect(confirmation.messageText.contains("夜灯柔光"))
-            for technicalWord in ["backend", "provider", "scope", "slot", "后端", "作用域", "槽位"] {
-                #expect(!confirmation.messageText.localizedCaseInsensitiveContains(technicalWord))
-                #expect(!confirmation.title.localizedCaseInsensitiveContains(technicalWord))
-            }
-        }
-    }
 }

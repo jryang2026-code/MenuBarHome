@@ -1318,8 +1318,6 @@ public struct SmartDevice: Identifiable, Equatable, Sendable {
     /// Alarm rows (`binary_sensor` gas / smoke / moisture) on a card that is not a sensor, such as
     /// the gas row on a valve. The card keeps its own kind; these only feed `SensorAlerts`.
     public var auxiliarySafetyObservations: [SensorObservation]
-    /// Provider read-plan signals, including capabilities whose current reading is unavailable.
-    var providerSafetySignals: Set<SafetySignalKind>?
 
     public init(
         id: String,

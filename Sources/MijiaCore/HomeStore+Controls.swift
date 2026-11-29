@@ -2316,7 +2316,7 @@ extension HomeStore {
             do {
                 try await executeDeviceCommand(command)
                 showToast(L10n.tr("已触发：\(label)", "Triggered: \(label)"))
-            } catch let blocked as CapabilityControlBlockedError {
+            } catch let blocked as ConnectionControlBlockedError {
                 showToast(blocked.reason.userMessage, isError: true)
             } catch {
                 showToast(L10n.tr("\(label) 执行失败", "\(label) failed"), isError: true)
@@ -2400,7 +2400,7 @@ extension HomeStore {
 
     public func resolveCameraStream(for deviceId: String) async throws -> CameraStreamSource {
         if let reason = capabilityWriteRejection(forDeviceId: deviceId) {
-            throw CapabilityControlBlockedError(reason: reason)
+            throw ConnectionControlBlockedError(reason: reason)
         }
         guard let device = devices.first(where: { $0.id == deviceId }),
               case .camera = device.kind else {

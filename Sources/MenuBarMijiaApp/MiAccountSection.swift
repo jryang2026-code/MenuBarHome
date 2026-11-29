@@ -56,29 +56,6 @@ public struct MiAccountSection: View {
         }
     }
 
-    struct DisableConnectionConfirmation: Equatable {
-        let account: MiAccount
-        let itemsToPause: [AffectedReferenceItem]
-        let generation: Int
-
-        /// The exact list shown in the alert. A confirmation applies only while the live preview still
-        /// matches it; otherwise the sheet re-previews (M3).
-        var pauseItemKeys: Set<String> { Set(itemsToPause.map(\.pauseKey)) }
-
-        var title: String { L10n.tr("停用米家账号连接？", "Turn off Xiaomi Home connection?") }
-        var confirmButtonTitle: String { L10n.tr("暂停并停用连接", "Pause & Turn Off Connection") }
-        var messageText: String {
-            let sep = L10n.isEnglish ? ", " : "、"
-            let names = itemsToPause.prefix(4).map(\.name).joined(separator: sep)
-            let suffix = itemsToPause.count > 4 ? "…" : ""
-            return L10n.format(
-                "停用「%@」的连接后，以下快捷动作将暂停保留，重新启用连接后自动恢复：%@%@",
-                "Turning off the connection for \"%@\" will pause and keep the following quick actions until you turn it back on: %@%@",
-                account.displayName, names, suffix
-            )
-        }
-    }
-
     struct RegionDisclosureState: Equatable, Sendable {
         var isExpanded: Bool = false
         private(set) var hasAppliedInitialDefaults = false
@@ -113,10 +90,8 @@ public struct MiAccountSection: View {
     @State private var phase: ScanPhase
     @State private var loginTask: Task<Void, Never>?
     @State private var pendingLogoutConfirmation: LogoutConfirmation?
-    @State private var pendingDisableConfirmation: DisableConnectionConfirmation?
     @State private var pendingAccountRemovalPreview: ConnectionRemovalPreview?
     @State private var showRemovalDetails = false
-    @State private var pendingRemovalPauseConfirmation: DisableConnectionConfirmation?
     @State private var regionDisclosure: RegionDisclosureState
     private let autoStartsQRLogin: Bool
     private let showsRegionPicker: Bool
@@ -153,67 +128,6 @@ public struct MiAccountSection: View {
         autoStartsQRLogin && (homeBackend == .xiaomiCloud || miSessionShowsExpired)
     }
 
-    private func requestDisableConnection(for account: MiAccount) {
-        let generation = store.capabilityGeneration
-        let verdict = store.previewSetMiAccountEnabled(false, id: account.id)
-        switch verdict.disposition {
-        case .allowed:
-            let applied = store.setMiAccountEnabled(false, id: account.id, expectedGeneration: generation)
-            if applied.disposition == .blocked {
-                reportBlockedDisable(applied)
-            } else {
-                presentConfirmationIfStillNeeded(applied, account: account)
-            }
-        case .requiresPauseConfirmation:
-            pendingDisableConfirmation = DisableConnectionConfirmation(
-                account: account,
-                itemsToPause: verdict.itemsToPause,
-                generation: generation
-            )
-        case .blocked:
-            reportBlockedDisable(verdict)
-        }
-    }
-
-    /// Re-present the alert only when the disable did not apply. A successful apply returns the pause
-    /// verdict it just used, so presenting that again would offer Cancel for an account that is
-    /// already off (review #275). A real change of the list leaves the account enabled.
-    private func presentConfirmationIfStillNeeded(_ verdict: CapabilityDeactivationVerdict, account: MiAccount) {
-        guard verdict.disposition == .requiresPauseConfirmation,
-              store.isMiAccountEnabled(account.id) else { return }
-        let fresh = DisableConnectionConfirmation(
-            account: account, itemsToPause: verdict.itemsToPause, generation: store.capabilityGeneration
-        )
-        // Present on the next tick so SwiftUI does not drop an alert raised while the old one is
-        // still dismissing.
-        Task { @MainActor in pendingDisableConfirmation = fresh }
-    }
-
-    /// A blocked preview is never silent: name the reason and what to do about it (L2).
-    private func reportBlockedDisable(_ verdict: CapabilityDeactivationVerdict) {
-        let kinds = Set(verdict.blockingReasons.map(\.kind))
-        let message: String
-        if kinds.contains(.corruptedReferenceStore) {
-            message = L10n.tr(
-                "无法停用该连接：本地保存的快捷动作或布局数据已损坏。请先修复或删除这些数据后重试",
-                "Could not turn off this connection: saved quick actions or layout data are damaged. Fix or delete them and try again"
-            )
-        } else if kinds.contains(.unresolvedReferenceOwnership) {
-            message = L10n.tr(
-                "无法停用该连接：有快捷动作无法确认目标属于哪个连接。请先重新选择目标",
-                "Could not turn off this connection: a quick action has targets that cannot be attributed to a connection. Reselect its targets first"
-            )
-        } else if kinds.contains(.stalePreviewGeneration) {
-            message = L10n.tr(
-                "连接状态刚刚发生变化，请再试一次",
-                "The connection state just changed; try again"
-            )
-        } else {
-            message = L10n.tr("无法停用该连接", "Could not turn off this connection")
-        }
-        store.showToast(message, isError: true)
-    }
-
     static func regionDisclosureTitle(for region: MiCloudRegion) -> String {
         L10n.format(
             "云端服务器地区（%@）",
@@ -229,7 +143,7 @@ public struct MiAccountSection: View {
 
     public var body: some View {
         let _ = store.effectiveLanguage
-        let _ = store.capabilityGeneration
+        let _ = store.connectionStateGeneration
         VStack(alignment: .leading, spacing: 9) {
             switch phase {
             case .idle:
@@ -353,9 +267,7 @@ public struct MiAccountSection: View {
         }
         .onDisappear {
             pendingLogoutConfirmation = nil
-            pendingDisableConfirmation = nil
             pendingAccountRemovalPreview = nil
-            pendingRemovalPauseConfirmation = nil
             showRemovalDetails = false
             cancelLogin()
         }
@@ -385,51 +297,6 @@ public struct MiAccountSection: View {
         } message: { confirmation in
             Text(confirmation.messageText)
         }
-        .alert(
-            pendingDisableConfirmation?.title ?? "",
-            isPresented: Binding(
-                get: { pendingDisableConfirmation != nil },
-                set: { if !$0 { pendingDisableConfirmation = nil } }
-            ),
-            presenting: pendingDisableConfirmation
-        ) { confirmation in
-            Button(L10n.tr("取消", "Cancel"), role: .cancel) { pendingDisableConfirmation = nil }
-            Button(confirmation.confirmButtonTitle) {
-                pendingDisableConfirmation = nil
-                let verdict = store.setMiAccountEnabled(
-                    false, id: confirmation.account.id, pauseConfirmed: true,
-                    expectedGeneration: confirmation.generation,
-                    expectedPauseItemKeys: confirmation.pauseItemKeys
-                )
-                if verdict.disposition == .blocked { reportBlockedDisable(verdict) }
-                presentConfirmationIfStillNeeded(verdict, account: confirmation.account)
-            }
-        } message: { confirmation in
-            Text(confirmation.messageText)
-        }
-        .alert(
-            pendingRemovalPauseConfirmation?.title ?? "",
-            isPresented: Binding(
-                get: { pendingRemovalPauseConfirmation != nil },
-                set: { if !$0 { pendingRemovalPauseConfirmation = nil } }
-            ),
-            presenting: pendingRemovalPauseConfirmation
-        ) { confirmation in
-            Button(L10n.tr("取消", "Cancel"), role: .cancel) { pendingRemovalPauseConfirmation = nil }
-            Button(L10n.tr("暂停这些项并移除", "Pause These & Remove"), role: .destructive) {
-                pendingRemovalPauseConfirmation = nil
-                Task {
-                    await executeMiAccountRemoval(
-                        accountId: confirmation.account.id,
-                        pauseConfirmed: true,
-                        expectedGeneration: confirmation.generation,
-                        expectedPauseItemKeys: confirmation.pauseItemKeys
-                    )
-                }
-            }
-        } message: { confirmation in
-            Text(confirmation.messageText)
-        }
     }
 
     @ViewBuilder
@@ -444,43 +311,17 @@ public struct MiAccountSection: View {
                 showRemovalDetails = false
             },
             onConfirm: {
-                let generation = store.capabilityGeneration
-                Task {
-                    await executeMiAccountRemoval(
-                        accountId: preview.scope, pauseConfirmed: false,
-                        expectedGeneration: generation, expectedPauseItemKeys: nil
-                    )
-                }
+                Task { await executeMiAccountRemoval(accountId: preview.scope) }
             }
         )
     }
 
-    private func executeMiAccountRemoval(
-        accountId: String,
-        pauseConfirmed: Bool,
-        expectedGeneration: Int?,
-        expectedPauseItemKeys: Set<String>?
-    ) async {
-        let outcome = await store.removeMiAccount(
-            id: accountId,
-            pauseConfirmed: pauseConfirmed,
-            expectedGeneration: expectedGeneration,
-            expectedPauseItemKeys: expectedPauseItemKeys
-        )
+    private func executeMiAccountRemoval(accountId: String) async {
+        let outcome = await store.removeMiAccount(id: accountId)
         switch outcome {
         case .completed, .incomplete:
             pendingAccountRemovalPreview = nil
             showRemovalDetails = false
-        case .requiresPauseConfirmation(let verdict):
-            if let account = store.miAccounts.first(where: { $0.id == accountId }) {
-                pendingRemovalPauseConfirmation = DisableConnectionConfirmation(
-                    account: account,
-                    itemsToPause: verdict.itemsToPause,
-                    generation: store.capabilityGeneration
-                )
-            }
-        case .blockedByDeactivation(let verdict):
-            reportBlockedDisable(verdict)
         case .blockedByUncertainIdentity:
             store.showToast(
                 L10n.tr(
@@ -494,7 +335,7 @@ public struct MiAccountSection: View {
 
     private func connectionToggleButton(for account: MiAccount, isEnabled: Bool) -> some View {
         Button(isEnabled ? L10n.tr("停用连接", "Turn Off Connection") : L10n.tr("启用连接", "Turn On Connection")) {
-            if isEnabled { requestDisableConnection(for: account) } else { store.setMiAccountEnabled(true, id: account.id) }
+            _ = store.setMiAccountEnabled(!isEnabled, id: account.id)
         }
         .buttonStyle(PillActionButtonStyle(isSelected: !isEnabled, tintColor: .accentColor))
     }

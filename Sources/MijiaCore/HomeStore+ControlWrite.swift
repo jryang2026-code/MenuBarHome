@@ -795,8 +795,8 @@ extension HomeStore {
                   let scene = scenes.first(where: { $0.entityId == entityId }) else {
                 throw MiotCommandError.unsupported(entityId)
             }
-            if let reason = evaluateSceneControlGate(sceneId: scene.id).rejectionReason {
-                throw CapabilityControlBlockedError(reason: reason)
+            if let reason = evaluateSceneControlRejection(sceneId: scene.id) {
+                throw ConnectionControlBlockedError(reason: reason)
             }
             let context = controlContextID
             let approved = manualControlConfirmationHandler?(ManualControlConfirmation(
@@ -807,19 +807,19 @@ extension HomeStore {
             )) == true
             guard approved, context == controlContextID,
                   !isControlBlockedByScreenLock, scenes.contains(scene),
-                  evaluateSceneControlGate(sceneId: scene.id).allowed else {
+                  evaluateSceneControlRejection(sceneId: scene.id) == nil else {
                 throw CancellationError()
             }
         }
         if let ownerId = owningDeviceIdForCommand(command),
            let reason = capabilityWriteRejection(forDeviceId: ownerId) {
-            throw CapabilityControlBlockedError(reason: reason)
+            throw ConnectionControlBlockedError(reason: reason)
         }
         if let reason = miotCommandWriteRejection(for: command.targetEntityId) {
-            throw CapabilityControlBlockedError(reason: reason)
+            throw ConnectionControlBlockedError(reason: reason)
         }
         if let reason = haCommandWriteRejection(for: command.targetEntityId) {
-            throw CapabilityControlBlockedError(reason: reason)
+            throw ConnectionControlBlockedError(reason: reason)
         }
         if rejectWritesBlockedByMiSession() {
             throw MiSessionWriteBlocked()

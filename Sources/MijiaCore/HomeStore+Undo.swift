@@ -102,9 +102,8 @@ extension HomeStore {
         }
         if homeBackend != .demo,
            (!scenes.isEmpty || !indexedScenesById.isEmpty || hasHASource || explicitlyDisabledConnections.contains(.homeAssistant)) {
-            let gate = evaluateSceneControlGate(sceneId: scene.id)
-            if !gate.allowed {
-                if let msg = gate.rejectionReason?.userMessage { showToast(msg, isError: true) }
+            if let reason = evaluateSceneControlRejection(sceneId: scene.id) {
+                showToast(reason.userMessage, isError: true)
                 return Task { false }
             }
         }
@@ -122,7 +121,7 @@ extension HomeStore {
                 }
                 showToast(L10n.tr("已触发场景：\(scene.name)", "Activated scene: \(scene.name)"))
                 return true
-            } catch let blocked as CapabilityControlBlockedError {
+            } catch let blocked as ConnectionControlBlockedError {
                 showToast(blocked.reason.userMessage, isError: true)
                 return false
             } catch is CancellationError {
@@ -143,10 +142,6 @@ extension HomeStore {
         respectScreenLock: Bool = true
     ) -> Task<BulkWriteOutcome, Never>? {
         if respectScreenLock, rejectControlWhileLocked() { return nil }
-        if pausedQuickActionIDs.contains(action.rawValue) {
-            showToast(pausedQuickActionMessage(for: action), isError: true)
-            return nil
-        }
         // Every quick action targets Mi rows only, so a blocked session means no target can be
         // sent: refuse before building rows or a banner instead of flashing them and taking them back.
         if rejectWritesBlockedByMiSession() { return Task { .refusedByMiSession } }
@@ -895,12 +890,6 @@ extension HomeStore {
         let summary = L10n.format("有 %@ 项未能撤销。", "Undo could not restore %@ item(s).", String(blockedCount))
         let instructions = reasons.map { reason -> String in
             switch reason {
-            case .categoryDisabled(let category):
-                L10n.format(
-                    "请在设置中重新开启「%@」设备类型。",
-                    "Turn the %@ device category back on in Settings.",
-                    category.selectionTitle
-                )
             case .connectionDisabled(.homeAssistant, _), .connectionScopeDisabled(.homeAssistant, _):
                 L10n.tr("请在设置中重新启用 Home Assistant 连接。", "Re-enable the Home Assistant connection in Settings.")
             case .connectionDisabled(.xiaomiCloud, _):
@@ -911,7 +900,7 @@ extension HomeStore {
                 L10n.tr("请在设置中重新启用受影响的连接。", "Re-enable the affected connection in Settings.")
             case .connectionUnavailable:
                 L10n.format("%@，请等待连接恢复。", "%@. Wait for the connection to recover.", reason.userMessage)
-            case .deviceNotFound, .sceneNotFound, .ambiguousTarget, .staleGeneration:
+            case .deviceNotFound, .sceneNotFound:
                 L10n.format("撤销受阻：%@。", "Undo is blocked: %@.", reason.userMessage)
             }
         }
@@ -1507,7 +1496,7 @@ extension HomeStore {
                 try await executeDeviceCommand(item.command)
             } catch {
                 if error is MiSessionWriteBlocked { blockedByMiSession = true }
-                if let blocked = error as? CapabilityControlBlockedError {
+                if let blocked = error as? ConnectionControlBlockedError {
                     if !capabilityBlockedReasons.contains(blocked.reason) { capabilityBlockedReasons.append(blocked.reason) }
                 } else if !nonCapabilityFailedNames.contains(item.deviceName) {
                     nonCapabilityFailedNames.append(item.deviceName)

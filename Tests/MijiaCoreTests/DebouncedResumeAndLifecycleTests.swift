@@ -221,7 +221,7 @@ struct DebouncedResumeAndLifecycleTests {
         await store.flushResumeSync()
         #expect(storage.reads == launchReads + 2)
         #expect(!store.isIdentityUncertain && store.hasEnabledHASource)
-        #expect(store.capabilityResolutionMode == .legacyPreserved && store.hasCompletedOnboarding)
+        #expect(store.launchIdentityMode == .legacyPreserved && store.hasCompletedOnboarding)
         #expect(store.shouldSuppressBackgroundNetworkWork)
         #expect(providerStarts == 0)
 
@@ -280,7 +280,7 @@ struct DebouncedResumeAndLifecycleTests {
         #expect(store.identityMigrationDiagnostic == HomeStore.corruptConnectionRemovalDiagnostic)
         #expect(store.canDiscardCorruptConnectionRemovalRecord)
         #expect(defaults.data(forKey: ConnectionRemovalStore.storageKey) == corruptRemoval)
-        #expect(defaults.object(forKey: CapabilitySelectionStore.storageKey) == nil)
+        #expect(defaults.object(forKey: ConnectionDisableStore.storageKey) == nil)
         #expect(store.toastNotice == nil)
         #expect(storage.writes == 0 && legacy.deletedAccounts.isEmpty)
 
@@ -317,7 +317,7 @@ struct DebouncedResumeAndLifecycleTests {
         #expect(storage.writes == 0)
         #expect(defaults.data(forKey: MiSessionStore.fallbackDefaultsKey) == session)
         #expect(defaults.string(forKey: MiCloudProvider.selectedHomeKey) == "legacy-home")
-        #expect(defaults.object(forKey: CapabilitySelectionStore.storageKey) == nil)
+        #expect(defaults.object(forKey: ConnectionDisableStore.storageKey) == nil)
         await store.shutdown()
     }
 

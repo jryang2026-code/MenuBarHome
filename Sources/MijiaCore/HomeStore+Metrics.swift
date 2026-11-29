@@ -13,7 +13,7 @@ extension HomeStore {
     }
 
     public var homeSummary: HomeSummary {
-        let candidates = categoryVisibleDevices.filter { !hiddenDeviceIds.contains($0.id) }
+        let candidates = devices.filter { !hiddenDeviceIds.contains($0.id) }
         let lightSwitches = Set(candidates.compactMap { isSwitchMarkedAsLight($0.id) ? $0.id : nil })
         return HomeSummary.compute(
             devices: candidates,
@@ -70,7 +70,7 @@ extension HomeStore {
                 opts.append(MenuBarMetricOption(id: "temp_hum:\(env.id)", title: L10n.tr("\(place) · 温湿度", "\(place) · Temp & Humidity")))
             }
         }
-        for dev in sortedByRoom(categoryVisibleDevices.filter(\.isPinnableMenuBarSwitch), roomName: \.roomName) {
+        for dev in sortedByRoom(devices.filter(\.isPinnableMenuBarSwitch), roomName: \.roomName) {
             let place = Self.roomQualifiedLabel(dev.name, room: dev.roomName)
             opts.append(MenuBarMetricOption(id: "switch:\(dev.id)", title: L10n.tr("\(place) · 开关状态", "\(place) · On/Off")))
         }
@@ -140,22 +140,10 @@ extension HomeStore {
         devices.filter { hiddenDeviceIds.contains($0.id) }
     }
 
-    /// A closed device type leaves the lists at once; the Mi and HA read plans only drop its cards on
-    /// the next refresh (#348). Demo mode has no type picker, so its cards always show.
-    func showsDeviceCategory(_ dev: SmartDevice) -> Bool {
-        homeBackend == .demo || capabilitySelection.enabledCategories.contains(dev.capabilityCategoryID)
-    }
-
-    /// All devices whose type is currently enabled (ignoring room/kind/hidden/offline filters),
-    /// used by search and the AI catalog before the next refresh prunes closed types (#348).
-    public var categoryVisibleDevices: [SmartDevice] {
-        devices.filter(showsDeviceCategory)
-    }
-
     private func passesVisibility(_ dev: SmartDevice) -> Bool {
         if hiddenDeviceIds.contains(dev.id) { return false }
         if hideOfflineDevices && !dev.isOnline { return false }
-        return showsDeviceCategory(dev)
+        return true
     }
 
     public var filteredDevices: [SmartDevice] {

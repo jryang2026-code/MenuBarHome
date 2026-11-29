@@ -24,7 +24,6 @@ enum HomeAdapterEvent: Sendable {
     case snapshotUpdated(SynthesizedHome)
     case localNetworkPermissionChanged(Set<LocalNetworkBlockedFeature>)
     case doorbellRang(DoorbellRing)
-    case haTypePruneChanged(MiotTypePruneReport)
 
     var providerEvent: HomeProviderEvent {
         switch self {
@@ -32,7 +31,6 @@ enum HomeAdapterEvent: Sendable {
         case .snapshotUpdated(let home): return .snapshotUpdated(home)
         case .localNetworkPermissionChanged(let blocked): return .localNetworkPermissionChanged(blocked)
         case .doorbellRang(let ring): return .doorbellRang(ring)
-        case .haTypePruneChanged(let report): return .haTypePruneChanged(report)
         }
     }
 }

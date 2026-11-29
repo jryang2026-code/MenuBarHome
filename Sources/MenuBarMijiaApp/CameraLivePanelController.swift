@@ -108,9 +108,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     /// Remembered window frame. Tests pass a private suite so parallel runs do not share one key.
     var frameDefaults: UserDefaults = .standard
     var consumeMJPEGOverride: (@MainActor (URL, @escaping @MainActor (NSImage) -> Void) async -> Void)?
-    /// Releases active stream sessions after the camera type closed. A reopen waits for it.
-    private(set) var cameraTypeShutdownTask: Task<Void, Never>?
-    private var cameraTypeShutdownGeneration = 0
     var pendingStopCount: Int { pendingStopTasks.count }
     private(set) var terminationTask: Task<Void, Never>?
     private var isClosing = false
@@ -148,50 +145,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
         store.onHAConnectionDisabled = { [weak self] deviceIds in
             self?.tearDownDevices(deviceIds)
-        }
-        store.onCameraCategoryDisabled = { [weak self] cameras in
-            self?.stopForClosedCameraType(cameras)
-        }
-    }
-
-    /// The camera type closed (P3c-CM): cancel preparation and retries, drop frames,
-    /// and let the active session send its stop request. A camera opened after the type
-    /// returns starts again on demand.
-    func stopForClosedCameraType(_ cameras: [SmartDevice]) {
-        let previousShutdown = cameraTypeShutdownTask
-        let previousClose = closeReleaseTask
-        let pendingStops = Array(pendingStopTasks.values)
-        var streamingIDs: Set<String> = []
-        if let activeDeviceId { streamingIDs.insert(activeDeviceId) }
-        // A per-id release would find no card once the type is pruned; the task below sends the same
-        // stops with the cards captured now.
-        closePanel(releasingStreams: false)
-        pendingStopTasks.removeAll()
-        pendingStopGenerations.removeAll()
-        activeDeviceId = nil
-        activeCameraEntityID = nil
-        errorMessage = nil
-
-        let devicesByID = Dictionary(cameras.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let store = self.store
-        cameraTypeShutdownGeneration &+= 1
-        let generation = cameraTypeShutdownGeneration
-        cameraTypeShutdownTask = Task { @MainActor [weak self] in
-            await previousShutdown?.value
-            await previousClose?.value
-            for task in pendingStops { await task.value }
-            if let store {
-                for id in streamingIDs.sorted() {
-                    if let device = devicesByID[id] {
-                        await store.stopCameraStream(device: device)
-                    } else {
-                        await store.stopCameraStream(for: id)
-                    }
-                }
-            }
-            if self?.cameraTypeShutdownGeneration == generation {
-                self?.cameraTypeShutdownTask = nil
-            }
         }
     }
 
@@ -345,7 +298,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     public var needsAsyncTerminationCleanup: Bool {
         activeDeviceId != nil
             || closeReleaseTask != nil
-            || cameraTypeShutdownTask != nil
             || !pendingStopTasks.isEmpty
     }
 
@@ -379,7 +331,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
     public func shutdownForTermination() async {
         let previousCloseTask = closeReleaseTask
-        let typeShutdownTask = cameraTypeShutdownTask
         let pendingTasks = Array(pendingStopTasks.values)
         let closingDeviceId = activeDeviceId
         let store = self.store
@@ -393,7 +344,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         let sleep = terminationSleep
         let (raceStream, raceContinuation) = AsyncStream<Void>.makeStream()
         let drainTask = Task<Void, Never> { @MainActor in
-            await typeShutdownTask?.value
             await previousCloseTask?.value
             await currentCloseTask?.value
             for pendingTask in pendingTasks {
@@ -613,7 +563,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         resolveTask = Task { @MainActor [weak self] in
             await priorResolveTask?.value
             guard let self else { return }
-            await self.cameraTypeShutdownTask?.value
             await self.closeReleaseTask?.value
             await self.pendingStopTasks[deviceId]?.value
             guard !Task.isCancelled else { return }

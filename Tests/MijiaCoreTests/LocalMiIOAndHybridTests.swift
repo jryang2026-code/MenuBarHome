@@ -281,8 +281,6 @@ actor EventCollector {
             state.statuses.append(status)
         case .localNetworkPermissionChanged(let blocked):
             state.localNetworkPermissions.append(blocked)
-        case .miotTypePruneChanged, .haTypePruneChanged:
-            break
         case .sessionExpired, .sourceStatusesChanged:
             break
         }

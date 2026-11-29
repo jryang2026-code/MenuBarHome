@@ -53,10 +53,6 @@ extension HomeStore {
         deviceBackends = [:]
         deviceTransportDiagnostics = [:]
         localNetworkBlocks = []
-        // The new provider owns the read plan from scratch: the previous connection's retained
-        // safety set must not outlive it, and this connection refills it on its first snapshot.
-        clearMiotTypePruneReports()
-        syncMiotTypePrunePolicy()
         // The devices on screen belong to the previous connection until the next snapshot lands;
         // scheduling refuses that window instead of stamping a stale list with the new sources.
         listeningSnapshotGeneration = snapshotGeneration
@@ -308,21 +304,6 @@ extension HomeStore {
             guard isMiAccountEnabled(rejected.historyScopeIdentifier) else { return }
             handleMiSessionRejected(rejected)
 
-        case .miotTypePruneChanged(let report):
-            // A provider that is mid-teardown can still deliver a buffered report; a scope the user
-            // has since disabled must not resurrect its retained safety set (P3a-M).
-            guard report.scope.isEmpty || isMiAccountEnabled(report.scope) else { return }
-            if let reportGen = report.miHomeGeneration, reportGen < miHomeGeneration {
-                return
-            }
-            applyMiotTypePruneReport(report)
-
-        case .haTypePruneChanged(let report):
-            // Only the connection and address in use own a retained set; a late report from a
-            // disabled connection or a replaced address is dropped (P3b-M).
-            guard isHAConnectionEnabled, report.scope == homeAssistantScopeIdentifier else { return }
-            applyMiotTypePruneReport(report)
-
         case .snapshotUpdated(let rawSnapshot):
             if let snapGen = rawSnapshot.miHomeGeneration, snapGen < miHomeGeneration {
                 return
@@ -403,7 +384,7 @@ extension HomeStore {
                         return device.id
                     }
                     if let indexed = indexedDevicesById[device.id],
-                       CapabilityReferenceEngine.connectionCapability(forScope: indexed.sourceScope) == .xiaomiCloud,
+                       ConnectionSourceKind.forScope(indexed.sourceScope) == .xiaomiCloud,
                        shouldSuppressMiAccountInSnapshot(indexed.sourceScope, snapshotEpoch: snapshotEpoch) {
                         return device.id
                     }
@@ -673,9 +654,6 @@ extension HomeStore {
             reconcileReenabledScopesAfterSnapshot(snapshot)
             removeActivitiesForMissingDevices()
             seedDefaultFavoritesIfNeeded()
-            if activeDualProvider != nil || provider is DualSourceHomeProvider {
-                syncMiotTypePrunePolicy()
-            }
             isApplyingProviderSnapshot = false
             let sampleNow = Date()
             let shouldRecordHistory = devicesChanged
@@ -900,8 +878,6 @@ extension HomeStore {
             }
         }
         let defaults = UncheckedUserDefaults(userDefaults)
-        let pruneBox = haTypePruneBox
-        syncMiotTypePrunePolicy()
         let provider = HAWebSocketProvider(
             baseURLString: baseURLString,
             token: token,
@@ -912,8 +888,7 @@ extension HomeStore {
                     self?.askHAPlaintext(url)
                 }
             },
-            isNetworkSatisfied: { @MainActor [weak self] in self?.knownNetworkSatisfied == true },
-            typePrunePolicyLoader: { pruneBox.get() }
+            isNetworkSatisfied: { @MainActor [weak self] in self?.knownNetworkSatisfied == true }
         )
         return HAHomeAdapter(provider: provider)
     }
@@ -983,7 +958,6 @@ extension HomeStore {
             initialMiHomeGeneration: miHomeGeneration
         )
         activeDualProvider = composite
-        syncMiotTypePrunePolicy()
         return composite
     }
 
@@ -1388,9 +1362,6 @@ extension HomeStore {
             if hasHASource { self.homeBackend = .homeAssistant }
             rebuildLiveProvider()
         }
-        // Removing a source is exactly the moment its paused timers/rules lose their targets; run the
-        // revalidation now that the rows are gone instead of leaving the pause markers stuck (H2).
-        revalidatePausedItems()
         showToast(L10n.tr("已退出米家账号", "Signed out of Xiaomi Home"))
         return cleared
     }
@@ -1451,8 +1422,7 @@ extension HomeStore {
         let removedScope = homeAssistantScopeIdentifier
         hasHASource = false
         explicitlyDisabledConnections.remove(.homeAssistant)
-        capabilitySelection.enabledConnections.insert(.homeAssistant)
-        requireManualResumeAfterHARemoval()
+        _ = updateDisabledConnections { conns, _ in conns.remove(.homeAssistant) }
         purgeRemovedAccountCapabilities(scopes: [removedScope])
         pendingHAAddressSuggestion = nil
         haPlaintextPrompt = nil
@@ -1480,7 +1450,6 @@ extension HomeStore {
         } else if homeBackend != .demo, !hasMiSource {
             connectionStatus = .disconnected(L10n.tr("未配置", "Not configured"))
         }
-        revalidatePausedItems()
         return true
     }
 
@@ -1577,9 +1546,6 @@ extension HomeStore {
                 }
             }
         }
-        // The removed account's rows are gone; let its paused references move on (missed, foreign or
-        // still paused for a remaining scope) instead of staying paused forever (H2).
-        revalidatePausedItems()
         showToast(miAccounts.isEmpty
             ? L10n.tr("已退出米家账号", "Signed out of Xiaomi Home")
             : L10n.tr("已移除米家账号", "Removed Xiaomi account"))
@@ -1628,7 +1594,6 @@ extension HomeStore {
         haCredentialGeneration &+= 1
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let hadHASource = hasHASource
-        if trimmedToken.isEmpty { requireManualResumeAfterHARemoval() }
         // Only the connection-level flag carries the user's decision. `isHAConnectionEnabled` also
         // reads false for a scope-level turn-off left over from an earlier address, while adopting
         // the address below migrates the `ha:` scope back into `enabledConnectionScopes`. Taking the
@@ -1652,9 +1617,8 @@ extension HomeStore {
         // Re-read after the write above: migrating the scope can restore enablement on its own, so
         // only the connection that is still turned off skips the reconnect.
         if keepHADisabled, !isHAConnectionEnabled {
-            // A saved address decides which instance the paused rows and the banner belong to.
             if addressChanged { invalidateUndoContext() }
-            persistCapabilitySelection(removingScopes: [homeAssistantScopeIdentifier])
+            _ = updateDisabledConnections { _, scopes in scopes.remove(homeAssistantScopeIdentifier) }
             self.completeOnboarding()
             if wasDemo {
                 invalidateUndoContext()
@@ -1676,8 +1640,10 @@ extension HomeStore {
         } else {
             clearHATeardownState()
             explicitlyDisabledConnections.remove(.homeAssistant)
-            capabilitySelection.enabledConnections.insert(.homeAssistant)
-            persistCapabilitySelection(removingScopes: [homeAssistantScopeIdentifier])
+            _ = updateDisabledConnections { conns, scopes in
+                conns.remove(.homeAssistant)
+                scopes.remove(homeAssistantScopeIdentifier)
+            }
             if hadHASource, homeBackend != .demo {
                 tearDownHACameras(cameraTeardownIds)
             }
@@ -1721,7 +1687,7 @@ extension HomeStore {
     }
 
     public var shouldAutoDiscoverHomeAssistantOnLAN: Bool {
-        guard capabilityResolutionMode != .freshInstall,
+        guard launchIdentityMode != .freshInstall,
               identityMigrationDiagnostic == nil,
               wakeIdentityProviderGeneration == nil,
               hasCompletedOnboarding else { return false }

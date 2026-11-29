@@ -14,7 +14,7 @@ extension HomeStore {
         let baseVisible = devices.filter { dev in
             if hiddenDeviceIds.contains(dev.id) { return false }
             if hideOfflineDevices && !dev.isOnline { return false }
-            return showsDeviceCategory(dev)
+            return true
         }
         guard hideGroupedLights, !lightGroupOwners.isEmpty else { return baseVisible }
         let listed = Dictionary(baseVisible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -31,7 +31,7 @@ extension HomeStore {
     /// Scenes an external entry point may list and trigger: empty when Home Assistant is turned off
     /// outside demo mode.
     public var visibleScenes: [HomeScene] {
-        scenes.filter { homeBackend == .demo || evaluateSceneControlGate(sceneId: $0.id).allowed }
+        scenes.filter { homeBackend == .demo || evaluateSceneControlRejection(sceneId: $0.id) == nil }
     }
 
     /// Executes a built-in quick action or undo scene requested via `menumijia://scene?name=...`.
@@ -111,8 +111,7 @@ extension HomeStore {
     /// online checks as a card control.
     private func urlControllable(deviceId: String) -> (device: SmartDevice?, refusal: URLControlResult?) {
         guard let device = devices.first(where: { $0.id == deviceId }) else {
-            let gate = evaluateDeviceControlGate(deviceId: deviceId)
-            let msg = gate.rejectionReason?.userMessage ?? ControlTargetRejectionReason.deviceNotFound.userMessage
+            let msg = (capabilityWriteRejection(forDeviceId: deviceId) ?? .deviceNotFound).userMessage
             showToast(msg, isError: true)
             return (nil, (true, msg, true))
         }
@@ -189,7 +188,7 @@ extension HomeStore {
             if !habitIntents.isEmpty { confirmManualControl(intents: habitIntents) }
             showToast(success, isError: false)
             return (true, success, false)
-        } catch let blocked as CapabilityControlBlockedError {
+        } catch let blocked as ConnectionControlBlockedError {
             if controlContextID == context {
                 revert(
                     write,

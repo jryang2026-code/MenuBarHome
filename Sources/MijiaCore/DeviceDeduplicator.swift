@@ -354,7 +354,7 @@ public enum DeviceDeduplicator {
                 merged.roomName = name
             }
 
-            var canonicalDevice = SmartDevice(
+            let canonicalDevice = SmartDevice(
                 id: canonicalID,
                 name: merged.name,
                 roomId: merged.roomId,
@@ -368,7 +368,6 @@ public enum DeviceDeduplicator {
                 telemetryStale: merged.telemetryStale,
                 auxiliarySafetyObservations: merged.auxiliarySafetyObservations
             )
-            canonicalDevice.providerSafetySignals = merged.providerSafetySignals
             mergedDevices.append(canonicalDevice)
             routes[canonicalID] = DeviceMergeRoute(
                 backend: card.winner.backend,
@@ -780,9 +779,6 @@ public enum DeviceDeduplicator {
             if isBlank(winner.model) { winner.model = other.model }
             winner.accountId = winner.accountId ?? other.accountId
             winner.accountLabel = winner.accountLabel ?? other.accountLabel
-            if let otherSignals = other.providerSafetySignals {
-                winner.providerSafetySignals = (winner.providerSafetySignals ?? []).union(otherSignals)
-            }
         }
         return winner
     }

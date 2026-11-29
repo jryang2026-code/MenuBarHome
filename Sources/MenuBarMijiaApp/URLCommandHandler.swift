@@ -117,7 +117,7 @@ final class URLCommandHandler {
         var didConfirm = false
         if resolved.controlsDevice,
            URLDirectControl.requiresConfirmation(in: store.userDefaults) {
-            let preConfirmGeneration = store.capabilityGeneration
+            let preConfirmGeneration = store.connectionStateGeneration
             let prompt = description(for: resolved)
             let approved = confirmationHandler?(prompt) ?? confirm(prompt)
             guard approved else { return }
@@ -130,7 +130,7 @@ final class URLCommandHandler {
                 finish(rejection, isError: true, store: store)
                 return
             }
-            if store.capabilityGeneration != preConfirmGeneration {
+            if store.connectionStateGeneration != preConfirmGeneration {
                 finish(
                     L10n.tr("功能或连接状态已变化，请重新操作", "Feature or connection state changed; please try again"),
                     isError: true,
