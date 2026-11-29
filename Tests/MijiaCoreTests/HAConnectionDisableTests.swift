@@ -168,23 +168,6 @@ struct HAConnectionDisableTests {
         )
     }
 
-    private static func makeTimer(
-        reply: String,
-        fireDate: Date,
-        targetId: String,
-        operation: IntentOperation = .power(false),
-        scope: String = haScope,
-        scopes: [String]? = nil
-    ) -> ScheduledCommand {
-        ScheduledCommand(
-            reply: reply,
-            fireDate: fireDate,
-            plan: IntentPlan(intents: [DeviceIntent(targetId: targetId, operation: operation)], reply: reply, source: .local),
-            sourceScope: scope,
-            sourceScopes: scopes ?? [scope]
-        )
-    }
-
     @Test("Legacy upgrade, unknown JSON preservation, uncertain vault fallback, panelHealth, and demo switch")
     func legacyUpgradeFallbackPanelHealthAndDemoSwitch() async throws {
         let defaults = InMemoryUserDefaults()
@@ -421,7 +404,7 @@ struct HAConnectionDisableTests {
         #expect(await haStub.executedCommands.isEmpty)
     }
 
-    @Test("HA disable previews timers, automations, and quick actions, enforces M2/M3, and revalidates on fresh snapshot without silent overdue execution")
+    @Test("HA disable previews quick actions, enforces M2/M3, and revalidates on fresh snapshot")
     func referencePreviewPauseAtomicCommitAndFreshSnapshotRevalidation() async throws {
         let defaults = InMemoryUserDefaults()
         let vault = CredentialVault(storage: MemoryVaultStorage().storage)
@@ -432,54 +415,29 @@ struct HAConnectionDisableTests {
         let movieScene = HomeScene(id: "scene.movie", name: "观影模式", entityId: "scene.movie")
         let initialHome = Self.makeLoadedSnapshot(devices: [haLight, haVanished], scenes: [movieScene])
 
-        final class ClockBox: @unchecked Sendable { var now = Date(timeIntervalSince1970: 1_760_000_000) }
-        let clock = ClockBox()
         let haStub = StubHARuntimeProvider(initialSnapshot: initialHome)
         let store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in haStub }, defaults: defaults)
         defer { _ = store.disconnectHomeAssistant() }
-        store.assistantNow = { clock.now }
-        let timerGate = ScheduledCommandTestSupport.SleepGate()
-        store.assistantSleep = { _ in await timerGate.sleep() }
-        defer { store.scheduledTasks.values.forEach { $0.cancel() } }
 
         try await awaitState { Set(store.devices.map(\.id)) == ["ha-light", "ha-vanished"] }
-
-        let futureDeviceTimer = Self.makeTimer(reply: "关闭客厅主灯", fireDate: clock.now.addingTimeInterval(600), targetId: "ha-light")
-        let expiringSceneTimer = Self.makeTimer(reply: "开启观影模式", fireDate: clock.now.addingTimeInterval(60), targetId: "scene.movie", operation: .activateScene)
-        let alreadyMissedTimer = Self.makeTimer(reply: "刚才关闭客厅主灯", fireDate: clock.now.addingTimeInterval(-30), targetId: "ha-light")
-        let foreignHATimer = Self.makeTimer(reply: "关闭走廊夜灯", fireDate: clock.now.addingTimeInterval(600), targetId: "ha-vanished", scope: "mi:other-account")
-        ScheduledCommand.save([futureDeviceTimer, expiringSceneTimer, alreadyMissedTimer, foreignHATimer], to: defaults)
-        store.restoreScheduledCommands(now: clock.now)
-        #expect(store.scheduledCommands.count == 2 && store.missedScheduledCommands.count == 1 && store.foreignScheduledCommands.count == 1)
-
-        let deviceRule = AutomationRule(trigger: .away, action: .devices(ids: ["ha-light"], isOn: false), isEnabled: true)
-        let sceneRule = AutomationRule(trigger: .back, action: .scene(sceneId: "scene.movie"), isEnabled: true)
-        let vanishedRule = AutomationRule(trigger: .systemSleep, action: .devices(ids: ["ha-vanished"], isOn: false), isEnabled: true)
-        let ruleStore = AutomationRuleStore(defaults: defaults)
-        ruleStore.save([deviceRule, sceneRule, vanishedRule])
 
         let previewGen = store.capabilityGeneration
         let preview = store.previewSetHAConnectionEnabled(false)
         #expect(preview.disposition == .requiresPauseConfirmation)
-        #expect(Set(preview.itemsToPause.map(\.kind)) == [.waitingTimer, .missedTimer, .foreignTimer, .automationRule, .quickAction])
-        let initialKeys = Set(preview.itemsToPause.map(\.pauseKey))
+        #expect(Set(preview.itemsToPause.map(\.kind)) == [.quickAction])
 
         #expect(store.setHAConnectionEnabled(false, pauseConfirmed: false).disposition == .requiresPauseConfirmation)
-        #expect(store.isHAConnectionEnabled && store.scheduledTasks.count == 2)
+        #expect(store.isHAConnectionEnabled)
         #expect(store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: previewGen - 1).disposition == .blocked)
 
         let validSelectionBytes = try #require(defaults.data(forKey: CapabilitySelectionStore.storageKey))
         defaults.set(Data("{corrupt".utf8), forKey: CapabilitySelectionStore.storageKey)
         #expect(store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration).disposition == .blocked)
-        #expect(store.isHAConnectionEnabled && store.pausedScheduledCommands.isEmpty)
+        #expect(store.isHAConnectionEnabled && store.pausedQuickActionIDs.isEmpty)
         defaults.set(validSelectionBytes, forKey: CapabilitySelectionStore.storageKey)
 
-        let extraTimer = Self.makeTimer(reply: "打开客厅主灯", fireDate: clock.now.addingTimeInterval(300), targetId: "ha-light", operation: .power(true))
-        store.scheduledCommands.append(extraTimer)
-        ScheduledCommand.save(store.scheduledCommands + store.missedScheduledCommands + store.foreignScheduledCommands, to: defaults)
-        let m3Verdict = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration, expectedPauseItemKeys: initialKeys)
+        let m3Verdict = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration, expectedPauseItemKeys: ["quickAction:stale"])
         #expect(m3Verdict.disposition == .requiresPauseConfirmation && store.isHAConnectionEnabled)
-        _ = store.cancelScheduledCommands(id: extraTimer.id)
 
         let freshPreview = store.previewSetHAConnectionEnabled(false)
         let confirmed = store.setHAConnectionEnabled(
@@ -489,11 +447,9 @@ struct HAConnectionDisableTests {
             expectedPauseItemKeys: Set(freshPreview.itemsToPause.map(\.pauseKey))
         )
         #expect(confirmed.disposition == .requiresPauseConfirmation && !store.isHAConnectionEnabled)
-        #expect(store.scheduledCommands.isEmpty && store.missedScheduledCommands.isEmpty && store.foreignScheduledCommands.isEmpty)
-        #expect(store.pausedScheduledCommands.count == 4 && ruleStore.load().allSatisfy { !$0.isEnabled })
+        #expect(store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
         await store.providerShutdownTask?.value
 
-        clock.now = clock.now.addingTimeInterval(120)
         let reconnectedHome = Self.makeLoadedSnapshot(devices: [haLight], scenes: [movieScene])
         await haStub.setInitialSnapshot(nil)
 
@@ -502,27 +458,13 @@ struct HAConnectionDisableTests {
 
         store.handleProviderEvent(.statusChanged(.disconnected("Reconnecting")))
         store.reconcileReenabledScopesAfterSnapshot(Self.makeLoadedSnapshot())
-        #expect(store.pendingRevalidationScopes.contains(Self.haScope) && store.pausedScheduledCommands.count == 4)
+        #expect(store.pendingRevalidationScopes.contains(Self.haScope) && !store.pausedQuickActionIDs.isEmpty)
 
         store.handleProviderEvent(.statusChanged(.connected))
         store.handleProviderEvent(.snapshotUpdated(reconnectedHome))
 
-        #expect(store.pendingRevalidationScopes.isEmpty && store.pausedScheduledCommands.isEmpty)
-        #expect(store.scheduledCommands.map(\.id) == [futureDeviceTimer.id])
-        #expect(Set(store.missedScheduledCommands.map(\.id)) == Set([expiringSceneTimer.id, alreadyMissedTimer.id]))
+        #expect(store.pendingRevalidationScopes.isEmpty && store.pausedQuickActionIDs.isEmpty)
         #expect(await haStub.executedCommands.isEmpty)
-
-        let rulesAfter = Dictionary(uniqueKeysWithValues: ruleStore.load().map { ($0.id, $0) })
-        #expect(rulesAfter[deviceRule.id]?.isEnabled == true && rulesAfter[sceneRule.id]?.isEnabled == true)
-        #expect(rulesAfter[vanishedRule.id]?.isEnabled == false && rulesAfter[vanishedRule.id]?.pausedCapabilities.isEmpty == true)
-    }
-
-    private final class TestClock: @unchecked Sendable {
-        private let lock = NSLock()
-        private var date = Date(timeIntervalSince1970: 1_760_000_000)
-
-        var now: Date { lock.withLock { date } }
-        func advance(by seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
     }
 
     @Test("Only a fresh snapshot from the original HA URL restores its paused references")
@@ -540,59 +482,34 @@ struct HAConnectionDisableTests {
         otherSnapshot.homeAssistantScope = otherScope
         let stub = StubHARuntimeProvider()
         var store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
-        let clock = TestClock()
-        let timerGate = ScheduledCommandTestSupport.SleepGate()
-        store.assistantNow = { clock.now }
-        store.assistantSleep = { _ in await timerGate.sleep() }
-        defer { store.scheduledTasks.values.forEach { $0.cancel() } }
         store.handleProviderEvent(.statusChanged(.connected))
         store.handleProviderEvent(.snapshotUpdated(snapshot))
 
-        let timer = Self.makeTimer(reply: "Turn off hall light", fireDate: clock.now.addingTimeInterval(60), targetId: light.id)
-        ScheduledCommand.save([timer], to: defaults)
-        store.restoreScheduledCommands(now: clock.now)
-        let deviceRule = AutomationRule(trigger: .away, action: .devices(ids: [light.id], isOn: false), isEnabled: true)
-        let sceneRule = AutomationRule(trigger: .back, action: .scene(sceneId: scene.id), isEnabled: true)
-        let quickRule = AutomationRule(trigger: .away, action: .quickAction(.lightsOff), isEnabled: true)
-        let rules = store.automationRuleStore
-        rules.save([deviceRule, sceneRule, quickRule])
         disableHAAndPauseReferences(in: store)
-        #expect(rules.load().allSatisfy { !$0.isEnabled && $0.pausedScopes == [Self.haScope] })
         #expect(store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
-        #expect(store.pausedScheduledCommands.map(\.command.id) == [timer.id])
         seedPausedHAGroup(in: store, defaults: defaults, memberID: light.id)
         await store.providerShutdownTask?.value
 
         #expect(store.updateConnection(serverURL: otherURL, token: Self.haToken))
         #expect(!store.isHAConnectionEnabled)
-        clock.advance(by: 120)
         #expect(store.setHAConnectionEnabled(true).disposition == .allowed)
         store.handleProviderEvent(.statusChanged(.connected))
         store.handleProviderEvent(.snapshotUpdated(otherSnapshot))
-        #expect(AutomationMatcher.rules(for: .away, in: rules.load()).isEmpty)
         #expect(!store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
         #expect(store.pausedQuickActionIDs.contains("group:hall"))
-        #expect(store.foreignScheduledCommands.map(\.id) == [timer.id])
-        #expect(store.missedScheduledCommands.isEmpty && store.scheduledCommands.isEmpty)
-        #expect(store.scheduledTasks[timer.id] == nil)
 
         // Disabling HA again while pointed at another server must keep the original HA scope intact.
         disableHAAndPauseReferences(in: store)
-        #expect(rules.load().allSatisfy { !$0.isEnabled && $0.pausedScopes == [Self.haScope] })
         #expect(store.pausedQuickActionScopes["group:hall"] == [Self.haScope])
         #expect(store.setHAConnectionEnabled(true).disposition == .allowed)
         store.handleProviderEvent(.statusChanged(.connected))
         store.handleProviderEvent(.snapshotUpdated(otherSnapshot))
-        #expect(rules.load().allSatisfy { !$0.isEnabled && $0.pausedScopes == [Self.haScope] })
         #expect(store.pausedQuickActionIDs.contains("group:hall"))
 
         store.eventTask?.cancel()
         store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
-        store.assistantNow = { clock.now }
-        store.assistantSleep = { _ in await timerGate.sleep() }
         store.handleProviderEvent(.statusChanged(.connected))
         store.handleProviderEvent(.snapshotUpdated(Self.makeLoadedSnapshot()))
-        #expect(rules.load().allSatisfy { !$0.isEnabled && $0.pausedScopes == [Self.haScope] })
         #expect(store.pausedQuickActionIDs.contains("group:hall"))
 
         #expect(store.updateConnection(serverURL: Self.haURL, token: Self.haToken))
@@ -601,7 +518,6 @@ struct HAConnectionDisableTests {
         partial.sourceStatuses = [.homeAssistant: .connected]
         partial.activeBackends = [.xiaomiCloud]
         store.handleProviderEvent(.snapshotUpdated(partial))
-        #expect(rules.load().allSatisfy { !$0.isEnabled && $0.pausedScopes == [Self.haScope] })
         #expect(store.pausedQuickActionIDs.contains("group:hall"))
 
         // A stale dual-source snapshot from the prior HA address must not unlock references for the new URL.
@@ -609,20 +525,16 @@ struct HAConnectionDisableTests {
         staleDual.sourceStatuses = [.homeAssistant: .connected, .xiaomiCloud: .connected]
         staleDual.activeBackends = [.homeAssistant, .xiaomiCloud]
         store.handleProviderEvent(.snapshotUpdated(staleDual))
-        #expect(rules.load().allSatisfy { !$0.isEnabled && $0.pausedScopes == [Self.haScope] })
         #expect(store.pausedQuickActionIDs.contains("group:hall"))
 
         store.handleProviderEvent(.snapshotUpdated(snapshot))
-        #expect(rules.load().allSatisfy { $0.isEnabled && $0.pausedScopes.isEmpty })
         #expect(!store.pausedQuickActionIDs.contains("group:hall"))
-        #expect(store.missedScheduledCommands.map(\.id) == [timer.id])
-        #expect(store.scheduledTasks[timer.id] == nil)
         #expect(await stub.executedCommands.isEmpty)
     }
 
     enum CredentialRemoval: CaseIterable { case delete, disconnect, clearToken }
 
-    @Test("Removing HA credentials makes previously paused HA rules manual across subsequent connections", arguments: CredentialRemoval.allCases)
+    @Test("Removing HA credentials makes previously paused HA groups manual across subsequent connections", arguments: CredentialRemoval.allCases)
     func removingHAWhileAtAnotherAddressRequiresManualResume(_ removal: CredentialRemoval) async throws {
         let defaults = InMemoryUserDefaults()
         let vault = CredentialVault(storage: MemoryVaultStorage().storage)
@@ -635,14 +547,10 @@ struct HAConnectionDisableTests {
         var store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
         store.handleProviderEvent(.statusChanged(.connected))
         store.handleProviderEvent(.snapshotUpdated(snapshot))
-        let rule = AutomationRule(trigger: .away, action: .devices(ids: [light.id], isOn: false), isEnabled: true)
-        let rules = store.automationRuleStore
-        rules.save([rule])
         disableHAAndPauseReferences(in: store)
         seedPausedHAGroup(in: store, defaults: defaults, memberID: light.id)
         await store.providerShutdownTask?.value
         #expect(store.updateConnection(serverURL: otherURL, token: Self.haToken))
-        #expect(rules.load().first?.pausedScopes == [Self.haScope])
 
         switch removal {
         case .delete:
@@ -653,10 +561,6 @@ struct HAConnectionDisableTests {
             #expect(store.updateConnection(serverURL: thirdURL, token: ""))
         }
         #expect(store.loadHAToken().isEmpty)
-        let disabled = try #require(rules.load().first)
-        #expect(disabled.id == rule.id && disabled.action == rule.action && !disabled.isEnabled)
-        #expect(disabled.pausedScopes.isEmpty && disabled.pausedCapabilities == [.connection(.homeAssistant)])
-        #expect(store.pausedRuleRequiresManualResume(disabled))
         store.eventTask?.cancel()
         store = HomeStore(provider: nil, credentialVault: vault, haProviderFactory: { _, _ in stub }, defaults: defaults)
 
@@ -665,7 +569,6 @@ struct HAConnectionDisableTests {
             #expect(store.updateConnection(serverURL: url, token: Self.haToken))
             store.handleProviderEvent(.statusChanged(.connected))
             store.handleProviderEvent(.snapshotUpdated(snapshot))
-            #expect(rules.load() == [disabled])
             #expect(store.pausedQuickActionIDs.contains("group:hall"))
         }
         #expect(await stub.executedCommands.isEmpty)
@@ -742,30 +645,11 @@ struct HAConnectionDisableTests {
         }
 
         store.pinDeviceSource(haPinnedID, to: .homeAssistant)
-        let now = Date(timeIntervalSince1970: 1_760_000_000)
-        let timerGate = ScheduledCommandTestSupport.SleepGate()
-        store.assistantNow = { now }
-        store.assistantSleep = { _ in await timerGate.sleep() }
-        defer { store.scheduledTasks.values.forEach { $0.cancel() } }
-
-        let unpinnedTimer = Self.makeTimer(reply: "关闭客厅吸顶灯", fireDate: now.addingTimeInterval(600), targetId: haUnpinnedID, scopes: [Self.haScope, Self.miAccount.id])
-        let pinnedTimer = Self.makeTimer(reply: "关闭主卧吊灯", fireDate: now.addingTimeInterval(600), targetId: haPinnedID, scopes: [Self.haScope, Self.miAccount.id])
-        ScheduledCommand.save([unpinnedTimer, pinnedTimer], to: defaults)
-        store.restoreScheduledCommands()
-        let ruleStore = AutomationRuleStore(defaults: defaults)
-        let unpinnedRule = AutomationRule(trigger: .away, action: .devices(ids: [haUnpinnedID], isOn: false), isEnabled: true)
-        let pinnedRule = AutomationRule(trigger: .back, action: .devices(ids: [haPinnedID], isOn: false), isEnabled: true)
-        ruleStore.save([unpinnedRule, pinnedRule])
 
         let preview = store.previewSetHAConnectionEnabled(false)
-        let pausedIDs = Set(preview.itemsToPause.map(\.id))
-        #expect(pausedIDs.contains(pinnedTimer.id.uuidString) && pausedIDs.contains(pinnedRule.id.uuidString))
-        #expect(!pausedIDs.contains(unpinnedTimer.id.uuidString) && !pausedIDs.contains(unpinnedRule.id.uuidString))
         #expect(!preview.itemsToPause.contains { $0.kind == .quickAction })
 
         _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
-        #expect(store.scheduledCommands.map(\.id) == [unpinnedTimer.id])
-        #expect(store.pausedScheduledCommands.map(\.command.id) == [pinnedTimer.id])
         #expect(store.deviceFacets[haUnpinnedID] == nil)
 
         await store.providerShutdownTask?.value
@@ -894,9 +778,6 @@ struct HAConnectionDisableTests {
         #expect(store.assistantState == .failed("有 1 项未能撤销。\n请在设置中重新启用 Home Assistant 连接。\n然后再说或输入「撤销」。"))
         #expect(store.toastNotice?.message == "有 1 项未能撤销。\n请在设置中重新启用 Home Assistant 连接。\n横幅仍在时，可再次点击「撤销」。")
 
-        let autoOutcome = await store.runAutomation(intents: [DeviceIntent(targetId: "scene.sleep", operation: .activateScene)], title: "睡眠自动化")
-        #expect(autoOutcome.succeededCount == 0 && autoOutcome.errorMessage == "Home Assistant 已停用")
-
         var bulkDevices: [SmartDevice] = []
         for idx in 0..<100 {
             bulkDevices.append(Self.makeLight(id: "ha-light-\(idx)", name: "HA 灯 \(idx)", entityId: "light.ha_\(idx)"))
@@ -956,10 +837,6 @@ struct HAConnectionDisableTests {
         SensorHistory(defaults: defaults, connectionScope: publicScope).record(devices: [haSensor], now: t0)
         EnergyHistory(defaults: defaults, connectionScope: publicScope).record(devices: [haPlug], now: t0)
 
-        let plugTimer = Self.makeTimer(reply: "关闭桌面排插", fireDate: Date().addingTimeInterval(600), targetId: "ha-plug-1", scope: publicScope)
-        ScheduledCommand.save([plugTimer], to: defaults)
-        store.restoreScheduledCommands()
-
         _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
         #expect(!store.isHAConnectionEnabled && store.loadHAToken() == Self.haToken && store.serverURLString == publicHTTPURL)
         #expect(HAPlaintextConsent.allowsToken(to: publicHTTPURL, defaults: defaults))
@@ -967,7 +844,6 @@ struct HAConnectionDisableTests {
         #expect(store.pinnedSource(for: "ha-plug-1") == .homeAssistant)
         #expect(defaults.data(forKey: SensorHistory.storageKey) != nil)
         #expect(EnergyHistory(defaults: defaults, connectionScope: publicScope).recordingStartedAt != nil)
-        #expect(store.pausedScheduledCommands.count == 1)
 
         store.updateConnection(serverURL: publicHTTPURL, token: Self.haToken)
         #expect(!store.isHAConnectionEnabled && createdURLs.isEmpty)
@@ -980,7 +856,7 @@ struct HAConnectionDisableTests {
         store.revalidatePausedItems()
         _ = store.setHAConnectionEnabled(false, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
         #expect(store.disconnectHomeAssistant())
-        #expect(!store.hasHASource && store.loadHAToken().isEmpty && store.pausedScheduledCommands.isEmpty)
+        #expect(!store.hasHASource && store.loadHAToken().isEmpty)
 
         Self.seedHAConfig(defaults, vault)
         let camStore = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)

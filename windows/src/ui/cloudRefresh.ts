@@ -1,6 +1,5 @@
 import { nativeCanonicalRegistry } from "../core/canonicalDeviceRegistry.js";
 import { miSceneRows, refreshMiScenes, type MiSceneSnapshot } from "../core/miCloud/scenes.js";
-import { markTimerSnapshotReady, scheduledCommandIdentity } from "./scheduledCommands.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { t } from "../core/i18n.js";
 import { deviceCategoryForDevice } from "../core/capabilityManifest.js";
@@ -38,7 +37,7 @@ import { STALE, type EpochToken, type SyncRunToken } from "./sourceEpoch.js";
 import { getUnsupportedLightEffects } from "./commandDispatch.js";
 import { patchConnectionStatusFooter } from "./connectionStatus.js";
 import { switchLightMarkIds } from "../core/switchLightMarks.js";
-import { AutomationRuleStore, type HASnapshotLike } from "../core/automationEngine.js";
+import type { HASnapshotLike } from "../core/doorbell.js";
 import { ingestHostHASnapshotForDoorbell, structuralActivityStackKey } from "./activityStackView.js";
 import { energyScopeForHost, plugTodaySummaryForDrawer, syncEnergyHostOnRender } from "./energySettingsView.js";
 import { structuralSensorHistoryKey, syncSensorHistoryHost } from "./sensorHistoryView.js";
@@ -72,7 +71,7 @@ import { buildMiotTypePrunePlan, miotRoundClosesCategory } from "../core/miotTyp
 import type { HaTypePruneOptions } from "../core/haTypePruning.js";
 import { safetySignalsForPrefs } from "../core/safetySignalPolicy.js";
 import { loadSensorAlertPolicy } from "../core/safetyAndHealth.js";
-import { loadSafetyGuardPrefs } from "./automationSettingsView.js";
+import { loadSafetyGuardPrefs } from "./safetySettingsView.js";
 import { buildIndexedCapabilityDevices } from "../core/miAccountControl.js";
 import type { CapabilityIndexedDevice, CapabilitySelection, SafetySignalKind } from "../core/capabilityReferenceVerdict.js";
 import {
@@ -470,6 +469,22 @@ export function buildHostCapabilityContext(
   return { ...context, hiddenDevices: [...hidden, ...indexedDevices.filter((device) => cameraIds.has(device.id))] };
 }
 
+function markLiveSnapshotReady(host: MenuMijiaWindowsApp): void {
+  const s = host.settings;
+  let identity: string | null = null;
+  if (s.connectionMode === "demo") {
+    identity = "demo";
+  } else if (s.connectionMode === "xiaomiCloud") {
+    identity = s.miSession
+      ? JSON.stringify(["xiaomiCloud", s.miSession.userId, normalizeMiCloudRegion(s.miSession.region)])
+      : null;
+  } else if (s.haToken) {
+    const haId = homeAssistantIdentity(s.haBaseURL, s.haToken);
+    identity = haId ? JSON.stringify(["homeAssistant", haId]) : null;
+  }
+  host.timerSnapshot = identity ? { identity, sourceRevision: host.sourceRevision } : null;
+}
+
 function completePendingMiRevalidation(
   host: MenuMijiaWindowsApp,
   syncedAccountIds: readonly string[],
@@ -481,14 +496,9 @@ function completePendingMiRevalidation(
     syncedAccountIds.map(miAccountScope).filter((s) => state.pendingRevalidationAccountIds.has(s)),
   );
   if (matchedScopes.size === 0) return false;
-  const nowMs = (host as { pendingReenableNowMs?: number }).pendingReenableNowMs;
   return revalidateAfterMiAccountReenable({
     context: buildHostCapabilityContext(host, accountsOverride),
-    scheduledCommandStore: host.scheduledCommandStore,
-    activeTimerIdentity: scheduledCommandIdentity(host.settings),
-    ruleStore: new AutomationRuleStore(),
     completedScopes: matchedScopes,
-    ...(nowMs !== undefined ? { nowMs } : {}),
   });
 }
 
@@ -502,15 +512,10 @@ function completePendingHaRevalidation(
   if (!scope) return false;
   const state = resolveHostMiSelectionState(host, accountsOverride);
   if (!state.pendingRevalidationHaScopes.has(scope)) return false;
-  const nowMs = (host as { pendingReenableNowMs?: number }).pendingReenableNowMs;
   return revalidateAfterMiAccountReenable({
     context: buildHostCapabilityContext(host, accountsOverride),
-    scheduledCommandStore: host.scheduledCommandStore,
-    activeTimerIdentity: scheduledCommandIdentity(host.settings),
-    ruleStore: new AutomationRuleStore(),
     completedHaScopes: new Set([scope]),
     hasLiveHaSnapshot: true,
-    ...(nowMs !== undefined ? { nowMs } : {}),
   });
 }
 
@@ -843,7 +848,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
         hiddenDevices: prunePlan.hiddenIndexedDevices.filter((device) => device.sourceScope === scope),
         safetySignalsByDeviceId: prunePlan.safetySignalsByDeviceId,
       });
-      markTimerSnapshotReady(host);
+      markLiveSnapshotReady(host);
       if (completePendingMiRevalidation(host, [miAccountId(session)])) {
         presentationChanged = true;
       }
@@ -1018,7 +1023,7 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
       ) {
         host.cameraLive.closeCameraLiveView();
       }
-      markTimerSnapshotReady(host);
+      markLiveSnapshotReady(host);
       completePendingHaRevalidation(host, endpoint, token);
       const readingPriorityById = new Map(
         host.devices.map((device) => [device.id, environmentReadingPriority(device.kind)]),
@@ -1729,7 +1734,7 @@ async function refreshMultiAccountXiaomiDevices(
       host.markCloudValuesFresh();
       applySynthesizedSnapshotToHost(host, merged.home, merged.lightGroupOwners, pollCapturedEpoch);
       presentationChanged = cloudPresentationFingerprint(host) !== previousPresentation;
-      markTimerSnapshotReady(host);
+      markLiveSnapshotReady(host);
       const freshAccountIds = enabledAccounts
         .filter((acc) => children[acc.id]?.status.kind === "connected")
         .map((acc) => acc.id);
@@ -2160,7 +2165,7 @@ async function refreshDualSourceDevices(
     if (haEnabledAtStart && haRawSnapshot && typeof haRawSnapshot === "object") {
       void ingestHostHASnapshotForDoorbell(host, haRawSnapshot as HASnapshotLike);
     }
-    markTimerSnapshotReady(host);
+    markLiveSnapshotReady(host);
     if (haEnabledAtStart && !outcome.haError) {
       completePendingHaRevalidation(host, endpoint, token, accounts);
     }

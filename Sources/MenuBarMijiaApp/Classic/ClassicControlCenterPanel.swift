@@ -375,7 +375,7 @@ public struct ClassicControlCenterPanel: View {
                 .padding(.top, ClassicDesign.Space.m)
                 .padding(.bottom, ClassicDesign.Space.m)
 
-            if !store.panelActivities.isEmpty || !store.missedScheduledCommands.isEmpty {
+            if !store.panelActivities.isEmpty {
                 activityStack
                     .layoutPriority(activitiesExpanded ? 1 : 0)
                     .accessibilityIdentifier("panel-system-notice")

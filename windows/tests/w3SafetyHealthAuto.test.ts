@@ -5,24 +5,10 @@ import type { Window } from "happy-dom";
 
 import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
 import {
-  AUTOMATION_POLICY,
-  AUTOMATION_TRIGGERS,
-  AutomationEngine,
-  AutomationRuleStore,
-  AwayArbitrator,
   DoorbellCameraCoordinator,
   DoorbellDetector,
-  automationRuleHighRiskConfirmation,
-  createAutomationConditions,
-  createAutomationRule,
-  createLateNightWindow,
-  evaluateWiFiCondition,
-  executeAutomationRule,
-  lateNightAnchorKey,
-  lateNightWindowContains,
-  normalizeWiFiSSIDs,
   type DoorbellCoordinatorScheduler,
-} from "../src/core/automationEngine.js";
+} from "../src/core/doorbell.js";
 import { setLanguage } from "../src/core/i18n.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
 import {
@@ -41,16 +27,14 @@ import {
   copyWeeklyHealthMarkdown,
   deliverWeeklyHealthReport,
   dispatchDesktopNotification,
-  dispatchSystemContextEvent,
   getHostActivityCenter,
   ingestHostHASnapshotForDoorbell,
   recordSafetyAlerts,
-  tickSafetyHealthAndAutomation,
+  tickSafetyAndHealth,
 } from "../src/ui/activityStackView.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { switchSource } from "../src/ui/sourceSwitch.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
-import { startTimerLoop, type LifecycleScheduler } from "../src/ui/appLifecycle.js";
 
 class MemoryKV implements KeyValueStorageLike {
   private readonly store = new Map<string, string>();
@@ -797,165 +781,6 @@ describe("B9 Single-Owner Lifecycle, Lock-Screen Interception & Activity Stack U
 });
 
 describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doorbell User-Takeover", () => {
-  it("supports 16+ triggers, resilient rule store, Wi-Fi conditions, cross-midnight LateNightWindow, and AwayArbitrator lock+sleep arbitration", () => {
-    assert.ok(AUTOMATION_TRIGGERS.length >= 16);
-
-    const kv = new MemoryKV();
-    const validRule = createAutomationRule({
-      id: "r-valid",
-      trigger: "screenLocked",
-      action: { kind: "quickAction", quickAction: "lightsOff" },
-      conditions: createAutomationConditions({
-        kind: "inAny",
-        ssids: ["  HomeWiFi  ", "HomeWiFi", "Office5G"],
-      }),
-    });
-    kv.setItem(
-      AutomationRuleStore.storageKey,
-      JSON.stringify([
-        validRule,
-        { id: "r-corrupt", isEnabled: true, trigger: "nonExistentTrigger", action: { kind: "unknown" } },
-      ]),
-    );
-    const loaded = new AutomationRuleStore(kv).load();
-    assert.equal(loaded.length, 1);
-    assert.equal(loaded[0]?.id, "r-valid");
-    assert.deepEqual(normalizeWiFiSSIDs([" A ", "A", "", "B"]), ["A", "B"]);
-
-    const notInWork = { kind: "notIn" as const, ssids: ["CorpNet"] };
-    assert.equal(evaluateWiFiCondition(notInWork, null, true).status, "no-network");
-    assert.equal(evaluateWiFiCondition(notInWork, "HomeNet", false).status, "not-authorized");
-    assert.equal(evaluateWiFiCondition(notInWork, "CorpNet", true).isSatisfied, false);
-    assert.equal(evaluateWiFiCondition(notInWork, "HomeNet", true).isSatisfied, true);
-
-    const win = createLateNightWindow(23, 6);
-    const evening = new Date(2026, 10, 8, 23, 30, 0).getTime();
-    const afterMidnight = new Date(2026, 10, 9, 1, 30, 0).getTime();
-    const noon = new Date(2026, 10, 9, 12, 0, 0).getTime();
-    assert.equal(lateNightWindowContains(win, evening), true);
-    assert.equal(lateNightWindowContains(win, afterMidnight), true);
-    assert.equal(lateNightWindowContains(win, noon), false);
-    assert.equal(lateNightAnchorKey(win, evening), lateNightAnchorKey(win, afterMidnight));
-
-    const arb = new AwayArbitrator();
-    assert.equal(arb.ingest("screenLocked", false, 1_000), null);
-    assert.equal(arb.hasPendingLock, true);
-    assert.equal(arb.ingest("willSleep", true, 1_800), "lidClosedSleep");
-    assert.equal(arb.flush(3_500), null);
-    assert.equal(arb.ingest("screenLocked", true, 3_000), null);
-    assert.equal(arb.hasPendingLock, false);
-    assert.equal(arb.ingest("screenLocked", false, 10_000), null);
-    assert.equal(arb.flush(11_000), null);
-    const confirmed = arb.flush(12_000);
-    assert.equal(confirmed?.outcome, "screenLockedOnly");
-    assert.equal(confirmed?.lockedAtMs, 10_000);
-  });
-
-  it("fires lock/sensor/scheduled rules via startTimerLoop & dispatchSystemContextEvent with 5-minute Undo (exempt on trigger, guarded on manual Undo while locked, zero habit pollution)", async () => {
-    const app = createCloudApp({ blockControlWhileLocked: true, habitLearningEnabled: true });
-    const deskLight = makeLight({ id: "l.study", name: "书房台灯", isOn: true });
-    const tempSensor = makeSensor({ id: "s.temp", name: "书房温度计", temperature: 24 });
-    app.devices = [deskLight, tempSensor];
-
-    const center = getHostActivityCenter(app);
-    const lockRule = createAutomationRule({
-      id: "rule-lock-off",
-      trigger: "away",
-      action: { kind: "devices", deviceIds: ["l.study"], isOn: false },
-    });
-    const sensorRule = createAutomationRule({
-      id: "rule-hot-on",
-      trigger: "sensorThreshold",
-      action: { kind: "devices", deviceIds: ["l.study"], isOn: true },
-      triggerOptions: {
-        sensorCondition: {
-          deviceId: "s.temp",
-          metric: "temperature",
-          comparison: "gte",
-          threshold: 30,
-        },
-      },
-    });
-    center.automationEngine.store.save([lockRule, sensorRule]);
-
-    let workstationLocked = false;
-    window.__TAURI_INTERNALS__ = {
-      invoke: async <T>(cmd: string): Promise<T> => {
-        if (cmd === "is_workstation_locked") return workstationLocked as unknown as T;
-        return undefined as unknown as T;
-      },
-    };
-
-    const sent: DeviceCommand[] = [];
-    app.applyCommand = async (cmd) => {
-      sent.push(cmd);
-      if (cmd.kind === "setLightPower" && deskLight.kind.kind === "light") {
-        deskLight.kind = { ...deskLight.kind, isOn: cmd.isOn };
-      }
-      return true;
-    };
-
-    let intervalTick: (() => void) | null = null;
-    let fakeNow = Date.now();
-    const scheduler: LifecycleScheduler = {
-      now: () => fakeNow,
-      setTimeout: () => 0,
-      clearTimeout: () => {},
-      setInterval: (fn) => {
-        intervalTick = fn;
-        return 1;
-      },
-      clearInterval: () => {
-        intervalTick = null;
-      },
-    };
-    const stopLoop = startTimerLoop(app, { scheduler });
-
-    intervalTick!();
-    await setImmediate();
-    await setImmediate();
-    assert.equal(sent.length, 0);
-
-    workstationLocked = true;
-    fakeNow += 1_000;
-    intervalTick!();
-    await setImmediate();
-    await setImmediate();
-
-    assert.deepEqual(sent, [{ kind: "setLightPower", entityId: "l.study", isOn: false }]);
-    assert.equal(deskLight.kind.kind === "light" && deskLight.kind.isOn, false);
-    assert.equal(app.settings.habitEntries.length, 0);
-    assert.equal(app.lastUndoAction?.expiresAtMs, fakeNow + AUTOMATION_POLICY.undoWindowMs);
-    app.render();
-
-    const undoBtn = document.querySelector<HTMLButtonElement>("[data-activity-auto-undo]");
-    assert.ok(undoBtn);
-
-    undoBtn.click();
-    await setImmediate();
-    assert.equal(sent.length, 1);
-    assert.equal(app.replyBanner?.isError, true);
-
-    workstationLocked = false;
-    const undoBtnAfter = element("[data-activity-auto-undo]");
-    undoBtnAfter.click();
-    await setImmediate();
-    assert.deepEqual(sent, [
-      { kind: "setLightPower", entityId: "l.study", isOn: false },
-      { kind: "setLightPower", entityId: "l.study", isOn: true },
-    ]);
-    assert.equal(deskLight.kind.kind === "light" && deskLight.kind.isOn, true);
-
-    deskLight.kind = { ...(deskLight.kind as Extract<SmartDevice["kind"], { kind: "light" }>), isOn: false };
-    app.devices = [deskLight, makeSensor({ id: "s.temp", name: "书房温度计", temperature: 31 })];
-    fakeNow += 120_000;
-    const sensorRuns = await dispatchSystemContextEvent(app, { kind: "tick" }, fakeNow);
-    assert.equal(sensorRuns.length, 1);
-    assert.equal(deskLight.kind.kind === "light" && deskLight.kind.isOn, true);
-
-    stopLoop();
-  });
-
   it("detects HA doorbell event edges (skipping disabled/hidden & surviving unavailable) and enforces User-Takeover protection on camera popup", async () => {
     const detector = new DoorbellDetector();
     const frontCam = makeCamera({ id: "ha:dev_front", entityId: "camera.front_door", name: "前门摄像机" });
@@ -1075,9 +900,8 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     assert.equal(app.cameraLive.activeLiveCameraId, null);
     assert.equal(center.doorbellCoordinator.recentRings.length, 2);
 
-    assert.equal(tickSafetyHealthAndAutomation({}), false);
-    const standaloneEngine = new AutomationEngine(new MemoryKV());
-    assert.equal(standaloneEngine.snapshot.isLocked, false);
+    assert.equal(tickSafetyAndHealth({}), false);
+    assert.equal(tickSafetyAndHealth({}), false);
     const standaloneCoord = new DoorbellCameraCoordinator(doorbellTimer);
     assert.equal(standaloneCoord.recentRings.length, 0);
   });
@@ -1104,11 +928,11 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     const center = getHostActivityCenter(app, { storage: kv });
     const t0 = new Date(2026, 10, 8, 12, 0, 0).getTime();
 
-    tickSafetyHealthAndAutomation(app, t0);
+    tickSafetyAndHealth(app, t0);
     assert.deepEqual(center.offlineHistory.offlineDays(7, t0), {});
 
     app.haConnectionError = "401 Unauthorized";
-    tickSafetyHealthAndAutomation(app, t0 + 1_000);
+    tickSafetyAndHealth(app, t0 + 1_000);
     assert.deepEqual(center.offlineHistory.offlineDays(7, t0 + 1_000), {});
 
     app.haConnectionError = null;
@@ -1124,26 +948,14 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     };
     app.devices = [hotPlug, light, frontCam, offlinePlug];
 
-    tickSafetyHealthAndAutomation(app, t0);
-    tickSafetyHealthAndAutomation(app, t0 + 46 * 60 * 1000);
+    tickSafetyAndHealth(app, t0);
+    tickSafetyAndHealth(app, t0 + 46 * 60 * 1000);
     assert.equal(center.recentSafetyAlerts.length, 1);
     assert.match(center.recentSafetyAlerts[0]!.alert.title, /吧台烧水壶/);
     assert.equal(center.offlineHistory.offlineDays(7, t0)[offlinePlug.id], 1);
 
     const md = await copyWeeklyHealthMarkdown(app);
     assert.match(md, /西厨岛台 · Raw Plug/);
-
-    center.automationEngine.store.save([
-      createAutomationRule({
-        id: "r-alias",
-        trigger: "away",
-        action: { kind: "devices", deviceIds: [light.id], isOn: false },
-      }),
-    ]);
-    await dispatchSystemContextEvent(app, { kind: "lockChanged", isLocked: false }, t0);
-    const runs = await dispatchSystemContextEvent(app, { kind: "lockChanged", isLocked: true }, t0 + 5_000);
-    assert.equal(runs.length, 1);
-    assert.match(runs[0]!.summary, /书桌主灯/);
 
     const baseSnap = {
       entities: [{ entity_id: "event.front_doorbell", device_id: "dev_cam" }, { entity_id: "camera.front_door", device_id: "dev_cam" }],
@@ -1176,146 +988,6 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     );
     assert.equal(emptySlugRings.length, 1);
     assert.equal(emptySlugRings[0]!.deviceId, "event._doorbell");
-
-    const highRiskHeater = makePlug({
-      id: "ha:heater_plug",
-      name: "卧室取暖器",
-      isOn: false,
-      powerWatts: 0,
-    });
-    const sentHighRisk: DeviceCommand[] = [];
-    app.devices = [highRiskHeater];
-    app.applyCommand = async (cmd) => {
-      sentHighRisk.push(cmd);
-      return true;
-    };
-    const unapprovedHeaterRule = createAutomationRule({
-      id: "r-heater-unapproved",
-      trigger: "back",
-      action: { kind: "devices", deviceIds: [highRiskHeater.id], isOn: true },
-    });
-    const heaterRule = createAutomationRule({
-      id: "r-heater-on",
-      trigger: "back",
-      action: { kind: "devices", deviceIds: [highRiskHeater.id], isOn: true },
-      highRiskApproved: true,
-    });
-    const heaterConfirm = automationRuleHighRiskConfirmation(heaterRule.action, app.devices);
-    assert.ok(heaterConfirm);
-    assert.match(heaterConfirm.message, /卧室取暖器/);
-    const heaterOffConfirm = automationRuleHighRiskConfirmation(
-      { kind: "devices", deviceIds: [highRiskHeater.id], isOn: false },
-      app.devices,
-    );
-    assert.equal(heaterOffConfirm, null);
-    const garageCover: SmartDevice = {
-      id: "ha:garage_door",
-      name: "车库门",
-      roomId: "r-garage",
-      roomName: "车库",
-      model: "cover.garage",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: "cover.garage_door",
-        subtype: "garage-door",
-        positionPercent: 100,
-        positionWritable: true,
-        openDescription: "open",
-        closeDescription: "close",
-        pauseDescription: "stop",
-        batteryPercent: null,
-        faultText: null,
-        motion: "stopped",
-      },
-    };
-    assert.ok(
-      automationRuleHighRiskConfirmation(
-        { kind: "devices", deviceIds: [garageCover.id], isOn: false },
-        [garageCover],
-      ),
-    );
-    const blockedLegacyRun = await executeAutomationRule(app, unapprovedHeaterRule, { nowMs: t0 + 9_000 });
-    assert.equal(blockedLegacyRun, null);
-    assert.equal(sentHighRisk.length, 0);
-    assert.equal(app.replyBanner?.isError, true);
-
-    const highRiskRun = await executeAutomationRule(app, heaterRule, { nowMs: t0 + 10_000 });
-    assert.equal(sentHighRisk.length, 1);
-    assert.ok(highRiskRun);
-    assert.equal(highRiskRun.attemptedCount, 1);
-    assert.equal(highRiskRun.succeededCount, 1);
-    assert.equal(highRiskRun.failedCount, 0);
-
-    const lightOk = makeLight({ id: "ha:light_ok", name: "玄关灯", isOn: false });
-    const lightFail = makeLight({ id: "ha:light_fail", name: "走廊灯", isOn: false });
-    app.devices = [lightOk, lightFail];
-    app.applyCommand = async (cmd) => cmd.kind === "setLightPower" && cmd.entityId !== "ha:light_fail";
-    const partialRule = createAutomationRule({
-      id: "r-partial",
-      trigger: "back",
-      action: { kind: "devices", deviceIds: [lightOk.id, lightFail.id], isOn: true },
-    });
-    const partialRun = await executeAutomationRule(app, partialRule, { nowMs: t0 + 15_000 });
-    assert.ok(partialRun);
-    assert.equal(partialRun.attemptedCount, 2);
-    assert.equal(partialRun.succeededCount, 1);
-    assert.equal(partialRun.failedCount, 1);
-    assert.match(partialRun.summary, /成功 1 项，1 项失败/);
-    assert.equal(app.replyBanner?.isError, true);
-
-    app.scenes = [{ id: "scene.sleep", entityId: "scene.sleep", name: "睡眠模式" }];
-    app.replyBanner = null;
-    app.applyCommand = async () => {
-      app.replyBanner = { text: "场景激活失败", source: "Home Assistant", isError: true };
-      return false;
-    };
-    const failedSceneRule = createAutomationRule({
-      id: "r-scene-fail",
-      trigger: "scheduledTime",
-      action: { kind: "scene", sceneId: "scene.sleep" },
-    });
-    const failedSceneRun = await executeAutomationRule(app, failedSceneRule, { nowMs: t0 + 20_000 });
-    assert.equal(failedSceneRun, null);
-    const errBanner = app.replyBanner as { readonly text: string; readonly isError?: boolean } | null;
-    assert.equal(errBanner?.isError, true);
-    assert.equal(errBanner?.text, "场景激活失败");
-
-    const lightA = makeLight({ id: "ha:light_a", name: "灯A", isOn: true });
-    const lightB = makeLight({ id: "ha:light_b", name: "灯B", isOn: true });
-    app.devices = [lightA, lightB];
-    const undoCenter = getHostActivityCenter(app);
-    undoCenter.recentAutomationRuns = [
-      {
-        id: "run-source-switch",
-        ruleId: "r-away",
-        trigger: "away",
-        triggerTitle: "离开电脑",
-        summary: "离开电脑 · 已执行",
-        steps: [
-          { deviceId: lightA.id, commands: [{ kind: "setLightPower", entityId: lightA.id, isOn: true }] },
-          { deviceId: lightB.id, commands: [{ kind: "setLightPower", entityId: lightB.id, isOn: true }] },
-        ],
-        kindSnapshots: new Map([
-          [lightA.id, structuredClone(lightA.kind)],
-          [lightB.id, structuredClone(lightB.kind)],
-        ]),
-        scope: undoCenter.scopeKey,
-        firedAtMs: t0,
-        expiresAtMs: t0 + 300_000,
-      },
-    ];
-    const undoSent: DeviceCommand[] = [];
-    app.applyCommand = async (cmd) => {
-      undoSent.push(cmd);
-      app.settings.haBaseURL = "http://other-ha.local:8123";
-      switchSource(app, "test-source-switch");
-      return true;
-    };
-    const { executeAutomationCardUndo } = await import("../src/ui/activityStackView.js");
-    const undoOk = await executeAutomationCardUndo(app, "run-source-switch", t0 + 1_000);
-    assert.equal(undoOk, false);
-    assert.equal(undoSent.length, 1);
 
     const { HomeAssistantSynthesizer } = await import("../src/core/homeAssistant.js");
     const makeMultiSafetySnap = (smokeState: "on" | "off", gasState: "on" | "off") => ({
@@ -1410,38 +1082,6 @@ describe("B1 + B5 PC Context Automation Engine, AwayArbitrator, 5m Undo & HA Doo
     assert.equal(evalSmokeStatus(2, t0 + 25_000), 1);
     assert.equal(evalSmokeStatus(1, t0 + 30_000), 0);
     assert.equal(evalSmokeStatus(2, t0 + 35_000), 1);
-
-    const r1 = createAutomationRule({
-      id: "r-dispatch-1",
-      trigger: "screenUnlocked",
-      action: { kind: "devices", deviceIds: [lightA.id], isOn: false },
-    });
-    const r2 = createAutomationRule({
-      id: "r-dispatch-2",
-      trigger: "screenUnlocked",
-      action: { kind: "devices", deviceIds: [lightB.id], isOn: false },
-    });
-    let dispatchedRules = 0;
-    const revHost = {
-      devices: [lightA, lightB],
-      scenes: [],
-      sourceRevision: 10,
-      applyCommand: async () => {
-        dispatchedRules += 1;
-        revHost.sourceRevision = 11;
-        return true;
-      },
-      executeScene: async () => true,
-    };
-    const eng = new AutomationEngine(new MemoryKV());
-    await eng.dispatchEvent(revHost, { kind: "lockChanged", isLocked: true }, { rules: [r1, r2], nowMs: t0 + 40_000 });
-    const revRuns = await eng.dispatchEvent(
-      revHost,
-      { kind: "lockChanged", isLocked: false },
-      { rules: [r1, r2], nowMs: t0 + 50_000 },
-    );
-    assert.equal(dispatchedRules, 1);
-    assert.equal(revRuns.length, 0);
 
     const { mergeMiAccountSnapshots } = await import("../src/core/miAccountsStore.js");
     const staleSmoke = makeSensor({

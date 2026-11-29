@@ -75,16 +75,6 @@ struct MiAccountDisableTests {
         )
     }
 
-    private static func timer(id: String, scope: String, scopes: [String]? = nil, offset: TimeInterval = 600, now: Date = Date()) -> ScheduledCommand {
-        ScheduledCommand(
-            reply: "关闭 \(id)",
-            fireDate: now.addingTimeInterval(offset),
-            plan: IntentPlan(intents: [DeviceIntent(targetId: id, operation: .power(false))], reply: "关闭 \(id)", source: .local),
-            sourceScope: scope,
-            sourceScopes: scopes ?? [scope]
-        )
-    }
-
     @Test("Bundled capability manifest matches Shared/capability-manifest.json and legacy migration preserves unknown fields and fallback disables")
     func manifestParityLegacyMigrationAndFallback() throws {
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -282,34 +272,13 @@ struct MiAccountDisableTests {
         #expect(await cnApi.setPropsCalls.count == postDisableSetPropsCalls)
     }
 
-    @Test("Reference verdict previews affected items, pauses/extends on confirm, guards M2/M3/M4/M6, and revalidates only on connected authoritative snapshots")
+    @Test("Reference verdict previews affected quick actions, pauses on confirm, guards M2/M3/M4, and revalidates only on connected authoritative snapshots")
     func referenceVerdictPauseAndAuthoritativeRevalidation() async throws {
-        let (store, defaults, vault, _) = Self.makeSeededStore()
-        let fixedNow = Date(timeIntervalSince1970: 1_760_000_000)
-        store.assistantNow = { fixedNow }
-
+        let (store, defaults, _, _) = Self.makeSeededStore()
         let cnLight = Self.indexedLight(id: "cn-light", name: "客厅灯", accountId: Self.cn.id)
-        let deLight = Self.indexedLight(id: "de-light", name: "书房灯", accountId: Self.de.id)
-        store.devices = [cnLight, deLight]
+        store.devices = [cnLight]
         defaults.set("[{\"id\":\"grp-living\",\"name\":\"客厅灯组\"}]", forKey: "device_groups")
         defaults.set("{\"cn-light\":\"grp-living\"}", forKey: ViewPreferenceKeys.groupMap)
-
-        let futureTimer = Self.timer(id: "cn-light", scope: Self.cn.id, scopes: [Self.cn.id, Self.de.id], offset: 600, now: fixedNow)
-        let multiTimer = ScheduledCommand(
-            reply: "关闭两盏灯", fireDate: fixedNow.addingTimeInterval(600),
-            plan: IntentPlan(intents: [DeviceIntent(targetId: "cn-light", operation: .power(false)), DeviceIntent(targetId: "de-light", operation: .power(false))], reply: "关闭两盏灯", source: .local),
-            sourceScope: Self.cn.id, sourceScopes: [Self.cn.id, Self.de.id]
-        )
-        ScheduledCommand.save([futureTimer, multiTimer], to: defaults)
-        store.restoreScheduledCommands()
-
-        let ruleStore = AutomationRuleStore(defaults: defaults)
-        let validRule = AutomationRule(trigger: .away, action: .devices(ids: ["cn-light"], isOn: false), isEnabled: true)
-        let multiRule = AutomationRule(trigger: .back, action: .devices(ids: ["cn-light", "de-light"], isOn: false), isEnabled: true)
-        let validJSON = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(validRule)) as? [String: Any])
-        let multiJSON = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(multiRule)) as? [String: Any])
-        let unreadable: [String: Any] = ["id": UUID().uuidString, "trigger": "renamed-trigger", "action": [:]]
-        defaults.set(try JSONSerialization.data(withJSONObject: [validJSON, multiJSON, unreadable]), forKey: AutomationRuleStore.storageKey)
 
         let preview = store.previewSetMiAccountEnabled(false, id: Self.cn.id)
         #expect(preview.disposition == .requiresPauseConfirmation)
@@ -322,21 +291,12 @@ struct MiAccountDisableTests {
         let savedBlob = defaults.data(forKey: CapabilitySelectionStore.storageKey)
         defaults.set(Data("{not-valid-json".utf8), forKey: CapabilitySelectionStore.storageKey)
         #expect(store.setMiAccountEnabled(false, id: Self.cn.id, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration).disposition == .blocked)
-        #expect(store.pausedScheduledCommands.isEmpty)
+        #expect(store.pausedQuickActionIDs.isEmpty)
         defaults.set(savedBlob, forKey: CapabilitySelectionStore.storageKey)
 
         let confirmed = store.setMiAccountEnabled(false, id: Self.cn.id, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration, expectedPauseItemKeys: confirmedKeys)
         #expect(confirmed.disposition == .requiresPauseConfirmation && !store.isMiAccountEnabled(Self.cn.id))
-        #expect(store.scheduledCommands.isEmpty)
-        #expect(store.pausedScheduledCommands.count == 2)
-        let rawRulesData = try #require(defaults.data(forKey: AutomationRuleStore.storageKey))
-        let rawRules = try #require(try JSONSerialization.jsonObject(with: rawRulesData) as? [Any])
-        #expect(rawRules.count == 3)
-
-        store.setMiAccountEnabled(false, id: Self.de.id, pauseConfirmed: true, expectedGeneration: store.capabilityGeneration)
-        let multiPaused = try #require(store.pausedScheduledCommands.first { $0.command.id == multiTimer.id })
-        #expect(multiPaused.pausedScopes == [Self.cn.id, Self.de.id].sorted())
-        #expect(ruleStore.load().first { $0.id == multiRule.id }?.pausedScopes == [Self.cn.id, Self.de.id].sorted())
+        #expect(store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
 
         store.completeMiLogin(Self.cnSession)
         #expect(store.isMiAccountEnabled(Self.cn.id) && store.pendingRevalidationScopes.contains(Self.cn.id))
@@ -346,7 +306,7 @@ struct MiAccountDisableTests {
         disconnectedSnap.miAccountsEpoch = store.miAccountsConfigEpoch
         disconnectedSnap.accountStatuses = [Self.cn.id: .disconnected("401")]
         store.reconcileReenabledScopesAfterSnapshot(disconnectedSnap)
-        #expect(store.pendingRevalidationScopes.contains(Self.cn.id) && store.pausedScheduledCommands.count == 2)
+        #expect(store.pendingRevalidationScopes.contains(Self.cn.id) && !store.pausedQuickActionIDs.isEmpty)
 
         store.selectedMiHomeId = Self.cn.id + "/home-cn"
         var connectedSnap = disconnectedSnap
@@ -358,16 +318,7 @@ struct MiAccountDisableTests {
         store.devices = [cnLight]
         store.reconcileReenabledScopesAfterSnapshot(connectedSnap)
         #expect(!store.pendingRevalidationScopes.contains(Self.cn.id))
-        #expect(store.scheduledCommands.map(\.id).contains(futureTimer.id))
-        #expect(store.pausedScheduledCommands.map(\.command.id) == [multiTimer.id])
-        #expect(ruleStore.load().first { $0.id == validRule.id }?.isEnabled == true)
-        #expect(ruleStore.load().first { $0.id == multiRule.id }?.isEnabled == false)
-
-        let relaunched = HomeStore(provider: MockHomeProvider(), credentialVault: vault, defaults: defaults)
-        #expect(relaunched.pausedScheduledCommands.count == 1)
-        relaunched.logoutMiAccount()
-        #expect(relaunched.pausedScheduledCommands.isEmpty)
-        #expect(store.cancelScheduledCommands() >= 1 && store.pausedScheduledCommands.isEmpty)
+        #expect(store.pausedQuickActionIDs.isEmpty)
     }
 
     @Test("Control write gate blocks disabled account targets, split/merged facets, and unknown MIoT dids while keeping HA-paired and unknown-account rows controllable")
@@ -428,12 +379,8 @@ struct MiAccountDisableTests {
         try await store.waitForTestSnapshot()
         #expect(store.inferSource(for: haPairedAC) == (.homeAssistant, store.homeAssistantScopeIdentifier))
 
-        let pairedTimer = Self.timer(id: "climate.bedroom", scope: Self.cn.id, scopes: [Self.cn.id, store.homeAssistantScopeIdentifier])
-        ScheduledCommand.save([pairedTimer], to: defaults)
-        store.restoreScheduledCommands()
         #expect(store.previewSetMiAccountEnabled(false, id: Self.cn.id).disposition == .allowed)
         #expect(store.setMiAccountEnabled(false, id: Self.cn.id).disposition == .allowed)
-        #expect(store.scheduledCommands.count == 1 && store.pausedScheduledCommands.isEmpty)
 
         #expect(store.devices.map(\.id) == ["climate.bedroom"])
         #expect(store.deviceFacets["climate.bedroom"]?.map(\.id) == ["ha.eco"])

@@ -594,15 +594,15 @@ public struct OnboardingGuideView: View {
                 )
 
                 advancedPointerRow(
-                    icon: "gearshape.2",
-                    title: L10n.tr("自动化与 URL 直控", "Automation & URL Control"),
+                    icon: "link",
+                    title: L10n.tr("URL 直控", "URL Control"),
                     detail: L10n.tr(
-                        "设置 → 常规 → 自动化与外部控制；URL 直控默认每次先确认。",
-                        "Settings → General → Automation & External Control. URL control asks first by default."
+                        "设置 → 安全与提醒；URL 直控默认每次先确认。",
+                        "Settings → Safety & Alerts. URL control asks first by default."
                     ),
                     actionTitle: L10n.tr("打开设置", "Open Settings")
                 ) {
-                    SettingsWindowOpener.shared.show(tab: .general)
+                    SettingsWindowOpener.shared.show(tab: .privacy)
                 }
             }
             .padding(.top, 9)
@@ -615,8 +615,8 @@ public struct OnboardingGuideView: View {
                     Text(L10n.tr("进阶功能（用到再看）", "Advanced (Only When Needed)"))
                         .font(.system(size: 11.5, weight: .semibold))
                     Text(L10n.tr(
-                        "摄像机、自动化与 URL 直控",
-                        "Cameras, automation and URL control"
+                        "摄像机与 URL 直控",
+                        "Cameras and URL control"
                     ))
                     .font(.system(size: 11))
                     .foregroundStyle(DesignTokens.secondaryText)

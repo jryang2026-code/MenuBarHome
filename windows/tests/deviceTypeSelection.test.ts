@@ -31,15 +31,12 @@ import {
   type HostCapabilityContextInput,
   type MiAccountSelectionState,
 } from "../src/core/miAccountControl.js";
-import { AutomationRuleStore, createAutomationRule, executeAutomationRule } from "../src/core/automationEngine.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore } from "../src/core/scheduledCommands.js";
 import { setLanguage } from "../src/core/i18n.js";
-import type { HomeScene, ScheduledCommand, SmartDevice } from "../src/core/models.js";
+import type { HomeScene, SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { buildHostCapabilityContext } from "../src/ui/cloudRefresh.js";
 import { enqueueIncomingOpenUrl } from "../src/ui/speechGuard.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
-import { scheduledCommandIdentity } from "../src/ui/scheduledCommands.js";
 
 const HA_SCOPE = "ha:http://home.local:8123";
 
@@ -188,44 +185,10 @@ describe("P4b-W · impact preview reuses the P2b verdict engine", () => {
   const lamp = light("light.entry", "玄关灯");
   const socket = plug("plug.heater", "取暖器插座");
 
-  /** Real stores, so the preview assembles references exactly as production does. */
-  function stores(options: {
-    readonly timers?: readonly { readonly id: string; readonly name: string; readonly targetId: string }[];
-    readonly rules?: readonly { readonly id: string; readonly targetId: string }[];
-  } = {}): { readonly scheduledCommandStore: ScheduledCommandStore; readonly ruleStore: AutomationRuleStore } {
-    const data = new Map<string, string>();
-    data.set(SCHEDULED_COMMANDS_STORAGE_KEY, JSON.stringify({
-      version: 1,
-      sources: [{
-        identity: HA_SCOPE,
-        scheduledCommands: (options.timers ?? []).map((timer) => ({
-          id: timer.id, command: timer.name, reply: "好", delaySeconds: 600,
-          fireTimestampMs: Date.now() + 600_000,
-          intents: [{ targetId: timer.targetId, operation: { kind: "power", isOn: false } }],
-          sourceScopes: [HA_SCOPE],
-        })),
-        missedScheduledCommands: [],
-      }],
-    }));
-    const rules = (options.rules ?? []).map((rule) => createAutomationRule({
-      id: rule.id, trigger: "away", action: { kind: "devices", deviceIds: [rule.targetId], isOn: false }, isEnabled: true,
-    }));
-    return {
-      scheduledCommandStore: new ScheduledCommandStore({
-        getItem: (key) => data.get(key) ?? null,
-        setItem: (key, value) => { data.set(key, value); },
-      }),
-      ruleStore: { load: () => rules } as unknown as AutomationRuleStore,
-    };
-  }
-
   it("names the cards that hide and the alert reads that stay", () => {
     const preview = previewDeviceCategorySelection({
       proposedCategories: ALL_CATEGORIES.filter((id) => id !== "sensor"),
       context: context([sensor, lamp]),
-      scheduledCommandStore: stores().scheduledCommandStore,
-      activeTimerIdentity: HA_SCOPE,
-      ruleStore: stores().ruleStore,
       safetyPolicy: { enabledSignals: ["leak"] as readonly SafetySignalKind[] },
     });
     assert.deepEqual(preview.hiddenCards.map((card) => card.id), [sensor.id]);
@@ -240,9 +203,6 @@ describe("P4b-W · impact preview reuses the P2b verdict engine", () => {
     const preview = previewDeviceCategorySelection({
       proposedCategories: ALL_CATEGORIES.filter((id) => id !== "sensor"),
       context: context([sensor, lamp]),
-      scheduledCommandStore: stores().scheduledCommandStore,
-      activeTimerIdentity: HA_SCOPE,
-      ruleStore: stores().ruleStore,
       safetyPolicy: { enabledSignals: [] },
     });
     assert.deepEqual(preview.hiddenCards.map((card) => card.id), [sensor.id]);
@@ -251,24 +211,16 @@ describe("P4b-W · impact preview reuses the P2b verdict engine", () => {
     assert.equal(preview.verdict.softNotices.some((notice) => notice.kind === "safetyReadsRetained"), false);
   });
 
-  it("lists the timers, automations and quick actions that point at a hidden type", () => {
-    const { scheduledCommandStore, ruleStore } = stores({
-      timers: [{ id: "timer_1", name: "10 分钟后关玄关灯", targetId: lamp.id }],
-      rules: [{ id: "rule_1", targetId: lamp.id }],
-    });
+  it("lists the quick actions that point at a hidden type", () => {
     const scene: HomeScene = { id: "scene.movie", name: "观影模式", entityId: "scene.movie" };
     const preview = previewDeviceCategorySelection({
       proposedCategories: ALL_CATEGORIES.filter((id) => id !== "light"),
       context: context([lamp, socket], [scene]),
-      scheduledCommandStore,
-      activeTimerIdentity: HA_SCOPE,
-      ruleStore,
       safetyPolicy: { enabledSignals: [] },
     });
     const kinds = preview.affectedReferences.map((item) => item.kind).sort();
     // 全屋关灯 and 柔和夜灯 both target lights, so closing the light type pauses both.
-    assert.deepEqual(kinds, ["automationRule", "quickAction", "quickAction", "waitingTimer"]);
-    assert.ok(preview.affectedReferences.some((item) => item.name === "10 分钟后关玄关灯"));
+    assert.deepEqual(kinds, ["quickAction", "quickAction"]);
     // Manual scenes stay usable and say so instead of being silently scoped down.
     assert.ok(preview.verdict.softNotices.some((notice) => notice.kind === "manualScenesMayControlHiddenDevices"));
     assert.equal(preview.verdict.disposition, "requiresPauseConfirmation");
@@ -279,9 +231,6 @@ describe("P4b-W · impact preview reuses the P2b verdict engine", () => {
     const preview = previewDeviceCategorySelection({
       proposedCategories: [...DEVICE_CATEGORY_PRESETS.lightAndSwitch],
       context: context([lamp, socket]),
-      scheduledCommandStore: stores().scheduledCommandStore,
-      activeTimerIdentity: HA_SCOPE,
-      ruleStore: stores().ruleStore,
       safetyPolicy: { enabledSignals: [] },
     });
     assert.deepEqual(preview.hiddenCards, []);
@@ -449,81 +398,21 @@ function startDemo(): MenuMijiaWindowsApp {
 
   it("keeps climateSleepOff paused with fan enabled until climate is restored and revalidated", async () => {
     const app = startDemo();
-    const identity = scheduledCommandIdentity(app.settings);
-    const timer: ScheduledCommand = {
-      id: "demo_climate_timer", command: "稍后关空调", reply: "好", delaySeconds: 600,
-      fireTimestampMs: Date.now() + 600_000,
-      intents: [{ targetId: "climate.living_ac", operation: { kind: "power", isOn: false } }],
-    };
-    const queue = app.scheduledCommandStore.queue(identity);
-    queue.scheduledCommands = [timer];
-    assert.equal(app.scheduledCommandStore.persist(), true);
-    const ruleStore = new AutomationRuleStore();
-    const rule = createAutomationRule({
-      id: "sleep_off", trigger: "away", action: { kind: "quickAction", quickAction: "climateSleepOff" }, isEnabled: true,
-    });
-    assert.equal(ruleStore.save([rule]), true);
     await click("#btn-settings");
     await click('[data-device-type-mode="custom"]');
     await click('[data-device-type-category="climate"]');
+    await click('[data-device-type-category="fan"]');
+    await click("[data-device-type-apply]");
+    assert.ok((JSON.parse(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY) ?? "{}").pausedQuickActionIds ?? []).includes("climateSleepOff"));
+    await click('[data-device-type-category="fan"]');
     await click("[data-device-type-apply]");
     assert.equal(revalidateAfterMiAccountReenable({
       context: buildHostCapabilityContext(app),
-      scheduledCommandStore: app.scheduledCommandStore,
-      activeTimerIdentity: scheduledCommandIdentity(app.settings),
-      ruleStore,
     }), true);
-    assert.equal(queue.scheduledCommands.length, 0);
-    assert.deepEqual(queue.pausedScheduledCommands?.map((item) => item.command.id), [timer.id]);
-    const [paused] = ruleStore.load();
-    assert.equal(paused?.isEnabled, false);
-    assert.ok(paused.pausedByCapabilities?.includes("climate"));
-    assert.match(app.evaluateAutomationRuleWriteGate(paused) ?? "", /停用|关闭/);
-    assert.equal(await executeAutomationRule(app, paused), null);
+    assert.ok((JSON.parse(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY) ?? "{}").pausedQuickActionIds ?? []).includes("climateSleepOff"));
     await click('[data-device-type-mode="allSupportedTypes"]');
     await click("[data-device-type-apply]");
-    assert.deepEqual(queue.scheduledCommands.map((item) => [item.id, item.fireTimestampMs]), [[timer.id, timer.fireTimestampMs]]);
-    assert.equal(queue.pausedScheduledCommands?.length, 0);
-    assert.deepEqual(queue.missedScheduledCommands, []);
-    assert.equal(ruleStore.load()[0]?.isEnabled, true);
-    assert.equal(ruleStore.load()[0]?.pausedByCapabilities, undefined);
-  });
-
-  it("requires confirmation again when affected references change after the preview", async () => {
-    const app = startDemo();
-    await click("#btn-settings");
-    await click('[data-device-type-mode="lightAndSwitch"]');
-    const timer: ScheduledCommand = {
-      id: "new_climate_timer", command: "稍后关空调", reply: "好", delaySeconds: 600,
-      fireTimestampMs: Date.now() + 600_000,
-      intents: [{ targetId: "climate.living_ac", operation: { kind: "power", isOn: false } }],
-    };
-    const queue = app.scheduledCommandStore.queue(scheduledCommandIdentity(app.settings));
-    const storedSelection = localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
-    assert.doesNotMatch(el("[data-device-type-preview]").textContent ?? "", /稍后关空调/);
-    const ruleStore = new AutomationRuleStore();
-    assert.equal(ruleStore.save([createAutomationRule({
-      id: "new_climate_rule", trigger: "away", action: { kind: "quickAction", quickAction: "climateSleepOff" }, isEnabled: true,
-    })]), true);
-
-    for (const waiting of [timer, { ...timer, fireTimestampMs: timer.fireTimestampMs + 60_000 }]) {
-      queue.scheduledCommands = [waiting];
-      assert.equal(app.scheduledCommandStore.persist(), true);
-      await click("[data-device-type-apply]");
-      assert.match(el("[data-device-type-error]").textContent ?? "", /重新确认/);
-      assert.equal(document.activeElement, el("[data-device-type-error]"));
-      assert.match(el("[data-device-type-preview]").textContent ?? "", /稍后关空调/);
-      assert.equal(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY), storedSelection);
-      assert.deepEqual(queue.scheduledCommands, [waiting]);
-      assert.deepEqual(queue.pausedScheduledCommands ?? [], []);
-      assert.equal(ruleStore.load()[0]?.isEnabled, true);
-    }
-
-    await click("[data-device-type-apply]");
-    assert.match(el("[data-device-type-status]").textContent ?? "", /已应用/);
-    assert.deepEqual(queue.scheduledCommands, []);
-    assert.deepEqual(queue.pausedScheduledCommands?.map((item) => item.command.id), [timer.id]);
-    assert.equal(ruleStore.load()[0]?.isEnabled, false);
+    assert.equal((JSON.parse(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY) ?? "{}").pausedQuickActionIds ?? []).includes("climateSleepOff"), false);
   });
 
   it("persists lightsOff pause and rejects both voice and URL execution", async () => {
@@ -540,55 +429,6 @@ function startDemo(): MenuMijiaWindowsApp {
     await enqueueIncomingOpenUrl(app, "menumijia://scene?name=quick%3AlightsOff");
     assert.match((app.replyBanner as { text: string } | null)?.text ?? "", /全屋关灯.*已暂停/);
   });
-
-  for (const failingKey of [AutomationRuleStore.storageKey, MI_ACCOUNT_CAPABILITY_STORAGE_KEY]) {
-    it(`rolls back the timer and rule when ${failingKey} cannot be written`, async () => {
-      const app = startDemo();
-      const identity = scheduledCommandIdentity(app.settings);
-      const queue = app.scheduledCommandStore.queue(identity);
-      queue.scheduledCommands = [{
-        id: "timer_cool_down", command: "10 分钟后关空调", reply: "好", delaySeconds: 600,
-        fireTimestampMs: Date.now() + 600_000,
-        intents: [{ targetId: "climate.living_ac", operation: { kind: "power", isOn: false } }],
-      }];
-      assert.equal(app.scheduledCommandStore.persist(), true);
-
-      const ruleStore = new AutomationRuleStore();
-      const rule = createAutomationRule({
-        id: "rule_cool_down", trigger: "away", action: { kind: "quickAction", quickAction: "climateSleepOff" }, isEnabled: true,
-      });
-      assert.equal(ruleStore.save([rule]), true);
-      await click("#btn-settings");
-      await click('[data-device-type-mode="lightAndSwitch"]');
-      assert.match(el("[data-device-type-preview]").textContent ?? "", /10 分钟后关空调/);
-
-      const before = [SCHEDULED_COMMANDS_STORAGE_KEY, AutomationRuleStore.storageKey, MI_ACCOUNT_CAPABILITY_STORAGE_KEY]
-        .map((key) => localStorage.getItem(key));
-      const originalSetItem = localStorage.setItem.bind(localStorage);
-      Object.defineProperty(localStorage, "setItem", {
-        configurable: true,
-        writable: true,
-        value: (key: string, value: string): void => {
-          if (key === failingKey) throw new Error("QuotaExceededError");
-          originalSetItem(key, value);
-        },
-      });
-      try {
-        await click("[data-device-type-apply]");
-        assert.match(el("[data-device-type-error]").textContent ?? "", /保持原样/);
-        // The live store is what keeps running, so it must be back too — not only the stored copy.
-        const live = app.scheduledCommandStore.queue(identity);
-        assert.deepEqual(live.scheduledCommands.map((item) => item.id), ["timer_cool_down"]);
-        assert.deepEqual(live.pausedScheduledCommands ?? [], []);
-        assert.equal(app.cameraLive.cameraCategoryEnabled, true);
-        assert.deepEqual([SCHEDULED_COMMANDS_STORAGE_KEY, AutomationRuleStore.storageKey, MI_ACCOUNT_CAPABILITY_STORAGE_KEY]
-          .map((key) => localStorage.getItem(key)), before);
-      } finally {
-        Object.defineProperty(localStorage, "setItem", { configurable: true, writable: true, value: originalSetItem });
-      }
-    });
-
-  }
 
   it("reports a store that refuses the write, keeps the old choice and focuses the message", async () => {
     const app = startDemo();

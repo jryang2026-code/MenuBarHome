@@ -224,10 +224,6 @@ _Avoid_: Custom device group（手动自定义分组）
 语音或文本指令涉及 2 台及以上目标或任意高风险设备时，在命令栏内联展示的「当前状态 → 目标状态」预览确认卡（`Sources/MijiaCore/AssistantDiffPreview.swift`、`windows/src/core/assistantDiffPreview.ts`）。
 _Avoid_: Toast（瞬时提示）
 
-**AutomationContextStack（自动化上下文栈）**：
-持久化 LIFO 状态栈（`automation_context_stack_v1`，上限 32 帧、12 小时有效期；`Sources/MijiaCore/AutomationContextStack.swift`、`windows/src/core/automationContextStack.ts`），仅记录触发自动化进入时改动的电源状态，在上下文退出且未被人工接管时恢复原状。
-_Avoid_: Undo banner（手动撤销横幅）
-
 **HotkeyBinding（自定义全局热键绑定）**：
 绑定到单个设备电源、场景、快捷动作或本地氛围的自定义全局快捷键（双端上限 8 组，`Sources/MijiaCore/HotkeyShortcut.swift`、`windows/src/ui/hotkeyBindings.ts`），执行路径复用面板锁屏拦截与高风险确认，macOS 附带非激活态提示浮层（`Sources/MenuBarMijiaApp/MacOSPrivacyAndHUD.swift` `HotkeyHUDController`）。
 _Avoid_: Panel hotkey（主面板呼出热键）

@@ -1,4 +1,3 @@
-import { AutomationRuleStore } from "../core/automationEngine.js";
 import {
   ALL_CAPABILITY_IDS, DEVICE_CATEGORY_IDS, deviceCategoryForDevice,
   type CapabilityID, type DeviceCategoryID,
@@ -13,14 +12,11 @@ import { capabilitySoftNoticeMessage, type AffectedReferenceItem } from "../core
 import { currentLanguage, tr3, type AppLanguage } from "../core/i18n.js";
 import { applyPauseItemsFromVerdict, previewDeviceCategorySelection, writeMiAccountSelectionMutation, revalidateAfterMiAccountReenable } from "../core/miAccountControl.js";
 import type { SmartDevice } from "../core/models.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore } from "../core/scheduledCommands.js";
 import { buildHostCapabilityContext, hostMiotTypePruneOptions, resolveHostMiSelectionState } from "./cloudRefresh.js";
-import { scheduledCommandIdentity } from "./scheduledCommands.js";
 import type { SettingsEventsHost } from "./settingsEvents.js";
 
 /** The host seams the device-type picker needs; every production host is the app class. */
 export interface DeviceTypeSelectionHost extends SettingsEventsHost {
-  readonly scheduledCommandStore?: ScheduledCommandStore;
   /** Persists one choice. Returns false when nothing was stored, so the caller keeps the old one. */
   setEnabledDeviceCategories?(categories: readonly DeviceCategoryID[], pausedQuickActionIds: readonly string[]): boolean;
 }
@@ -82,24 +78,6 @@ export function deviceTypeSelectionRenderKey(host: DeviceTypeSelectionHost): str
   ]);
 }
 
-function ruleStoreFor(host: DeviceTypeSelectionHost): AutomationRuleStore {
-  const store = (host as { readonly activityCenter?: { readonly automationEngine?: { readonly store?: AutomationRuleStore } } })
-    .activityCenter?.automationEngine?.store;
-  return store ?? new AutomationRuleStore();
-}
-
-function storeFor(host: DeviceTypeSelectionHost): ScheduledCommandStore {
-  const provided = (host as { readonly scheduledCommandStore?: ScheduledCommandStore }).scheduledCommandStore;
-  if (provided) return provided;
-  const fallback = typeof localStorage !== "undefined" ? localStorage : { getItem: () => null, setItem: () => {} };
-  return new ScheduledCommandStore(fallback);
-}
-
-/**
- * The confirmation preview, from the shared P2b verdict engine the connection previews already use.
- * Every call re-reads references and the device index, so what the user confirms is what was just
- * computed — a preview never stands in for the state it described.
- */
 export function deviceTypeSelectionPreview(
   host: DeviceTypeSelectionHost,
   proposedCategories: readonly DeviceCategoryID[],
@@ -107,8 +85,6 @@ export function deviceTypeSelectionPreview(
 ): DeviceTypeSelectionPreview {
   const context = buildHostCapabilityContext(host as unknown as Parameters<typeof buildHostCapabilityContext>[0]);
   const prune = hostMiotTypePruneOptions(host as unknown as Parameters<typeof hostMiotTypePruneOptions>[0]);
-  // Favorites, aliases and the custom order survive a trimmed type; saying so is the difference
-  // between "hidden" and "lost" (architecture.md §B).
   const layout = host.layout;
   const preferences = {
     favoriteDeviceIds: layout?.pinnedDeviceIds ?? [],
@@ -118,9 +94,6 @@ export function deviceTypeSelectionPreview(
   return previewDeviceCategorySelection({
     proposedCategories,
     context,
-    scheduledCommandStore: storeFor(host),
-    activeTimerIdentity: scheduledCommandIdentity(host.settings),
-    ruleStore: ruleStoreFor(host),
     safetyPolicy: { enabledSignals: prune.safetySignals, starredDeviceIds: prune.starredDeviceIds },
     preferences,
     ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
@@ -231,7 +204,7 @@ function previewHtml(host: DeviceTypeSelectionHost, preview: DeviceTypeSelection
   for (const reason of verdict.blockingReasons) {
     lines.push(
       reason.kind === "corruptedReferenceStore"
-        ? tr3("本地的定时或自动化数据读不出来，暂时不能更改设备类型。", "本地的定時或自動化資料讀不出來，暫時不能變更裝置類型。", "Stored timers or automations cannot be read, so the device types cannot change yet.", lang)
+        ? tr3("本地的快捷动作或布局数据读不出来，暂时不能更改设备类型。", "本機的捷徑動作或版面資料讀不出來，暫時不能變更裝置類型。", "Stored quick action or layout data cannot be read, so the device types cannot change yet.", lang)
         : tr3("有引用的归属无法确认，请先处理后再更改设备类型。", "有引用的歸屬無法確認，請先處理後再變更裝置類型。", "A reference's owner cannot be confirmed; resolve it before changing device types.", lang),
     );
   }
@@ -369,31 +342,6 @@ export interface DeviceTypeSelectionApplyOutcome {
   readonly preview: DeviceTypeSelectionPreview;
 }
 
-function readRawStorageItem(key: string): string | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function restoreRawStorageItem(key: string, previous: string | null, restored: boolean): boolean {
-  try {
-    if (typeof localStorage === "undefined") return restored;
-    if (localStorage.getItem(key) === previous) return true;
-    if (previous === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, previous);
-    return true;
-  } catch {
-    return restored;
-  }
-}
-
-/**
- * Writes the draft. The impact preview is recomputed first, so a timer or automation added since the
- * preview cannot slip through; a write that cannot be stored leaves the stored value untouched and
- * reports it, and a pause that cannot be stored puts the previous selection and stores back.
- */
 export function applyDeviceTypeSelection(host: DeviceTypeSelectionHost): DeviceTypeSelectionApplyOutcome {
   const lang = currentLanguage();
   const session = getSession(host);
@@ -427,44 +375,17 @@ export function applyDeviceTypeSelection(host: DeviceTypeSelectionHost): DeviceT
     return { status: "applied", preview };
   }
   const contextHost = host as unknown as Parameters<typeof buildHostCapabilityContext>[0];
-  const timerStore = storeFor(host);
-  const ruleStore = ruleStoreFor(host);
-  const identity = scheduledCommandIdentity(host.settings);
   const needsPause = preview.verdict.itemsToPause.length > 0;
-  const timerSnapshot = needsPause ? timerStore.snapshotQueues() : null;
-  const prevRules = needsPause ? ruleStore.load() : [];
-  const rawTimers = readRawStorageItem(SCHEDULED_COMMANDS_STORAGE_KEY);
-  const rawRules = readRawStorageItem(AutomationRuleStore.storageKey);
-  const restoreReferences = (): boolean => {
-    if (timerSnapshot === null) return true;
-    const timersRestored = restoreRawStorageItem(
-      SCHEDULED_COMMANDS_STORAGE_KEY, rawTimers, timerStore.restoreQueues(timerSnapshot),
-    );
-    const rulesRestored = restoreRawStorageItem(
-      AutomationRuleStore.storageKey, rawRules, ruleStore.save(prevRules),
-    );
-    return timersRestored && rulesRestored;
-  };
-  const rollbackError = tr3(
-    "无法完整恢复定时或自动化，请检查这些项目后再试。",
-    "無法完整恢復定時或自動化，請檢查這些項目後再試。",
-    "Could not fully restore the timers or automations. Check them before retrying.",
-    lang,
-  );
-  const paused = needsPause ? applyPauseItemsFromVerdict({
-    verdict: preview.verdict,
-    scheduledCommandStore: timerStore,
-    ruleStore,
-    activeTimerIdentity: identity,
-    activeConnectionScopes: buildHostCapabilityContext(contextHost).state.selection.enabledConnectionScopes,
-  }) : { ok: true, pausedQuickActionIds: [] };
+  const paused = needsPause
+    ? applyPauseItemsFromVerdict({ verdict: preview.verdict })
+    : { ok: true, pausedQuickActionIds: [] };
   if (!paused.ok) {
-    session.error = restoreReferences() ? tr3(
-      "无法暂停被引用的定时或自动化，设备类型保持原样。",
-      "無法暫停被引用的定時或自動化，裝置類型維持原樣。",
-      "Could not pause the affected timers or automations. Device types are unchanged.",
+    session.error = tr3(
+      "无法暂停被引用的快捷动作，设备类型保持原样。",
+      "無法暫停被引用的捷徑動作，裝置類型維持原樣。",
+      "Could not pause the affected quick actions. Device types are unchanged.",
       lang,
-    ) : rollbackError;
+    );
     return { status: "pauseFailed", preview };
   }
   const written = host.setEnabledDeviceCategories
@@ -477,18 +398,18 @@ export function applyDeviceTypeSelection(host: DeviceTypeSelectionHost): DeviceT
         }),
       });
   if (!written) {
-    session.error = restoreReferences() ? tr3(
+    session.error = tr3(
       "本地设置暂时无法保存，设备类型保持原样。请检查磁盘空间或重启应用后再试。",
       "本機設定暫時無法儲存，裝置類型保持原樣。請檢查磁碟空間或重新啟動應用程式後再試。",
       "Could not save the setting, so the device types are unchanged. Check disk space or restart the app and try again.",
       lang,
-    ) : rollbackError;
+    );
     return { status: "saveFailed", preview };
   }
   if (host.settings.connectionMode === "demo" && draft.categories.some((id) => !previous.includes(id))) {
     const context = buildHostCapabilityContext(contextHost);
     if (!context.dualSourceEnabled) {
-      revalidateAfterMiAccountReenable({ context, scheduledCommandStore: timerStore, activeTimerIdentity: identity, ruleStore });
+      revalidateAfterMiAccountReenable({ context });
     }
   }
   session.mode = null;

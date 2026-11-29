@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 import {
-  DelayPhrase,
   LocalIntentParser,
   ManualControlPolicy,
   ModelActionPolicy,
@@ -18,22 +17,9 @@ import {
   isValveDevice,
 } from "../src/core/assistant/deviceCategory.js";
 import { HomeAssistantSynthesizer } from "../src/core/homeAssistant.js";
-import type { DeviceIntent, SmartDevice } from "../src/core/models.js";
-import {
-  SCHEDULED_COMMANDS_STORAGE_KEY,
-  ScheduledCommandStore,
-  missingScheduledCommandTargets,
-} from "../src/core/scheduledCommands.js";
+import type { SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { handlePanelKey } from "../src/ui/panelKeyboard.js";
-import {
-  confirmMissedScheduledCommand,
-  markTimerSnapshotReady,
-  processScheduledCommands,
-} from "../src/ui/scheduledCommands.js";
-import {
-  runWithScheduledTimerTickExemption,
-} from "../src/ui/speechGuard.js";
 
 function makeLight(id: string, name: string, room = "书房", isOn = false): SmartDevice {
   return {
@@ -202,17 +188,8 @@ describe("A3c Home Assistant humidifier.* and valve.* category alignment", () =>
   });
 });
 
-describe("A10 Chinese numeral delays (1..99, compound, trailing) & cross-home scheduled command guard", () => {
-  let dom: Window | null = null;
-
-  afterEach(async () => {
-    if (dom) {
-      await closeTestWindow(dom);
-      dom = null;
-    }
-  });
-
-  it("parses general 1..99 Chinese numerals, compound durations, and trailing delays within <= 86400s", () => {
+describe("A10 Chinese numerals and Traditional Chinese local intents", () => {
+  it("parses general 1..99 Chinese numerals and Traditional Chinese device commands", () => {
     assert.equal(spokenChineseNumber("十"), 10);
     assert.equal(spokenChineseNumber("十五"), 15);
     assert.equal(spokenChineseNumber("二十"), 20);
@@ -220,44 +197,6 @@ describe("A10 Chinese numeral delays (1..99, compound, trailing) & cross-home sc
     assert.equal(spokenChineseNumber("四十五"), 45);
     assert.equal(spokenChineseNumber("九十九"), 99);
     assert.equal(spokenChineseNumber("零五"), 5);
-
-    assert.deepEqual(DelayPhrase.extract("二十五分钟后打开书房台灯"), {
-      seconds: 1500,
-      remainder: "打开书房台灯",
-    });
-    assert.deepEqual(DelayPhrase.extract("四十五秒后关灯"), {
-      seconds: 45,
-      remainder: "关灯",
-    });
-    assert.deepEqual(DelayPhrase.extract("九十九分钟后关空调"), {
-      seconds: 5940,
-      remainder: "关空调",
-    });
-    assert.deepEqual(DelayPhrase.extract("一个半小时后关灯"), {
-      seconds: 5400,
-      remainder: "关灯",
-    });
-    assert.deepEqual(DelayPhrase.extract("过十五分钟关闭客厅主灯"), {
-      seconds: 900,
-      remainder: "关闭客厅主灯",
-    });
-    assert.deepEqual(DelayPhrase.extract("把空调关掉 30分钟后"), {
-      seconds: 1800,
-      remainder: "把空调关掉",
-    });
-    assert.deepEqual(DelayPhrase.extract("把空调关掉 二十五分钟后"), {
-      seconds: 1500,
-      remainder: "把空调关掉",
-    });
-    assert.deepEqual(DelayPhrase.extract("把空调关掉，15分钟后"), {
-      seconds: 900,
-      remainder: "把空调关掉",
-    });
-    assert.equal(DelayPhrase.extract("二十四小时后关灯")?.seconds, 86400);
-    assert.equal(DelayPhrase.extract("二十五小时后关灯"), null);
-    assert.equal(DelayPhrase.extract("关灯 二十五小时后"), null);
-    assert.equal(DelayPhrase.extract("关灯 90000秒后"), null);
-    assert.equal(DelayPhrase.extract("10分钟关灯"), null);
 
     const tradDevices: SmartDevice[] = [
       makeLight("living-light", "客厅主灯", "客厅", true),
@@ -269,165 +208,6 @@ describe("A10 Chinese numeral delays (1..99, compound, trailing) & cross-home sc
     assert.deepEqual(LocalIntentParser.parse("打開書房檯燈", tradDevices, [])?.intents, [
       { targetId: "study-lamp", operation: { kind: "power", isOn: true } },
     ]);
-    assert.deepEqual(DelayPhrase.extract("二十分鐘後關閉書房檯燈"), {
-      seconds: 1200,
-      remainder: "關閉書房檯燈",
-    });
-    assert.deepEqual(
-      LocalIntentParser.parse(
-        DelayPhrase.extract("二十分鐘後關閉書房檯燈")!.remainder,
-        tradDevices,
-        [],
-      )?.intents,
-      [{ targetId: "study-lamp", operation: { kind: "power", isOn: false } }],
-    );
-  });
-
-  it("parks due cross-home timers into missedScheduledCommands instead of dispatching or erroring (ADR-0019)", async () => {
-    const mem = new Map<string, string>();
-    const store = new ScheduledCommandStore(
-      {
-        getItem: (k) => mem.get(k) ?? null,
-        setItem: (k, v) => {
-          mem.set(k, v);
-        },
-      },
-      1_000,
-    );
-    store.queue("xiaomi:cn:u1").scheduledCommands.push({
-      id: "home_a_timer",
-      command: "关闭书房台灯",
-      reply: "25 分钟后：关闭书房台灯",
-      delaySeconds: 1500,
-      fireTimestampMs: 2_000,
-      intents: [{ targetId: "did_home_a_lamp", operation: { kind: "power", isOn: false } }],
-    });
-    store.persist();
-
-    const dueInHomeB = store.takeDue("xiaomi:cn:u1", true, 2_500, new Set(["did_home_b_ac"]));
-    assert.deepEqual(dueInHomeB, []);
-    assert.equal(store.queue("xiaomi:cn:u1").scheduledCommands.length, 0);
-    assert.equal(store.queue("xiaomi:cn:u1").missedScheduledCommands.length, 1);
-    assert.equal(store.queue("xiaomi:cn:u1").missedScheduledCommands[0]?.id, "home_a_timer");
-    dom = mountTestWindow({ stubInterval: true });
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({
-        connectionMode: "xiaomiCloud",
-        hasCompletedOnboarding: true,
-        autoCheckUpdates: false,
-      }),
-    );
-
-    const app = new MenuMijiaWindowsApp(document.querySelector<HTMLElement>("#app")!);
-    app.settings.miSession = {
-      userId: "10001",
-      cUserId: "c10001",
-      ssecurity: "sec",
-      serviceToken: "tok",
-      passToken: "pass",
-      region: "cn",
-    };
-    app.timerCredentialsReady = true;
-
-    const homeALamp = makeLight("did_home_a_lamp", "书房台灯", "书房", true);
-    const homeBLamp = makeLight("did_home_b_lamp", "度假屋顶灯", "客厅", true);
-    app.devices = [homeALamp];
-    app.scenes = [];
-    markTimerSnapshotReady(app);
-
-    const executed: DeviceIntent[][] = [];
-    app.executeIntents = async (intents) => {
-      executed.push([...intents]);
-      return true;
-    };
-
-    await app.handleNaturalCommand("二十五分钟后关闭书房台灯");
-    assert.equal(app.scheduledCommands.length, 1);
-    assert.equal(app.scheduledCommands[0]?.delaySeconds, 1500);
-    const armed = app.scheduledCommands[0]!;
-    app.replyBanner = null;
-    app.devices = [homeBLamp];
-    markTimerSnapshotReady(app);
-    assert.deepEqual(missingScheduledCommandTargets(armed, app.devices, app.scenes), ["did_home_a_lamp"]);
-    const originalPersist = app.scheduledCommandStore.persist.bind(app.scheduledCommandStore);
-    let persistCallCount = 0;
-    app.scheduledCommandStore.persist = () => {
-      persistCallCount += 1;
-      if (persistCallCount > 1) return false;
-      return originalPersist();
-    };
-    const changed = runWithScheduledTimerTickExemption(() =>
-      processScheduledCommands(app, armed.fireTimestampMs + 100),
-    );
-    await setImmediate();
-    app.scheduledCommandStore.persist = originalPersist;
-    assert.equal(persistCallCount, 1);
-    assert.equal(changed, true);
-    assert.equal(executed.length, 0, "must never blindly dispatch missing target in Home B");
-    assert.equal(app.replyBanner, null, "must not surface an error banner when parking cross-home timer");
-    assert.equal(app.scheduledCommands.length, 0);
-    assert.equal(app.missedScheduledCommands.length, 1);
-    assert.equal(app.missedScheduledCommands[0]?.id, armed.id);
-    assert.ok(
-      localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY)?.includes(armed.id),
-      "missed timer is durably persisted to storage",
-    );
-    await confirmMissedScheduledCommand(app, armed.id);
-    await setImmediate();
-    assert.equal(executed.length, 0);
-    assert.equal(app.missedScheduledCommands.length, 1);
-    app.devices = [homeALamp];
-    markTimerSnapshotReady(app);
-    await confirmMissedScheduledCommand(app, armed.id);
-    await setImmediate();
-    assert.equal(executed.length, 1);
-    assert.deepEqual(executed[0], armed.intents);
-    assert.equal(app.missedScheduledCommands.length, 0);
-    assert.equal(
-      localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY)?.includes(armed.id) ?? false,
-      false,
-    );
-
-    const l1 = makeLight("did_l1", "灯一", "客厅", true);
-    const l2 = makeLight("did_l2", "灯二", "客厅", true);
-    const l3 = makeLight("did_l3", "灯三", "客厅", true);
-    const l4 = makeLight("did_l4", "灯四", "卧室", true);
-    app.devices = [l1, l2, l3, l4];
-    markTimerSnapshotReady(app);
-    const sentEntities: string[] = [];
-    delete (app as { executeIntents?: unknown }).executeIntents;
-    app.applyCommand = async (cmd) => {
-      await setImmediate();
-      if (cmd.kind === "setLightPower") sentEntities.push(cmd.entityId);
-      return true;
-    };
-    app.scheduledCommands = [
-      {
-        id: "timer_3lights",
-        command: "关客厅灯",
-        reply: "1 分钟后：关客厅灯",
-        delaySeconds: 60,
-        fireTimestampMs: 1_000,
-        intents: [
-          { targetId: "did_l1", operation: { kind: "power", isOn: false } },
-          { targetId: "did_l2", operation: { kind: "power", isOn: false } },
-          { targetId: "did_l3", operation: { kind: "power", isOn: false } },
-        ],
-      },
-      {
-        id: "timer_4thlight",
-        command: "关灯四",
-        reply: "1 分钟后：关灯四",
-        delaySeconds: 60,
-        fireTimestampMs: 1_000,
-        intents: [{ targetId: "did_l4", operation: { kind: "power", isOn: false } }],
-      },
-    ];
-    app.scheduledCommandStore.persist();
-    runWithScheduledTimerTickExemption(() => processScheduledCommands(app, 2_000));
-    for (let i = 0; i < 12; i += 1) await setImmediate();
-    assert.deepEqual(sentEntities.sort(), ["did_l1", "did_l2", "did_l3", "did_l4"]);
   });
 });
 

@@ -95,14 +95,10 @@ extension ControlCenterPanel {
     var activityStack: some View {
         ActivityStackView(
             activities: store.panelActivities,
-            missedTimers: store.missedScheduledCommands,
             store: store,
             isExpanded: $activitiesExpanded,
             dismiss: store.dismissActivity,
             clear: store.clearDismissibleActivities,
-            runMissedTimer: { id in Task { await store.runMissedScheduledCommand(id: id) } },
-            confirmMissedTimer: { id in Task { await store.confirmScheduledCommandSource(id: id) } },
-            dismissMissedTimer: { id in store.dismissMissedScheduledCommand(id: id) },
             label: { PanelActivityCard.label($0, devices: store.devices) }
         ) { activity in
             PanelActivityCard.content(activity, store: store, theme: .liquidGlass) { kind in
@@ -126,16 +122,12 @@ extension ClassicControlCenterPanel {
     var activityStack: some View {
         ActivityStackView(
             activities: store.panelActivities,
-            missedTimers: store.missedScheduledCommands,
             store: store,
             isExpanded: $activitiesExpanded,
             expandedViewportHeight: activityViewportHeight,
             theme: .classic,
             dismiss: store.dismissActivity,
             clear: store.clearDismissibleActivities,
-            runMissedTimer: { id in Task { await store.runMissedScheduledCommand(id: id) } },
-            confirmMissedTimer: { id in Task { await store.confirmScheduledCommandSource(id: id) } },
-            dismissMissedTimer: { id in store.dismissMissedScheduledCommand(id: id) },
             label: { PanelActivityCard.label($0, devices: store.devices) }
         ) { activity in
             PanelActivityCard.content(activity, store: store, theme: .classic) { kind in

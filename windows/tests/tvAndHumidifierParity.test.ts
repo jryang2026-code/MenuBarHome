@@ -4,11 +4,6 @@ import type { Window } from "happy-dom";
 
 import { deviceCategory } from "../src/core/assistant/deviceCategory.js";
 import { IntentValidator, LocalIntentParser } from "../src/core/assistant/intent.js";
-import {
-  AutomationEngine,
-  createAutomationRule,
-  type AutomationExecutionHost,
-} from "../src/core/automationEngine.js";
 import { applyCommandToDevices, inverseCommands } from "../src/core/commandEffects.js";
 import {
   HomeAssistantSynthesizer,
@@ -28,12 +23,10 @@ import {
   hasDetailDrawer,
   isDeviceActiveOn,
   joinsAllOffByDefault,
-  type DeviceCommand,
   type SmartDevice,
   type TvSpec,
 } from "../src/core/models.js";
 import { cancelDelayedReadBack } from "../src/core/optimisticLock.js";
-import type { KeyValueStorageLike } from "../src/core/safetyAndHealth.js";
 import { refreshHADevices } from "../src/ui/cloudRefresh.js";
 import { executeIntents } from "../src/ui/intentExecution.js";
 import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
@@ -646,71 +639,6 @@ describe("Windows TV and humidifier parity (#29)", () => {
       inverseCommands(humWo, { kind: "setHumidity", entityId: "miot:did-hum-wo:2", percent: 60 }),
       [{ kind: "setSwitch", entityId: "miot:did-hum-wo:2", isOn: false }],
     );
-
-    const memStore = new Map<string, string>();
-    const kv: KeyValueStorageLike = {
-      getItem: (k) => memStore.get(k) ?? null,
-      setItem: (k, v) => {
-        memStore.set(k, v);
-      },
-      removeItem: (k) => {
-        memStore.delete(k);
-      },
-    };
-    const engine = new AutomationEngine(kv);
-    const appliedAutoCommands: DeviceCommand[] = [];
-    const lightDev: SmartDevice = {
-      id: "light-study",
-      name: "书房吸顶灯",
-      roomId: "r2",
-      roomName: "书房",
-      model: "yeelink.light.ceil1",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.study",
-        isOn: false,
-        brightnessPercent: 80,
-        colorTempKelvin: null,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-        powerWritable: true,
-        brightnessWritable: true,
-        colorWritable: false,
-      },
-    };
-    const autoHost: AutomationExecutionHost = {
-      devices: [humWo, lightDev],
-      scenes: [],
-      deviceFacets: miHome.deviceFacets,
-      settings: { connectionMode: "xiaomiCloud" },
-      applyCommand: async (cmd) => {
-        appliedAutoCommands.push(cmd);
-        return true;
-      },
-    };
-    const tempRule = createAutomationRule({
-      id: "rule-hum-temp",
-      trigger: "sensorThreshold",
-      triggerOptions: {
-        sensorCondition: {
-          deviceId: "did-hum-wo",
-          metric: "temperature",
-          comparison: "gt",
-          threshold: 28,
-        },
-      },
-      action: {
-        kind: "devices",
-        deviceIds: ["light-study"],
-        isOn: true,
-      },
-    });
-    const runs = await engine.dispatchEvent(autoHost, { kind: "tick" }, { rules: [tempRule], nowMs: 1_700_000_010_000 });
-    assert.equal(runs.length, 1);
-    assert.deepEqual(appliedAutoCommands, [{ kind: "setLightPower", entityId: "light.study", isOn: true }]);
 
     activeDom = mountTestWindow({ stubInterval: true });
     const { MenuMijiaWindowsApp } = await import("../src/ui/app.js");

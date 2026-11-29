@@ -57,13 +57,6 @@ function startFluentDemo(): MenuMijiaWindowsApp {
   return app;
 }
 
-async function flushTimerLoopTick(): Promise<void> {
-  for (const handler of [...capturedIntervals.values()]) {
-    handler();
-  }
-  await setImmediate();
-}
-
 async function flushPendingTimeouts(): Promise<void> {
   for (const [id, entry] of [...capturedTimeouts.entries()]) {
     capturedTimeouts.delete(id);
@@ -1056,83 +1049,6 @@ describe("Credentials move out of localStorage (#28)", () => {
   });
 });
 
-describe("Timers the PC slept through (#22)", () => {
-  it("holds an overdue timer until 立即执行 is tapped", async () => {
-    startDemo();
-    const before = tile("light.study_desk");
-    await command("10分钟后关闭书房台灯");
-    assert.match(document.body.textContent ?? "", /已设定 10 分钟后执行「关闭书房台灯」/);
-    const realNow = Date.now;
-    Date.now = () => realNow() + 3 * 3600 * 1000;
-    try {
-      await flushTimerLoopTick();
-      assert.match(document.body.textContent ?? "", /已错过定时：关闭书房台灯/);
-      assert.equal(tile("light.study_desk"), before);
-      await click("[data-run-missed]");
-      await setImmediate();
-      assert.match(tile("light.study_desk"), /已关闭/);
-      assertMissing(document.querySelector("[data-run-missed]"));
-    } finally {
-      Date.now = realNow;
-    }
-  });
-
-  it("resolves a bare 关灯 against the room shown when the timer was set", async () => {
-    startDemo();
-    await click('[data-room="客厅"]');
-    await command("10分钟后关灯");
-    assert.match(document.body.textContent ?? "", /已设定 10 分钟后执行「关灯」/);
-    assert.match(tile("light.living_ceiling"), /已开启/);
-    await click('[data-room="全部"]');
-    const realNow = Date.now;
-    Date.now = () => realNow() + 3 * 3600 * 1000;
-    try {
-      await flushTimerLoopTick();
-      assert.match(document.body.textContent ?? "", /已错过定时：关灯/);
-      await click("[data-run-missed]");
-      await setImmediate();
-      assert.match(tile("light.living_ceiling"), /已关闭/);
-      assert.match(tile("light.study_desk"), /已开启/);
-    } finally {
-      Date.now = realNow;
-    }
-  });
-
-  it("keeps a learned phrase's devices when the same phrase is scheduled", async () => {
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      learnedShortcuts: [{
-        phrase: "关灯",
-        reply: "已关闭书房台灯",
-        intents: [{ targetId: "light.study_desk", operation: { kind: "power", isOn: false } }],
-        learnedAt: new Date().toISOString(),
-      }],
-    }));
-    new MenuMijiaWindowsApp(element("#app"));
-    await setImmediate();
-
-    await click('[data-room="客厅"]');
-    await command("10分钟后关灯");
-    assert.match(document.body.textContent ?? "", /已设定 10 分钟后执行「关灯」/);
-    assert.match(tile("light.living_ceiling"), /已开启/);
-
-    const realNow = Date.now;
-    Date.now = () => realNow() + 3 * 3600 * 1000;
-    try {
-      await flushTimerLoopTick();
-      assert.match(document.body.textContent ?? "", /已错过定时：关灯/);
-      await click("[data-run-missed]");
-      await setImmediate();
-      await click('[data-room="全部"]');
-      assert.match(tile("light.study_desk"), /已关闭/);
-      assert.match(tile("light.living_ceiling"), /已开启/);
-    } finally {
-      Date.now = realNow;
-    }
-  });
-});
-
 describe("Bare category commands (#273)", () => {
   it("关灯 with several lights on offers the lit lights and one 全部关掉", async () => {
     startFluentDemo();
@@ -1223,16 +1139,6 @@ describe("Bare category commands (#273)", () => {
     assertMissing(document.querySelector("[data-suggestion-id]"));
     assert.match(tile("light.living_ceiling"), /已关闭/);
     assert.match(tile("light.study_desk"), /已关闭/);
-  });
-
-  it("a delayed 关灯 that needs a choice sets no timer and runs nothing", async () => {
-    startDemo();
-    await command("10分钟后关灯");
-    assert.match(document.body.textContent ?? "", /开着：客厅吸顶灯、书房台灯。请说出房间或设备名/);
-    assertMissing(document.querySelector("[data-suggestion-id]"));
-    assert.doesNotMatch(document.body.textContent ?? "", /剩余/);
-    assert.match(tile("light.living_ceiling"), /已开启/);
-    assert.match(tile("light.study_desk"), /已开启/);
   });
 
   it("关监控 asks confirmation for the only camera that is on (B3) and leaves the rest alone", async () => {
@@ -1468,18 +1374,6 @@ describe("Bare category opens (#274)", () => {
       ["heat.study", "heat.study_desk"],
     );
     assert.match(document.body.textContent ?? "", /已打开书房电暖器、书房暖风机/);
-  });
-
-  it("does not schedule an unconfirmed high-risk open", async () => {
-    const app = await startWithDevices([
-      plug("plug.study", "书房插座", "study", "书房"),
-      plug("plug.living", "客厅插座", "living", "客厅", true),
-    ]);
-    await command("10分钟后打开插座");
-    assert.match(document.body.textContent ?? "", /高风险设备需要先确认，未设定定时/);
-    assert.doesNotMatch(document.body.textContent ?? "", /已设定 10 分钟后执行/);
-    assert.equal(app.scheduledCommands.length, 0);
-    assert.match(tile("plug.study"), /已断电/);
   });
 });
 
@@ -3070,7 +2964,7 @@ describe("Home Assistant source", () => {
       haBaseURL: "http://localhost:8123",
       hasCompletedOnboarding: true,
     }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
+    new MenuMijiaWindowsApp(element("#app"));
     await waitFor(() => !!document.querySelector('[data-toggle-device="study-light"]'));
     assert.deepEqual(snapshots, [undefined]);
 
@@ -3078,16 +2972,6 @@ describe("Home Assistant source", () => {
     assert.deepEqual(snapshots, [undefined, true]);
     await click('[data-toggle-device="study-light"]');
     assert.deepEqual(writes, [true]);
-
-    await app.runScheduledCommand({
-      id: "ha-reconnect-timer",
-      command: "打开书房灯",
-      reply: "好",
-      delaySeconds: 60,
-      fireTimestampMs: Date.now(),
-      intents: [{ targetId: "study-light", operation: { kind: "power", isOn: true } }],
-    });
-    assert.deepEqual(writes, [true, undefined]);
   });
 
   function startHA(failedSnapshot = false, cached = failedSnapshot, token = "controlled-token"): { calls: string[]; failCommand: () => void } {
@@ -5876,19 +5760,8 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.ok(document.querySelector('[data-suggestion-id="bare:on:plug.study_socket"]'));
   });
 
-  it("cancels All Off when a pending schedule redraws the button", async () => {
-    const ticks: Array<() => void> = [];
-    Object.defineProperty(window, "setInterval", {
-      configurable: true,
-      value: (handler: TimerHandler, timeout?: number) => {
-        if (timeout === 1000 && typeof handler === "function") ticks.push(() => { handler(); });
-        return ticks.length;
-      },
-    });
+  it("cancels All Off when an undo countdown redraws the button", async () => {
     const app = startDemoApp();
-    await command("10分钟后关闭书房台灯");
-    assert.ok(app.scheduledCommands.length > 0);
-    assert.ok(ticks.length > 0);
     let calls = 0;
     const run = app.executeIntents.bind(app);
     app.executeIntents = async (...args) => {
@@ -5898,7 +5771,7 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     const before = element("#btn-all-off");
     before.focus();
     pressHoldKey(before, " ", "keydown");
-    for (const tick of ticks) tick();
+    app.render();
     const replaced = element("#btn-all-off");
     assert.ok(replaced !== before);
     pressHoldKey(replaced, " ", "keyup");

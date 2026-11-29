@@ -27,8 +27,8 @@ extension PanelPresentationTests {
 @Suite("Pre-release macOS UI & integration fixes", .serialized)
 struct PreReleaseMacOSUIFixesTests {
 
-    @Test("Quick-index keyboard navigation, SliderStepSnap bounds, URL toggle state check, UnsupportedDeviceScanner invalidation, favorite reorder, and AutomationEngine polling check")
-    func quickIndexSliderStepUrlToggleScannerFavoritesAndPolling() async throws {
+    @Test("Quick-index keyboard navigation, SliderStepSnap bounds, URL toggle state check, UnsupportedDeviceScanner invalidation, and favorite reorder")
+    func quickIndexSliderStepUrlToggleScannerAndFavorites() async throws {
         // One instance for the seed, the store and the assertions: a second
         // `UserDefaults(suiteName:)` reads through cfprefsd and can serve a stale cache (#309).
         let defaults = InMemoryUserDefaults()
@@ -106,12 +106,6 @@ struct PreReleaseMacOSUIFixesTests {
         #expect(favStore.selectRoom("bedroom"))
         favStore.moveFavorite(deviceId: "b2", direction: -1)
         #expect(favStore.favoriteOrder == ["l1", "b2", "b1", "s1"])
-
-        #expect(!AutomationEngine.needsContextPolling([]))
-        #expect(!AutomationEngine.needsContextPolling([AutomationRule(trigger: .cameraInUse, action: .devices(ids: ["d1"], isOn: true), isEnabled: false)]))
-        #expect(!AutomationEngine.needsContextPolling([AutomationRule(trigger: .away, action: .devices(ids: ["d1"], isOn: false), isEnabled: true)]))
-        #expect(AutomationEngine.needsContextPolling([AutomationRule(trigger: .away, action: .devices(ids: ["d1"], isOn: false), isEnabled: true, conditions: AutomationConditions(wifi: .inAny(["HomeWiFi"])))]))
-        #expect(AutomationEngine.needsContextPolling([AutomationRule(trigger: .cameraInUse, action: .devices(ids: ["d1"], isOn: true), isEnabled: true)]))
     }
 
     @Test("HAConnectionSaveGuard, SettingsUnsavedChanges, and settings disclosures preserve credentials and user collapse")
@@ -239,12 +233,12 @@ struct PreReleaseMacOSUIFixesTests {
         controller.install(with: store)
         defer { controller.uninstall() }
         #expect(!controller.isLabelTimerRunning)
-        let now = Date()
-        store.scheduledCommands = [ScheduledCommand(reply: "Lamp off", fireDate: now.addingTimeInterval(30), plan: IntentPlan(intents: [], reply: "Lamp off", source: .local))]
-        controller.updateLabelTimer(now: now)
+        store.toastAutoDismissInterval = nil
+        store.showToast("已保存")
+        controller.updateLabelTimer()
         #expect(controller.isLabelTimerRunning)
-        store.scheduledCommands = []
-        controller.updateLabelTimer(now: now)
+        store.dismissToast()
+        controller.updateLabelTimer()
         #expect(!controller.isLabelTimerRunning)
 
         let light = SmartDevice(id: "l1", name: "客厅灯", roomId: "r1", roomName: "客厅", model: "yeelink.light.lamp4", isOnline: true, kind: .light(LightSpec(entityId: "light.1", isOn: true)))

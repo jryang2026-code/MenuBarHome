@@ -13,7 +13,6 @@ public struct AssistantDiffPreview: Identifiable, Equatable, Sendable {
     public let plan: IntentPlan
     public let items: [AssistantDiffPreviewItem]
     public let utterance: String
-    public let delaySeconds: TimeInterval?
     public let startedAt: Date
     public let controlContextID: UUID
     public let capabilityGeneration: Int
@@ -41,7 +40,7 @@ public struct AssistantDiffPreview: Identifiable, Equatable, Sendable {
 
     static func build(
         plan: IntentPlan, devices: [SmartDevice], scenes: [HomeScene], markedLightIds: Set<String>,
-        utterance: String, delaySeconds: TimeInterval?, startedAt: Date,
+        utterance: String, startedAt: Date,
         controlContextID: UUID, capabilityGeneration: Int
     ) -> AssistantDiffPreview {
         let byId = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -81,7 +80,7 @@ public struct AssistantDiffPreview: Identifiable, Equatable, Sendable {
             ))
         }
         return AssistantDiffPreview(
-            id: UUID(), plan: plan, items: items, utterance: utterance, delaySeconds: delaySeconds,
+            id: UUID(), plan: plan, items: items, utterance: utterance,
             startedAt: startedAt, controlContextID: controlContextID,
             capabilityGeneration: capabilityGeneration, hasHighRiskDevice: items.contains(where: \.isHighRisk),
             hazardProfiles: hazardProfiles

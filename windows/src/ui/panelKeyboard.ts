@@ -120,7 +120,7 @@ export function submitPanelInput(host: MenuMijiaWindowsApp, forceCommand = false
     const restoreFocus = document.activeElement === liveInput;
     if (input) input.value = "";
     if (liveInput) liveInput.value = "";
-    void host.handleNaturalCommand(query, false, true).finally(() => {
+    void host.handleNaturalCommand(query, true).finally(() => {
       if (!restoreFocus || document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== liveInput) return;
       host.root.querySelector<HTMLInputElement>("#command-input")?.focus({ preventScroll: true });
     });

@@ -22,7 +22,6 @@ import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { startTimerLoop, type LifecycleScheduler } from "../src/ui/appLifecycle.js";
-import { markTimerSnapshotReady } from "../src/ui/scheduledCommands.js";
 import { loadSharedCapabilityManifest } from "../src/core/capabilityManifest.js";
 import { resolveCapabilityInstallSelection } from "../src/core/capabilityReferenceVerdict.js";
 import { applyFreshInstallFeatureSwitches } from "../src/core/freshInstallDefaults.js";
@@ -139,7 +138,7 @@ describe("P5b-W acceptance 1: 主动建议 is a switch of its own", () => {
     assert.ok(ambientReads() > 0, "sanity: the enabled path does read the ambient readings");
   });
 
-  it("keeps safety, undo and timers running on the shared tick while suggestions stay off", async () => {
+  it("keeps safety and undo running on the shared tick while suggestions stay off", async () => {
     const app = mountDemoApp();
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = {
@@ -151,7 +150,6 @@ describe("P5b-W acceptance 1: 主动建议 is a switch of its own", () => {
       region: "cn",
     };
     app.settings.proactiveSuggestionsEnabled = false;
-    app.settings.eventAutomationEnabled = false;
     app.refreshDevices = async () => {};
 
     const scheduler = new FakeScheduler();
@@ -171,27 +169,13 @@ describe("P5b-W acceptance 1: 主动建议 is a switch of its own", () => {
         kind: { kind: "sensor", battery: 10, temperature: null, humidity: null },
       },
     ];
-    let ranScheduled = 0;
-    app.runScheduledCommand = async () => {
-      ranScheduled += 1;
-    };
 
     const stopLoop = startTimerLoop(app, { scheduler, intervalMs: 1000 });
     try {
       await settle();
-      markTimerSnapshotReady(app);
+      app.timerSnapshot = { identity: JSON.stringify(["xiaomiCloud", "10001", "cn"]), sourceRevision: app.sourceRevision };
 
       app.lastUndoAction = { summary: "关闭书房台灯", steps: [], expiresAtMs: scheduler.now() + 1_000 };
-      app.scheduledCommands = [
-        {
-          id: "sched-p5bw",
-          command: "关闭书房台灯",
-          intents: [],
-          delaySeconds: 2,
-          fireTimestampMs: scheduler.now() + 2_000,
-          reply: "已定时关闭书房台灯",
-        },
-      ];
 
       for (let i = 0; i < 4; i += 1) {
         scheduler.advanceBy(1_000);
@@ -200,7 +184,6 @@ describe("P5b-W acceptance 1: 主动建议 is a switch of its own", () => {
 
       assert.deepEqual(currentProactiveSuggestions(app), [], "nothing is prompted or counted");
       assert.equal(app.lastUndoAction, null, "undo expiry still runs");
-      assert.equal(ranScheduled, 1, "scheduled commands still fire");
       assert.ok(
         center.recentSafetyAlerts.some((entry) => entry.alert.category === "lowBattery"),
         "safety alert evaluation still runs",
@@ -219,12 +202,11 @@ describe("P5b-W acceptance 2: fresh installs follow the manifest, upgrades keep 
     resolveCapabilityInstallSelection(evidence, manifest);
 
   it("resolves the manifest defaults for a brand-new install", () => {
-    const settings: { proactiveSuggestionsEnabled?: boolean; eventAutomationEnabled?: boolean } = {};
+    const settings: { proactiveSuggestionsEnabled?: boolean } = {};
     const outcome = applyFreshInstallFeatureSwitches(settings, resolve({}));
     assert.equal(outcome.applied, true);
     assert.equal(settings.proactiveSuggestionsEnabled, true, "proactive-suggestions defaults on");
-    assert.equal(settings.eventAutomationEnabled, true);
-    assert.deepEqual([...outcome.changedSwitches].sort(), ["eventAutomationEnabled", "proactiveSuggestionsEnabled"]);
+    assert.deepEqual([...outcome.changedSwitches].sort(), ["proactiveSuggestionsEnabled"]);
   });
 
   it("leaves every other install mode and every explicit choice alone", () => {
@@ -259,7 +241,7 @@ describe("P5b-W acceptance 2: fresh installs follow the manifest, upgrades keep 
     assert.equal(fresh.mode, "freshInstall");
     assert.deepEqual(
       [...fresh.selection.enabledFeatures].sort(),
-      ["camera-live", "event-automation", "plug-energy", "proactive-suggestions", "sensor-history"],
+      ["camera-live", "plug-energy", "proactive-suggestions", "sensor-history"],
     );
   });
 

@@ -34,7 +34,6 @@ import {
   extractChineseNumericOps,
   longestFirst,
   normalizeChineseUtterance,
-  spokenChineseNumber,
   strippedRawSceneText,
   strippedSceneText,
   toSimplifiedChinese,
@@ -44,198 +43,11 @@ import { deviceCategory, isAssistantControllable, type IntentCategory } from "./
 
 import { answerStateQuery, isPoliteActionQuestion, parseStateQuery, removingPoliteWrappers } from "./stateQuery.js";
 
-// MARK: - Spoken Delay & Undo Phrases
-
-export interface ParsedDelay {
-  readonly seconds: number;
-  readonly remainder: string;
-}
-
-export interface SuggestionDelaySpec {
-  readonly seconds: number;
-  readonly label: string;
-  readonly command?: string;
-}
-
-const DELAY_SUGGESTION_PREFIX = "delay:";
+// MARK: - Undo Phrases
 
 export function normalizeSceneName(raw: string): string {
   return raw.replace(/\s+/g, " ").trim();
 }
-
-function parseDelayedSuggestionId(rawId: string): {
-  readonly seconds: number;
-  readonly label: string;
-  readonly command: string;
-  readonly baseId: string;
-} | null {
-  if (!rawId.startsWith(DELAY_SUGGESTION_PREFIX)) return null;
-  const rest = rawId.slice(DELAY_SUGGESTION_PREFIX.length);
-  const firstColon = rest.indexOf(":");
-  if (firstColon <= 0) return null;
-  const seconds = Number(rest.slice(0, firstColon));
-  if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  const afterSeconds = rest.slice(firstColon + 1);
-  const secondColon = afterSeconds.indexOf(":");
-  if (secondColon < 0) return null;
-  const encodedLabel = afterSeconds.slice(0, secondColon);
-  const afterLabel = afterSeconds.slice(secondColon + 1);
-  const thirdColon = afterLabel.indexOf(":");
-  if (thirdColon < 0) return null;
-  const encodedCommand = afterLabel.slice(0, thirdColon);
-  const baseId = afterLabel.slice(thirdColon + 1);
-  if (!baseId) return null;
-  let label = "";
-  let command = "";
-  try {
-    label = decodeURIComponent(encodedLabel);
-    command = decodeURIComponent(encodedCommand);
-  } catch {
-    return null;
-  }
-  return {
-    seconds,
-    label: label || `${DelayPhrase.formatDelay(seconds)}后`,
-    command,
-    baseId,
-  };
-}
-
-export function suggestionBaseId(id: string): string {
-  return parseDelayedSuggestionId(id)?.baseId ?? id;
-}
-
-export function getSuggestionDelaySpec(suggestion: Pick<AssistantSuggestion, "id">): SuggestionDelaySpec | null {
-  const parsed = parseDelayedSuggestionId(suggestion.id);
-  if (!parsed) return null;
-  return {
-    seconds: parsed.seconds,
-    label: parsed.label,
-    ...(parsed.command ? { command: parsed.command } : {}),
-  };
-}
-
-export function withSuggestionDelay(
-  suggestion: AssistantSuggestion,
-  spec: { readonly seconds: number; readonly label?: string; readonly command?: string },
-): AssistantSuggestion {
-  const seconds = Number.isFinite(spec.seconds) ? Math.max(1, Math.min(86400, Math.round(spec.seconds))) : 1;
-  const label = (spec.label ?? `${DelayPhrase.formatDelay(seconds)}后`).trim();
-  const existing = getSuggestionDelaySpec(suggestion);
-  const existingPrefix = existing?.label.trim() ?? "";
-  let rootTitle = suggestion.title;
-  if (existingPrefix && rootTitle.startsWith(`${existingPrefix} · `)) {
-    rootTitle = rootTitle.slice(existingPrefix.length + 3);
-  }
-  const title = !label || rootTitle.startsWith(label) ? rootTitle : `${label} · ${rootTitle}`;
-  const baseId = suggestionBaseId(suggestion.id);
-  const command = spec.command ?? existing?.command ?? "";
-  return {
-    ...suggestion,
-    id: `${DELAY_SUGGESTION_PREFIX}${seconds}:${encodeURIComponent(label)}:${encodeURIComponent(command)}:${baseId}`,
-    title,
-  };
-}
-
-function spokenNumber(s: string): number | null {
-  return spokenChineseNumber(s);
-}
-
-const CN_DELAY_NUMBER = "([0-9]+|[零一二两三四五六七八九十]+|半)";
-const CN_DELAY_UNIT = "(个半|个)?(秒钟|秒|分钟|分|小时|钟头)(半)?";
-const CN_DELAY_LEADING = new RegExp(`^(过|等)?${CN_DELAY_NUMBER}\\s*${CN_DELAY_UNIT}(以后|之后|后)?`);
-const CN_DELAY_TRAILING = new RegExp(`[，,\\s]*${CN_DELAY_NUMBER}\\s*${CN_DELAY_UNIT}(以后|之后|后)$`);
-
-function chineseDelaySeconds(m: RegExpExecArray, g: number): number | null {
-  const rawNumber = m[g];
-  const unitWord = m[g + 2];
-  if (!rawNumber || !unitWord) return null;
-  const unitSeconds = unitWord.startsWith("秒") ? 1 : unitWord.startsWith("分") ? 60 : 3600;
-  let value = rawNumber === "半" ? 0.5 : spokenNumber(rawNumber);
-  if (value === null) return null;
-  if (m[g + 1] === "个半" || m[g + 3] === "半") value += 0.5;
-  return value * unitSeconds;
-}
-
-function stripDelayMatch(text: string, m: RegExpExecArray): string {
-  const rest = text.slice(0, m.index) + text.slice(m.index + m[0].length);
-  return rest.replace(/^[，,。\s]+|[，,。\s]+$/g, "");
-}
-
-const CN_CANCEL_PHRASES = [
-  "取消定时", "取消倒计时", "定时取消", "倒计时取消",
-  "定时都取消", "取消所有定时", "取消全部定时",
-  "不要定时", "不要倒计时",
-  "撤销定时", "撤回定时", "清除定时", "清除倒计时",
-  "取消刚才的定时", "取消刚才设的定时", "撤销刚才的定时", "撤回刚才的定时",
-];
-
-const EN_CANCEL_PHRASES = [
-  "cancel timer", "cancel timers", "cancel all timers", "cancel the timer", "cancel that timer",
-  "clear timer", "clear timers", "clear all timers",
-  "stop timer", "stop timers", "stop all timers",
-  "undo timer", "undo timers", "undo the timer", "undo that timer",
-];
-
-function buildDelay(val: number | null, unitMultiplier: number, remainder: string): ParsedDelay | null {
-  const rem = remainder.trim();
-  if (val === null || !Number.isFinite(val) || val <= 0 || !rem) return null;
-  const seconds = Math.round(val * unitMultiplier);
-  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 86400) return null;
-  return { seconds, remainder: rem };
-}
-
-function englishUnitMultiplier(unitRaw: string): number {
-  const u = unitRaw.toLowerCase();
-  return u.startsWith("h") ? 3600 : u.startsWith("m") ? 60 : 1;
-}
-
-export const DelayPhrase = {
-  isCancel(utterance: string): boolean {
-    const lower = utterance.toLowerCase().trim();
-    if (EN_CANCEL_PHRASES.some((p) => lower.includes(p))) return true;
-    const compact = toSimplifiedChinese(utterance).replace(/[\s，。！？、,.!?了吧]/g, "");
-    return CN_CANCEL_PHRASES.some((p) => compact.includes(p));
-  },
-
-  extract(utterance: string): ParsedDelay | null {
-    const trimmed = utterance.trim();
-    const enLead = /^(?:in|after)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b[,\s]*(.+)$/i.exec(trimmed);
-    if (enLead) {
-      return buildDelay(Number(enLead[1]), englishUnitMultiplier(enLead[2] ?? ""), enLead[3] ?? "");
-    }
-    const enTrail = /^(.+?)[,\s]+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\s*$/i.exec(trimmed);
-    if (enTrail) {
-      return buildDelay(Number(enTrail[2]), englishUnitMultiplier(enTrail[3] ?? ""), enTrail[1] ?? "");
-    }
-    const simplified = toSimplifiedChinese(trimmed);
-    const leading = CN_DELAY_LEADING.exec(simplified);
-    if (leading) {
-      // Without 过 / 等 in front or 后 behind, "10分钟" is not a delay ("10分钟关灯" is left alone).
-      const seconds = leading[1] !== undefined || leading[6] !== undefined ? chineseDelaySeconds(leading, 2) : null;
-      if (seconds !== null) return buildDelay(seconds, 1, stripDelayMatch(trimmed, leading));
-    }
-    const trailing = CN_DELAY_TRAILING.exec(simplified);
-    if (trailing) {
-      const seconds = chineseDelaySeconds(trailing, 1);
-      if (seconds !== null) return buildDelay(seconds, 1, stripDelayMatch(trimmed, trailing));
-    }
-    return null;
-  },
-
-  formatDelay(seconds: number): string {
-    const clamped = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds)) : 0;
-    if (clamped < 60) return `${clamped} 秒`;
-    const hours = Math.floor(clamped / 3600);
-    const minutes = Math.floor((clamped % 3600) / 60);
-    const secs = clamped % 60;
-    const parts: string[] = [];
-    if (hours > 0) parts.push(`${hours} 小时`);
-    if (minutes > 0) parts.push(`${minutes} 分钟`);
-    if (secs > 0) parts.push(`${secs} 秒`);
-    return parts.join(" ");
-  },
-};
 
 const CN_UNDO_KEYWORDS = ["撤销", "撤回", "还原", "恢复原样", "恢复原状", "恢复刚才", "取消刚才", "刚才不算"];
 const EN_UNDO_SET = new Set(["undo", "revert", "undo that", "revert that", "cancel that"]);
@@ -244,7 +56,6 @@ const EN_TIMER_EXCLUDE_REGEX = /\b(timers?|countdowns?)\b/i;
 
 export const UndoPhrase = {
   isUndo(utterance: string): boolean {
-    if (DelayPhrase.isCancel(utterance)) return false;
     const lower = utterance.toLowerCase().replace(/^[，。！？、,.!?\s]+|[，。！？、,.!?\s]+$/g, "");
     if (EN_TIMER_EXCLUDE_REGEX.test(lower)) return false;
     if (EN_UNDO_SET.has(lower)) return true;

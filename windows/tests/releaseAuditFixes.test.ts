@@ -25,7 +25,6 @@ import { facetControls } from "../src/core/miCloud/facets.js";
 import { facetValue } from "../src/core/miotFacetText.js";
 import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import { joinsAllOffByDefault, type ApplianceSpec, type FacetControl, type SmartDevice } from "../src/core/models.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore } from "../src/core/scheduledCommands.js";
 import { CredentialVault, serializeMiSession } from "../src/core/secureStore.js";
 
 let dom: Window;
@@ -75,36 +74,6 @@ afterEach(async () => {
 });
 
 describe("Release audit fixes — Core & MIoT parity", () => {
-  it("F35: ScheduledCommandStore salvages valid timers when a sibling entry is corrupt and backs up unreadable raw JSON", () => {
-    const validCmd = {
-      id: "timer-ok",
-      command: "10分钟后关灯",
-      reply: "好的，10 分钟后关闭客厅吸顶灯",
-      delaySeconds: 600,
-      fireTimestampMs: Date.now() + 600_000,
-      intents: [{ targetId: "light-1", operation: { kind: "power", isOn: false } }],
-    };
-    const corruptPayload = JSON.stringify({
-      version: 1,
-      sources: [
-        {
-          identity: "demo",
-          scheduledCommands: [validCmd, { id: "broken-timer", fireTimestampMs: "not-a-number" }],
-          missedScheduledCommands: [],
-        },
-        { identity: "", scheduledCommands: [] },
-      ],
-    });
-    localStorage.setItem(SCHEDULED_COMMANDS_STORAGE_KEY, corruptPayload);
-
-    const store = new ScheduledCommandStore(localStorage);
-    const demoQueue = store.queue("demo");
-    assert.equal(demoQueue.scheduledCommands.length, 1);
-    assert.equal(demoQueue.scheduledCommands[0]?.id, "timer-ok");
-    assert.equal(store.persist(), true);
-    assert.equal(localStorage.getItem(`${SCHEDULED_COMMANDS_STORAGE_KEY}.unreadable`), corruptPayload);
-  });
-
   it("F38: renderMoreSettings preserves exact decimal range step (0.05 / 0.01) instead of rounding to 1 decimal", () => {
     const controls: FacetControl[] = [
       {

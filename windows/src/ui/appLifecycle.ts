@@ -3,8 +3,6 @@ import { finishPanelComposition, handlePanelKey } from "./panelKeyboard.js";
 import { dismissPendingMoodPrompts } from "./moods.js";
 import { handleSettingsSheetEscape } from "./settingsEvents.js";
 import { switchSource } from "./sourceSwitch.js";
-import { processScheduledCommands, scheduledCommandIdentity } from "./scheduledCommands.js";
-import { ScheduledCommandStore, isScheduledCommandsEnabled } from "../core/scheduledCommands.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { resetLocalMiIOHealth } from "../core/miCloud/localMiIO.js";
 import { t } from "../core/i18n.js";
@@ -21,7 +19,7 @@ import {
 } from "../core/updateChecker.js";
 import { credentialsFromSettings, hasCredentials } from "../core/secureStore.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
-import { applyFreshInstallFeatureSwitches, isEventAutomationEnabled } from "../core/freshInstallDefaults.js";
+import { applyFreshInstallFeatureSwitches } from "../core/freshInstallDefaults.js";
 import { setLanguage, resolveLanguage } from "../core/i18n.js";
 import { applyTemperatureUnit } from "../core/temperature.js";
 import { cloudRefreshDue, cloudRefreshIntervalMs } from "../core/pollingPolicy.js";
@@ -51,18 +49,8 @@ import {
 import {
   clearHostActivitiesOnSignOut,
   collapseActivityStackOnHide,
-  dispatchSystemContextEvent,
-  getHostActivityCenter,
-  isFullPanelHost,
   nextBackgroundActivityCadenceMs,
-  notifyDisplayPowerChanged,
-  notifyFocusModeChanged,
-  notifyMediaCaptureChanged,
-  notifyPanelWakeLifecycle,
-  notifySystemSleep,
-  notifySystemWake,
-  syncSystemEventWatchers,
-  tickSafetyHealthAndAutomation,
+  tickSafetyAndHealth,
 } from "./activityStackView.js";
 import { appDiagnosticsLog } from "../core/diagnosticsAndScanner.js";
 import {
@@ -80,7 +68,6 @@ import {
   readAccountIndex,
 } from "../core/miAccountsStore.js";
 import type { MiSession } from "../core/miCloudClient.js";
-import { AutomationRuleStore } from "../core/automationEngine.js";
 import { removeDisconnectedHaFromSelection, removeSignedOutMiAccountFromSelection, revalidateAfterMiAccountReenable } from "../core/miAccountControl.js";
 import { clearHaScopeLifecycle, getHaScopeLifecyclePhase, haConnectionScope, syncHaNativeConnection } from "../core/haTransportGate.js";
 import {
@@ -108,12 +95,9 @@ import {
   hasPendingUrlConfirmation,
   isUndoHoverPaused,
   resumeUndoHoverPause,
-  runWithScheduledTimerTickExemption,
   setPendingMiVaultDeletion,
   shouldKeepPopoverPinned,
 } from "./speechGuard.js";
-
-export { dispatchSystemContextEvent };
 
   /**
    * First run after this version: move the plaintext copy into the Windows Credential
@@ -310,11 +294,6 @@ export async function hydrateCredentials(
         pendingPersistDuringHydration.delete(host);
         void persistCredentials(host);
       }
-      // Every caller — including `retryIdentityMigration`, which replaces `host.settings` from
-      // storage just before this — reaches this point, so the DOM event consumers follow the
-      // settled `eventAutomationEnabled` (a startup default, a reloaded value, or the fresh-install
-      // switch `applyFreshInstallFeatureSwitches` just wrote) instead of the value bound at startup.
-      syncAutomationLifecycle(host);
     }
   }
 
@@ -397,15 +376,10 @@ export async function clearHostSessionAndDualSourceState(
     }
   }
   const fullSettings = host.settings as MenuMijiaWindowsApp["settings"] | undefined;
-  const scheduledCommandStore =
-    host.scheduledCommandStore ?? (typeof localStorage !== "undefined" ? new ScheduledCommandStore(localStorage) : null);
-  if (fullSettings && typeof fullSettings.connectionMode === "string" && scheduledCommandStore) {
+  if (fullSettings && typeof fullSettings.connectionMode === "string") {
     const inspectableHost = host as unknown as DualSourceInspectableHost;
     revalidateAfterMiAccountReenable({
       context: buildHostCapabilityContext(inspectableHost, []),
-      scheduledCommandStore,
-      activeTimerIdentity: scheduledCommandIdentity(fullSettings) ?? null,
-      ruleStore: new AutomationRuleStore(),
     });
   }
   let signOutError: unknown = null;
@@ -828,7 +802,6 @@ export interface ResumeRecoveryHost {
   readonly settings: {
     readonly connectionMode: string;
     readonly miSession: unknown;
-    readonly eventAutomationEnabled?: boolean;
   };
   readonly activeSheet: string;
   readonly isSyncingCloud: boolean;
@@ -1092,8 +1065,6 @@ export class ResumeRecoveryController {
   }
 }
 
-const SUB_MINUTE_SCHEDULE_WINDOW_MS = 60_000;
-
 interface HostLifecycleState {
   disposed: boolean;
   timerIntervalHandle: unknown | null;
@@ -1105,7 +1076,6 @@ interface HostLifecycleState {
   keyDisposers: Array<() => void>;
   recoveryController: ResumeRecoveryController | null;
   recoveryDisposers: Array<() => void>;
-  syncAutomationListeners?: () => void;
 }
 
 const hostLifecycles = new WeakMap<object, HostLifecycleState>();
@@ -1134,14 +1104,12 @@ function clearKeyListeners(state: HostLifecycleState): void {
 }
 
 function clearRecoveryListeners(state: HostLifecycleState): void {
-  state.syncAutomationListeners = undefined;
   state.recoveryController?.dispose();
   state.recoveryController = null;
   for (const stop of state.recoveryDisposers.splice(0)) stop();
 }
 
-function clearTimerInterval(state: HostLifecycleState, host?: unknown): void {
-  const hadTimer = state.timerIntervalHandle !== null || state.timerTimeoutHandle !== null;
+function clearTimerInterval(state: HostLifecycleState): void {
   if (state.timerIntervalHandle !== null && state.timerScheduler) {
     state.timerScheduler.clearInterval(state.timerIntervalHandle);
   }
@@ -1154,11 +1122,6 @@ function clearTimerInterval(state: HostLifecycleState, host?: unknown): void {
   state.lastTimerTickAtMs = null;
   state.timerScheduler = null;
   state.syncTimerSchedule = undefined;
-  if (hadTimer && isFullPanelHost(host)) {
-    const center = getHostActivityCenter(host);
-    center.systemSignalBaseline = null;
-    center.lastSystemPollAtMs = 0;
-  }
 }
 
 export function syncTimerLoopSchedule(host: object): void {
@@ -1170,7 +1133,7 @@ export function disposeAppLifecycle(host: object): void {
   const state = hostLifecycles.get(host);
   if (!state || state.disposed) return;
   state.disposed = true;
-  clearTimerInterval(state, host);
+  clearTimerInterval(state);
   clearRecoveryListeners(state);
   clearKeyListeners(state);
 }
@@ -1182,12 +1145,6 @@ function listen(
 ): () => void {
   target.addEventListener(type, handler);
   return () => target.removeEventListener(type, handler);
-}
-
-export function syncAutomationLifecycle(host: object): void {
-  const state = hostLifecycles.get(host);
-  state?.syncAutomationListeners?.();
-  state?.syncTimerSchedule?.();
 }
 
 export function bindLifecycleRecovery(
@@ -1216,8 +1173,6 @@ export function bindLifecycleRecovery(
     if ((ownerDoc as { readonly visibilityState?: string }).visibilityState === "hidden") {
       // Clearing the flags is not enough: the mounted dialog/expanded list must leave the DOM too.
       if (collapseActivityStackOnHide(host)) host.render?.();
-    } else {
-      notifyPanelWakeLifecycle(host);
     }
     // Showing or hiding the panel is the user touching it: the idle clock restarts here, so the
     // closed-panel stretch never covers a moment the user is here (`setPanelVisible` on macOS).
@@ -1254,7 +1209,6 @@ export function bindLifecycleRecovery(
       return;
     }
     resetLocalMiIOHealth();
-    notifyPanelWakeLifecycle(host);
     state.syncTimerSchedule?.();
     controller.trigger("resume");
   };
@@ -1274,64 +1228,7 @@ export function bindLifecycleRecovery(
       disposeAppLifecycle(host);
     }
   };
-  // Native power callbacks (`system_events.rs`) forward suspend, resume and console-display
-  // changes as DOM events; a 10 s poll cannot see any of them in time.
-  const onSystemSleep = () => {
-    if (state.disposed || !isLifecycleHostAttached(host)) return;
-    notifySystemSleep(host);
-  };
-  const onSystemWake = () => {
-    if (state.disposed || !isLifecycleHostAttached(host)) return;
-    notifySystemWake(host);
-  };
-  const onDisplayPower = (event: Event) => {
-    if (state.disposed || !isLifecycleHostAttached(host)) return;
-    const detail = (event as CustomEvent<{ readonly asleep?: unknown } | null>).detail;
-    notifyDisplayPowerChanged(host, detail?.asleep === true);
-  };
-  const onMediaCapture = (event: Event) => {
-    if (state.disposed || !isLifecycleHostAttached(host)) return;
-    const detail = (
-      event as CustomEvent<{ readonly cameraInUse?: unknown; readonly microphoneInUse?: unknown } | null>
-    ).detail;
-    if (!detail) return;
-    const cameraInUse = typeof detail.cameraInUse === "boolean" ? detail.cameraInUse : undefined;
-    const microphoneInUse =
-      typeof detail.microphoneInUse === "boolean" ? detail.microphoneInUse : undefined;
-    if (cameraInUse === undefined && microphoneInUse === undefined) return;
-    notifyMediaCaptureChanged(host, {
-      ...(cameraInUse !== undefined ? { cameraInUse } : {}),
-      ...(microphoneInUse !== undefined ? { microphoneInUse } : {}),
-    });
-  };
-  const onFocusMode = (event: Event) => {
-    if (state.disposed || !isLifecycleHostAttached(host)) return;
-    const detail = (event as CustomEvent<{ readonly enabled?: unknown } | null>).detail;
-    if (typeof detail?.enabled !== "boolean") return;
-    notifyFocusModeChanged(host, detail.enabled);
-  };
-
-  const automationDisposers: Array<() => void> = [];
-  const stopAutomationListeners = () => {
-    for (const stop of automationDisposers.splice(0)) stop();
-  };
-  state.syncAutomationListeners = () => {
-    if (!isEventAutomationEnabled(host.settings)) {
-      stopAutomationListeners();
-    } else if (automationDisposers.length === 0) {
-      automationDisposers.push(
-        listen(ownerWin, "menumijia:system-sleep", onSystemSleep),
-        listen(ownerWin, "menumijia:system-wake", onSystemWake),
-        listen(ownerWin, "menumijia:display-power", onDisplayPower),
-        listen(ownerWin, "menumijia:media-capture", onMediaCapture),
-        listen(ownerWin, "menumijia:focus-mode", onFocusMode),
-      );
-    }
-    void syncSystemEventWatchers(host);
-  };
-  state.syncAutomationListeners();
   state.recoveryDisposers.push(
-    stopAutomationListeners,
     listen(ownerDoc, "visibilitychange", onVisibilityChange),
     listen(ownerDoc, "resume", onResume),
     listen(ownerWin, "focus", onFocus),
@@ -1569,31 +1466,9 @@ export function bindGlobalKeys(
   };
 }
 
-function nextScheduledCommandDelayMs(host: MenuMijiaWindowsApp, nowMs: number): number | null {
-  if (!isScheduledCommandsEnabled(host.settings)) {
-    return host.scheduledCommandStore?.hasWaitingTimers() ? 0 : null;
-  }
-  if (host.scheduledCommandStore?.hasFeaturePause()) {
-    return 0;
-  }
-  const items = Array.isArray(host.scheduledCommands) ? host.scheduledCommands : [];
-  let minDelayMs: number | null = null;
-  for (const item of items) {
-    const delayMs = Math.max(0, item.fireTimestampMs - nowMs);
-    if (minDelayMs === null || delayMs < minDelayMs) {
-      minDelayMs = delayMs;
-    }
-  }
-  return minDelayMs;
-}
-
 function needsFastTimerInterval(host: MenuMijiaWindowsApp, nowMs: number): boolean {
   if (host.isPanelVisible()) return true;
-  if (!isUndoHoverPaused(host) && host.lastUndoAction && host.lastUndoAction.expiresAtMs > nowMs) {
-    return true;
-  }
-  const schedDelayMs = nextScheduledCommandDelayMs(host, nowMs);
-  return schedDelayMs !== null && schedDelayMs <= SUB_MINUTE_SCHEDULE_WINDOW_MS;
+  return Boolean(!isUndoHoverPaused(host) && host.lastUndoAction && host.lastUndoAction.expiresAtMs > nowMs);
 }
 
 function canScheduleBackgroundCloudRefresh(host: ResumeRecoveryHost): boolean {
@@ -1608,13 +1483,7 @@ function nextHiddenWakeTargetMs(
   intervalMs: number,
 ): number | null {
   let targetMs: number | null = null;
-  const schedDelayMs = nextScheduledCommandDelayMs(host, nowMs);
-  if (schedDelayMs !== null) {
-    targetMs = nowMs + Math.max(1, schedDelayMs);
-  }
   if (canScheduleBackgroundCloudRefresh(host)) {
-    // The wake target follows the same interval the due check uses, so an idle closed panel is woken
-    // at 120 s / 300 s instead of every 60 s once nothing on screen still depends on the poll.
     const pollIntervalMs = cloudRefreshIntervalMs(nowMs, host.isPanelVisible(), pollingDecayInputs(host));
     const anchorMs =
       host.lastCloudRefreshAt !== null && nowMs - host.lastCloudRefreshAt < pollIntervalMs
@@ -1645,7 +1514,7 @@ function nextHiddenWakeTargetMs(
 }
 
 function instrumentHostTimerProperties(host: object, state: HostLifecycleState): void {
-  for (const key of ["lastUndoAction", "scheduledCommands"] as const) {
+  for (const key of ["lastUndoAction"] as const) {
     const desc = Object.getOwnPropertyDescriptor(host, key);
     if (!desc || !desc.configurable || !desc.writable || !("value" in desc)) continue;
     let currentValue = desc.value;
@@ -1668,7 +1537,7 @@ export function startTimerLoop(
   options: { readonly scheduler?: LifecycleScheduler; readonly intervalMs?: number } = {},
 ): () => void {
   const state = ensureLifecycleState(host);
-  clearTimerInterval(state, host);
+  clearTimerInterval(state);
   state.disposed = false;
   instrumentHostTimerProperties(host, state);
 
@@ -1689,19 +1558,15 @@ export function startTimerLoop(
 
     const now = scheduler.now();
     state.lastTimerTickAtMs = now;
-    // An expired undo row is a background change: defer its paint past a gesture. Scheduled
-    // commands that just ran may render at once (CODING_STANDARDS.md section 16).
     let undoExpired = false;
     if (!isUndoHoverPaused(host) && host.lastUndoAction && host.lastUndoAction.expiresAtMs <= now) {
       host.lastUndoAction = null;
       undoExpired = true;
     }
     const miExpiryChanged = didMiExpiryKindChange(host, now);
-    const activityChanged = tickSafetyHealthAndAutomation(host, now);
+    const activityChanged = tickSafetyAndHealth(host, now);
 
-    if (runWithScheduledTimerTickExemption(() => processScheduledCommands(host, now))) {
-      host.render();
-    } else if (undoExpired || miExpiryChanged || activityChanged) {
+    if (undoExpired || miExpiryChanged || activityChanged) {
       host.queueBackgroundRender();
     }
 
@@ -1768,6 +1633,6 @@ export function startTimerLoop(
   syncTimerSchedule();
 
   return () => {
-    clearTimerInterval(state, host);
+    clearTimerInterval(state);
   };
 }

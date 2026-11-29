@@ -24,7 +24,6 @@
       "cover",
       "scene",
       "state_query",
-      "timer",
       "polite_form",
       "out_of_domain"
     ]
@@ -500,23 +499,6 @@
     { "category": "state_query", "text": "空调现在设置多少度" },
     { "category": "state_query", "text": "现在有几个灯开着" },
     { "category": "state_query", "text": "客厅窗帘开着吗" },
-
-    { "category": "timer", "text": "10分钟后关闭书房灯" },
-    { "category": "timer", "text": "半小时后关空调" },
-    { "category": "timer", "text": "20分钟后打开客厅空调" },
-    { "category": "timer", "text": "3分钟后关灯" },
-    { "category": "timer", "text": "一小时后关风扇" },
-    { "category": "timer", "text": "5分钟后把书房灯关掉" },
-    { "category": "timer", "text": "十分钟后关书房台灯" },
-    { "category": "timer", "text": "30秒后关灯" },
-    { "category": "timer", "text": "定时10分钟关灯" },
-    { "category": "timer", "text": "两小时后关空调" },
-    { "category": "timer", "text": "15分钟后关闭客厅主灯" },
-    { "category": "timer", "text": "半个小时后开灯" },
-    { "category": "timer", "text": "取消定时" },
-    { "category": "timer", "text": "撤销定时" },
-    { "category": "timer", "text": "关灯后告诉我" },
-    { "category": "timer", "text": "撤销" },
 
     { "category": "polite_form", "text": "请问打开书房灯" },
     { "category": "polite_form", "text": "麻烦关闭客厅空调" },

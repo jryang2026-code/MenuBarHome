@@ -26,26 +26,14 @@ import {
 } from "../src/ui/connectionsAndDiagView.js";
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
 import {
-  confirmMissedScheduledCommand,
-  enqueueScheduledCommand,
-  markTimerSnapshotReady,
-  processScheduledCommands,
-  scheduledCommandIdentity,
-  scheduledCommandsReady,
-} from "../src/ui/scheduledCommands.js";
-import {
   enqueueIncomingOpenUrl,
   executeBuiltInQuickAction,
   hasPendingUrlConfirmation,
 } from "../src/ui/speechGuard.js";
 import { DEVICE_CATEGORY_IDS } from "../src/core/capabilityManifest.js";
 import { onOpenURL, type AppURLCommandHost } from "../src/core/appUrlCommand.js";
-import { AutomationRuleStore, createAutomationRule, executeAutomationRule } from "../src/core/automationEngine.js";
 import {
-  dispatchSystemContextEvent,
-  executeAutomationCardUndo,
-  getHostActivityCenter,
-  tickSafetyHealthAndAutomation,
+  tickSafetyAndHealth,
 } from "../src/ui/activityStackView.js";
 import { controlFailureUserMessage } from "../src/core/controlFailure.js";
 import {
@@ -86,7 +74,6 @@ import {
   type HttpTransport,
   type MiSession,
 } from "../src/core/miCloudClient.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY } from "../src/core/scheduledCommands.js";
 import { CredentialVault, type SecureInvoke } from "../src/core/secureStore.js";
 import { fetchHomeAssistantSensorHistory } from "../src/core/sensorHistory.js";
 import { syncSensorHistoryHost } from "../src/ui/sensorHistoryView.js";
@@ -351,18 +338,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
 
     const stripId = app.devices.find((d) => d.name === "HA灯带")!.id;
     const nowMs = 1_760_000_000_000;
-    const identity = scheduledCommandIdentity(app.settings)!;
-    markTimerSnapshotReady(app);
-    const queue = app.scheduledCommandStore.queue(identity);
-    queue.scheduledCommands = [{
-      id: "t_ha_1",
-      command: "五分钟后关HA灯带",
-      reply: "好",
-      delaySeconds: 300,
-      fireTimestampMs: nowMs + 300_000,
-      intents: [{ targetId: stripId, operation: { kind: "power", isOn: false } }],
-    }];
-    app.scheduledCommandStore.persist();
 
     const dis = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
     assert.equal(dis.status, "applied");
@@ -407,8 +382,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(afterDisconnect.pendingRevalidationHaScopes.size, 0);
     assert.equal(afterDisconnect.knownDisabledHaDevices.length, 0);
     assert.equal(afterDisconnect.knownDisabledHaScenes.length, 0);
-    assert.equal(queue.pausedScheduledCommands?.length ?? 0, 0);
-    assert.deepEqual(queue.missedScheduledCommands.map((t) => t.id), ["t_ha_1"]);
   });
 
   it("drains in-flight HA IPC ('正在停止' -> '已停用') with zero new requests, discards late results, syncs set_service_endpoints, and queues rapid re-enable until drain completes", async () => {
@@ -536,7 +509,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(app.devices.some((d) => d.name === "HA灯带"), true);
   });
 
-  it("previews affected timers/automations/quickActions, supports cancel & atomic rollback, and revalidates only after fresh HA snapshot on re-enable", async () => {
+  it("previews affected quickActions, supports cancel & atomic rollback, and revalidates only after fresh HA snapshot on re-enable", async () => {
     let failNextSnapshot = false;
     const h = makeHarness({
       onHaSnapshot: async () => {
@@ -550,76 +523,16 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     app.settings.haToken = "ha-tok-preflight";
 
     await app.refreshHADevices(false);
-    markTimerSnapshotReady(app);
 
-    const stripId = app.devices.find((d) => d.name === "HA灯带")!.id;
     const nowMs = 1_760_500_000_000;
-    const identity = scheduledCommandIdentity(app.settings)!;
-    const queue = app.scheduledCommandStore.queue(identity);
-    queue.scheduledCommands = [
-      {
-        id: "t_future_valid",
-        command: "十分钟后关HA灯带",
-        reply: "好",
-        delaySeconds: 600,
-        fireTimestampMs: nowMs + 600_000,
-        intents: [{ targetId: stripId, operation: { kind: "power", isOn: false } }],
-      },
-      {
-        id: "t_will_expire",
-        command: "一分钟后关HA灯带",
-        reply: "好",
-        delaySeconds: 60,
-        fireTimestampMs: nowMs + 60_000,
-        intents: [{ targetId: stripId, operation: { kind: "power", isOn: false } }],
-      },
-    ];
-    queue.missedScheduledCommands = [{
-      id: "t_missed_scene",
-      command: "开启HA影院模式",
-      reply: "好",
-      delaySeconds: 30,
-      fireTimestampMs: nowMs - 10_000,
-      intents: [{ targetId: "scene.ha_movie", operation: { kind: "activateScene" } }],
-    }];
-    const foreignQueue = app.scheduledCommandStore.queue(JSON.stringify(["xiaomiCloud", SESS_A.userId, "cn"]));
-    foreignQueue.scheduledCommands = [{
-      id: "t_foreign_ha",
-      command: "跨源关HA灯带",
-      reply: "好",
-      delaySeconds: 300,
-      fireTimestampMs: nowMs + 300_000,
-      intents: [{ targetId: stripId, operation: { kind: "power", isOn: false } }],
-      sourceScopes: [HA_SCOPE, ACC_A],
-    }];
-    app.scheduledCommandStore.persist();
-
-    const ruleStore = new AutomationRuleStore(localStorage);
-    ruleStore.save([
-      createAutomationRule({ id: "r_ha_dev", isEnabled: true, trigger: "screenLocked", action: { kind: "devices", deviceIds: [stripId], isOn: false } }),
-      createAutomationRule({ id: "r_ha_qa", isEnabled: true, trigger: "screenLocked", action: { kind: "quickAction", quickAction: "lightsOff" } }),
-    ]);
 
     const directPreview = previewHaConnectionDisable({
       haScope: HA_SCOPE,
       context: buildHostCapabilityContext(app),
-      scheduledCommandStore: app.scheduledCommandStore,
-      activeTimerIdentity: identity,
-      ruleStore,
     });
     assert.equal(directPreview.disposition, "requiresPauseConfirmation");
     const previewIds = new Set(directPreview.itemsToPause.map((i) => `${i.kind}:${i.id}`));
-    for (const expected of [
-      "waitingTimer:t_future_valid",
-      "waitingTimer:t_will_expire",
-      "missedTimer:t_missed_scene",
-      "foreignTimer:t_foreign_ha",
-      "automationRule:r_ha_dev",
-      "automationRule:r_ha_qa",
-      "quickAction:lightsOff",
-    ]) {
-      assert.equal(previewIds.has(expected), true);
-    }
+    assert.equal(previewIds.has("quickAction:lightsOff"), true);
 
     app.openSettingsSheet("connection");
     const firstAsk = await setHaConnectionEnabledOnHost(app, false, { nowMs });
@@ -627,47 +540,31 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(document.querySelector<HTMLInputElement>("[data-ha-connection-enabled]")?.checked, true);
     document.querySelector<HTMLButtonElement>("[data-ha-cancel-disable]")!.click();
     assert.equal(isHostHaEnabled(app), true);
-    assert.equal(queue.scheduledCommands.length, 2);
-    assert.equal(ruleStore.load().every((r) => r.isEnabled), true);
 
     const rawSelectionBefore = localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
-    const rawTimersBefore = localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY);
-    const rawRulesBefore = localStorage.getItem(AutomationRuleStore.storageKey);
     const origSetItem = localStorage.setItem.bind(localStorage);
-    for (const failKey of [MI_ACCOUNT_CAPABILITY_STORAGE_KEY, SCHEDULED_COMMANDS_STORAGE_KEY, AutomationRuleStore.storageKey]) {
-      let activeFail = true;
-      Object.defineProperty(localStorage, "setItem", {
-        configurable: true,
-        writable: true,
-        value: (k: string, v: string): void => {
-          if (activeFail && k === failKey) throw new Error("QuotaExceededError");
-          origSetItem(k, v);
-        },
-      });
-      try {
-        const failedCommit = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
-        assert.equal(failedCommit.status, "blocked");
-      } finally {
-        activeFail = false;
-        Object.defineProperty(localStorage, "setItem", { configurable: true, writable: true, value: origSetItem });
-      }
-      assert.equal(isHostHaEnabled(app), true);
-      assert.equal(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY), rawSelectionBefore);
-      assert.equal(localStorage.getItem(SCHEDULED_COMMANDS_STORAGE_KEY), rawTimersBefore);
-      assert.equal(localStorage.getItem(AutomationRuleStore.storageKey), rawRulesBefore);
-      assert.equal(queue.scheduledCommands.length, 2);
-      assert.equal(queue.pausedScheduledCommands?.length ?? 0, 0);
-      assert.equal(ruleStore.load().every((r) => r.isEnabled), true);
+    let activeFail = true;
+    Object.defineProperty(localStorage, "setItem", {
+      configurable: true,
+      writable: true,
+      value: (k: string, v: string): void => {
+        if (activeFail && k === MI_ACCOUNT_CAPABILITY_STORAGE_KEY) throw new Error("QuotaExceededError");
+        origSetItem(k, v);
+      },
+    });
+    try {
+      const failedCommit = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
+      assert.equal(failedCommit.status, "blocked");
+    } finally {
+      activeFail = false;
+      Object.defineProperty(localStorage, "setItem", { configurable: true, writable: true, value: origSetItem });
     }
+    assert.equal(isHostHaEnabled(app), true);
+    assert.equal(localStorage.getItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY), rawSelectionBefore);
 
     const committed = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
     assert.equal(committed.status, "applied");
     assert.equal(isHostHaEnabled(app), false);
-    assert.equal(queue.scheduledCommands.length, 0);
-    assert.equal(queue.missedScheduledCommands.length, 0);
-    assert.equal(queue.pausedScheduledCommands?.length, 3);
-    assert.equal(foreignQueue.pausedScheduledCommands?.length, 1);
-    assert.equal(ruleStore.load().every((r) => !r.isEnabled && r.pausedByCapabilities?.length), true);
 
     failNextSnapshot = true;
     const execBeforeReenable = h.countCmd("ha_execute");
@@ -681,23 +578,12 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       hasExistingPreferences: true,
     });
     assert.equal(stateAfterFailedSnap.pendingRevalidationHaScopes.has(HA_SCOPE), true);
-    assert.equal(queue.pausedScheduledCommands?.length, 3);
-    assert.equal(ruleStore.load().every((r) => !r.isEnabled), true);
+    assert.equal(stateAfterFailedSnap.pausedQuickActionIds.has("lightsOff"), true);
     assert.equal(h.countCmd("ha_execute"), execBeforeReenable);
 
     failNextSnapshot = false;
-    (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs = nowMs + 120_000;
-    try {
-      await app.refreshHADevices(false);
-    } finally {
-      delete (app as unknown as { pendingReenableNowMs?: number }).pendingReenableNowMs;
-    }
-    processScheduledCommands(app, nowMs + 120_000);
+    await app.refreshHADevices(false);
     assert.equal(h.countCmd("ha_execute"), execBeforeReenable);
-    assert.deepEqual(queue.scheduledCommands.map((t) => t.id), ["t_future_valid"]);
-    assert.deepEqual(new Set(queue.missedScheduledCommands.map((t) => t.id)), new Set(["t_will_expire", "t_missed_scene"]));
-    assert.equal(queue.pausedScheduledCommands?.length ?? 0, 0);
-    assert.equal(ruleStore.load().every((r) => r.isEnabled), true);
     const stateAfterGoodSnap = resolveMiAccountSelectionState({
       storage: localStorage,
       accounts: [],
@@ -821,7 +707,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     app.settings.panelTheme = "fluent";
 
     await app.refreshHADevices(false);
-    markTimerSnapshotReady(app);
 
     const stripDev = app.devices.find((d) => d.name === "HA灯带")!;
     const heaterDev = app.devices.find((d) => d.name === "HA取暖器插座")!;
@@ -901,21 +786,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     await app.performUndo();
     assert.match(bannerText(), /Home Assistant 已停用/);
     assert.equal(app.lastUndoAction, null);
-
-    getHostActivityCenter(app).recentAutomationRuns = [{
-      id: "run_stale_ha",
-      ruleId: "r_stale",
-      trigger: "systemWake",
-      triggerTitle: "唤醒",
-      summary: "已关闭 HA灯带",
-      steps: [{ deviceId: stripDev.id, commands: [{ kind: "setLightPower", entityId: "light.ha_strip", isOn: true }] }],
-      kindSnapshots: new Map(),
-      scope: HA_SCOPE,
-      firedAtMs: Date.now() - 1_000,
-      expiresAtMs: Date.now() + 60_000,
-    }];
-    await executeAutomationCardUndo(app, "run_stale_ha");
-    assert.match(bannerText(), /Home Assistant 已停用/);
 
     app.pendingSuggestions = [{
       id: "confirm:stale_ha",
@@ -1007,45 +877,16 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.match(urlToasts.at(-1) ?? "", /Home Assistant 已停用/);
 
     const aiCountBefore = h.aiRequests.length;
-    for (const cmd of ["打开HA灯带", "五分钟后关闭HA灯带", "开启HA影院模式"]) {
+    for (const cmd of ["打开HA灯带", "开启HA影院模式"]) {
       await app.handleNaturalCommand(cmd);
       assert.match(bannerText(), /Home Assistant 已停用/);
     }
     assert.equal(h.aiRequests.length, aiCountBefore);
 
-    app.settings.blockControlWhileLocked = true;
-    const identity = scheduledCommandIdentity(app.settings)!;
-    const queue = app.scheduledCommandStore.queue(identity);
-    queue.missedScheduledCommands = [{
-      id: "t_missed_disabled_ha",
-      command: "关闭HA灯带",
-      reply: "好",
-      delaySeconds: 60,
-      fireTimestampMs: Date.now() - 5_000,
-      intents: [{ targetId: stripDev.id, operation: { kind: "power", isOn: false } }],
-    }];
-    app.missedScheduledCommands = queue.missedScheduledCommands;
-    app.scheduledCommandStore.persist();
-    const lockChecksBeforeMissed = h.lockChecks;
-    await confirmMissedScheduledCommand(app, "t_missed_disabled_ha");
-    assert.equal(h.lockChecks, lockChecksBeforeMissed);
-    assert.match(bannerText(), /Home Assistant 已停用/);
-
-    await app.runScheduledCommand({
-      id: "t_direct_disabled_ha",
-      command: "关闭HA灯带",
-      reply: "好",
-      delaySeconds: 10,
-      fireTimestampMs: Date.now(),
-      intents: [{ targetId: stripDev.id, operation: { kind: "power", isOn: false } }],
-    });
-    assert.match(bannerText(), /Home Assistant 已停用/);
-
     app.settings.miSession = SESS_A;
     setHostDualSourceEnabled(app, true, { persist: true });
     await getHostMiAccountsStore(app).upsertAccount(SESS_A);
     await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
     const validMiLight = app.devices.find((d) => d.name === "米家台灯")!;
     assert.ok(validMiLight);
 
@@ -1058,47 +899,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       "快捷测试",
     );
     assert.equal(okPartialIntents, false);
-    assert.match(bannerText(), /Home Assistant 已停用/);
-
-    await app.runScheduledCommand({
-      id: "t_partial_missing",
-      command: "残缺定时计划",
-      reply: "好",
-      delaySeconds: 10,
-      fireTimestampMs: Date.now(),
-      intents: [
-        { targetId: validMiLight.id, operation: { kind: "power", isOn: false } },
-        { targetId: "missing_device_999", operation: { kind: "power", isOn: false } },
-      ],
-    });
-    assert.match(bannerText(), /设备不存在/);
-
-    let confirmHandlerCalls = 0;
-    (app as unknown as { manualControlConfirmationHandler?: () => boolean }).manualControlConfirmationHandler = () => {
-      confirmHandlerCalls += 1;
-      return true;
-    };
-    const partialMissingRule = createAutomationRule({
-      id: "r_partial_missing",
-      isEnabled: true,
-      trigger: "screenLocked",
-      action: { kind: "devices", deviceIds: [validMiLight.id, "switch.ghost_heater"], isOn: true },
-    });
-    const lockBeforeAuto = h.lockChecks;
-    assert.equal(await executeAutomationRule(app, partialMissingRule), null);
-    assert.equal(confirmHandlerCalls, 0);
-    assert.equal(h.lockChecks, lockBeforeAuto);
-    assert.match(bannerText(), /设备不存在/);
-
-    const partialDisabledHaRule = createAutomationRule({
-      id: "r_partial_disabled_ha",
-      isEnabled: true,
-      trigger: "systemWake",
-      action: { kind: "devices", deviceIds: [validMiLight.id, stripDev.id], isOn: false },
-    });
-    new AutomationRuleStore(localStorage).save([partialDisabledHaRule]);
-    const dispatched = await dispatchSystemContextEvent(app, { kind: "systemWake" }, Date.now() + 120_000);
-    assert.equal(dispatched.length, 0);
     assert.match(bannerText(), /Home Assistant 已停用/);
 
     assert.equal(h.countCmd("ha_execute"), haExecBaseline);
@@ -1447,92 +1247,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.deepEqual(app.devices.map((d) => d.name), ["恢复后新灯"]);
   });
 
-  it("keeps dual-source Xiaomi timers ready and firing when HA is disabled, and uses structured verdict codes in zh-Hant", async () => {
-    const h = makeHarness();
-    const { app } = h;
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = HA_URL;
-    app.settings.haToken = "ha-tok-dual-timer";
-    app.settings.miSession = SESS_A;
-    setHostDualSourceEnabled(app, true, { persist: true });
-    await getHostMiAccountsStore(app).upsertAccount(SESS_A);
-
-    await refreshDevices(app, false);
-    markTimerSnapshotReady(app);
-    const haStripBefore = app.devices.find((d) => d.name === "HA灯带")!;
-    assert.ok(haStripBefore);
-
-    const nowMs = 1_760_500_000_000;
-    const identity = scheduledCommandIdentity(app.settings)!;
-    const queue = app.scheduledCommandStore.queue(identity);
-    queue.scheduledCommands = [{
-      id: "t_pure_ha_paused",
-      command: "关闭HA灯带",
-      reply: "好",
-      delaySeconds: 60,
-      fireTimestampMs: nowMs + 60_000,
-      intents: [{ targetId: haStripBefore.id, operation: { kind: "power", isOn: false } }],
-    }];
-    app.scheduledCommands = queue.scheduledCommands;
-    app.scheduledCommandStore.persist();
-
-    const dis = await setHaConnectionEnabledOnHost(app, false, { confirmPause: true, nowMs });
-    assert.equal(dis.status, "applied");
-    assert.equal(scheduledCommandsReady(app), true);
-    const miLamp = app.devices.find((d) => d.name === "米家台灯")!;
-    assert.ok(miLamp);
-
-    assert.equal(
-      enqueueScheduledCommand(app, {
-        id: "t_pure_mi_due",
-        command: "关闭米家台灯",
-        reply: "好",
-        delaySeconds: 30,
-        fireTimestampMs: nowMs + 30_000,
-        intents: [{ targetId: miLamp.id, operation: { kind: "power", isOn: false } }],
-      }),
-      true,
-    );
-
-    const miWritesBefore = h.miWritePaths.length;
-    const haExecBefore = h.countCmd("ha_execute");
-    processScheduledCommands(app, nowMs + 65_000);
-    await new Promise((r) => setTimeout(r, 25));
-
-    assert.equal(h.miWritePaths.length, miWritesBefore + 1);
-    assert.equal(h.countCmd("ha_execute"), haExecBefore);
-    assert.equal(app.missedScheduledCommands.length, 0);
-    assert.equal(queue.pausedScheduledCommands?.some((p) => p.command.id === "t_pure_ha_paused"), true);
-
-    app.settings.interfaceLanguage = "zh-Hant";
-    setLanguage("zh-Hant");
-    await app.runScheduledCommand({
-      id: "t_zhhant_missing",
-      command: "關閉幽靈燈",
-      reply: "好",
-      delaySeconds: 10,
-      fireTimestampMs: nowMs + 70_000,
-      intents: [{ targetId: "missing_device_zhhant", operation: { kind: "power", isOn: false } }],
-    });
-    assert.equal(app.missedScheduledCommands.some((m) => m.id === "t_zhhant_missing"), true);
-    assert.match(app.replyBanner?.text ?? "", /裝置不存在/);
-
-    app.missedScheduledCommands = [];
-    queue.missedScheduledCommands = [];
-    app.scheduledCommandStore.persist();
-
-    await app.runScheduledCommand({
-      id: "t_zhhant_disabled_ha",
-      command: "關閉HA燈帶",
-      reply: "好",
-      delaySeconds: 10,
-      fireTimestampMs: nowMs + 70_000,
-      intents: [{ targetId: haStripBefore.id, operation: { kind: "power", isOn: false } }],
-    });
-    assert.equal(app.missedScheduledCommands.length, 0);
-    assert.match(app.replyBanner?.text ?? "", /Home Assistant.*已停用/);
-  });
-
   it("prevents cachedHAHome leaks across UI views when HA is disabled, localizes gate errors on offline devices, and attributes snapshot-less raw HA entity IDs", async () => {
     const h = makeHarness();
     const { app } = h;
@@ -1593,7 +1307,7 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     assert.equal(settingsHtml.includes("缓存泄漏插座"), false);
 
     syncSensorHistoryHost(app);
-    tickSafetyHealthAndAutomation(app);
+    tickSafetyAndHealth(app);
 
     const bootRoot = document.createElement("div");
     document.body.appendChild(bootRoot);

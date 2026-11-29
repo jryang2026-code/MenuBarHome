@@ -62,11 +62,11 @@ struct MiAccountAutoLoginTests {
         ))
         let items = [
             AffectedReferenceItem(
-                kind: .waitingTimer, id: "t1", name: "23:00 关客厅灯",
+                kind: .quickAction, id: "lightsOff", name: "一键全关灯",
                 connectionScopes: [account.id], affectedTargetIds: ["d1"], affectedCapabilities: [.connection(.xiaomiCloud)]
             ),
             AffectedReferenceItem(
-                kind: .automationRule, id: "r1", name: "锁屏 · 关灯",
+                kind: .quickAction, id: "softNightLight", name: "夜灯柔光",
                 connectionScopes: [account.id], affectedTargetIds: ["d1"], affectedCapabilities: [.connection(.xiaomiCloud)]
             ),
         ]
@@ -77,8 +77,8 @@ struct MiAccountAutoLoginTests {
             #expect(confirmation.title == "停用米家账号连接？")
             #expect(confirmation.confirmButtonTitle == "暂停并停用连接")
             #expect(confirmation.messageText.contains("连接"))
-            #expect(confirmation.messageText.contains("23:00 关客厅灯"))
-            #expect(confirmation.messageText.contains("锁屏 · 关灯"))
+            #expect(confirmation.messageText.contains("一键全关灯"))
+            #expect(confirmation.messageText.contains("夜灯柔光"))
             for technicalWord in ["backend", "provider", "scope", "slot", "后端", "作用域", "槽位"] {
                 #expect(!confirmation.messageText.localizedCaseInsensitiveContains(technicalWord))
                 #expect(!confirmation.title.localizedCaseInsensitiveContains(technicalWord))

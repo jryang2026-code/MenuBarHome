@@ -16,7 +16,6 @@ import {
   type CapabilitySelection,
 } from "../src/core/capabilityReferenceVerdict.js";
 import { MI_ACCOUNT_CAPABILITY_STORAGE_KEY } from "../src/core/miAccountControl.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY } from "../src/core/scheduledCommands.js";
 import { serializeMiSession } from "../src/core/secureStore.js";
 import { homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
@@ -588,10 +587,6 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
         setup: () => localStorage.setItem(STORAGE_KEY, JSON.stringify({
           connectionMode: "demo",
         })),
-      },
-      {
-        label: "legacy auxiliary local data (scheduled commands only)",
-        setup: () => localStorage.setItem(SCHEDULED_COMMANDS_STORAGE_KEY, JSON.stringify([{ id: "t1" }])),
       },
       {
         label: "legacy auxiliary local data (mi capability storage only)",

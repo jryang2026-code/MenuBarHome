@@ -23,8 +23,6 @@ import {
   buildIndexedCapabilityDevices, evaluateDeviceEntityWriteGate, evaluateDisabledDeviceUrlGate, previewDeviceCategorySelection,
   evaluateDisabledUtteranceGate, evaluateIntentsWriteGate, resolveMiAccountSelectionState,
 } from "../src/core/miAccountControl.js";
-import { AutomationRuleStore } from "../src/core/automationEngine.js";
-import { ScheduledCommandStore } from "../src/core/scheduledCommands.js";
 import { applyMiotTypePruneSnapshot, buildHostCapabilityContext } from "../src/ui/cloudRefresh.js";
 import { MiotSpecResolver } from "../src/core/miCloud/spec.js";
 import type { MiRoom, MiSession } from "../src/core/miCloudClient.js";
@@ -352,11 +350,9 @@ describe("Mi device-type pruning (P3a-W)", () => {
       miTypeSafetySignals: {},
     };
     applyMiotTypePruneSnapshot(host, allTypes);
-    const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
     const preview = previewDeviceCategorySelection({
       context: buildHostCapabilityContext(host, [account]), proposedCategories: ["light"],
-      scheduledCommandStore: new ScheduledCommandStore(storage), activeTimerIdentity: null,
-      ruleStore: new AutomationRuleStore(storage), safetyPolicy: { enabledSignals: ALL_SENSOR_SIGNALS },
+      safetyPolicy: { enabledSignals: ALL_SENSOR_SIGNALS },
     });
     readKeys.length = 0;
     const { merged, children } = await refresh(["light"]);

@@ -187,7 +187,6 @@ final class MenuBarPanelController: NSObject {
     /// Read-only outside this file; `install` / `uninstall` own the lifetime.
     private(set) weak var store: HomeStore?
     private var labelTimer: Timer?
-    private var subMinuteWakeTimer: Timer?
     private var observationGeneration: UInt64 = 0
     var lastSeenPreferences: WatchedPreferences?
     var preferencesReloadCount = 0
@@ -292,8 +291,6 @@ final class MenuBarPanelController: NSObject {
         removeMouseMonitors()
         labelTimer?.invalidate()
         labelTimer = nil
-        subMinuteWakeTimer?.invalidate()
-        subMinuteWakeTimer = nil
         lastSeenPreferences = nil
         pendingContextMenu?.cancel()
         pendingContextMenu = nil
@@ -674,7 +671,7 @@ final class MenuBarPanelController: NSObject {
 
     // MARK: - Menu Bar Label (#54)
 
-    func shouldRunLabelTimer(now: Date = Date()) -> Bool {
+    func shouldRunLabelTimer() -> Bool {
         guard didInstall, let store else { return false }
         if isStatusItemPressActive {
             return true
@@ -682,38 +679,16 @@ final class MenuBarPanelController: NSObject {
         // A pending shrink is settled by one more tick; without it an idle readout keeps the wider
         // reserve until the next text change (#420). The tick clears the flag, so the loop stops again.
         if MenuBarWidthStabilizer.needsSettle(widthState) { return true }
-        if store.undoBanner != nil || store.toastNotice != nil {
-            return true
-        }
-        return store.scheduledCommands.contains { $0.fireDate.timeIntervalSince(now) <= 60 }
+        return store.undoBanner != nil || store.toastNotice != nil
     }
 
-    func updateLabelTimer(now: Date = Date()) {
-        subMinuteWakeTimer?.invalidate()
-        subMinuteWakeTimer = nil
-        if shouldRunLabelTimer(now: now) {
+    func updateLabelTimer() {
+        if shouldRunLabelTimer() {
             startLabelUpdates()
             return
         }
         labelTimer?.invalidate()
         labelTimer = nil
-        guard didInstall, let store,
-              let nextFire = store.scheduledCommands.map(\.fireDate).min() else { return }
-        let delayUntilSubMinute = nextFire.timeIntervalSince(now) - 60
-        guard delayUntilSubMinute > 0 else { return }
-        let wake = Timer(
-            timeInterval: delayUntilSubMinute,
-            target: self,
-            selector: #selector(handleSubMinuteWake(_:)),
-            userInfo: nil,
-            repeats: false
-        )
-        // One second of leeway lets the system coalesce this wake with timers it already runs. It can
-        // only land late, and the 0.5 s loop it starts re-derives every value from `fireDate`, so the
-        // worst case is entering the last minute one second late.
-        wake.tolerance = 1
-        subMinuteWakeTimer = wake
-        RunLoop.main.add(wake, forMode: .common)
     }
 
     private func observeStatusItemState(generation: UInt64) {
@@ -738,7 +713,6 @@ final class MenuBarPanelController: NSObject {
             _ = MenuBarStatusSummary.text(for: store)
             _ = store.undoBanner?.id
             _ = store.toastNotice?.id
-            _ = store.scheduledCommands
         }
     }
 
@@ -756,12 +730,6 @@ final class MenuBarPanelController: NSObject {
         timer.tolerance = 0.1
         labelTimer = timer
         RunLoop.main.add(timer, forMode: .common)
-    }
-
-    @objc private func handleSubMinuteWake(_ timer: Timer) {
-        subMinuteWakeTimer = nil
-        syncStatusItem()
-        updateLabelTimer()
     }
 
     @objc private func handleLabelTimerTick(_ timer: Timer) {

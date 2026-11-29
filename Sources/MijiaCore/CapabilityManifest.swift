@@ -18,7 +18,6 @@ public enum ConnectionCapabilityID: String, CaseIterable, Codable, Hashable, Sen
 
 public enum FeatureID: String, CaseIterable, Codable, Hashable, Sendable {
     case proactiveSuggestions = "proactive-suggestions"
-    case eventAutomation = "event-automation"
     case sensorHistory = "sensor-history", plugEnergy = "plug-energy", cameraLive = "camera-live"
 }
 

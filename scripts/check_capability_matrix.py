@@ -162,25 +162,6 @@ CODE_ANCHORS = (
         },
     },
     {
-        "id": "mac-event-automation",
-        "macos": {
-            "path": "Sources/MijiaCore/MacContextAutomation.swift",
-            "symbol": "MacContextAutomation",
-        },
-        "windows": {
-            "checks": (
-                {
-                    "path": "windows/src/ui/systemContextPoll.ts",
-                    "symbols": ("SYSTEM_CONTEXT_POLL_INTERVAL_MS",),
-                },
-                {
-                    "path": "windows/src/core/automationEngine.ts",
-                    "symbols": ("WINDOWS_SUPPORTED_TRIGGERS",),
-                },
-            ),
-        },
-    },
-    {
         "id": "url-scheme",
         "macos": {
             "path": "Sources/MenuBarMijiaApp/MenuBarMijiaApp.swift",

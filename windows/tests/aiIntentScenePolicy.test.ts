@@ -6,10 +6,9 @@ import {
   LocalIntentParser,
   ModelActionPolicy,
   catalogStateSummary,
-  getSuggestionDelaySpec,
   normalizeSceneName,
 } from "../src/core/assistant.js";
-import type { DeviceCommand, DeviceIntent, HomeScene, SmartDevice } from "../src/core/models.js";
+import type { DeviceCommand, HomeScene, SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import {
   enqueueIncomingOpenUrl,
@@ -162,66 +161,6 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
     assert.equal(substringPlan?.suggestions[0]?.id, "confirm:sc_weekend");
     assert.deepEqual(substringPlan?.suggestions[0]?.intents, [
       { targetId: "sc_weekend", operation: { kind: "activateScene" } },
-    ]);
-  });
-
-  it("schedules delayed AI and high-risk confirmation chips on click instead of running immediately (#23)", async () => {
-    localStorage.setItem(
-      "menumijia.windows.settings.v2",
-      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, panelTheme: "fluent" }),
-    );
-    const root = document.getElementById("app") as HTMLElement;
-    const instance = new MenuMijiaWindowsApp(root);
-    instance.devices = [
-      ...instance.devices,
-      {
-        id: "climate.study_heater",
-        name: "取暖器",
-        roomId: "study",
-        roomName: "书房",
-        model: "zhimi.heater.ma2",
-        isOnline: true,
-        kind: {
-          kind: "climate",
-          entityId: "climate.study_heater",
-          isOn: false,
-          hvacMode: "off",
-          availableModes: ["heat", "off"],
-          targetTemperature: 24,
-          currentTemperature: 18,
-          minTemp: 16,
-          maxTemp: 30,
-          step: 1,
-          fanMode: null,
-          availableFanModes: [],
-          swingMode: null,
-          availableSwingModes: [],
-        },
-      },
-    ];
-    instance.render();
-
-    const executed: DeviceIntent[][] = [];
-    instance.executeIntents = async (intents) => {
-      executed.push([...intents]);
-      return true;
-    };
-
-    await instance.handleNaturalCommand("30分钟后开取暖器");
-    assert.equal(executed.length, 0);
-    assert.equal(instance.scheduledCommands.length, 0);
-    assert.equal(instance.pendingSuggestions.length, 1);
-    const localHazardSpec = getSuggestionDelaySpec(instance.pendingSuggestions[0]!);
-    assert.equal(localHazardSpec?.seconds, 1800);
-    const hazardBtn = document.querySelector<HTMLButtonElement>("[data-suggestion-id]");
-    assert.ok(hazardBtn);
-    assert.match(hazardBtn.textContent ?? "", /30\s*分钟后/);
-    hazardBtn.click();
-    assert.equal(executed.length, 0);
-    assert.equal(instance.scheduledCommands.length, 1);
-    assert.equal(instance.scheduledCommands[0]?.delaySeconds, 1800);
-    assert.deepEqual(instance.scheduledCommands[0]?.intents, [
-      { targetId: "climate.study_heater", operation: { kind: "power", isOn: true } },
     ]);
   });
 

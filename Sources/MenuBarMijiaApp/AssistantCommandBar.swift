@@ -3,15 +3,12 @@ import MijiaCore
 
 // MARK: - Command reply area (under the panel's single input)
 
-/// What the local command bar answered: the receipt line, undo hint, change preview and timers.
+/// What the local command bar answered: the receipt line, undo hint and change preview.
 /// The input itself lives in `ControlCenterPanel.omnibar`, shared with search; habit suggestions
 /// sit in `AssistantSuggestionsRow`.
 struct AssistantResponseArea: View {
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     let store: HomeStore
-
-    /// Asked once when the first timer is scheduled (#55).
-    @State private var asksForTimerNotifications = false
 
     var body: some View {
         let _ = store.effectiveLanguage
@@ -59,47 +56,18 @@ struct AssistantResponseArea: View {
             if let preview = store.pendingDiffPreview {
                 diffPreviewCard(preview)
             }
-
-            if !store.scheduledCommands.isEmpty {
-                scheduledRow
-            }
-
-            if !store.visiblePausedScheduledCommands.isEmpty {
-                pausedScheduledRow
-            }
-
-            if asksForTimerNotifications {
-                timerNotificationPromptRow
-            }
         }
         .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: store.assistantState)
         .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: store.assistantSuggestions)
         .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: store.pendingDiffPreview)
-        .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: store.scheduledCommands)
-        .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: store.visiblePausedScheduledCommands)
-        .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: asksForTimerNotifications)
         // The receipt is a glance, not a log: it folds away unless something still needs the user.
         .task(id: store.assistantState) {
             guard case .done = store.assistantState else { return }
             try? await Task.sleep(for: .seconds(6))
             guard !Task.isCancelled,
                   case .done = store.assistantState,
-                  store.pendingDiffPreview == nil,
-                  store.scheduledCommands.isEmpty,
-                  store.visiblePausedScheduledCommands.isEmpty,
-                  !asksForTimerNotifications else { return }
+                  store.pendingDiffPreview == nil else { return }
             withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.dismissAssistantBar() }
-        }
-        // First timer: explain notifications before macOS ever asks (#55).
-        .onChange(of: store.scheduledCommands.count) { oldValue, newValue in
-            guard newValue > oldValue, !asksForTimerNotifications else { return }
-            Task {
-                await HotkeyAndNotificationManager.shared.refreshNotificationPermission()
-                let permission = NotificationPermissionState.shared
-                guard permission.canRequest,
-                      !HotkeyAndNotificationManager.hasRequestedNotificationAuthorization else { return }
-                asksForTimerNotifications = true
-            }
         }
     }
 
@@ -159,97 +127,6 @@ struct AssistantResponseArea: View {
                     lineWidth: DesignTokens.hairline
                 )
         )
-        .transition(.opacity.combined(with: .move(edge: .top)))
-    }
-
-    /// Asked once, right after the first timed command, before the system prompt (#55).
-    private var timerNotificationPromptRow: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Image(systemName: "bell.badge")
-                    .foregroundStyle(Color.accentColor)
-                Text(L10n.tr(
-                    "定时到点后要靠系统通知提醒你。通知只在本机显示，不上传任何内容。允许通知吗？",
-                    "Timers are announced with local macOS notifications. They stay on this Mac. Allow notifications?"
-                ))
-                .foregroundStyle(.primary.opacity(0.88))
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-                Button(L10n.tr("暂不", "Not Now")) {
-                    asksForTimerNotifications = false
-                }
-                .buttonStyle(PillActionButtonStyle())
-                Button(L10n.tr("允许通知", "Allow Notifications")) {
-                    asksForTimerNotifications = false
-                    Task { _ = await HotkeyAndNotificationManager.shared.requestNotificationAuthorization() }
-                }
-                .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-            }
-        }
-        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-        .padding(.horizontal, 4)
-        .transition(.opacity.combined(with: .move(edge: .top)))
-    }
-
-    /// Pending "10 分钟后关灯" commands with a live countdown and a cancel button.
-    private var scheduledRow: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(store.scheduledCommands) { entry in
-                HStack(spacing: 5) {
-                    Image(systemName: "timer")
-                        .foregroundStyle(Color.orange)
-                    Text(entry.reply)
-                        .foregroundStyle(.primary.opacity(0.85))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(entry.fireDate, style: .timer)
-                        .monospacedDigit()
-                        .foregroundStyle(DesignTokens.secondaryText)
-                    Button {
-                        store.cancelScheduledCommands(id: entry.id)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(L10n.tr("取消这个定时", "Cancel this timer")))
-                    .help(L10n.tr("取消这个定时", "Cancel this timer"))
-                }
-                .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                .padding(.horizontal, 4)
-            }
-        }
-        .transition(.opacity.combined(with: .move(edge: .top)))
-    }
-
-    /// Timers a disabled connection paused. They cannot fire while paused, so they are listed without
-    /// a countdown and stay cancellable instead of disappearing (M1).
-    private var pausedScheduledRow: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(store.visiblePausedScheduledCommands, id: \.command.id) { paused in
-                HStack(spacing: 5) {
-                    Image(systemName: "pause.circle")
-                        .foregroundStyle(DesignTokens.secondaryText)
-                    Text(L10n.format("已暂停 · %@", "Paused · %@", paused.command.reply))
-                        .foregroundStyle(.primary.opacity(0.85))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button {
-                        store.cancelScheduledCommands(id: paused.command.id)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(L10n.tr("取消这个已暂停的定时", "Cancel this paused timer")))
-                    .help(L10n.tr("取消这个已暂停的定时", "Cancel this paused timer"))
-                }
-                .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                .padding(.horizontal, 4)
-            }
-        }
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 

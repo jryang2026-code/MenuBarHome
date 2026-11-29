@@ -19,8 +19,6 @@ import {
   buildIndexedCapabilityDevices, evaluateDisabledDeviceUrlGate, evaluateDeviceEntityWriteGate,
   evaluateIntentsWriteGate, previewDeviceCategorySelection, resolveMiAccountSelectionState,
 } from "../src/core/miAccountControl.js";
-import { AutomationRuleStore } from "../src/core/automationEngine.js";
-import { ScheduledCommandStore } from "../src/core/scheduledCommands.js";
 import {
   applyHaTypePruneSnapshot, buildHostCapabilityContext, haTypePruneSnapshotIsCurrent, hiddenTypeDevices,
   safetyRetainedHADeviceFacets, safetyRetainedHADevices,
@@ -194,11 +192,9 @@ describe("Home Assistant device-type pruning (P3b-W)", () => {
       devices: cards, haTypePruneScope: null, haTypeSafetySignals: {},
     };
     applyHaTypePruneSnapshot(host, { scope: SCOPE, safetySignalsByDeviceId: unpruned.safetySignalsByDeviceId });
-    const storage = memoryStorage();
     const previewFor = (context: ReturnType<typeof buildHostCapabilityContext>) => previewDeviceCategorySelection({
       context, proposedCategories: ["light"],
-      scheduledCommandStore: new ScheduledCommandStore(storage), activeTimerIdentity: null,
-      ruleStore: new AutomationRuleStore(storage), safetyPolicy: { enabledSignals: ["gas"] },
+      safetyPolicy: { enabledSignals: ["gas"] },
     });
     const preview = previewFor(buildHostCapabilityContext(host));
     assert.deepEqual(preview.retainedSafetyCards.map((device) => device.id), ["d-gas"]);

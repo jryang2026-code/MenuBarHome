@@ -26,7 +26,7 @@ import {
   offlineFallbackBadgeText,
 } from "../core/dualSourceProvider.js";
 import { getHostActivityCenter } from "./activityStackView.js";
-import { getHostAutoSafetySession } from "./automationSettingsView.js";
+import { getHostAutoSafetySession } from "./safetySettingsView.js";
 import {
   getHostDualSourceCoordinator,
   getHostDualSourceState,

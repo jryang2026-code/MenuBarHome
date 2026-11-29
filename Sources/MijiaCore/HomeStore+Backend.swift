@@ -74,10 +74,6 @@ extension HomeStore {
         // keep 60 s forever and never learn the idle clock or the decay gates.
         refreshPollingContext()
         pushPollingContext()
-        // The provider swap has taken effect here, which is the only point where the new connection
-        // scope is final. `invalidateUndoContext()` runs before `homeBackend` and the sessions change,
-        // so it cannot decide which source now owns the timers.
-        syncScheduledCommandScopeIfNeeded()
     }
 
     public func waitForInitialSnapshot(timeout: Duration = .seconds(4)) async throws {
@@ -662,10 +658,6 @@ extension HomeStore {
                 expandedDeviceId = nil
             }
             reconcileReenabledScopesAfterSnapshot(snapshot)
-            if snapshot.isInitialLoadComplete, snapshot.closesAwayGap,
-               pausedScheduledCommands.contains(where: \.requiresTimerRevalidation) {
-                revalidatePausedTimers()
-            }
             removeActivitiesForMissingDevices()
             seedDefaultFavoritesIfNeeded()
             if activeDualProvider != nil || provider is DualSourceHomeProvider {
@@ -697,7 +689,6 @@ extension HomeStore {
             if snapshot.closesAwayGap {
                 finishPresenceSnapshot()
             }
-            notifyMissedScheduledCommandsIfNeeded()
         }
     }
 
@@ -1153,7 +1144,6 @@ extension HomeStore {
             cachedMiHomeSnapshots.removeAll()
             listeningSnapshotGeneration = snapshotGeneration
         }
-        syncScheduledCommandScopeIfNeeded()
         let previousShutdown = providerShutdownTask
         providerShutdownTask = Task {
             await previousShutdown?.value
@@ -1662,7 +1652,6 @@ extension HomeStore {
                 rebuildLiveProvider()
             } else {
                 syncHistoryConnectionScopes()
-                syncScheduledCommandScopeIfNeeded()
             }
             showToast(L10n.tr(
                 "已保存 Home Assistant 配置（连接仍处于停用状态）",

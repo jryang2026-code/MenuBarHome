@@ -24,7 +24,6 @@ import {
   normalizeMiCloudRegion,
 } from "../core/miCloudClient.js";
 import { deviceCanTogglePower, joinsAllOff, type HomeScene, type SmartDevice } from "../core/models.js";
-import { isScheduledCommandsEnabled } from "../core/scheduledCommands.js";
 import {
   APPEARANCES,
   DEFAULT_GLOBAL_SHORTCUT,
@@ -41,7 +40,7 @@ import type { EnergyScopeSource } from "../core/energyHistory.js";
 import type { HostActivityCenter } from "./activityStackView.js";
 import type { PersistedSettings } from "./appTypes.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
-import { renderAutomationAndSafetySettingsSections, type HostAutoSafetySession } from "./automationSettingsView.js";
+import { renderSafetySettingsSections, type HostAutoSafetySession } from "./safetySettingsView.js";
 import {
   readCustomHomeTitle,
   renderConnectionsAndDiagSection,
@@ -1029,7 +1028,7 @@ function renderMiSessionNoteAndSignOut(ctx: SettingsViewContext): string {
   return `${expiryHint}<button type="button" class="cc-btn-secondary is-full" id="btn-signout-mi" ${ctx.isPollingQR ? "disabled" : ""}>${ctx.escapeHtml(t("退出米家登录"))}</button>`;
 }
 
-/** 安全与提醒: lock-screen blocking, scheduled commands, external URL control, high-risk writes, energy, automation/alerts, and All Off scope. */
+/** 安全与提醒: lock-screen blocking, external URL control, high-risk writes, energy, safety alerts, and All Off scope. */
 function renderSafetyPanel(ctx: SettingsViewContext): string {
   const allOffCandidates = ctx.devices.filter(
     (d) => d.kind.kind !== "sensor" && d.kind.kind !== "fridge" && d.kind.kind !== "cover" && d.kind.kind !== "camera",
@@ -1037,23 +1036,13 @@ function renderSafetyPanel(ctx: SettingsViewContext): string {
   return `
     <div class="cc-settings-group-card">
       <div class="cc-field">
-        <label>${t("自动化与安全控制")}</label>
+        <label>${ctx.escapeHtml(tr3("安全控制", "安全控制", "Safety Controls"))}</label>
         <div data-settings-anchor="blockControlWhileLocked">
           <div class="cc-field-row" style="margin-top: 4px;">
             <label for="settings-block-while-locked">${t("锁屏时禁止控制设备")}</label>
             <input id="settings-block-while-locked" type="checkbox" ${ctx.settings.blockControlWhileLocked ? "checked" : ""} />
           </div>
-          <p class="cc-field-hint">${t("不影响定时任务与自动化规则")}</p>
         </div>
-
-        <div data-settings-anchor="scheduledCommands">
-          <div class="cc-field-row" style="margin-top: 8px;">
-            <label for="settings-scheduled-commands-enabled">${t("运行定时任务")}</label>
-            <input id="settings-scheduled-commands-enabled" type="checkbox" ${isScheduledCommandsEnabled(ctx.settings) ? "checked" : ""} />
-          </div>
-          <p class="cc-field-hint">${t("关闭后暂停执行，过期不补发")}</p>
-        </div>
-
       </div>
 
       <details class="cc-conn-secondary" data-conn-section="safetyAdvanced">
@@ -1100,7 +1089,7 @@ function renderSafetyPanel(ctx: SettingsViewContext): string {
     </div>
 
     ${renderEnergySettingsSection(ctx)}
-    ${renderAutomationAndSafetySettingsSections(ctx)}
+    ${renderSafetySettingsSections(ctx)}
 
     <div class="cc-settings-group-card">
       <div class="cc-field" data-settings-anchor="allOffDevices">

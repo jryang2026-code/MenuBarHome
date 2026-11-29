@@ -57,7 +57,7 @@ struct InteractiveNotificationTests {
     @Test("notification categories carry 1-2 safe actions, require auth, and never unlock/open high-risk devices")
     func categoryDefinitionsAndActionBounds() {
         let categories = HotkeyAndNotificationManager.makeNotificationCategories()
-        #expect(categories.count == 4)
+        #expect(categories.count == 3)
         for category in categories {
             #expect(category.actions.count >= 1 && category.actions.count <= 2)
             for action in category.actions {

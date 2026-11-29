@@ -1,4 +1,3 @@
-import { AutomationRuleStore } from "../core/automationEngine.js";
 import type { CapabilityDeactivationVerdict } from "../core/capabilityReferenceVerdict.js";
 import { currentLanguage, resolveLanguage, t, tr3 as coreTr3, type AppLanguage, type LanguagePreference } from "../core/i18n.js";
 import {
@@ -52,7 +51,6 @@ import { CredentialVault, sessionWithoutPassToken } from "../core/secureStore.js
 import { MiAccountScope, MiAccountsStore, clearAccountRateLimitBackoff, formatAccountTokenNotice, getAccountTokenStatus, hasCorruptMiAccountIndex, hasSecondaryMiAccountsInIndex, makeMiAccount, mergeMiAccountSnapshots, miAccountId, type MiAccount, type MiAccountTokenStatus } from "../core/miAccountsStore.js";
 import { cancelDelayedReadBack, type OptimisticLockHost } from "../core/optimisticLock.js";
 import { clearCachedXiaomiTopology } from "../core/pollingPolicy.js";
-import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore } from "../core/scheduledCommands.js";
 import { DiagnosticsReportBuilder, FeedbackBackendOption, FeedbackDiagnosticsBuilder, UnsupportedDeviceScanner, appDiagnosticsLog, countFeedbackBackendDevices, deriveCameraDiagnostics, derivePollingBackoffDiagnostics, feedbackSignals, formatSpecSummaryText, summarizeModelCounts, type FeedbackBackendCount, type FeedbackDiagnosticsInput, type ScanUnsupportedOptions, type UnsupportedDevice } from "../core/diagnosticsAndScanner.js";
 import type { DeviceMergeRoute, DualSourceCoordinator } from "../core/dualSourceProvider.js";
 import { environmentReadingPriority, type EnvironmentReading, type FacetControl, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
@@ -64,7 +62,6 @@ import type { CapabilityIndexedDevice } from "../core/capabilityReferenceVerdict
 import { adoptRecoveredPrimarySession, buildHostCapabilityContext, canUseDualSource, collectHostKnownScenes, dropMiotTypePruneSnapshotForAccount, applyMiotTypePruneSnapshot, applyHaTypePruneSnapshot, getHostDualSourceState, getHostHaLifecyclePhase, getHostMiAccountsState, getHostMiAccountsStore, isDualSourceEnabled, isHostHaEnabled, recomputeHostDualSource, resolveHostMiSelectionState, setHostDeviceSourcePin, setHostDualSourceEnabled, setHostMiAccounts, type HostMultiAccountState } from "./cloudRefresh.js";
 import { cancelEchoReadBack } from "./commandDispatch.js";
 import { applyOrder, type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
-import { markTimerSnapshotReady, scheduledCommandIdentity } from "./scheduledCommands.js";
 import { switchHome, switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
 import { isPlainHttpRemoteEndpoint } from "./haEndpoint.js";
 import type { SettingsTab, SettingsViewContext } from "./settingsViews.js";
@@ -382,18 +379,8 @@ function revalidateHostAfterAccountRemoval(
   host: ConnectionsAndDiagHost,
   remainingAccounts: readonly MiAccount[],
 ): void {
-  const fallbackStorage = typeof localStorage !== "undefined" ? localStorage : { getItem: () => null, setItem: () => {} };
-  const scheduledCommandStore =
-    (host as { readonly scheduledCommandStore?: ScheduledCommandStore }).scheduledCommandStore ??
-    new ScheduledCommandStore(fallbackStorage);
   revalidateAfterMiAccountReenable({
     context: buildHostCapabilityContext(host, remainingAccounts),
-    scheduledCommandStore,
-    activeTimerIdentity:
-      remainingAccounts.length === 0 && host.settings.connectionMode === "xiaomiCloud"
-        ? null
-        : scheduledCommandIdentity(host.settings),
-    ruleStore: new AutomationRuleStore(),
   });
 }
 
@@ -411,14 +398,7 @@ export async function addOrUpdateMiAccountOnHost(
   }
   const result = await store.upsertAccount(cleanSession);
   setHostMiAccounts(host, null);
-  const fallbackStorage = typeof localStorage !== "undefined" ? localStorage : { getItem: () => null, setItem: () => {} };
-  const scheduledCommandStore =
-    (host as { readonly scheduledCommandStore?: ScheduledCommandStore }).scheduledCommandStore ??
-    new ScheduledCommandStore(fallbackStorage);
-  queueMiAccountReenableFromLogin(miAccountId(cleanSession), {
-    scheduledCommandStore,
-    ruleStore: new AutomationRuleStore(),
-  });
+  queueMiAccountReenableFromLogin(miAccountId(cleanSession));
   getHostConnDiagSession(host).pendingDisablePreview = null;
   delete getHostConnDiagSession(host).disableErrorByAccountId[miAccountId(cleanSession)];
 
@@ -463,8 +443,6 @@ export type SetMiAccountEnabledOutcome =
 
 function computeDisablePreviewGeneration(
   context: HostCapabilityContextInput,
-  scheduledCommandStore: ScheduledCommandStore,
-  ruleStore: AutomationRuleStore,
 ): number {
   const parts: string[] = [
     [...context.state.selection.enabledConnectionScopes].sort().join(","),
@@ -472,22 +450,6 @@ function computeDisablePreviewGeneration(
     context.devices.map((d) => `${d.id}:${d.name}:${d.sourceBackend ?? ""}`).join("|"),
     context.scenes.map((s) => `${s.id}:${s.name}:${s.accountId ?? ""}:${s.sourceBackend ?? ""}`).join("|"),
   ];
-  for (const [identity, queue] of [...scheduledCommandStore.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    if (
-      queue.scheduledCommands.length === 0 &&
-      queue.missedScheduledCommands.length === 0 &&
-      (queue.pausedScheduledCommands?.length ?? 0) === 0
-    ) {
-      continue;
-    }
-    const ser = (list: readonly { readonly id: string; readonly command: string; readonly intents?: readonly { readonly targetId: string }[]; readonly sourceScopes?: readonly string[] }[]) =>
-      list.map((i) => `${i.id}:${i.command}:${(i.intents ?? []).map((t) => t.targetId).join(",")}:${(i.sourceScopes ?? []).join(",")}`).join(";");
-    const serPaused = (queue.pausedScheduledCommands ?? []).map((p) => `${p.command.id}:${p.originalPartition}:${p.sourceScopes.join(",")}:${p.pausedCapabilities.join(",")}`).join(";");
-    parts.push(`${identity}#${ser(queue.scheduledCommands)}#${ser(queue.missedScheduledCommands)}#${serPaused}`);
-  }
-  for (const r of ruleStore.load()) {
-    parts.push(`rule:${r.id}:${r.isEnabled}:${r.trigger}:${JSON.stringify(r.action)}`);
-  }
   const raw = parts.join("\n");
   let hash = 0x811c9dc5;
   for (let i = 0; i < raw.length; i += 1) {
@@ -500,23 +462,23 @@ function computeDisablePreviewGeneration(
 function formatDisableBlockedMessage(verdict: CapabilityDeactivationVerdict | null, lang: AppLanguage): string {
   if (verdict?.blockingReasons.some((r) => r.kind === "unresolvedReferenceOwnership")) {
     return tr3(
-      "部分定时或自动化功能关联的设备归属尚未确认，暂无法停用此连接。请先刷新同步设备，或取消相关定时与自动化后再试。",
-      "部分定時或自動化功能關聯的裝置歸屬尚未確認，暫無法停用此連線。請先重新整理同步裝置，或取消相關定時與自動化後再試。",
-      "Some timers or automations reference devices whose connection is not yet confirmed. Refresh to sync devices or update those items, then try again.",
+      "部分快捷动作关联的设备归属尚未确认，暂无法停用此连接。请先刷新同步设备后再试。",
+      "部分捷徑動作關聯的裝置歸屬尚未確認，暫無法停用此連線。請先重新整理同步裝置後再試。",
+      "Some quick actions reference devices whose connection is not yet confirmed. Refresh to sync devices and try again.",
       lang,
     );
   }
   if (verdict?.blockingReasons.some((r) => r.kind === "stalePreviewGeneration")) {
     return tr3(
-      "待暂停的定时或自动化功能刚刚发生变化，请重新确认下方预览后再停用此连接。",
-      "待暫停的定時或自動化功能剛剛發生變化，請重新確認下方預覽後再停用此連線。",
-      "Affected timers or automations changed; please review the updated preview below and confirm again.",
+      "待暂停的快捷动作刚刚发生变化，请重新确认下方预览后再停用此连接。",
+      "待暫停的捷徑動作剛剛發生變化，請重新確認下方預覽後再停用此連線。",
+      "Affected quick actions changed; please review the updated preview below and confirm again.",
       lang,
     );
   }
   return tr3(
-    "本地连接或功能设置暂时无法保存，未停用此连接且未修改定时与自动化。请检查磁盘空间或重启应用后再试。",
-    "本地連線或功能設定暫時無法儲存，未停用此連線且未修改定時與自動化。請檢查磁碟空間或重啟應用後再試。",
+    "本地连接或功能设置暂时无法保存，未停用此连接。请检查磁盘空间或重启应用后再试。",
+    "本地連線或功能設定暫時無法儲存，未停用此連線。請檢查磁碟空間或重啟應用後再試。",
     "Could not save connection or feature settings; nothing was paused or turned off. Check disk space or restart the app and try again.",
     lang,
   );
@@ -560,9 +522,6 @@ export async function setMiAccountEnabledOnHost(
     await store.load();
     allAccounts = resolveHostMiAccounts(host);
   }
-  const fallbackStorage = typeof localStorage !== "undefined" ? localStorage : { getItem: () => null, setItem: () => {} };
-  const scheduledCommandStore = (host as { readonly scheduledCommandStore?: ScheduledCommandStore }).scheduledCommandStore ?? new ScheduledCommandStore(fallbackStorage);
-  const ruleStore = new AutomationRuleStore();
 
   if (enabled) {
     session.pendingDisablePreview = null;
@@ -586,9 +545,7 @@ export async function setMiAccountEnabledOnHost(
       }
       resetHostUnsupportedScanner(host);
       revalidateAfterMiAccountReenable({
-        context: buildHostCapabilityContext(host, resolveHostMiAccounts(host)), scheduledCommandStore,
-        activeTimerIdentity: scheduledCommandIdentity(host.settings), ruleStore,
-        ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+        context: buildHostCapabilityContext(host, resolveHostMiAccounts(host)),
       });
       host.render();
       return { status: "applied" };
@@ -629,15 +586,14 @@ export async function setMiAccountEnabledOnHost(
     host.render();
     return { status: "applied" };
   }
-  const currentGen = options.currentGeneration ?? computeDisablePreviewGeneration(context, scheduledCommandStore, ruleStore);
+  const currentGen = options.currentGeneration ?? computeDisablePreviewGeneration(context);
   const expectedGen = options.expectedGeneration !== undefined
     ? options.expectedGeneration
     : options.confirmPause && session.pendingDisablePreview?.accountId === accountId
       ? session.pendingDisablePreview.generation
       : null;
   let verdict = previewMiAccountDisable({
-    accountId, context, scheduledCommandStore, activeTimerIdentity: scheduledCommandIdentity(host.settings),
-    ruleStore, expectedGeneration: expectedGen, currentGeneration: currentGen,
+    accountId, context, expectedGeneration: expectedGen, currentGeneration: currentGen,
     languagePreference: host.settings.interfaceLanguage,
   });
   if (
@@ -646,8 +602,7 @@ export async function setMiAccountEnabledOnHost(
     verdict.blockingReasons.some((r) => r.kind === "stalePreviewGeneration")
   ) {
     const freshVerdict = previewMiAccountDisable({
-      accountId, context, scheduledCommandStore, activeTimerIdentity: scheduledCommandIdentity(host.settings),
-      ruleStore, currentGeneration: currentGen, languagePreference: host.settings.interfaceLanguage,
+      accountId, context, currentGeneration: currentGen, languagePreference: host.settings.interfaceLanguage,
     });
     if (freshVerdict.disposition === "requiresPauseConfirmation") {
       session.pendingDisablePreview = { accountId, verdict: freshVerdict, generation: currentGen };
@@ -754,10 +709,6 @@ export async function setMiAccountEnabledOnHost(
   const sceneSnapshots = ownedScenes.map((s) => snapshotDisabledMiScene(s, accountId));
   const newlyPausedQaIds = verdict.itemsToPause.filter((i) => i.kind === "quickAction").map((i) => i.id);
   const prevRawSelection = readRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
-  const prevRawTimers = readRawStorageItem(SCHEDULED_COMMANDS_STORAGE_KEY);
-  const prevRawRules = readRawStorageItem(AutomationRuleStore.storageKey);
-  const timerSnapshot = scheduledCommandStore.snapshotQueues();
-  const prevRules = ruleStore.load();
   const targetScope = miAccountScope(accountId);
 
   const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
@@ -776,18 +727,8 @@ export async function setMiAccountEnabledOnHost(
     host.render();
     return { status: "blocked", verdict };
   }
-  const pauseRes = applyPauseItemsFromVerdict({
-    verdict,
-    scheduledCommandStore,
-    ruleStore,
-    activeTimerIdentity: scheduledCommandIdentity(host.settings),
-    activeConnectionScopes: context.state.selection.enabledConnectionScopes,
-  });
+  const pauseRes = applyPauseItemsFromVerdict({ verdict });
   if (!pauseRes.ok) {
-    try { scheduledCommandStore.restoreQueues(timerSnapshot); } catch {}
-    try { ruleStore.save(prevRules); } catch {}
-    restoreRawStorageItem(SCHEDULED_COMMANDS_STORAGE_KEY, prevRawTimers);
-    restoreRawStorageItem(AutomationRuleStore.storageKey, prevRawRules);
     restoreRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, prevRawSelection);
     const lang = activeLanguage(host.settings.interfaceLanguage);
     const msg = formatDisableBlockedMessage(null, lang);
@@ -830,7 +771,6 @@ export async function setMiAccountEnabledOnHost(
     ? new Map(nextMerged.home.devices.map((d) => [d.id, d] as const))
     : undefined;
 
-  const hadTimerSnapshot = Boolean((host as { readonly timerSnapshot?: { readonly identity: string; readonly sourceRevision: number } | null }).timerSnapshot);
   if (isXiaomiSnapshot) {
     switchSource(host, "mi-account-disabled");
     host.clearPendingHighRisk();
@@ -913,14 +853,6 @@ export async function setMiAccountEnabledOnHost(
   if (isXiaomiSnapshot && host.expandedDeviceId && (removedIds.has(host.expandedDeviceId) || !host.devices.some((d) => d.id === host.expandedDeviceId))) {
     host.expandedDeviceId = null;
   }
-  const hasRemainingActiveSource =
-    enabledAfter.length > 0 ||
-    (wasDualSource && haActiveForAlternate) ||
-    (host.settings.connectionMode === "homeAssistant" && haActiveForAlternate) ||
-    host.settings.connectionMode === "demo";
-  if (isXiaomiSnapshot && hadTimerSnapshot && hasRemainingActiveSource && "timerSnapshot" in host) {
-    markTimerSnapshotReady(host as unknown as MenuMijiaWindowsApp);
-  }
   host.saveSettings();
   host.render();
   return { status: "applied" };
@@ -950,9 +882,6 @@ export async function setHaConnectionEnabledOnHost(
     host.render();
     return { status: "applied" };
   }
-  const fallbackStorage = typeof localStorage !== "undefined" ? localStorage : { getItem: () => null, setItem: () => {} };
-  const scheduledCommandStore = (host as { readonly scheduledCommandStore?: ScheduledCommandStore }).scheduledCommandStore ?? new ScheduledCommandStore(fallbackStorage);
-  const ruleStore = new AutomationRuleStore();
   const allAccounts = resolveHostMiAccounts(host);
 
   if (enabled) {
@@ -1004,10 +933,6 @@ export async function setHaConnectionEnabledOnHost(
       }
       revalidateAfterMiAccountReenable({
         context: buildHostCapabilityContext(host, resolveHostMiAccounts(host)),
-        scheduledCommandStore,
-        activeTimerIdentity: scheduledCommandIdentity(host.settings),
-        ruleStore,
-        ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
       });
       host.render();
       return { status: "applied" };
@@ -1072,7 +997,7 @@ export async function setHaConnectionEnabledOnHost(
     host.render();
     return { status: "applied" };
   }
-  const currentGen = options.currentGeneration ?? computeDisablePreviewGeneration(context, scheduledCommandStore, ruleStore);
+  const currentGen = options.currentGeneration ?? computeDisablePreviewGeneration(context);
   const expectedGen = options.expectedGeneration !== undefined
     ? options.expectedGeneration
     : options.confirmPause && session.pendingHaDisablePreview?.scope === haScope
@@ -1081,9 +1006,6 @@ export async function setHaConnectionEnabledOnHost(
   let verdict = previewHaConnectionDisable({
     haScope,
     context,
-    scheduledCommandStore,
-    activeTimerIdentity: scheduledCommandIdentity(host.settings),
-    ruleStore,
     expectedGeneration: expectedGen,
     currentGeneration: currentGen,
     languagePreference: host.settings.interfaceLanguage,
@@ -1096,9 +1018,6 @@ export async function setHaConnectionEnabledOnHost(
     const freshVerdict = previewHaConnectionDisable({
       haScope,
       context,
-      scheduledCommandStore,
-      activeTimerIdentity: scheduledCommandIdentity(host.settings),
-      ruleStore,
       currentGeneration: currentGen,
       languagePreference: host.settings.interfaceLanguage,
     });
@@ -1212,10 +1131,6 @@ export async function setHaConnectionEnabledOnHost(
   const haSceneSnapshots = ownedHaScenes.map((s) => snapshotDisabledHaScene(s, haScope));
   const newlyPausedQaIds = verdict.itemsToPause.filter((i) => i.kind === "quickAction").map((i) => i.id);
   const prevRawSelection = readRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
-  const prevRawTimers = readRawStorageItem(SCHEDULED_COMMANDS_STORAGE_KEY);
-  const prevRawRules = readRawStorageItem(AutomationRuleStore.storageKey);
-  const timerSnapshot = scheduledCommandStore.snapshotQueues();
-  const prevRules = ruleStore.load();
 
   const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
     ...prev,
@@ -1239,18 +1154,8 @@ export async function setHaConnectionEnabledOnHost(
     host.render();
     return { status: "blocked", verdict };
   }
-  const pauseRes = applyPauseItemsFromVerdict({
-    verdict,
-    scheduledCommandStore,
-    ruleStore,
-    activeTimerIdentity: scheduledCommandIdentity(host.settings),
-    activeConnectionScopes: context.state.selection.enabledConnectionScopes,
-  });
+  const pauseRes = applyPauseItemsFromVerdict({ verdict });
   if (!pauseRes.ok) {
-    try { scheduledCommandStore.restoreQueues(timerSnapshot); } catch {}
-    try { ruleStore.save(prevRules); } catch {}
-    restoreRawStorageItem(SCHEDULED_COMMANDS_STORAGE_KEY, prevRawTimers);
-    restoreRawStorageItem(AutomationRuleStore.storageKey, prevRawRules);
     restoreRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, prevRawSelection);
     const lang = activeLanguage(host.settings.interfaceLanguage);
     const msg = formatDisableBlockedMessage(null, lang);
@@ -1278,7 +1183,6 @@ export async function setHaConnectionEnabledOnHost(
     }
   }
 
-  const hadTimerSnapshot = Boolean((host as { readonly timerSnapshot?: { readonly identity: string; readonly sourceRevision: number } | null }).timerSnapshot);
   if (isHaActiveMode) {
     switchSource(host, "ha-disabled");
     host.clearPendingHighRisk();
@@ -1356,13 +1260,6 @@ export async function setHaConnectionEnabledOnHost(
 
   if (isHaActiveMode && host.expandedDeviceId && (removedIds.has(host.expandedDeviceId) || !host.devices.some((d) => d.id === host.expandedDeviceId))) {
     host.expandedDeviceId = null;
-  }
-  const hasRemainingActiveSource =
-    (wasDualSource && enabledMiAfter.length > 0) ||
-    (!wasDualSource && host.settings.connectionMode === "xiaomiCloud" && enabledMiAfter.length > 0) ||
-    host.settings.connectionMode === "demo";
-  if (isHaActiveMode && hadTimerSnapshot && hasRemainingActiveSource && "timerSnapshot" in host) {
-    markTimerSnapshotReady(host as unknown as MenuMijiaWindowsApp);
   }
   const maybeApp = host as unknown as Partial<MenuMijiaWindowsApp>;
   if (typeof maybeApp.submitServiceEndpoints === "function") {
@@ -2846,7 +2743,7 @@ export function renderConnectionsAndDiagSection(
               : "";
             const previewHtml = preview
               ? `<div data-mi-account-pause-preview="${esc(acc.id)}" style="margin-top:8px;padding:8px;border-radius:8px;background:rgba(230,126,34,0.12);border:1px solid rgba(230,126,34,0.28);">
-                  <p class="cc-field-hint" style="margin:0 0 6px;">${esc(tr3(`停用此账号会影响 ${preview.itemsToPause.length} 项定时、自动化或快捷动作（${previewSummary}）。暂停后不会执行，重新启用时恢复重验。`, `停用此帳號會影響 ${preview.itemsToPause.length} 項定時、自動化或捷徑動作（${previewSummary}）。暫停後不會執行，重新啟用時恢復重驗。`, `Turning off this account affects ${preview.itemsToPause.length} timer(s), automation(s), or quick action(s) (${previewSummary}). They stay paused until re-enabled.`, lang))}</p>
+                  <p class="cc-field-hint" style="margin:0 0 6px;">${esc(tr3(`停用此账号会影响 ${preview.itemsToPause.length} 项快捷动作（${previewSummary}）。暂停后不会执行，重新启用时恢复重验。`, `停用此帳號會影響 ${preview.itemsToPause.length} 項捷徑動作（${previewSummary}）。暫停後不會執行，重新啟用時恢復重驗。`, `Turning off this account affects ${preview.itemsToPause.length} quick action(s) (${previewSummary}). They stay paused until re-enabled.`, lang))}</p>
                   <div style="display:flex;gap:6px;justify-content:flex-end;">
                     <button type="button" class="cc-btn-secondary" data-mi-account-cancel-disable="${esc(acc.id)}" style="padding:3px 9px;font-size:11.5px;">${esc(tr3("保持开启", "保持開啟", "Keep On", lang))}</button>
                     <button type="button" class="cc-btn-primary" data-mi-account-confirm-disable="${esc(acc.id)}" style="padding:3px 9px;font-size:11.5px;">${esc(tr3("暂停这些项并关闭", "暫停這些項並關閉", "Pause & Turn Off", lang))}</button>
@@ -3071,7 +2968,7 @@ function renderHaDisconnectRowHtml(
     : "";
   const haPreviewHtml = haPreview
     ? `<div data-ha-pause-preview style="margin-top:8px;width:100%;padding:8px;border-radius:8px;background:rgba(230,126,34,0.12);border:1px solid rgba(230,126,34,0.28);">
-        <p class="cc-field-hint" style="margin:0 0 6px;">${esc(tr3(`停用 Home Assistant 会影响 ${haPreview.itemsToPause.length} 项定时、自动化或快捷动作（${haPreviewSummary}）。暂停后不会执行，重新启用时恢复重验。`, `停用 Home Assistant 會影響 ${haPreview.itemsToPause.length} 項定時、自動化或捷徑動作（${haPreviewSummary}）。暫停後不會執行，重新啟用時恢復重驗。`, `Turning off Home Assistant affects ${haPreview.itemsToPause.length} timer(s), automation(s), or quick action(s) (${haPreviewSummary}). They stay paused until re-enabled.`, lang))}</p>
+        <p class="cc-field-hint" style="margin:0 0 6px;">${esc(tr3(`停用 Home Assistant 会影响 ${haPreview.itemsToPause.length} 项快捷动作（${haPreviewSummary}）。暂停后不会执行，重新启用时恢复重验。`, `停用 Home Assistant 會影響 ${haPreview.itemsToPause.length} 項捷徑動作（${haPreviewSummary}）。暫停後不會執行，重新啟用時恢復重驗。`, `Turning off Home Assistant affects ${haPreview.itemsToPause.length} quick action(s) (${haPreviewSummary}). They stay paused until re-enabled.`, lang))}</p>
         <div style="display:flex;gap:6px;justify-content:flex-end;">
           <button type="button" class="cc-btn-secondary" data-ha-cancel-disable style="padding:3px 9px;font-size:11.5px;">${esc(tr3("保持开启", "保持開啟", "Keep On", lang))}</button>
           <button type="button" class="cc-btn-primary" data-ha-confirm-disable style="padding:3px 9px;font-size:11.5px;">${esc(tr3("暂停这些项并关闭", "暫停這些項並關閉", "Pause & Turn Off", lang))}</button>

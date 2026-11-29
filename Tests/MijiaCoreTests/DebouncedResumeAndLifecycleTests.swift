@@ -5,8 +5,6 @@ import Testing
 @testable import MijiaCore
 
 struct DebouncedResumeAndLifecycleTests {
-    private typealias SleepGate = ScheduledCommandTestSupport.SleepGate
-
     // MARK: - DebouncedResumeCoordinator
 
     @Test("Burst wake, display-wake, unlock, and network-restore notifications coalesce into one callback")
@@ -599,10 +597,16 @@ private actor CountingHomeProvider: HomeProvider {
         }
     }
 
+    private static let sampleLight = SmartDevice(
+        id: "dev_study_ceiling", name: "书房吸顶灯", roomId: "shu_fang", roomName: "书房",
+        model: "yeelink.light.ceiling20", isOnline: true,
+        kind: .light(LightSpec(entityId: "light.study_ceiling", isOn: true))
+    )
+
     private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
         continuation = cont
         cont.yield(.statusChanged(.connected))
-        cont.yield(.snapshotUpdated(SynthesizedHome(devices: [ScheduledCommandTestSupport.ceiling], scenes: [])))
+        cont.yield(.snapshotUpdated(SynthesizedHome(devices: [Self.sampleLight], scenes: [])))
     }
 
     func execute(_ command: DeviceCommand) async throws {}
@@ -659,10 +663,16 @@ private actor GatedRefreshProvider: HomeProvider {
         }
     }
 
+    private static let sampleLight = SmartDevice(
+        id: "dev_study_ceiling", name: "书房吸顶灯", roomId: "shu_fang", roomName: "书房",
+        model: "yeelink.light.ceiling20", isOnline: true,
+        kind: .light(LightSpec(entityId: "light.study_ceiling", isOn: true))
+    )
+
     private func attach(_ cont: AsyncStream<HomeProviderEvent>.Continuation) {
         continuation = cont
         cont.yield(.statusChanged(.connected))
-        cont.yield(.snapshotUpdated(SynthesizedHome(devices: [ScheduledCommandTestSupport.ceiling], scenes: [])))
+        cont.yield(.snapshotUpdated(SynthesizedHome(devices: [Self.sampleLight], scenes: [])))
     }
 
     func execute(_ command: DeviceCommand) async throws {}

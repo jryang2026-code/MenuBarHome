@@ -1,6 +1,5 @@
 public enum NotificationCategory: Sendable {
     case safetyAlert(SafetyAlert)
-    case missedTimer
     case externalAction
     case weeklyHealthReport
     /// A doorbell press (#10): somebody is at the door right now.
@@ -36,8 +35,6 @@ public struct NotificationDeliveryPolicy: Equatable, Sendable {
                 return Self(interruptionLevel: ordinaryLevel, relevanceScore: 1)
             }
             return Self(interruptionLevel: .timeSensitive, relevanceScore: 1)
-        case .missedTimer:
-            return Self(interruptionLevel: ordinaryLevel, relevanceScore: 0.7)
         case .externalAction:
             return Self(interruptionLevel: ordinaryLevel, relevanceScore: 0.3)
         case .weeklyHealthReport:

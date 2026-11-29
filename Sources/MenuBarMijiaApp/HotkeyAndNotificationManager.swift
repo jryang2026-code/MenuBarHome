@@ -42,8 +42,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
     static let safetyCategoryId = "MIJIA_SAFETY_ALERT"
     static let alertViewCategoryId = "MIJIA_ALERT_VIEW"
     static let doorbellCategoryId = "MIJIA_DOORBELL_ALERT"
-    static let runMissedTimerActionId = "RUN_MISSED_TIMER_ACTION"
-    static let missedTimerCategoryId = "MIJIA_MISSED_TIMER"
     /// Ties a banner back to the camera card it was about, so a tap can open that camera (#10).
     static let doorbellDeviceIdKey = "doorbell_device_id"
     static let alertDeviceIdKey = "alert_device_id"
@@ -55,7 +53,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         case executedTurnOff
         case focusedDevice(String)
         case openedDoorbellCamera(String)
-        case ranMissedTimer(UUID)
     }
 
     private override init() {
@@ -643,18 +640,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             intentIdentifiers: [],
             options: []
         )
-        let runMissedAction = UNNotificationAction(
-            identifier: runMissedTimerActionId,
-            title: L10n.tr("立即补执行", "Run Now"),
-            options: [.authenticationRequired]
-        )
-        let missedCategory = UNNotificationCategory(
-            identifier: missedTimerCategoryId,
-            actions: [runMissedAction],
-            intentIdentifiers: [],
-            options: []
-        )
-        return [safetyCategory, alertViewCategory, doorbellCategory, missedCategory]
+        return [safetyCategory, alertViewCategory, doorbellCategory]
     }
 
     private func setupNotificationsIfBundled() {
@@ -663,13 +649,10 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         center.delegate = self
         center.setNotificationCategories(Self.makeNotificationCategories())
 
-        // Permission is requested on demand (#55): first time 守护提醒 is enabled or a timer is set,
+        // Permission is requested on demand (#55): first time 守护提醒 is enabled,
         // after an in-app explanation. Nothing is asked at launch.
         store?.onSafetyAlert = { [weak self] alert in
             self?.deliverNotification(for: alert)
-        }
-        store?.onMissedScheduledCommand = { [weak self] entry in
-            self?.deliverMissedTimerNotification(for: entry)
         }
         store?.onDoorbellRing = { response in
             if response.playsChime {
@@ -679,7 +662,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         store?.onDoorbellNotification = { [weak self] event in
             self?.deliverDoorbellNotification(event)
         }
-        store?.notifyMissedScheduledCommandsIfNeeded()
         Task { [weak self] in
             await self?.refreshNotificationPermission()
         }
@@ -726,25 +708,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         NSWorkspace.shared.open(url)
     }
 
-    private struct MissedTimerNotificationIdentifier {
-        private static let prefix = "missed-timer:"
-        let commandId: UUID
-
-        var rawValue: String { "\(Self.prefix)\(commandId.uuidString)" }
-
-        init(commandId: UUID) {
-            self.commandId = commandId
-        }
-
-        init?(rawValue: String) {
-            guard rawValue.hasPrefix(Self.prefix),
-                  let id = UUID(uuidString: String(rawValue.dropFirst(Self.prefix.count))) else {
-                return nil
-            }
-            self.commandId = id
-        }
-    }
-
     private func observeSafetyWakeEvents() {
         guard safetyWakeObservers.isEmpty else { return }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -783,7 +746,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             }
             _ = store.enableWeeklyHealthReport
             _ = store.automaticallyChecksForUpdates
-            _ = store.scheduledCommands
             _ = store.pollingContext.panelVisible
         } onChange: { [weak self, weak store] in
             Task { @MainActor in
@@ -795,12 +757,9 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         }
     }
 
-    private func runSafetyWake(after event: SafetyWakeEvent? = nil) {
+    private func runSafetyWake() {
         guard let store else { return }
         let now = Date()
-        if let event {
-            store.reevaluateScheduledCommands(after: event)
-        }
         for alert in store.evaluateSafetyAlerts(now: now) {
             deliverNotification(for: alert)
         }
@@ -821,8 +780,8 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             weeklyReport: store.nextWeeklyHealthReportCheck(now: now),
             updateCheck: nil, event: event
         ) else { return }
-        if wake == now, let event {
-            runSafetyWake(after: event)
+        if wake == now, event != nil {
+            runSafetyWake()
             return
         }
         // Coalesce housekeeping without moving a safety deadline past its threshold.
@@ -956,27 +915,6 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
         store.openCameraLiveView(device.id)
     }
 
-    private func deliverMissedTimerNotification(for entry: ScheduledCommand) {
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let content = notificationContent(for: .missedTimer)
-        content.title = L10n.tr("已错过定时任务", "Missed Scheduled Command")
-        content.body = L10n.tr(
-            "应用关闭或电脑睡眠时错过的定时：「\(entry.reply)」。没有自动执行，可点通知按钮立即补执行。",
-            "Missed while the app was closed or the Mac was asleep: \"\(entry.reply)\". It did not run. Click Run Now to run it."
-        )
-        if content.interruptionLevel != .passive {
-            content.sound = .default
-        }
-        content.categoryIdentifier = Self.missedTimerCategoryId
-
-        let request = UNNotificationRequest(
-            identifier: MissedTimerNotificationIdentifier(commandId: entry.id).rawValue,
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
-    }
-
     private static let hasTimeSensitiveEntitlement: Bool = {
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
         let key = "com.apple.developer.usernotifications.time-sensitive" as CFString
@@ -985,7 +923,7 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
 
     private func notificationContent(
         for category: NotificationCategory,
-        isFocusActive: Bool = MacContextObserver.focusActive() == true
+        isFocusActive: Bool = false
     ) -> UNMutableNotificationContent {
         let policy = NotificationDeliveryPolicy.resolve(
             for: category,
@@ -1114,19 +1052,8 @@ public final class HotkeyAndNotificationManager: NSObject, @preconcurrency UNUse
             return .focusedDevice(deviceId)
         }
 
-        // The default tap, a dismissal and the missed-timer action all consume the notification.
+        // The default tap and dismissal both consume the pending alert record.
         forgetPendingAlert(identifier)
-        if actionIdentifier == Self.runMissedTimerActionId,
-           let missedId = MissedTimerNotificationIdentifier(rawValue: identifier) {
-            if refreshScreenLock {
-                refreshScreenLockState()
-            }
-            let blocked = store?.isControlBlockedByScreenLock == true
-            Task { @MainActor [weak self] in
-                _ = await self?.store?.runMissedScheduledCommand(id: missedId.commandId)
-            }
-            return blocked ? .blockedByScreenLock : .ranMissedTimer(missedId.commandId)
-        }
         return .ignored
     }
 

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 import {
-  DelayPhrase,
   IntentValidator,
   LocalIntentParser,
   UndoPhrase,
@@ -37,23 +36,11 @@ function makeLight(overrides: Partial<SmartDevice> & { isOn?: boolean } = {}): S
 }
 
 describe("Assistant cross-platform parity & hardening (F16, F18, F19, F20, F30h, F39, F40, F41)", () => {
-  it("F16 & F19: timer cancel vs undo mutual exclusion and leftover-seconds delay formatting", () => {
-    assert.equal(DelayPhrase.isCancel("撤销定时"), true);
-    assert.equal(DelayPhrase.isCancel("取消刚才的定时"), true);
-    assert.equal(DelayPhrase.isCancel("不要定时"), true);
-    assert.equal(DelayPhrase.isCancel("undo timer"), true);
+  it("F16: timer cancel phrases stay excluded from UndoPhrase", () => {
     assert.equal(UndoPhrase.isUndo("撤销定时"), false);
     assert.equal(UndoPhrase.isUndo("取消刚才的定时"), false);
     assert.equal(UndoPhrase.isUndo("undo timer"), false);
     assert.equal(UndoPhrase.isUndo("撤销"), true);
-
-    assert.equal(DelayPhrase.formatDelay(30), "30 秒");
-    assert.equal(DelayPhrase.formatDelay(90), "1 分钟 30 秒");
-    assert.equal(DelayPhrase.formatDelay(600), "10 分钟");
-    assert.equal(DelayPhrase.formatDelay(3600), "1 小时");
-    assert.equal(DelayPhrase.formatDelay(3630), "1 小时 30 秒");
-    assert.equal(DelayPhrase.formatDelay(3690), "1 小时 1 分钟 30 秒");
-    assert.equal(DelayPhrase.formatDelay(5400), "1 小时 30 分钟");
   });
 
   it("F18: LocalIntentParser separates same-named rooms from distinct roomIds", () => {
@@ -172,14 +159,10 @@ describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
     await app.handleNaturalCommand(utterance);
     assert.match(app.replyBanner?.text ?? "", /^阅读灯：开着/);
     assert.deepEqual(app.pendingSuggestions, []);
-
-    await app.handleNaturalCommand("10分钟后阅读灯关了吗");
-    assert.equal(app.replyBanner?.text, "定时查询仅支持查看当前状态");
-    assert.deepEqual(app.scheduledCommands, []);
     assert.equal(executions, 0);
   });
 
-  it("cancels pending timer on 撤销定时 without undoing the last device command", async () => {
+  it("undoes the last device command on 撤销", async () => {
     const root = document.querySelector<HTMLElement>("#app");
     assert.ok(root);
     const instance = new MenuMijiaWindowsApp(root);
@@ -188,15 +171,6 @@ describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
     const deskAfterClose = instance.devices.find((d) => d.id === "light.study_desk");
     assert.equal(deskAfterClose?.kind.kind === "light" ? deskAfterClose.kind.isOn : null, false);
     assert.ok(instance.lastUndoAction);
-
-    await instance.handleNaturalCommand("10分钟后打开书房台灯");
-    assert.equal(instance.scheduledCommands.length, 1);
-
-    await instance.handleNaturalCommand("撤销定时");
-    assert.equal(instance.scheduledCommands.length, 0);
-    const deskAfterCancelTimer = instance.devices.find((d) => d.id === "light.study_desk");
-    assert.equal(deskAfterCancelTimer?.kind.kind === "light" ? deskAfterCancelTimer.kind.isOn : null, false);
-    assert.ok(instance.lastUndoAction, "device undo state must remain available after cancelling timer");
 
     await instance.handleNaturalCommand("撤销");
     const deskAfterUndo = instance.devices.find((d) => d.id === "light.study_desk");

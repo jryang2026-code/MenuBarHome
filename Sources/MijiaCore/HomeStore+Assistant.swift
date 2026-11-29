@@ -291,10 +291,6 @@ extension HomeStore {
         }
         let reply = IntentReply.describe(intents, devices: devices, scenes: scenes)
         let plan = IntentPlan(intents: intents, reply: reply, source: .model)
-        if let delaySpec = suggestion.delaySpec {
-            _ = schedule(plan, after: delaySpec.seconds)
-            return
-        }
         _ = await executeIntentPlan(plan, recordedUtterance: nil, origin: .userInitiated, offersUndoBanner: offersUndoBanner)
     }
 
@@ -306,14 +302,9 @@ extension HomeStore {
         guard !spoken.isEmpty else { return nil }
         pendingDiffPreview = nil
         let startedAt = Date()
-        let delayed = DelayPhrase.extract(spoken)
-        let utterance = delayed?.remainder ?? spoken
+        let utterance = spoken
         if let query = LocalIntentParser.stateQuery(in: utterance) {
             assistantSuggestions = []
-            guard delayed == nil else {
-                setAssistantState(.failed(L10n.tr("定时查询仅支持查看当前状态", "State queries only read the current snapshot")))
-                return nil
-            }
             let plan = query.answer(devices: categoryVisibleDevices)
             if let plan {
                 setAssistantState(.done(plan.reply))
@@ -321,15 +312,6 @@ extension HomeStore {
                 setAssistantState(.failed(L10n.tr("当前快照没有可回答的状态", "No matching state in the current snapshot")))
             }
             return plan
-        }
-        if DelayPhrase.isCancel(spoken) {
-            let count = cancelScheduledCommands()
-            setAssistantState(
-                count > 0
-                    ? .done(L10n.tr("已取消 \(count) 个定时", "Cancelled \(count) timer(s)"))
-                    : .failed(L10n.tr("现在没有定时任务", "No active timers"))
-            )
-            return nil
         }
         if UndoPhrase.isUndo(spoken) {
             await undoLastAssistantAction()
@@ -394,7 +376,6 @@ extension HomeStore {
                         scenes: scenes,
                         markedLightIds: marks,
                         utterance: utterance,
-                        delaySeconds: delayed?.delay,
                         startedAt: startedAt,
                         controlContextID: controlContext,
                         capabilityGeneration: capabilityGeneration
@@ -445,21 +426,7 @@ extension HomeStore {
             }
         }
         guard !plan.intents.isEmpty else {
-            let isBareLocalChoice = plan.source == .local
-                && (plan.suggestions.isEmpty || plan.suggestions.allSatisfy { $0.baseId.hasPrefix("bare:") })
-            if delayed != nil, isBareLocalChoice {
-                // A timer never fires an unresolved choice; ask for the room or device now.
-                assistantSuggestions = localTopSuggestions()
-                setAssistantState(.done(plan.reply.isEmpty
-                    ? L10n.tr("没有找到可执行的设备操作", "No matching device actions found")
-                    : plan.reply))
-                return plan
-            }
             if !plan.suggestions.isEmpty {
-                if let delayed {
-                    let delaySpec = SuggestionDelaySpec(seconds: delayed.delay)
-                    plan.suggestions = plan.suggestions.map { $0.withDelay(delaySpec) }
-                }
                 assistantSuggestions = plan.suggestions
                 setAssistantState(.awaitingChoice(plan.reply.isEmpty
                     ? ModelActionPolicy.confirmationReply(ranReply: nil)
@@ -475,23 +442,6 @@ extension HomeStore {
             return plan
         }
 
-        if let delayed {
-            if !plan.suggestions.isEmpty {
-                let delaySpec = SuggestionDelaySpec(seconds: delayed.delay)
-                plan.suggestions = plan.suggestions.map { $0.withDelay(delaySpec) }
-            }
-            var timerPlan = plan
-            timerPlan.suggestions = []
-            var scheduled = schedule(timerPlan, after: delayed.delay)
-            if case .failed = assistantState {
-                return scheduled
-            }
-            if !plan.suggestions.isEmpty {
-                assistantSuggestions = plan.suggestions
-            }
-            scheduled.suggestions = plan.suggestions
-            return scheduled
-        }
         return await executeIntentPlan(
             plan,
             recordedUtterance: utterance,
@@ -525,11 +475,6 @@ extension HomeStore {
                 setAssistantState(.done(L10n.tr("设备状态已变化，已取消执行", "Device state changed; cancelled")))
                 return nil
             }
-        }
-        if let delay = preview.delaySeconds {
-            var timerPlan = preview.plan
-            timerPlan.suggestions = []
-            return schedule(timerPlan, after: delay)
         }
         return await executeIntentPlan(
             preview.plan,
@@ -753,546 +698,13 @@ extension HomeStore {
         )))
     }
 
-    // MARK: - Scheduled Commands
-
-    private func schedule(_ plan: IntentPlan, after delay: TimeInterval) -> IntentPlan {
-        guard scheduledCommandsEnabled else {
-            let message = L10n.tr("定时任务已关闭，开启后才能新建定时", "Scheduled commands are off. Turn them back on to create a timer.")
-            showToast(message, isError: true)
-            setAssistantState(.failed(message))
-            return plan
-        }
-        let scopes = activeConnectionScopes
-        // A timer made against the previous source's device list would be stamped with the new
-        // sources; wait for one snapshot after `startListening()` before offering to schedule.
-        guard !scopes.isEmpty,
-              snapshotGeneration != listeningSnapshotGeneration else {
-            let message = L10n.tr(
-                "数据源尚未就绪，定时任务未创建",
-                "The home source is not ready; the timer was not created"
-            )
-            showToast(message, isError: true)
-            setAssistantState(.failed(message))
-            return plan
-        }
-        var action = IntentReply.describe(plan.intents, devices: devices, scenes: scenes)
-        if action.hasPrefix("已") { action.removeFirst() }
-        let entry = ScheduledCommand(
-            reply: DelayPhrase.describe(delay) + action,
-            fireDate: assistantNow().addingTimeInterval(delay),
-            plan: plan,
-            sourceScope: connectionScopeIdentifier,
-            sourceScopes: scopes.sorted()
-        )
-        guard commitScheduledCommands(waiting: scheduledCommands + [entry]) else { return plan }
-        startScheduledTask(for: entry, delay: delay)
-        var reply = plan
-        reply.reply = L10n.tr("好的，", "Scheduled — ") + entry.reply
-        setAssistantState(.done(reply.reply))
-        return reply
-    }
-
-    /// True when the rows on screen were produced by the connected sources. `startListening()` marks
-    /// the generation at the switch and only the next snapshot advances it, so the list left over from
-    /// the previous home is exactly the equality `schedule()` refuses.
-    private func rowsBelongToConnectedSources(for plan: IntentPlan) -> Bool {
-        snapshotGeneration != listeningSnapshotGeneration
-    }
-
-    public var scheduledCommandsAffectedByDisable: [ScheduledCommand] {
-        scheduledCommands + missedScheduledCommands + foreignScheduledCommands
-    }
-
-    public var visiblePausedScheduledCommands: [PausedScheduledCommand] {
-        pausedScheduledCommands.filter { paused in
-            if !paused.requiresTimerRevalidation || !paused.pausedCapabilities.isEmpty || !paused.pausedScopes.isEmpty {
-                return true
-            }
-            let cmd = paused.command
-            return timerScopeMatches(cmd) || (cmd.effectiveSourceScopes == nil && connectionScopeIdentifier != nil)
-        }
-    }
-
-    @discardableResult
-    public func setScheduledCommandsEnabled(_ enabled: Bool, confirming entries: [ScheduledCommand] = []) -> Bool {
-        guard enabled != scheduledCommandsEnabled else { return true }
-        if enabled { return revalidatePausedTimers(enabling: true) }
-        guard entries == scheduledCommandsAffectedByDisable else { return false }
-
-        var paused = pausedScheduledCommands
-        for (queue, partition) in [(scheduledCommands, TimerPartition.waiting),
-                                   (missedScheduledCommands, .missed), (foreignScheduledCommands, .foreign)] {
-            paused += queue.map { PausedScheduledCommand(command: $0, originalPartition: partition, pausedCapabilities: []) }
-        }
-        for index in paused.indices { paused[index].requiresTimerRevalidation = true }
-        guard commitScheduledCommands(waiting: [], missed: [], foreign: [], paused: paused, enabled: false) else {
-            return false
-        }
-        for entry in entries { disarmScheduledCommand(entry.id) }
-        return true
-    }
-
-    @discardableResult
-    func commitScheduledCommands(
-        waiting: [ScheduledCommand]? = nil, missed: [ScheduledCommand]? = nil,
-        foreign: [ScheduledCommand]? = nil, paused: [PausedScheduledCommand]? = nil, enabled: Bool? = nil
-    ) -> Bool {
-        let waiting = waiting ?? scheduledCommands
-        let missed = missed ?? missedScheduledCommands
-        let foreign = foreign ?? foreignScheduledCommands
-        let paused = paused ?? pausedScheduledCommands
-        let enabled = enabled ?? scheduledCommandsEnabled
-        let state = ScheduledCommandState(enabled: enabled, active: waiting + missed + foreign, paused: paused)
-        guard state.save(to: userDefaults) else {
-            let message = if !enabled && scheduledCommandsEnabled {
-                L10n.tr("无法保存暂停的定时，定时任务仍处于开启状态", "Could not save the paused timers, so scheduled commands stay on.")
-            } else {
-                L10n.tr("定时指令无法保存，请重试", "Could not save scheduled commands. Please try again.")
-            }
-            showToast(message, isError: true)
-            return false
-        }
-        if scheduledCommandsEnabled != enabled {
-            scheduledCommandsGeneration &+= 1
-            scheduledCommandsEnabled = enabled
-        }
-        scheduledCommands = waiting.sorted { $0.fireDate < $1.fireDate }
-        missedScheduledCommands = missed.sorted { $0.fireDate < $1.fireDate }
-        foreignScheduledCommands = foreign.sorted { $0.fireDate < $1.fireDate }
-        pausedScheduledCommands = paused
-        return true
-    }
-
-    func disarmScheduledCommand(_ id: UUID) {
-        scheduledTasks.removeValue(forKey: id)?.cancel()
-        scheduledTaskTokens.removeValue(forKey: id)
-        notifiedMissedTimerIds.remove(id)
-    }
-
-    private func scheduledCommandsCanWrite(generation: UInt64) -> Bool {
-        scheduledCommandsEnabled && scheduledCommandsGeneration == generation
-    }
-
-    private var scheduledCommandsOffMessage: String {
-        L10n.tr("定时任务已关闭，开启后才能执行这条定时", "Scheduled commands are off. Turn them back on to run this timer.")
-    }
-
-    func timerPlanCanResume(_ plan: IntentPlan) -> Bool {
-        guard rowsBelongToConnectedSources(for: plan),
-              hasReceivedInitialSnapshot && !deviceValuesAreStale else { return false }
-        return plan.intents.allSatisfy { intent in
-            if intent.operation == .activateScene {
-                return sourceStatuses[.homeAssistant]?.isConnected != false
-                    && scenes.contains { $0.id == intent.targetId }
-                    && evaluateSceneControlGate(sceneId: intent.targetId).allowed
-            }
-            guard let device = devices.first(where: { $0.id == intent.targetId }),
-                  device.isOnline, capabilityWriteRejection(for: device) == nil,
-                  IntentDeviceCategory(device).isAssistantControllable else { return false }
-            let (connection, scope) = inferSource(for: device)
-            guard !pendingRevalidationScopes.contains(scope) else { return false }
-            if connection == .homeAssistant, sourceStatuses[.homeAssistant]?.isConnected == false { return false }
-            if connection == .xiaomiCloud,
-               (miAccountStatuses[scope] ?? sourceStatuses[.xiaomiCloud])?.isConnected == false { return false }
-            return Self.assistantEffect(of: intent.operation, on: device) != nil
-        }
-    }
-
-    /// Re-partitions timers after the connected sources changed. Called from `startListening()`, where
-    /// the new provider is already in place; re-arming from persisted data is the existing restore path.
-    func syncScheduledCommandScopeIfNeeded() {
-        guard scheduledCommandsScope != activeConnectionScopes else { return }
-        restoreScheduledCommands()
-    }
-
-    public func reevaluateScheduledCommands(after event: SafetyWakeEvent) {
-        let now = assistantNow()
-        for entry in scheduledCommands {
-            guard let delay = event.rearmedCommandDelay(now: now, fireDate: entry.fireDate) else { continue }
-            if scheduledCommandIsMissed(now: now, fireDate: entry.fireDate),
-               timerScopeMatches(entry), let token = scheduledTaskTokens[entry.id] {
-                scheduledTasks[entry.id]?.cancel()
-                moveToMissed(entry, taskToken: token)
-            } else {
-                startScheduledTask(for: entry, delay: delay)
-            }
-        }
-        notifyMissedScheduledCommandsIfNeeded()
-    }
-
-    func startScheduledTask(for entry: ScheduledCommand, delay: TimeInterval) {
-        guard scheduledCommandsEnabled else { return }
-        let generation = scheduledCommandsGeneration
-        scheduledTasks[entry.id]?.cancel()
-        let sleep = assistantSleep
-        let waitSeconds = max(0, delay)
-        // Identifies this run so a task re-armed for the same entry (source A → B → A) keeps its handle.
-        let token = UUID()
-        scheduledTaskTokens[entry.id] = token
-        scheduledTasks[entry.id] = Task { [weak self] in
-            defer {
-                if let self {
-                    self.scheduledTaskExits &+= 1
-                }
-            }
-            do { try await sleep(.seconds(waitSeconds)) } catch { return }
-            guard let self, !Task.isCancelled else { return }
-            // A source switch while this timer slept re-partitions the lists elsewhere; the timer must
-            // not run against whatever home happens to be connected now.
-            guard self.scheduledCommandsCanWrite(generation: generation), self.timerScopeMatches(entry) else {
-                self.finishScheduledTask(entry.id, token: token)
-                return
-            }
-            // Task.sleep keeps counting while the Mac sleeps, so after a closed lid it returns the moment
-            // the Mac wakes. A timer that is more than a minute late is not run silently (#22).
-            if scheduledCommandIsMissed(now: self.assistantNow(), fireDate: entry.fireDate) {
-                self.moveToMissed(entry, taskToken: token)
-                return
-            }
-            await self.waitForInitialSnapshotIfNeeded()
-            guard !Task.isCancelled else {
-                self.finishScheduledTask(entry.id, token: token)
-                return
-            }
-            guard self.scheduledCommandsCanWrite(generation: generation), self.timerScopeMatches(entry) else {
-                self.finishScheduledTask(entry.id, token: token)
-                return
-            }
-            // Selecting another Mi Home keeps the connection scope but swaps the device list; a target
-            // that is no longer here must wait for confirmation instead of running into nothing.
-            guard self.missingPlanTargets(entry.plan).isEmpty else {
-                self.moveToMissed(entry, taskToken: token)
-                return
-            }
-            // Consume before sending. A switch while the request is in flight re-partitions from disk,
-            // and an entry still there would be armed or moved to missed again and could run twice.
-            // Losing a timer to a crash mid-execution is the safer failure for hardware.
-            self.finishScheduledTask(entry.id, token: token)
-            guard self.commitScheduledCommands(waiting: self.scheduledCommands.filter { $0.id != entry.id }) else { return }
-            await MiCloudClient.$isBackgroundWrite.withValue(true) {
-                _ = await self.executeIntentPlan(
-                    entry.plan, recordedUtterance: nil, origin: .scheduled, timerGeneration: generation
-                )
-            }
-        }
-    }
-
-    func timerScopeMatches(_ entry: ScheduledCommand) -> Bool {
-        guard let scopes = entry.effectiveSourceScopes else { return false }
-        return Self.sourceScopesMatch(scopes, active: activeConnectionScopes)
-    }
-
-    /// True when a timer's captured sources still overlap the connected ones. Matching entries are
-    /// armed or shown; the caller decides what a mismatch means.
-    static func sourceScopesMatch(_ stamped: [String], active: Set<String>) -> Bool {
-        guard stamped.contains(where: active.contains) else { return false }
-        // Timer targets are merged card ids that an HA absent at creation can already claim, so every
-        // HA connected now must be one this timer saw when it was created.
-        return active.filter { $0.hasPrefix("ha:") }.allSatisfy(stamped.contains)
-    }
-
-    /// Plan targets that are in neither the current device list nor the current scenes. A plan with no
-    /// device targets (empty intents) has none, so it is never misrouted into the missed flow.
-    private func missingPlanTargets(_ plan: IntentPlan) -> [String] {
-        plan.intents.compactMap { intent in
-            if devices.contains(where: { $0.id == intent.targetId }) { return nil }
-            if scenes.contains(where: { $0.id == intent.targetId }) { return nil }
-            return intent.targetId
-        }
-    }
-
-    /// Clears the task handle only when it still belongs to the run that just finished.
-    private func finishScheduledTask(_ id: UUID, token: UUID) {
-        guard scheduledTaskTokens[id] == token else { return }
-        scheduledTasks[id] = nil
-        scheduledTaskTokens[id] = nil
-    }
-
-    private func moveToMissed(_ entry: ScheduledCommand, taskToken: UUID) {
-        finishScheduledTask(entry.id, token: taskToken)
-        guard commitScheduledCommands(
-            waiting: scheduledCommands.filter { $0.id != entry.id },
-            missed: missedScheduledCommands + [entry]
-        ) else { return }
-        notifyMissedScheduledCommandsIfNeeded()
-    }
-
-    private func waitForInitialSnapshotIfNeeded() async {
-        guard devices.isEmpty, scenes.isEmpty, !Task.isCancelled else { return }
-        initialSnapshotWaiters += 1
-        defer { initialSnapshotWaiters -= 1 }
-        for _ in 0..<50 where devices.isEmpty && scenes.isEmpty && !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-    }
-
-    /// Restores persisted timers on launch. Future timers resume their countdown; expired timers move to
-    /// `missedScheduledCommands` so an overdue heater or light timer never fires silently hours later.
-    /// Timers the Mac sleeps through take the same path when they wake up late (see `startScheduledTask`).
-    /// Only timers whose captured sources still match the connected ones are armed or shown; the other
-    /// sources' entries stay persisted (ADR-0019). Legacy entries with no scope never arm against the
-    /// connected home: with a primary source known they wait visibly in the missed list until the user
-    /// confirms them, and stay parked on disk while no source is known (#22).
-    public func restoreScheduledCommands(now: Date? = nil) {
-        for task in scheduledTasks.values {
-            task.cancel()
-        }
-        scheduledTasks.removeAll()
-        scheduledTaskTokens.removeAll()
-        let now = now ?? assistantNow()
-
-        let scopes = activeConnectionScopes
-        scheduledCommandsScope = scopes
-        let primaryScope = connectionScopeIdentifier
-
-        guard let state = ScheduledCommandState.load(from: userDefaults) else {
-            scheduledCommands = []
-            missedScheduledCommands = []
-            foreignScheduledCommands = []
-            return
-        }
-        scheduledCommandsEnabled = state.enabled
-        pausedScheduledCommands = state.paused
-
-        var upcoming: [ScheduledCommand] = []
-        var missed: [ScheduledCommand] = []
-        var foreign: [ScheduledCommand] = []
-        for stored in state.enabled ? state.active : [] {
-            if stored.effectiveSourceScopes == nil {
-                // No recorded scope means the creating home is unknown. Adopting it to whichever
-                // source happens to be connected could fire it in a home it never belonged to, so
-                // it only becomes visible — never armed, never announced as missed — until the user
-                // confirms it (`confirmScheduledCommandSource`) or, once due, runs it (#22).
-                if primaryScope != nil {
-                    missed.append(stored)
-                } else {
-                    foreign.append(stored)
-                }
-                continue
-            }
-            let entry = stored
-            guard entry.effectiveSourceScopes.map({ Self.sourceScopesMatch($0, active: scopes) }) ?? false else {
-                foreign.append(entry)
-                continue
-            }
-            if entry.fireDate > now {
-                upcoming.append(entry)
-            } else {
-                missed.append(entry)
-            }
-        }
-
-        scheduledCommands = upcoming.sorted { $0.fireDate < $1.fireDate }
-        for entry in scheduledCommands {
-            startScheduledTask(for: entry, delay: entry.fireDate.timeIntervalSince(now))
-        }
-
-        missedScheduledCommands = missed.sorted { $0.fireDate < $1.fireDate }
-        foreignScheduledCommands = foreign.sorted { $0.fireDate < $1.fireDate }
-
-        if !missedScheduledCommands.isEmpty {
-            notifyMissedScheduledCommandsIfNeeded()
-        }
-    }
-
-    public func notifyMissedScheduledCommandsIfNeeded() {
-        guard let handler = onMissedScheduledCommand else { return }
-        // A legacy entry with no recorded source is not a missed timer of this home: it may not be
-        // due yet and nobody has confirmed its owner, so the "missed while closed" banner and its
-        // Run Now action are not offered for it. The panel activity stack shows it as 来源待确认 (#22).
-        for entry in missedScheduledCommands
-        where entry.effectiveSourceScopes != nil && !notifiedMissedTimerIds.contains(entry.id) {
-            notifiedMissedTimerIds.insert(entry.id)
-            handler(entry)
-        }
-    }
-
-    @discardableResult
-    public func runMissedScheduledCommand(id: UUID) async -> IntentPlan? {
-        // 立即补执行 is a person acting now, so the lock-screen preference applies (#143). Checked
-        // before anything else: a refused run stays in the list and can be retried after unlocking.
-        if rejectControlWhileLocked() { return nil }
-        guard scheduledCommandsEnabled else {
-            showToast(scheduledCommandsOffMessage, isError: true)
-            return nil
-        }
-        let generation = scheduledCommandsGeneration
-        guard let entry = missedScheduledCommands.first(where: { $0.id == id }) else { return nil }
-        // An unscoped legacy entry has no owner to match: the tap confirms that the home on screen
-        // owns it (#22), so the run is bound to that home once due.
-        let entryScopes = entry.effectiveSourceScopes
-        let tappedOwner: LegacyTimerOwner?
-        if let entryScopes {
-            guard Self.sourceScopesMatch(entryScopes, active: activeConnectionScopes) else { return nil }
-            tappedOwner = nil
-        } else {
-            guard entry.fireDate <= assistantNow(), let owner = currentLegacyTimerOwner() else { return nil }
-            tappedOwner = owner
-        }
-        await waitForInitialSnapshotIfNeeded()
-        // A switch or a lock can land while we wait for the snapshot. Re-check before consuming the
-        // entry: it is removed and persisted only once the run is actually going ahead.
-        if rejectControlWhileLocked() { return nil }
-        guard scheduledCommandsCanWrite(generation: generation) else { return nil }
-        if let entryScopes {
-            guard Self.sourceScopesMatch(entryScopes, active: activeConnectionScopes) else { return nil }
-        } else {
-            guard currentLegacyTimerOwner() == tappedOwner else { return nil }
-            // The previous home's rows are still on screen right after a switch; running against them
-            // would check the targets in one home and send to the other (#22).
-            guard rowsBelongToConnectedSources(for: entry.plan) else {
-                showToast(
-                    L10n.tr(
-                        "数据源尚未就绪，定时未执行",
-                        "The home source is not ready; the timer did not run"
-                    ),
-                    isError: true
-                )
-                return nil
-            }
-        }
-        guard missingPlanTargets(entry.plan).isEmpty else {
-            showToast(
-                L10n.tr(
-                    "定时的目标设备不在当前家庭，未执行",
-                    "The timer's devices are not in the current home; it did not run"
-                ),
-                isError: true
-            )
-            return nil
-        }
-        // The user may have dismissed or cancelled it during the wait, and a second tap may already
-        // have taken it. Existence check, removal and persistence run in one stretch without an await
-        // so exactly one waiter can win.
-        guard let current = missedScheduledCommands.first(where: { $0.id == id }) else { return nil }
-        guard commitScheduledCommands(missed: missedScheduledCommands.filter { $0.id != id }) else { return nil }
-        notifiedMissedTimerIds.remove(id)
-        return await executeIntentPlan(
-            current.plan, recordedUtterance: nil, origin: .scheduled, timerGeneration: generation
-        )
-    }
-
-    public func dismissMissedScheduledCommand(id: UUID) {
-        if commitScheduledCommands(missed: missedScheduledCommands.filter { $0.id != id }) {
-            notifiedMissedTimerIds.remove(id)
-        }
-    }
-
-    /// 确认 on a legacy timer saved before scopes existed (#22). It stamps the timer with the sources
-    /// on screen at the tap, and from then on the ADR-0019 rules apply: a timer still ahead arms for
-    /// its own time, and one that fell due meanwhile becomes an ordinary missed timer that still needs
-    /// 立即补执行. Confirming never sends a command. Returns false and keeps the entry unconfirmed when
-    /// the source or home changed during the snapshot wait, when the device rows still come from the
-    /// previous home, or when the plan's devices are not here.
-    @discardableResult
-    public func confirmScheduledCommandSource(id: UUID) async -> Bool {
-        guard scheduledCommandsEnabled else {
-            showToast(scheduledCommandsOffMessage, isError: true)
-            return false
-        }
-        let generation = scheduledCommandsGeneration
-        guard let entry = missedScheduledCommands.first(where: { $0.id == id }),
-              entry.effectiveSourceScopes == nil,
-              let tappedOwner = currentLegacyTimerOwner() else { return false }
-        await waitForInitialSnapshotIfNeeded()
-        guard scheduledCommandsCanWrite(generation: generation),
-              currentLegacyTimerOwner() == tappedOwner else { return false }
-        // Confirming stamps the newly connected sources; it must not do that while the device rows
-        // still come from the previous home (#22).
-        guard rowsBelongToConnectedSources(for: entry.plan) else {
-            showToast(
-                L10n.tr(
-                    "数据源尚未就绪，定时未确认",
-                    "The home source is not ready; the timer was not confirmed"
-                ),
-                isError: true
-            )
-            return false
-        }
-        guard missingPlanTargets(entry.plan).isEmpty else {
-            showToast(
-                L10n.tr(
-                    "定时的目标设备不在当前家庭，未确认",
-                    "The timer's devices are not in the current home; it was not confirmed"
-                ),
-                isError: true
-            )
-            return false
-        }
-        // Same single stretch as 立即补执行: a dismiss or a second tap during the wait wins cleanly.
-        guard let current = missedScheduledCommands.first(where: { $0.id == id }),
-              current.effectiveSourceScopes == nil else { return false }
-        let confirmed = ScheduledCommand(
-            id: current.id,
-            reply: current.reply,
-            fireDate: current.fireDate,
-            plan: current.plan,
-            sourceScope: connectionScopeIdentifier,
-            sourceScopes: tappedOwner.scopes.sorted()
-        )
-        let remaining = missedScheduledCommands.filter { $0.id != id }
-        let now = assistantNow()
-        if confirmed.fireDate > now {
-            guard commitScheduledCommands(waiting: scheduledCommands + [confirmed], missed: remaining) else { return false }
-            notifiedMissedTimerIds.remove(id)
-            startScheduledTask(for: confirmed, delay: confirmed.fireDate.timeIntervalSince(now))
-        } else {
-            guard commitScheduledCommands(missed: remaining + [confirmed]) else { return false }
-            notifiedMissedTimerIds.insert(id)
-        }
-        return true
-    }
-
-    /// What a tap on a legacy (unscoped) timer vouches for: the sources connected and the home on
-    /// screen at that moment. Selecting another Mi Home keeps the scopes but resets the control
-    /// context, so both are compared after the snapshot wait (#22).
-    private struct LegacyTimerOwner: Equatable {
-        let scopes: Set<String>
-        let controlContext: UUID
-    }
-
-    private func currentLegacyTimerOwner() -> LegacyTimerOwner? {
-        let scopes = activeConnectionScopes
-        guard !scopes.isEmpty, connectionScopeIdentifier != nil else { return nil }
-        return LegacyTimerOwner(scopes: scopes, controlContext: controlContextID)
-    }
-
-    /// Cancels one pending command, or all of them when `id` is nil. Returns how many were cancelled.
-    /// Paused timers count too: they are shown in the bar and "cancel every timer" has to include them.
-    @discardableResult
-    public func cancelScheduledCommands(id: UUID? = nil) -> Int {
-        func matches(_ entry: ScheduledCommand) -> Bool { id == nil || entry.id == id }
-        let targets = (scheduledCommands + missedScheduledCommands).filter(matches)
-        let pausedTargets = Set(visiblePausedScheduledCommands.filter { matches($0.command) }.map(\.command.id))
-        let count = targets.count + pausedTargets.count
-        guard count > 0, commitScheduledCommands(
-            waiting: scheduledCommands.filter { !matches($0) },
-            missed: missedScheduledCommands.filter { !matches($0) },
-            paused: pausedScheduledCommands.filter { !pausedTargets.contains($0.command.id) }
-        ) else { return 0 }
-        for entry in targets { disarmScheduledCommand(entry.id) }
-        return count
-    }
-
     /// Where an executed plan came from; only explicit user actions train habits (#34).
     enum AssistantExecutionOrigin: Equatable, Sendable {
         /// Local plan from a typed command, or a suggestion the user tapped.
         case userInitiated
-        /// A scheduled command fired (including a missed timer the user confirmed).
-        case scheduled
-        /// A Mac-state automation rule fired (lock, sleep, display change); never trains habits (#59).
-        case automation
 
-        var recordsHabits: Bool { self == .userInitiated }
-
-        /// A direct command is still a person acting now; scheduled and automation
-        /// rules are what the lock-screen preference deliberately lets through (#143).
-        var blocksWhileScreenLocked: Bool {
-            switch self {
-            case .userInitiated: return true
-            case .scheduled, .automation: return false
-            }
-        }
+        var recordsHabits: Bool { true }
+        var blocksWhileScreenLocked: Bool { true }
     }
 
     func executeIntentPlan(
@@ -1300,12 +712,7 @@ extension HomeStore {
         recordedUtterance: String?,
         origin: AssistantExecutionOrigin,
         offersUndoBanner: Bool = false,
-        receiptStartedAt: Date? = nil,
-        automationGeneration: UInt64? = nil,
-        timerGeneration: UInt64? = nil,
-        automationCanContinue: (() -> Bool)? = nil,
-        automationShouldSkipIntent: ((DeviceIntent) -> Bool)? = nil,
-        onAutomationCompletion: ((Int, Int, Int, Bool) -> Void)? = nil
+        receiptStartedAt: Date? = nil
     ) async -> IntentPlan {
         if origin.blocksWhileScreenLocked, isControlBlockedByScreenLock {
             showToast(screenLockBlockedMessage, isError: true)
@@ -1334,39 +741,21 @@ extension HomeStore {
             intentsByTarget[intent.targetId, default: []].append(intent)
         }
 
-        func runtimeAllowsWrites() -> Bool {
-            if let timerGeneration { return scheduledCommandsCanWrite(generation: timerGeneration) }
-            if let automationGeneration {
-                return automationCanWrite(generation: automationGeneration)
-                    && automationCanContinue?() != false
-            }
-            return true
-        }
-
         var outcomes: [AssistantApplyOutcome] = []
-        if timerGeneration != nil || automationGeneration != nil {
-            // A switch stops the next step without cancelling a write already sent to the provider.
-            for intent in plan.intents {
-                guard context == controlContextID, runtimeAllowsWrites() else { break }
-                if automationShouldSkipIntent?(intent) == true { continue }
-                outcomes.append(await apply(intent, context: context))
-            }
-        } else {
-            // Other plans run devices concurrently while preserving each device's intent order.
-            let deviceTasks = groupOrder.map { targetId in
-                let intents = intentsByTarget[targetId] ?? []
-                return Task { () -> [AssistantApplyOutcome] in
-                    var out: [AssistantApplyOutcome] = []
-                    for intent in intents {
-                        guard context == self.controlContextID else { break }
-                        out.append(await self.apply(intent, context: context))
-                    }
-                    return out
+        // Run devices concurrently while preserving each device's intent order.
+        let deviceTasks = groupOrder.map { targetId in
+            let intents = intentsByTarget[targetId] ?? []
+            return Task { () -> [AssistantApplyOutcome] in
+                var out: [AssistantApplyOutcome] = []
+                for intent in intents {
+                    guard context == self.controlContextID else { break }
+                    out.append(await self.apply(intent, context: context))
                 }
+                return out
             }
-            for task in deviceTasks {
-                outcomes.append(contentsOf: await task.value)
-            }
+        }
+        for task in deviceTasks {
+            outcomes.append(contentsOf: await task.value)
         }
         var restoreCommands: [DeviceCommand] = []
         var failedNames: [String] = []
@@ -1395,12 +784,7 @@ extension HomeStore {
             }
         }
 
-        onAutomationCompletion?(
-            outcomes.count, succeededIntents.count, outcomes.count - succeededIntents.count,
-            !offlineNames.isEmpty
-        )
         guard context == controlContextID else { return plan }
-        if outcomes.isEmpty, !runtimeAllowsWrites() { return plan }
 
         // Only explicit user actions become habits, and only for intents that actually succeeded (#34/#113).
         var habitReceipt: UserHabitMemory.RecordingReceipt?
@@ -1416,41 +800,28 @@ extension HomeStore {
             userHabitMemory = memory
         }
 
-        let timerInterrupted = timerGeneration != nil && outcomes.count < plan.intents.count && !runtimeAllowsWrites()
-        let completedReply = timerInterrupted
-            ? IntentReply.describe(succeededIntents, devices: devices, scenes: scenes) : plan.reply
         if !appliedDeviceIds.isEmpty {
             let actionId = UUID()
             lastAssistantUndo = AssistantUndoEntry(
                 actionId: actionId,
-                reply: completedReply,
+                reply: plan.reply,
                 restore: restoreCommands.reversed(),
                 previous: previousSnapshot.filter { appliedDeviceIds.contains($0.id) },
                 at: Date(),
                 habitReceipt: habitReceipt
             )
-            if appliedDeviceIds.count > 1 || origin == .automation || offersUndoBanner || timerInterrupted {
+            if appliedDeviceIds.count > 1 || offersUndoBanner {
                 scheduleUndoBanner(
                     actionId: actionId,
-                    title: completedReply.isEmpty ? L10n.tr("已执行指令", "Executed command") : completedReply,
+                    title: plan.reply.isEmpty ? L10n.tr("已执行指令", "Executed command") : plan.reply,
                     restoreCommands: restoreCommands.reversed(),
                     previousDevices: previousSnapshot,
                     deviceCount: appliedDeviceIds.count,
-                    habitReceipt: habitReceipt,
-                    duration: origin == .automation ? AutomationPolicy.undoWindow : nil
+                    habitReceipt: habitReceipt
                 )
             }
         }
 
-        if timerInterrupted {
-            let message = L10n.tr("定时任务开关已改变，已停止剩余步骤", "The scheduled-commands switch changed, so the remaining steps were stopped.")
-            var partial = plan
-            partial.intents = succeededIntents
-            partial.reply = succeededIntents.isEmpty ? message
-                : completedReply + "\n" + message
-            setAssistantState(succeededIntents.isEmpty ? .failed(message) : .done(partial.reply))
-            return partial
-        }
         if !failedNames.isEmpty {
             let sep = L10n.isEnglish ? ", " : "、"
             setAssistantState(.failed(L10n.tr("\(failedNames.joined(separator: sep)) 未响应", "\(failedNames.joined(separator: sep)) did not respond")))

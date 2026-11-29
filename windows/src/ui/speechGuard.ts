@@ -79,21 +79,6 @@ const runtimeStateByHost = new WeakMap<object, HostRuntimeGuardState>();
 const undoKindSnapshots = new WeakMap<UndoAction, ReadonlyMap<string, SmartDevice["kind"]>>();
 const updateProgressBySettings = new WeakMap<PersistedSettings, UpdateDownloadProgress>();
 
-let scheduledTimerTickDepth = 0;
-
-export function runWithScheduledTimerTickExemption<T>(fn: () => T): T {
-  scheduledTimerTickDepth += 1;
-  try {
-    return fn();
-  } finally {
-    scheduledTimerTickDepth = Math.max(0, scheduledTimerTickDepth - 1);
-  }
-}
-
-export function isInsideScheduledTimerTick(): boolean {
-  return scheduledTimerTickDepth > 0;
-}
-
 export function getUpdateProgressForSettings(
   settings: PersistedSettings,
 ): UpdateDownloadProgress | null {
@@ -618,26 +603,6 @@ export async function rejectIfControlBlockedWhileLocked(
   if (!(await isControlBlockedWhileLocked(host))) return false;
   recordWorkstationLockBlock(host, options);
   return true;
-}
-
-export async function runScheduledCommandWithLockGuard(
-  host: MenuMijiaWindowsApp,
-  item: import("../core/models.js").ScheduledCommand,
-  runner: (allowWhileLocked: boolean) => Promise<void>,
-): Promise<void> {
-  const state = hostState(host);
-  // Read once, synchronously, while the timer tick is still on the stack: the runner carries it
-  // as an explicit flag, because the tick depth is gone after the runner's first await.
-  const allowWhileLocked = isInsideScheduledTimerTick();
-  const beforeBlockedCount = state.lockBlockCount;
-  await runner(allowWhileLocked);
-  if (!allowWhileLocked && state.lockBlockCount > beforeBlockedCount) {
-    if (!host.missedScheduledCommands.some((entry) => entry.id === item.id)) {
-      host.missedScheduledCommands = [...host.missedScheduledCommands, item];
-      host.scheduledCommandStore.persist();
-      host.render();
-    }
-  }
 }
 
 export function dismissPendingUrlConfirmation(

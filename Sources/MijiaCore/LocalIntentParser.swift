@@ -1302,3 +1302,30 @@ public enum LocalIntentParser {
         return !["我", "你", "他", "她", "想", "要", "觉得", "有点", "感觉", "怎么", "为什么", "准备", "因为", "所以", "但是", "还是", "或者", "适合", "帮", "心情", "睡觉", "起床", "出门", "回家", "看电影", "写代码", "休息", "舒服", "冷", "热"].contains { norm.contains($0) }
     }
 }
+
+// MARK: - Spoken Undo ("撤销", "刚才那个撤销")
+
+public enum UndoPhrase {
+    private static let keywords = ["撤销", "撤回", "还原", "恢复原样", "恢复原状", "恢复刚才", "取消刚才", "刚才不算"]
+    private static let enKeywords: Set<String> = ["undo", "revert", "undo that", "revert that", "cancel that"]
+    private static let timerExcludeWords = ["定时", "倒计时"]
+    private static let enTimerExcludeRegex = try! NSRegularExpression(
+        pattern: #"\b(timers?|countdowns?)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Short utterances only, so a long command that merely mentions "还原" still reaches the parser.
+    public static func isUndo(_ utterance: String) -> Bool {
+        let lower = utterance.lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "，。！？、,.!? ").union(.whitespacesAndNewlines))
+        let nsLower = lower as NSString
+        if enTimerExcludeRegex.firstMatch(in: lower, range: NSRange(location: 0, length: nsLower.length)) != nil {
+            return false
+        }
+        if enKeywords.contains(lower) { return true }
+        let compact = LocalIntentParser.toSimplifiedChinese(utterance).filter { !$0.isWhitespace && !"，。！？、,.!?".contains($0) }
+        guard compact.count <= 10,
+              !timerExcludeWords.contains(where: { compact.contains($0) }) else { return false }
+        return keywords.contains { compact.contains($0) }
+    }
+}

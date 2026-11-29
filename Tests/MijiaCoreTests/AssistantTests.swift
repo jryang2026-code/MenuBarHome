@@ -195,11 +195,6 @@ struct AssistantTests {
         let missing = await store.runAssistantCommand("未知设备开着吗")
         #expect(missing == nil)
         #expect(store.assistantState == .failed("当前快照没有可回答的状态"))
-
-        let delayed = await store.runAssistantCommand("10分钟后阅读灯关了吗")
-        #expect(delayed == nil)
-        #expect(store.scheduledCommands.isEmpty)
-        #expect(await mock.executedCommands.isEmpty)
     }
 
     @Test("runAssistantCommand dispatches local plans with optimistic state and undo")

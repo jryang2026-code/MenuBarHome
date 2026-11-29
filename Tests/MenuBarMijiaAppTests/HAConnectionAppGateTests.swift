@@ -213,26 +213,20 @@ struct HAConnectionAppGateTests {
             isOnline: true,
             kind: .camera(CameraSpec(entityId: "camera.porch", isOn: true, streamEntityId: "camera.porch"))
         )
+        let haLight = SmartDevice(
+            id: "ha-light-1",
+            name: "玄关灯",
+            roomId: "ha-porch",
+            roomName: "玄关",
+            model: "ha.light",
+            isOnline: true,
+            kind: .light(LightSpec(entityId: "light.porch", isOn: true))
+        )
         let haScene = HomeScene(id: "scene.movie", name: "观影模式", entityId: "scene.movie")
-        var snapshot = SynthesizedHome(devices: [haCam], scenes: [haScene])
+        var snapshot = SynthesizedHome(devices: [haCam, haLight], scenes: [haScene])
         snapshot.isInitialLoadComplete = true
         let (store, _, defaults) = try Self.makeHAStore(snapshot: snapshot)
         try await store.waitForTestSnapshot()
-
-        let now = Date(timeIntervalSince1970: 1_760_000_000)
-        store.assistantNow = { now }
-        let futureTimer = ScheduledCommand(
-            reply: "10 分钟后开启观影模式",
-            fireDate: now.addingTimeInterval(600),
-            plan: IntentPlan(intents: [DeviceIntent(targetId: "scene.movie", operation: .activateScene)], reply: "开启观影模式", source: .local),
-            sourceScope: Self.haScope,
-            sourceScopes: [Self.haScope]
-        )
-        ScheduledCommand.save([futureTimer], to: defaults)
-        store.restoreScheduledCommands(now: now)
-        AutomationRuleStore(defaults: defaults).save([
-            AutomationRule(trigger: .away, action: .devices(ids: ["ha-cam-1"], isOn: false), isEnabled: true),
-        ])
 
         let controller = CameraLivePanelController()
         controller.presentsActively = false
@@ -254,8 +248,7 @@ struct HAConnectionAppGateTests {
         L10n.$overrideLanguage.withValue(.zhHans) {
             #expect(confirmation.title == "停用 Home Assistant 连接？")
             #expect(confirmation.confirmButtonTitle == "暂停这些项并关闭")
-            #expect(confirmation.messageText.contains("10 分钟后开启观影模式"))
-            #expect(confirmation.messageText.contains("门廊摄像头"))
+            #expect(confirmation.messageText.contains(QuickAction.lightsOff.title))
         }
         L10n.$overrideLanguage.withValue(.en) {
             #expect(confirmation.confirmButtonTitle == "Pause These & Turn Off")

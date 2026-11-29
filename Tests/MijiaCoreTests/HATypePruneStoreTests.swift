@@ -98,11 +98,6 @@ struct HATypePruneStoreTests {
         )
         let result = await store.executeIntentPlan(plan, recordedUtterance: "关灯和取暖器", origin: .userInitiated)
         #expect(result.intents.isEmpty && result.reply == closed)
-        // Automation.
-        let outcome = await store.runAutomation(
-            intents: [DeviceIntent(targetId: Self.hiddenPlug.id, operation: .power(false))], title: "睡前"
-        )
-        #expect(outcome.succeededCount == 0 && outcome.errorMessage == closed)
         // Voice undo.
         store.lastAssistantUndo = AssistantUndoEntry(
             actionId: UUID(), reply: "已关闭取暖器",

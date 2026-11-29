@@ -146,21 +146,6 @@ extension HomeStore {
         recordsHabits: Bool = true,
         respectScreenLock: Bool = true
     ) -> Task<BulkWriteOutcome, Never>? {
-        executeQuickAction(
-            action, undoBannerDuration: undoBannerDuration, recordsHabits: recordsHabits,
-            respectScreenLock: respectScreenLock, automationGeneration: nil
-        )
-    }
-
-    func executeQuickAction(
-        _ action: QuickAction,
-        undoBannerDuration: TimeInterval?,
-        recordsHabits: Bool,
-        respectScreenLock: Bool,
-        automationGeneration: UInt64?,
-        automationCanContinue: (() -> Bool)? = nil,
-        onAutomationWrite: ((Bool) -> Void)? = nil
-    ) -> Task<BulkWriteOutcome, Never>? {
         if respectScreenLock, rejectControlWhileLocked() { return nil }
         if pausedQuickActionIDs.contains(action.rawValue) {
             showToast(pausedQuickActionMessage(for: action), isError: true)
@@ -300,42 +285,15 @@ extension HomeStore {
             // Every exit drops the registration, so a later undo never waits on a finished batch.
             defer { runningBatches[bannerId] = nil }
             guard let outcome = await runBatchCommands(
-                commands, context: context, batchId: bannerId, writes: writes,
-                automationGeneration: automationGeneration,
-                automationCanContinue: automationCanContinue
+                commands, context: context, batchId: bannerId, writes: writes
             ) else { return .partial }
-            onAutomationWrite?(!outcome.acceptedByDevice.isEmpty)
             // Undo needs this report after this task ends: a device a newer write took before its
             // send keeps its own state and must not receive a restore command.
             if undoBanner?.id == bannerId { undoBanner?.attemptedDeviceIds = outcome.attemptedDeviceIds }
             let failedDeviceIds = outcome.failedDeviceIds
-            let unsentDeviceIds = outcome.generationInvalidated
-                ? affectedDeviceIds.subtracting(outcome.attemptedDeviceIds).subtracting(outcome.takenOverDeviceIds)
-                : []
-            let refusedDeviceIds = Set(failedDeviceIds.filter { outcome.acceptedByDevice[$0] == nil }).union(unsentDeviceIds)
+            let refusedDeviceIds = Set(failedDeviceIds.filter { outcome.acceptedByDevice[$0] == nil })
             let droppedDeviceIds = refusedDeviceIds.union(outcome.takenOverDeviceIds)
-            var undoCommands = restoreCommands
-            let partiallyAppliedDevices = outcome.generationInvalidated && action == .softNightLight
-                ? Set(outcome.acceptedByDevice.filter { $0.value == 1 }.keys)
-                : []
-            if !partiallyAppliedDevices.isEmpty {
-                // Brightness may already have landed while the second command (color temperature)
-                // was still pending. Keep only the state and undo for the part that reached the light.
-                for id in partiallyAppliedDevices {
-                    guard let write = writes[id],
-                          let current = devices.first(where: { $0.id == id }) else { continue }
-                    let restoredColor = current.mergingOptimisticFields(
-                        from: write.previous, lockedFields: [.colorTemperature, .effect]
-                    )
-                    revert(write, restoring: restoredColor)
-                }
-                undoCommands.removeAll { entry in
-                    guard partiallyAppliedDevices.contains(entry.deviceId) else { return false }
-                    if case .setLightColorTemp = entry.command { return true }
-                    return false
-                }
-            }
-            if !droppedDeviceIds.isEmpty || undoCommands.count != restoreCommands.count {
+            if !droppedDeviceIds.isEmpty {
                 // A device with no accepted command keeps nothing on screen: its row goes back and
                 // its restore commands leave this action's banner. A device that accepted an earlier
                 // command stays as shown (undo still turns it back), and is reported separately. A
@@ -344,7 +302,7 @@ extension HomeStore {
                 trimUndoBanner(
                     bannerId,
                     droppedDeviceIds: droppedDeviceIds,
-                    restoreCommands: undoCommands,
+                    restoreCommands: restoreCommands,
                     remainingDeviceCount: affectedDeviceIds.subtracting(droppedDeviceIds).count,
                     title: bannerTitle
                 )
@@ -372,13 +330,12 @@ extension HomeStore {
                 outcome.attemptedDeviceIds.contains($0.targetId)
                     && !failedDeviceIds.contains($0.targetId)
                     && !outcome.takenOverDeviceIds.contains($0.targetId)
-                    && !partiallyAppliedDevices.contains($0.targetId)
             }
             if context == controlContextID, !succeededIntents.isEmpty, recordsHabits, undoBanner?.id == bannerId {
                 undoBanner?.habitReceipt = confirmManualControl(intents: succeededIntents)
             }
             if !outcome.sessionRefusedDeviceIds.isEmpty { return .refusedByMiSession }
-            if outcome.generationInvalidated || !failedDeviceIds.isEmpty || !outcome.takenOverDeviceIds.isEmpty { return .partial }
+            if !failedDeviceIds.isEmpty || !outcome.takenOverDeviceIds.isEmpty { return .partial }
             return .completed
         }
         // A main-actor task only starts once this synchronous section yields, so the entry is in
@@ -722,7 +679,6 @@ extension HomeStore {
 
     /// What a bulk action's commands did, split by device.
     struct BatchCommandOutcome {
-        var generationInvalidated = false
         /// Commands each device accepted; a device missing here accepted none.
         var acceptedByDevice: [String: Int] = [:]
         /// Devices with at least one failed command.
@@ -771,8 +727,6 @@ extension HomeStore {
         context: UUID,
         batchId: UUID,
         writes: [String: OptimisticWrite],
-        automationGeneration: UInt64? = nil,
-        automationCanContinue: (() -> Bool)? = nil,
         coalesceSwitchChannels: Bool = false
     ) async -> BatchCommandOutcome? {
         typealias Item = (deviceId: String, command: DeviceCommand)
@@ -787,11 +741,6 @@ extension HomeStore {
         for item in commands {
             guard context == controlContextID,
                   let batch = runningBatches[batchId], !batch.isStopped else { return nil }
-            if automationGeneration.map(automationCanWrite(generation:)) == false
-                || automationCanContinue?() == false {
-                outcome.generationInvalidated = true
-                break
-            }
 
             let members: [Item]
             if case .setSwitch = item.command, let did = MiotAddress.parse(item.command.targetEntityId)?.did,
@@ -855,13 +804,6 @@ extension HomeStore {
               let batch = runningBatches[batchId], !batch.isStopped else { return nil }
         outcome.attemptedDeviceIds = batch.attemptedDeviceIds
         outcome.takenOverDeviceIds = batch.takenOverDeviceIds
-        if outcome.generationInvalidated {
-            for id in outcome.attemptedDeviceIds {
-                if let write = writes[id], !ownsRow(write) {
-                    outcome.takenOverDeviceIds.insert(id)
-                }
-            }
-        }
         return outcome
     }
 

@@ -20,7 +20,6 @@ struct MenuBarMijiaApp: App {
         // controller now (#56), so there is no `MenuBarExtra` scene left to host.
         HotkeyAndNotificationManager.shared.start(with: sharedStore)
         SystemActivityMonitor.shared.start(with: sharedStore)
-        AutomationEngine.shared.start(with: sharedStore)
         CameraLivePanelController.shared.install(with: sharedStore)
     }
 

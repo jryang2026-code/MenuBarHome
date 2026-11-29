@@ -58,13 +58,6 @@
       "windows": "supported"
     },
     {
-      "id": "mac-event-automation",
-      "en": "Event Automation",
-      "zh": "状态自动化",
-      "macos": "supported",
-      "windows": "partial"
-    },
-    {
       "id": "url-scheme",
       "en": "URL Scheme Control",
       "zh": "URL Scheme 控制",

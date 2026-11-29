@@ -133,35 +133,23 @@ struct DeviceTypeSelectionStoreTests {
         #expect(impact.retainedSafetyDevices.first { $0.id == valve.id }?.signals == [.gas])
     }
 
-    @Test("A timer on a closing type waits for confirmation of that exact list, then is paused")
-    func referencedTimerNeedsConfirmation() async throws {
+    @Test("A quick action on a closing type waits for confirmation of that exact list, then is paused")
+    func referencedQuickActionNeedsConfirmation() async throws {
         let defaults = InMemoryUserDefaults()
         let store = try await makeStore(defaults: defaults)
-        let scope = store.homeAssistantScopeIdentifier
-        let timer = ScheduledCommand(
-            reply: "10 分钟后关闭吸顶灯",
-            fireDate: Self.frozenNow.addingTimeInterval(600),
-            plan: IntentPlan(intents: [DeviceIntent(targetId: Self.light.id, operation: .power(false))], reply: "关闭吸顶灯", source: .local),
-            sourceScope: scope,
-            sourceScopes: [scope]
-        )
-        store.assistantSleep = { _ in try await Task.sleep(for: .seconds(3600)) }
-        defer { store.scheduledTasks.values.forEach { $0.cancel() } }
-        ScheduledCommand.save([timer], to: defaults)
-        store.restoreScheduledCommands(now: Self.frozenNow)
         let picked: Set<DeviceCategoryID> = [.plug, .sensor]
 
         guard case .needsConfirmation(let impact) = store.applyDeviceCategorySelection(picked) else {
             Issue.record("closing a referenced type must ask first"); return
         }
-        #expect(impact.itemsToPause.contains { $0.kind == .waitingTimer && $0.id == timer.id.uuidString })
+        #expect(impact.itemsToPause.contains { $0.kind == .quickAction && $0.id == QuickAction.lightsOff.rawValue })
         #expect(store.capabilitySelection.enabledCategories == allTypes)
-        #expect(store.pausedScheduledCommands.isEmpty)
+        #expect(store.pausedQuickActionIDs.isEmpty)
 
         #expect(store.applyDeviceCategorySelection(picked, pauseConfirmed: true, expectedGeneration: impact.generation) == .needsConfirmation(impact))
         #expect(store.applyDeviceCategorySelection(picked, pauseConfirmed: true, expectedPauseItemKeys: impact.pauseItemKeys) == .needsConfirmation(impact))
         #expect(store.applyDeviceCategorySelection(
-            picked, pauseConfirmed: true, expectedPauseItemKeys: ["automationRule:other"], expectedGeneration: impact.generation
+            picked, pauseConfirmed: true, expectedPauseItemKeys: ["quickAction:other"], expectedGeneration: impact.generation
         ) == .needsConfirmation(impact))
 
         store.capabilityGeneration &+= 1
@@ -170,12 +158,12 @@ struct DeviceTypeSelectionStoreTests {
             picked, pauseConfirmed: true, expectedPauseItemKeys: impact.pauseItemKeys, expectedGeneration: impact.generation
         ) == .needsConfirmation(fresh))
         #expect(store.capabilitySelection.enabledCategories == allTypes)
-        #expect(store.pausedScheduledCommands.isEmpty)
+        #expect(store.pausedQuickActionIDs.isEmpty)
         #expect(store.applyDeviceCategorySelection(
             picked, pauseConfirmed: true, expectedPauseItemKeys: fresh.pauseItemKeys, expectedGeneration: fresh.generation
         ) == .applied)
         #expect(store.capabilitySelection.enabledCategories == picked)
-        #expect(store.pausedScheduledCommands.map(\.command.id) == [timer.id])
+        #expect(store.pausedQuickActionIDs.contains(QuickAction.lightsOff.rawValue))
     }
 
     @Test("A confirmed pause list must be reviewed again even when the current list is empty")
@@ -185,7 +173,7 @@ struct DeviceTypeSelectionStoreTests {
         let current = store.previewDeviceCategorySelection(picked)
         #expect(current.pauseItemKeys.isEmpty)
         #expect(store.applyDeviceCategorySelection(
-            picked, pauseConfirmed: true, expectedPauseItemKeys: ["waitingTimer:removed"], expectedGeneration: current.generation
+            picked, pauseConfirmed: true, expectedPauseItemKeys: ["quickAction:removed"], expectedGeneration: current.generation
         ) == .needsConfirmation(current))
         #expect(store.capabilitySelection.enabledCategories == allTypes)
     }

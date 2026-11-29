@@ -97,15 +97,6 @@ export interface PersistedSettings {
    * counted.
    */
   proactiveSuggestionsEnabled?: boolean;
-  eventAutomationEnabled?: boolean;
-  /**
-   * 定时任务 (P5d-TW); missing means on. The shared manifest has no timer row, so a fresh install
-   * and an upgrade both keep the always-on behavior. Off parks the pending timers (plan, fire time,
-   * source stamps, original partition and any other pause reason survive), stops the remaining steps
-   * of a run that is in flight, and refuses new timers. Turning it back on revalidates every target
-   * first: entries that came due in between go to the missed flow instead of firing.
-   */
-  scheduledCommandsEnabled?: boolean;
   /** Runs `menumijia://` links without the external-link confirmation prompt when on. */
   allowDirectURLControl: boolean;
   /** Per-camera custom stream URLs (e.g. Home Assistant / MJPEG), persisted across restarts. */

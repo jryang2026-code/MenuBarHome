@@ -142,7 +142,6 @@ export function deviceCategorySelectionModeLabel(
 
 export const FEATURE_LABELS = {
   "proactive-suggestions": ["主动建议", "主動建議", "Proactive suggestions"],
-  "event-automation": ["电脑状态自动化", "電腦狀態自動化", "Context automation"],
   "sensor-history": ["温湿度历史", "溫濕度歷史", "Sensor history"],
   "plug-energy": ["插座用电", "插座用電", "Plug energy"],
   "camera-live": ["摄像机实况", "攝影機實況", "Camera live view"],
@@ -190,17 +189,13 @@ export function safetySignalLabel(kind: SafetySignalKind, preference?: LanguageP
   return tr3(zhHans, zhHant, en, undefined, effectivePref(preference));
 }
 
-/** How the picker names one affected timer, automation or quick action. */
+/** How the picker names one affected quick action. */
 export function affectedReferenceKindLabel(
   kind: AffectedReferenceItem["kind"],
   preference?: LanguagePreference,
 ): string {
   const pref = effectivePref(preference);
   switch (kind) {
-    case "waitingTimer": return tr3("等待中的定时", "等待中的定時", "Waiting timer", undefined, pref);
-    case "missedTimer": return tr3("错过的定时", "錯過的定時", "Missed timer", undefined, pref);
-    case "foreignTimer": return tr3("其他来源的定时", "其他來源的定時", "Timer from another source", undefined, pref);
-    case "automationRule": return tr3("自动化规则", "自動化規則", "Automation rule", undefined, pref);
     case "quickAction": return tr3("快捷动作", "捷徑動作", "Quick action", undefined, pref);
   }
 }
