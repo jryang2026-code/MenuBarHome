@@ -252,12 +252,12 @@ struct BathHeaterHoodDeviceTests {
         )
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.appliance.undo.\(UUID().uuidString)")
+        store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
         for _ in 0..<50 where store.devices.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
         store.setJoinsAllOff(true, deviceId: device.id)
         store.turnAllOff()
-        store.pauseUndoBannerCountdown()
         await waitUntil { await mock.executedCommands.count == 1 }
         #expect(await mock.executedCommands == [.setSwitch(entityId: "miot:undo-appliance:5", isOn: false)])
         #expect(store.devices.first?.isActiveOn == false)

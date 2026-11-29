@@ -1061,6 +1061,9 @@ public final class HomeStore {
     /// `logoutMiAccount(id:)` (§13), so local `deviceFacets` mutations can never poison baselines.
     @ObservationIgnored var lastReportedFacets: [String: [FacetControl]] = [:]
     var undoTimerTask: Task<Void, Never>?
+    /// Test seam overriding the default 10/15 s undo-banner window; `nil` in production so
+    /// `Self.undoBannerSeconds(forDeviceCount:)` governs expiry while explicit banner `duration` wins.
+    @ObservationIgnored var undoBannerSecondsOverride: Double?
     @ObservationIgnored var undoConfirmationCountdown: (bannerID: UUID, shouldResume: Bool)?
     /// Bulk actions whose commands are still being sent, keyed by the banner they created.
     /// 撤销 stops the entry here and waits on its task before restoring (`HomeStore+Undo.swift`).

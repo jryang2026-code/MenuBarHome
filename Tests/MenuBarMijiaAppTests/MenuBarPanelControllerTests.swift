@@ -10,6 +10,9 @@ struct PanelPresentationTests {}
 
 extension HomeStore {
     func waitForTestSnapshot() async throws {
+        if undoBannerSecondsOverride == nil {
+            undoBannerSecondsOverride = 600
+        }
         try await waitForInitialSnapshot(timeout: .seconds(30))
     }
 }

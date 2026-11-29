@@ -7,6 +7,7 @@ struct FallbackControlTests {
     private func makeStore(_ devices: [SmartDevice]) async throws -> HomeStore {
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: devices))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.fallback.\(UUID().uuidString)")
+        store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
         for _ in 0..<50 where store.devices.count < devices.count {
             try await Task.sleep(for: .milliseconds(10))
         }

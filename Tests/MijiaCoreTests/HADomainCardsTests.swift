@@ -528,7 +528,6 @@ struct HADomainCardsTests {
     @Test("HA facet toggles, selects, sliders and buttons dispatch their own services and undo")
     func facetWritesAndUndo() async throws {
         let (store, provider) = try await makeStore()
-        store.pauseUndoBannerCountdown()
 
         func waitForNext(_ command: DeviceCommand) async {
             await waitUntil { await provider.executedCommands.last == command }

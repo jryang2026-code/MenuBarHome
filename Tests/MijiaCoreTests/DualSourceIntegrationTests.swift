@@ -100,6 +100,7 @@ struct DualSourceIntegrationTests {
             dualSource: (homeAssistant: haMock, xiaomiCloud: miMock),
             defaults: suiteDefaults
         )
+        store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
         defer { store.stop() }
 
         let now = Date()
@@ -440,6 +441,7 @@ struct DualSourceIntegrationTests {
             dualSource: (homeAssistant: haMock, xiaomiCloud: miMock),
             defaults: InMemoryUserDefaults()
         )
+        store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
         defer { store.stop() }
 
         await waitUntil {
@@ -451,7 +453,6 @@ struct DualSourceIntegrationTests {
 
         store.turnAllOff()
         await waitUntil { store.undoBanner != nil }
-        store.pauseUndoBannerCountdown()
         for _ in 0..<100 where (await haMock.executedCommands.isEmpty) {
             try await Task.sleep(for: .milliseconds(10))
         }

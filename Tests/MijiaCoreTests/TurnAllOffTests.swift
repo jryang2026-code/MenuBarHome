@@ -1,5 +1,6 @@
 import Foundation
 import PreferencesTestSupport
+import StateTestSupport
 import Testing
 @testable import MijiaCore
 
@@ -161,5 +162,59 @@ struct TurnAllOffTests {
         #expect(HomeStore.undoBannerSeconds(forDeviceCount: 2) == 10)
         #expect(HomeStore.undoBannerSeconds(forDeviceCount: 3) == 15)
         #expect(HomeStore.undoBannerSeconds(forDeviceCount: 8) == 15)
+    }
+
+    @Test("undoBannerSecondsOverride defaults to nil, applies to schedule and resume, and yields to explicit duration", .timeLimit(.minutes(1)))
+    @MainActor
+    func undoBannerSecondsOverridePrecedence() async throws {
+        let store = HomeStore(
+            provider: MockHomeProvider(snapshot: SynthesizedHome(devices: [], scenes: [])),
+            defaults: InMemoryUserDefaults()
+        )
+        defer { store.stop() }
+
+        #expect(store.undoBannerSecondsOverride == nil)
+        #expect(store.resolvedUndoBannerSeconds(duration: nil, deviceCount: 1) == 10)
+        #expect(store.resolvedUndoBannerSeconds(duration: nil, deviceCount: 3) == 15)
+
+        store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
+        #expect(store.resolvedUndoBannerSeconds(duration: nil, deviceCount: 1) == 600)
+        #expect(store.resolvedUndoBannerSeconds(duration: nil, deviceCount: 3) == 600)
+        #expect(store.resolvedUndoBannerSeconds(duration: 30, deviceCount: 1) == 30)
+
+        // Explicit banner duration still beats a long per-store override.
+        store.scheduleUndoBanner(
+            title: "Explicit",
+            restoreCommands: [],
+            previousDevices: [],
+            deviceCount: 1,
+            duration: 0.01
+        )
+        #expect(store.undoBanner != nil)
+        try await awaitState { store.undoBanner == nil }
+
+        // Both scheduleUndoBanner and resumeUndoBannerCountdown honor undoBannerSecondsOverride.
+        store.undoBannerSecondsOverride = 0.01
+        store.scheduleUndoBanner(
+            title: "Scheduled",
+            restoreCommands: [],
+            previousDevices: [],
+            deviceCount: 1
+        )
+        #expect(store.undoBanner != nil)
+        try await awaitState { store.undoBanner == nil }
+
+        store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
+        store.scheduleUndoBanner(
+            title: "Resumed",
+            restoreCommands: [],
+            previousDevices: [],
+            deviceCount: 3
+        )
+        store.pauseUndoBannerCountdown()
+        store.undoBannerSecondsOverride = 0.01
+        store.resumeUndoBannerCountdown()
+        #expect(store.undoBanner != nil)
+        try await awaitState { store.undoBanner == nil }
     }
 }
