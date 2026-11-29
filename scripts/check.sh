@@ -148,7 +148,7 @@ check_secret_leaks() {
             return 1
         fi
         lan_ip_hits="$(printf '%s\n' "$combined_hits" | grep -E '10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | grep -Ev '^Tests[/\\]+Fixtures[/\\]+(local_network_endpoint|miio_protocol)_golden\.json:|^scripts[/\\]+hooks[/\\]+pre-push:' || true)"
-        debug_port_hits="$(printf '%s\n' "$combined_hits" | grep -F 'localhost:3425' | grep -Ev '^Tests[/\\]+MijiaCoreTests[/\\]+AssistantTests\.swift:|^scripts[/\\]+check\.sh:' || true)"
+        debug_port_hits="$(printf '%s\n' "$combined_hits" | grep -F 'localhost:3425' | grep -Ev '^scripts[/\\]+check\.sh:' || true)"
         if [ -n "$lan_ip_hits" ] || [ -n "$debug_port_hits" ]; then
             [ -n "$lan_ip_hits" ] && printf '%s\n' "$lan_ip_hits"
             [ -n "$debug_port_hits" ] && printf '%s\n' "$debug_port_hits"

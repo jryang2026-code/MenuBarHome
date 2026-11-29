@@ -9,7 +9,6 @@ public enum HAOnboardingConnectOutcome: Equatable, Sendable {
 
 extension HomeStore {
     static let onboardingMilestonesKey = "onboarding_milestones"
-    static let askWhenUnsureKey = "assistant_ask_when_unsure"
     static let launchAtLoginOnboardingChoiceKey = "launch_at_login_onboarding_choice"
     static let launchAtLoginChoiceAppliedKey = "launch_at_login_onboarding_choice_applied"
     static let launchAtLoginSuggestionDismissedKey = "launch_at_login_suggestion_dismissed"
@@ -102,7 +101,6 @@ extension HomeStore {
         serverURLString: String,
         isTestEnvironment: Bool,
         checkHATokenVault: Bool,
-        legacyVoiceInput: Bool,
         pendingMiRemovalScopes: Set<String> = [],
         connectionRemovalReadError: Bool = false
     ) -> CapabilityInstallResolution {
@@ -131,9 +129,7 @@ extension HomeStore {
             checkHATokenVault: checkHATokenVault,
             hasLegacySettingsOrOnboarding: hasLegacySettings,
             hasPersistedLocalData: hasLocalData,
-            legacyFeatureFlags: [
-                .voiceInput: legacyVoiceInput,
-            ],
+            legacyFeatureFlags: [:],
             connectionRemovalReadError: connectionRemovalReadError
         )
     }
@@ -200,7 +196,6 @@ extension HomeStore {
             serverURLString: serverURLString,
             isTestEnvironment: isTestEnvironment,
             checkHATokenVault: needsHAToken,
-            legacyVoiceInput: enableVoiceInput,
             pendingMiRemovalScopes: pendingMi,
             connectionRemovalReadError: hasCorruptConnectionRemovalState
         )
@@ -496,15 +491,6 @@ extension HomeStore {
 
     public func dismissLaunchAtLoginSuggestion() {
         hasDismissedLaunchAtLoginSuggestion = true
-    }
-
-    /// The confirmation policy handed to `ModelActionPolicy`, so the advanced threshold and the
-    /// plain-language switch stay one source of truth.
-    public var aiConfirmationPolicy: ModelActionPolicy.ConfirmationPolicy {
-        ModelActionPolicy.ConfirmationPolicy(
-            askWhenUnsure: askWhenUnsureBeforeAIActions,
-            threshold: ModelActionPolicy.autoRunThreshold
-        )
     }
 
     /// Every pending notice in priority order: a blocked session, then the plaintext-token

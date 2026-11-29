@@ -47,7 +47,7 @@ import {
   type SensorObservation,
   type WeeklyHealthReport,
 } from "../core/safetyAndHealth.js";
-import { EMPTY_DESKTOP_AMBIENT_CONTEXT, ManualControlPolicy, projectDesktopAmbientContext, type DesktopAmbientContext, type RawDesktopAmbientObservation } from "../core/assistant.js";
+import { ManualControlPolicy } from "../core/assistant.js";
 import { sensorAlertSeverity, type AlertSeverity } from "../core/alertSeverity.js";
 import { isSwitchMarkedAsLight } from "../core/switchLightMarks.js";
 import { getScopedEnergyHistory } from "../core/energyHistory.js";
@@ -162,7 +162,6 @@ export interface HostActivityCenter {
   systemPollInFlight: boolean;
   activeSystemWatchers: { mediaCapture: boolean; focusMode: boolean };
   mediaCaptureState: { cameraInUse: boolean; microphoneInUse: boolean };
-  desktopContextOverride: DesktopAmbientContext | null;
   /** `lastSampledLockState` 每次值翻转递增：用于作废在探针/规则执行期间被后续
    * 翻转超越的锁屏回调（布尔值检查区分不了「解锁又上锁」的两次翻转）。 */
   lockSampleGeneration: number;
@@ -390,7 +389,6 @@ function createHostActivityCenter(
     systemPollInFlight: false,
     activeSystemWatchers: { mediaCapture: false, focusMode: false },
     mediaCaptureState: { cameraInUse: false, microphoneInUse: false },
-    desktopContextOverride: null,
     lockSampleGeneration: 0,
     lastClipboardMarkdown: null,
     pendingHighRiskUndoRunId: null,
@@ -1890,24 +1888,6 @@ export function notifyMediaCaptureChanged(
   });
 }
 
-/** Projects live Windows signals into strictly boolean desktop ambient context (ADR-0015). */
-export function currentDesktopAmbientContext(host: MenuMijiaWindowsApp, now = new Date()): DesktopAmbientContext {
-  const c = (host as HostWithActivity).activityCenter;
-  if (!c) return EMPTY_DESKTOP_AMBIENT_CONTEXT;
-  if (c.desktopContextOverride) return c.desktopContextOverride;
-  if (!c.systemSignalBaseline && !c.mediaCaptureState.cameraInUse && !c.mediaCaptureState.microphoneInUse) return EMPTY_DESKTOP_AMBIENT_CONTEXT;
-  return projectDesktopAmbientContext({
-    cameraInUse: c.mediaCaptureState.cameraInUse, microphoneInUse: c.mediaCaptureState.microphoneInUse,
-    externalDisplayCount: c.systemSignalBaseline?.externalDisplayCount ?? 0, focusActive: c.systemSignalBaseline?.focusMode ?? false,
-    isUserPresent: c.lastSampledLockState !== true, mediaPlaying: false, now,
-  });
-}
-export function setDesktopContextOverride(host: MenuMijiaWindowsApp, raw: RawDesktopAmbientObservation | null): DesktopAmbientContext {
-  const next = raw ? projectDesktopAmbientContext(raw) : null;
-  getHostActivityCenter(host).desktopContextOverride = next;
-  return next ?? EMPTY_DESKTOP_AMBIENT_CONTEXT;
-}
-
 /** `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` + `SHQueryUserNotificationState` push from `system_events.rs`. */
 export function notifyFocusModeChanged(
   host: unknown,
@@ -2545,7 +2525,7 @@ export const StackedCardGeometry = {
 } as const;
 
 export type UpperStackCardKind =
-  | "consent" | "voice" | "haError" | "miExpiry" | "doorbell" | "safety" | "automation"
+  | "haError" | "miExpiry" | "doorbell" | "safety" | "automation"
   | "weeklyReport" | "undo" | "reply" | "suggestions" | "missedTimers" | "proactive" | "timers"
   | "ordinary";
 
@@ -2709,12 +2689,6 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
   });
 
   const factories: UpperCardFactory[] = [];
-  if (host.pendingCloudConsent) {
-    const reply = host.replyBanner;
-    factories.push(wrapCard("consent:cloud", "consent", false, "cc-live-banner cc-feedback-card", (btns) => `<div class="cc-feedback-row">${reply ? `<span class="cc-feedback-badge">${host.escapeHtml(reply.source)}</span><span class="cc-feedback-text">${host.escapeHtml(reply.text)}</span>` : ""}<button class="cc-inline-pill" id="btn-cloud-allow">${t("允许并发送")}</button><button class="cc-inline-pill" id="btn-cloud-decline">${t("不用了")}</button>${btns}</div>`));
-  } else if (host.isListeningVoice) {
-    factories.push(wrapCard("voice:active", "voice", false, "cc-feedback-card", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">${t("语音控制")}</span><span class="cc-feedback-text">${host.escapeHtml(host.panelSearch.query || t("语音控制"))}</span>${btns}</div>`));
-  }
   if (host.haConnectionError) {
     const errText = host.haConnectionError;
     factories.push(wrapCard("ha:error", "haError", false, "cc-feedback-card is-error", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">Home Assistant</span><span class="cc-feedback-text">${host.escapeHtml(errText)}</span>${btns}</div>`, " data-ha-error", "alert"));
@@ -2781,7 +2755,7 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
   let manualUndoRendered = false;
   if (undoState.isAvailable && host.lastUndoAction && !isDuplicateAutoUndo && !center.dismissedActivityIds.has(undoDismissKey)) {
     const reply = host.replyBanner;
-    const mergeReply = Boolean(reply && !reply.isError && !host.pendingCloudConsent && host.pendingHighRisk === null && !replyConsumedByArmedAuto);
+    const mergeReply = Boolean(reply && !reply.isError && host.pendingHighRisk === null && !replyConsumedByArmedAuto);
     if (mergeReply) replyConsumedByUndo = true;
     manualUndoRendered = true;
     const badge = mergeReply && reply ? reply.source : t("撤销提示");
@@ -2790,7 +2764,7 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
     factories.push(wrapCard("undo:manual", "undo", true, "cc-live-banner cc-feedback-card", (btns) => `<div class="cc-feedback-row"><span class="cc-feedback-badge">${host.escapeHtml(badge)}</span><span class="cc-feedback-text">${host.escapeHtml(text)}</span><button class="cc-inline-pill" id="btn-undo">${t("撤销")}</button>${btns}</div>${hint}`));
   }
 
-  if (host.replyBanner && !host.pendingCloudConsent && !replyConsumedByUndo && !replyConsumedByArmedAuto) {
+  if (host.replyBanner && !replyConsumedByUndo && !replyConsumedByArmedAuto) {
     const reply = host.replyBanner;
     const hasActiveHighRisk = host.pendingHighRisk !== null && host.pendingHighRisk.expiresAtMs > nowMs;
     const isDismissible = !hasActiveHighRisk;
@@ -2842,9 +2816,7 @@ export function collectUpperStackCards(host: MenuMijiaWindowsApp, nowMs = Date.n
  * be the hidden `cards[1]`; missed timers join the same never-folded group (#280 review).
  */
 export function classicStackForcedExpanded(host: MenuMijiaWindowsApp, nowMs = Date.now()): boolean {
-  const leading =
-    (host.pendingCloudConsent || host.isListeningVoice ? 1 : 0) +
-    (host.haConnectionError ? 1 : 0);
+  const leading = host.haConnectionError ? 1 : 0;
   const pinned = partitionActivityFeed(host, buildActivityFeed(host, nowMs)).pinned.length;
   const missed = host.missedScheduledCommands.length > 0 ? 1 : 0;
   return leading + pinned + missed > 1;
@@ -2874,7 +2846,6 @@ export function renderClassicUnifiedUpperStack(host: MenuMijiaWindowsApp, nowMs 
 export function dismissActivityById(host: MenuMijiaWindowsApp, activityId: string): void {
   const center = getHostActivityCenter(host);
   const bannerOwnedByPinnedCard =
-    Boolean(host.pendingCloudConsent) ||
     host.pendingHighRisk !== null ||
     (Boolean(center.pendingHighRiskUndoRunId) && Boolean(host.replyBanner && !host.replyBanner.isError));
   if (activityId === "ordinary:alerts") {

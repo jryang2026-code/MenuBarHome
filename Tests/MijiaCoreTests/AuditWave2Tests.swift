@@ -38,26 +38,9 @@ struct AuditWave2Tests {
         return (store, mock)
     }
 
-    @Test("System One decision heads cover all 12 devices, and habit learning records manual/suggestion actions while skipping AI/scheduled and rolling back on undo")
+    @Test("Habit learning records local/suggestion actions while skipping scheduled and rolling back on undo")
     @MainActor
-    func systemOneHeadsAndHabitLearningLifecycle() async throws {
-        let twelveDevices = (1...12).map { idx in
-            Self.light(id: "light_\(idx)", name: "灯\(idx)", roomId: "room_\(idx)", roomName: "房间\(idx)")
-        }
-        let emptyAnswers = try JSONSerialization.data(withJSONObject: ["answers": [String: Any]()])
-        let resolver = ModelIntentResolver(
-            config: AssistantConfig(baseURL: "https://openrouter.ai/api/v1", model: "~typesafe/jev-latest", apiKey: "test-token"),
-            transport: { request in
-                let body = try #require(request.httpBody.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-                let questions = try #require(body["questions"] as? [String: Any])
-                #expect(questions.keys.filter { $0.hasPrefix("dev_") }.count == 12)
-                #expect(questions["dev_d12"] != nil)
-                return (emptyAnswers, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }
-        )
-        _ = try await resolver.resolve("全屋准备一下", devices: twelveDevices, scenes: [])
-        _ = try await resolver.recommendProactiveSuggestions(devices: twelveDevices, scenes: [], context: AssistantContext())
-
+    func habitLearningLifecycle() async throws {
         let (store, _) = try await makeStore(devices: [Self.studyCeiling, Self.studyDesk])
         _ = await store.runAssistantCommand("打开书房灯")
         #expect(store.userHabitMemory.entries.count == 2 && store.userHabitMemory.phrases.count == 1)
@@ -73,32 +56,6 @@ struct AuditWave2Tests {
             AssistantSuggestion(id: "tap:1", title: "打开书房吸顶灯", intents: [DeviceIntent(targetId: Self.studyCeiling.id, operation: .power(true))])
         )
         #expect(store.userHabitMemory.entries.count == 1)
-
-        let (aiStore, _) = try await makeStore(devices: [Self.studyCeiling])
-        aiStore.setAIAssistantEnabled(true)
-        let content = #"{"actions":[{"device":"d1","op":"power","value":true}],"reply":"已打开书房吸顶灯"}"#
-        aiStore.assistantResolverOverride = ModelIntentResolver(
-            config: AssistantConfig(model: "glm-5.1"),
-            transport: { request in
-                let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
-                return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }
-        )
-        let plan = try #require(await aiStore.runAssistantCommand("我要睡觉了"))
-        #expect(plan.source == .model && aiStore.userHabitMemory.entries.isEmpty)
-
-        aiStore.assistantResolverOverride = ModelIntentResolver(
-            config: AssistantConfig(baseURL: "https://example.invalid/v1", model: "m", apiKey: "k"),
-            transport: { _ in throw URLError(.timedOut) }
-        )
-        await L10n.$overrideLanguage.withValue(.zhHans) {
-            _ = await aiStore.runAssistantCommand("我有点冷怎么办")
-            if case .failed(let msg) = aiStore.assistantState {
-                #expect(msg.hasPrefix("AI 服务 10 秒没回应"))
-            } else {
-                Issue.record("expected failure")
-            }
-        }
 
         let schedDefaults = InMemoryUserDefaults()
         let (schedStore, _) = try await makeStore(devices: [Self.studyCeiling], defaults: schedDefaults)
@@ -147,9 +104,9 @@ struct AuditWave2Tests {
         #expect(third.evaluateSafetyAlerts(now: start.addingTimeInterval(86_401)).contains { $0.id == "battery:sensor_low" })
     }
 
-    @Test("Provider room ordering, legacy menu-bar mode migration, softNightLight history fallback, demo backend offline isolation, and speech preference")
+    @Test("Provider room ordering, legacy menu-bar mode migration, softNightLight history fallback, and demo backend offline isolation")
     @MainActor
-    func roomOrderingMenuBarSoftNightLightDemoAndSpeech() async throws {
+    func roomOrderingMenuBarSoftNightLightAndDemo() async throws {
         let devices = [
             Self.light(id: "bed", name: "Bed Lamp", roomId: "r-bed", roomName: "Bedroom"),
             Self.light(id: "living", name: "Ceiling", roomId: "r-living", roomName: "Living Room"),
@@ -193,9 +150,6 @@ struct AuditWave2Tests {
         let demoStore = HomeStore(defaults: demoDefaults)
         try await demoStore.waitForTestSnapshot()
         #expect(demoStore.homeBackend == .demo && demoStore.provider is DemoHomeProvider && demoStore.environmentReadings.count == 3)
-        #expect(demoStore.prefersOnDeviceSpeech == true)
-        demoStore.prefersOnDeviceSpeech = false
-        #expect(HomeStore(provider: MockHomeProvider(), defaults: demoDefaults).prefersOnDeviceSpeech == false)
 
         demoStore.pinDeviceSource("card-a", to: .xiaomiCloud)
         #expect(demoStore.pinnedSource(for: "card-a") == .xiaomiCloud)
@@ -205,14 +159,6 @@ struct AuditWave2Tests {
         #expect(demoStore.pinnedSource(for: "card-a") == nil)
         #expect(DeviceSourcePinStorage.load(defaults: demoDefaults)["card-a"] == nil)
 
-        demoStore.setAIAssistantEnabled(true)
-        demoStore.assistantConfig = AssistantConfig(baseURL: "https://openrouter.ai/api/v1", model: "~typesafe/jev-latest", apiKey: "test-key")
-        demoStore.assistantTransportOverride = { _ in
-            Issue.record("Demo mode must not issue cloud requests")
-            throw URLError(.badServerResponse)
-        }
         #expect(await demoStore.runAssistantCommand("随口说一句解析不了的话xyzzy") == nil)
-        await demoStore.requestProactiveJevSuggestions()
-        #expect(!(await demoStore.verifyAssistantConfig(demoStore.assistantConfig).isSuccess))
     }
 }

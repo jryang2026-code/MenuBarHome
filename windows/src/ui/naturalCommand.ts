@@ -6,31 +6,22 @@ import { parseQuickActionCommand } from "../core/quickActions.js";
 import { missingScheduledCommandTargets, isScheduledCommandsEnabled } from "../core/scheduledCommands.js";
 import {
   DelayPhrase,
-  INSECURE_ENDPOINT_MESSAGE,
   IntentReply,
   IntentValidator,
   LocalIntentParser,
   ManualControlPolicy,
   ModelActionPolicy,
-  ModelIntentResolver,
   UndoPhrase,
   UserHabitMemory,
-  assistantEndpointIdentity,
-  buildAssistantContext,
-  endpointAllowsSendingSecrets,
-  isAiAssistantEnabled,
-  isLocalAssistantEndpoint,
   suggestionBaseId,
   withSuggestionDelay,
-  type ConfirmationPolicy,
   type LocalIntentParseOptions,
   type SuggestionDelaySpec,
 } from "../core/assistant.js";
 import type { AssistantSuggestion, DeviceIntent, IntentPlan, ScheduledCommand } from "../core/models.js";
-import type { HttpTransport } from "../core/miCloudClient.js";
 import { withAliases } from "./panelPrefs.js";
-import { currentDesktopAmbientContext } from "./activityStackView.js";
 import { executeBuiltInQuickAction } from "./speechGuard.js";
+import { tr3 } from "./undoTracker.js";
 import { buildHostCapabilityContext, isDualSourceEnabled } from "./cloudRefresh.js";
 import { buildDiffPreview, requiresDiffPreview } from "../core/assistantDiffPreview.js";
 import {
@@ -62,21 +53,13 @@ export async function handleNaturalCommand(
     let trimmed = rawInput.trim();
     if (!trimmed) return;
     const sourceRevision = host.sourceRevision;
-    // A home switch advances homeRevision without touching sourceRevision or assistantEpoch; a
-    // late model result still belongs to the previous home's device set and must be discarded.
     const homeRevision = host.homeRevision;
-    // A disable or provider change mid-flight must discard this run's late model result
-    // before it can reach the write gate (P5a-W acceptance #3).
-    const assistantEpoch = host.assistantEpoch;
-    // A new command replaces any question still waiting for cloud consent, and old suggestions.
-    host.pendingCloudConsent = null;
     host.pendingDiffPreview = null;
     host.pendingSuggestions = [];
 
     const delaySpec = !fromScheduled ? DelayPhrase.extract(trimmed) : null;
     const query = parseStateQuery(delaySpec?.remainder ?? trimmed);
     if (query) {
-      if (host.isResolvingIntent) host.advanceAssistantEpoch();
       if (delaySpec) {
         host.replyBanner = { text: t("定时查询仅支持查看当前状态"), source: t("本地直达"), isError: true };
         host.render();
@@ -273,102 +256,19 @@ export async function handleNaturalCommand(
       }
 
       if (!plan) {
-        if (!isAiAssistantEnabled(host.settings)) {
-          // AI is off: zero requests, zero retries, no cloud consent prompt. Local parsing,
-          // learned shortcuts and saved timers were already handled above.
-          host.pendingSuggestions = [];
-          host.replyBanner = {
-            text: t("AI 一句话控制已关闭，指令只在本机解析；可在设置中重新开启。"),
-            source: t("AI 一句话控制"),
-          };
-          host.isResolvingIntent = false;
-          host.render();
-          return;
-        }
-        const baseURL = host.settings.assistantBaseURL.trim() || "https://openrouter.ai/api/v1";
-        const apiKey = host.apiKeyFor(baseURL);
-        const isLoopback = isLocalAssistantEndpoint(baseURL);
-        if (!endpointAllowsSendingSecrets(baseURL)) {
-          host.replyBanner = { text: INSECURE_ENDPOINT_MESSAGE, source: t("地址不安全"), isError: true };
-          host.isResolvingIntent = false;
-          host.render();
-          return;
-        }
-        if (!apiKey && !isLoopback) {
-          host.replyBanner = {
-            text: t("未命中本地规则。请在设置中填写 AI 服务的 API Key（支持 OpenRouter Jev、原生 Jev、DeepSeek 等）。"),
-            source: t("需要 API Key"),
-            isError: true,
-          };
-          host.isResolvingIntent = false;
-          host.render();
-          return;
-        }
-        const endpoint = assistantEndpointIdentity(baseURL);
-        if (!isLoopback && endpoint && !host.settings.cloudConsentEndpoints.includes(endpoint)) {
-          host.pendingCloudConsent = { utterance: rawInput.trim(), endpoint };
-          host.replyBanner = {
-            text: t("这句话本机没听懂，要交给云端 AI（{endpoint}）处理吗？会发送：这句话、设备名称/房间/状态。只问这一次，可在设置里撤销。", { endpoint: endpoint }),
-            source: t("需要确认"),
-          };
-          host.isResolvingIntent = false;
-          host.render();
-          return;
-        }
-        const settingsRecord = host.settings as unknown as Record<string, unknown>;
-        const confirmationPolicy: Partial<ConfirmationPolicy> = {
-          ...(typeof settingsRecord.askWhenUnsure === "boolean"
-            ? { askWhenUnsure: settingsRecord.askWhenUnsure }
-            : {}),
-          ...(typeof settingsRecord.confirmationThreshold === "number"
-            ? { threshold: settingsRecord.confirmationThreshold }
-            : {}),
+        host.pendingSuggestions = [];
+        host.replyBanner = {
+          text: tr3(
+            "未识别到可执行的指令。试试「打开客厅灯」「空调调到 26 度」这类说法",
+            "未辨識到可執行的指令。試試「打開客廳燈」「冷氣調到 26 度」這類說法",
+            'Command not recognized. Try phrases like "Turn on the living room light" or "Set the AC to 26"',
+          ),
+          source: t("本地直达"),
+          isError: true,
         };
-        // Gate every transport attempt (initial call and in-resolver retries alike): once
-        // the run is superseded or AI is off, no further request may leave (P5a-W #1/#3).
-        const gatedTransport: HttpTransport = (request) => {
-          if (
-            assistantEpoch !== host.assistantEpoch ||
-            homeRevision !== host.homeRevision ||
-            !isAiAssistantEnabled(host.settings)
-          ) {
-            return Promise.reject(new Error("assistant request superseded"));
-          }
-          return host.transport(request);
-        };
-        const resolver = new ModelIntentResolver(
-          {
-            baseURL,
-            model: host.settings.assistantModel,
-            apiKey,
-          },
-          gatedTransport,
-          confirmationPolicy,
-        );
-        // Same ambient context macOS sends with Jev requests (#38); the getter falls
-        // back to sensor devices when no refreshed EnvironmentReading list exists.
-        const readings = host.computedEnvironmentReadings;
-        const context = buildAssistantContext({
-          now: new Date(),
-          readings,
-          devices: aliasedDevices,
-          scenes: host.scenes,
-          sharing: host.settings.habitShareEnabled ? "on" : "off",
-          memory: new UserHabitMemory(host.settings.habitEntries, host.habitSequences(), host.lastHabitAction()),
-          phrases: host.settings.learnedShortcuts.map((shortcut) => ({
-            phrase: shortcut.phrase,
-            intents: shortcut.intents,
-          })),
-          mention: { kind: "utterance", text: trimmed },
-          desktopContext: currentDesktopAmbientContext(host),
-        });
-        plan = await resolver.resolve(trimmed, aliasedDevices, host.scenes, context);
-        if (
-          sourceRevision !== host.sourceRevision ||
-          homeRevision !== host.homeRevision ||
-          assistantEpoch !== host.assistantEpoch
-        ) return;
-        sourceLabel = resolver.usesSystemOne ? "Jev SystemOne" : host.settings.assistantModel;
+        host.isResolvingIntent = false;
+        host.render();
+        return;
       }
 
       if (plan.intents.length > 0 && (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host))) {
@@ -439,7 +339,7 @@ export async function handleNaturalCommand(
           sourceLabel,
           utterance: trimmed,
           recordHabits: plan.source === "local" && !fromScheduled,
-          learnAfterRun: host.settings.habitLearningEnabled && plan.source === "model",
+          learnAfterRun: false,
           sourceRevision,
           homeRevision,
         });
@@ -484,29 +384,12 @@ export async function handleNaturalCommand(
       }
       const replyText =
         plan.reply || IntentReply.describe(sanitized, aliasedDevices, host.scenes);
-      const succeeded = await host.executeIntents(sanitized, replyText, sourceLabel, {
+      await host.executeIntents(sanitized, replyText, sourceLabel, {
         recordHabits: plan.source === "local" && !fromScheduled,
       });
-      if (
-        sourceRevision !== host.sourceRevision ||
-        homeRevision !== host.homeRevision ||
-        assistantEpoch !== host.assistantEpoch
-      ) return;
-
-      if (
-        succeeded &&
-        host.settings.habitLearningEnabled &&
-        plan.source === "model" &&
-        sanitized.length > 0
-      ) {
-        learnShortcut(host, trimmed, replyText, sanitized);
-      }
+      if (sourceRevision !== host.sourceRevision || homeRevision !== host.homeRevision) return;
     } catch (err) {
-      if (
-        sourceRevision !== host.sourceRevision ||
-        homeRevision !== host.homeRevision ||
-        assistantEpoch !== host.assistantEpoch
-      ) return;
+      if (sourceRevision !== host.sourceRevision || homeRevision !== host.homeRevision) return;
       const msg = err instanceof Error ? err.message : String(err);
       host.replyBanner = {
         text: msg,
@@ -514,11 +397,7 @@ export async function handleNaturalCommand(
         isError: true,
       };
     } finally {
-      if (
-        sourceRevision === host.sourceRevision &&
-        homeRevision === host.homeRevision &&
-        assistantEpoch === host.assistantEpoch
-      ) {
+      if (sourceRevision === host.sourceRevision && homeRevision === host.homeRevision) {
         host.isResolvingIntent = false;
         host.render();
       }

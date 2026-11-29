@@ -21,11 +21,6 @@ import {
 } from "../core/updateChecker.js";
 import { credentialsFromSettings, hasCredentials } from "../core/secureStore.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
-import {
-  assistantEndpointIdentity,
-  inferAssistantPreset,
-  isProactiveSuggestionsEnabled,
-} from "../core/assistant.js";
 import { applyFreshInstallFeatureSwitches, isEventAutomationEnabled } from "../core/freshInstallDefaults.js";
 import { setLanguage, resolveLanguage } from "../core/i18n.js";
 import { applyTemperatureUnit } from "../core/temperature.js";
@@ -69,7 +64,6 @@ import {
   syncSystemEventWatchers,
   tickSafetyHealthAndAutomation,
 } from "./activityStackView.js";
-import { proactiveHasConsumer } from "./proactive.js";
 import { appDiagnosticsLog } from "../core/diagnosticsAndScanner.js";
 import {
   CANONICAL_DEVICE_REGISTRY_STORAGE_KEY,
@@ -130,12 +124,6 @@ export function initializeCredentials(
   host: MenuMijiaWindowsApp,
   options: { readonly overwriteExisting?: boolean } = {},
 ): Promise<void> {
-    const initialKey = host.settings.openRouterApiKey.trim();
-    const initialIdentity = assistantEndpointIdentity(host.settings.assistantBaseURL);
-    if (initialKey !== "" && initialIdentity !== null && initialIdentity === host.settings.assistantKeyEndpoint) {
-      const preset = inferAssistantPreset(host.settings.assistantBaseURL);
-      host.assistantKeysByPreset[preset.id] = initialKey;
-    }
     if (host.loadedSettings.hasLegacyCredentials) {
       // Rewrite the plaintext copy first so a credential-manager failure can never
       // leave tokens in localStorage. The in-memory settings keep the login alive.
@@ -196,18 +184,12 @@ export async function hydrateCredentials(
 ): Promise<void> {
     hydratingHosts.add(host);
     try {
-      const activePreset = inferAssistantPreset(host.settings.assistantBaseURL).id;
-      const legacyOwnerEndpoint = host.settings.assistantLegacyKeyEndpoint ?? host.settings.assistantKeyEndpoint;
-      const credentials = await host.credentialVault.load(activePreset, legacyOwnerEndpoint);
+      const credentials = await host.credentialVault.load();
       if (host.credentialVault.didLastCredentialLoadFail()) {
         throw new Error("credential_vault_read_failed");
       }
       if (host.identityMigrationDiagnostic === "credential_vault_read_failed") {
         host.identityMigrationDiagnostic = null;
-      }
-      if (!host.credentialVault.hasLegacyAssistantKey() && host.settings.assistantLegacyKeyEndpoint !== null) {
-        host.settings.assistantLegacyKeyEndpoint = null;
-        if (!host.loadedSettings.settingsReadError) writeSettingsForStorage(host.settings);
       }
       const pendingSignOut = !host.settings.miSession && hasPendingMiVaultDeletion();
       if (pendingSignOut) {
@@ -228,12 +210,7 @@ export async function hydrateCredentials(
       const allowOverwrite = options.overwriteExisting === true && !pendingPersistDuringHydration.has(host);
       const prevVaultMiUserId = host.settings.miSession?.userId ?? null;
       const prevVaultHaToken = host.settings.haToken.trim();
-      if (effectiveCredentials.assistantApiKeys) {
-        host.assistantKeysByPreset = allowOverwrite
-          ? { ...effectiveCredentials.assistantApiKeys }
-          : { ...effectiveCredentials.assistantApiKeys, ...host.assistantKeysByPreset };
-      }
-      const current = credentialsFromSettings(host.settings, host.assistantKeysByPreset);
+      const current = credentialsFromSettings(host.settings);
       // P2c-W: a connection whose removal is still incomplete must never be revived by re-adopting
       // its credential. The record only clears once the OS credential store confirms the slot is gone.
       const adoptedMiSession = effectiveCredentials.miSession;
@@ -255,24 +232,6 @@ export async function hydrateCredentials(
           host.settings.haToken.trim() !== prevVaultHaToken)
       ) {
         switchSource(host, "settings-sync-credential-changed");
-      }
-      const currentEndpoint = assistantEndpointIdentity(host.settings.assistantBaseURL);
-      const boundCustomEndpoint =
-        host.settings.assistantCustomKeyEndpoint ?? host.settings.assistantKeyEndpoint ?? currentEndpoint;
-      const activeSlotKey =
-        activePreset === "custom"
-          ? currentEndpoint !== null && currentEndpoint === boundCustomEndpoint
-            ? host.assistantKeysByPreset.custom?.trim() ?? ""
-            : ""
-          : host.assistantKeysByPreset[activePreset]?.trim() ?? effectiveCredentials.assistantApiKey;
-      if ((allowOverwrite || host.settings.openRouterApiKey.trim() === "") && activeSlotKey !== "") {
-        host.settings.openRouterApiKey = activeSlotKey;
-        if (activePreset !== "custom") {
-          host.settings.assistantKeyEndpoint = currentEndpoint;
-        } else {
-          host.settings.assistantCustomKeyEndpoint ??= boundCustomEndpoint;
-          host.settings.assistantKeyEndpoint ??= host.settings.assistantCustomKeyEndpoint;
-        }
       }
       const hasConfiguredHA = homeAssistantIdentity(host.settings.haBaseURL, host.settings.haToken) !== null;
       const migration = evaluateLegacyOnboardingMigration(host.loadedSettings, {
@@ -366,17 +325,13 @@ export async function persistCredentials(host: MenuMijiaWindowsApp): Promise<voi
     }
     pendingPersistDuringHydration.delete(host);
     try {
-      await host.credentialVault.persist(credentialsFromSettings(host.settings, host.assistantKeysByPreset));
+      await host.credentialVault.persist(credentialsFromSettings(host.settings));
       if (host.settings.miSession) {
         setPendingMiVaultDeletion(false);
       } else if (hasPendingMiVaultDeletion()) {
         await host.credentialVault.deleteMiSession();
         setPendingMiVaultDeletion(false);
         host.queueBackgroundRender();
-      }
-      if (!host.credentialVault.hasLegacyAssistantKey() && host.settings.assistantLegacyKeyEndpoint !== null) {
-        host.settings.assistantLegacyKeyEndpoint = null;
-        writeSettingsForStorage(host.settings);
       }
     } catch {
       // The credential manager refused the write; never fall back to plaintext storage.
@@ -534,7 +489,7 @@ export function signOutXiaomiAccount(host: MenuMijiaWindowsApp): void {
     void (async () => {
       try {
         await clearMultiPromise;
-        await host.credentialVault.persist(credentialsFromSettings(host.settings, host.assistantKeysByPreset));
+        await host.credentialVault.persist(credentialsFromSettings(host.settings));
         await host.credentialVault.deleteMiSession();
         setPendingMiVaultDeletion(false);
         host.render();
@@ -591,9 +546,8 @@ export function applyTemperatureSetting(host: MenuMijiaWindowsApp): void {
   }
 
 export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false): void {
-    const assistantUrl = host.settings.assistantBaseURL.trim();
     const haUrl = isHostHaEnabled(host) ? host.settings.haBaseURL.trim() : "";
-    const serialized = `${assistantUrl}\n${haUrl}`;
+    const serialized = haUrl;
     const invoke = window.__TAURI_INTERNALS__?.invoke;
     if (!invoke) return;
     const haToken = haUrl && getHaScopeLifecyclePhase(haUrl) === "enabled" ? host.settings.haToken.trim() : "";
@@ -602,7 +556,7 @@ export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false)
     if (sameEndpoints && !native) return;
     const authorization = sameEndpoints
       ? host.endpointSubmission
-      : invoke("set_service_endpoints", { assistantUrl, haUrl });
+      : invoke("set_service_endpoints", { haUrl });
     host.lastSubmittedEndpoints = serialized;
     host.endpointSubmission = (native ? Promise.all([authorization, native]) : authorization).catch((error: unknown) => {
       host.noteServiceEndpointFailure(error);
@@ -1731,10 +1685,6 @@ export function startTimerLoop(
 
     if (host.pendingCloudRender && !host.hasBlockingPanelInteraction()) {
       host.render();
-    }
-
-    if (isProactiveSuggestionsEnabled(host.settings) && proactiveHasConsumer(host)) {
-      host.maybeRefreshProactiveInBackground();
     }
 
     const now = scheduler.now();

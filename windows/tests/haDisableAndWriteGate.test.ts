@@ -1006,7 +1006,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     await inFlightUrl;
     assert.match(urlToasts.at(-1) ?? "", /Home Assistant 已停用/);
 
-    app.settings.assistantBaseURL = "http://127.0.0.1:11434/v1";
     const aiCountBefore = h.aiRequests.length;
     for (const cmd of ["打开HA灯带", "五分钟后关闭HA灯带", "开启HA影院模式"]) {
       await app.handleNaturalCommand(cmd);

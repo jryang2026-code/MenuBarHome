@@ -101,7 +101,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.equal(loadSettings().settings.panelTheme, "classic");
   });
 
-  it("renders macOS Classic main panel header, All-Off stack, spotlight mic, 快捷 capsule + 3 room tools, and 3 footer actions", () => {
+  it("renders macOS Classic main panel header, All-Off stack, spotlight bar without mic, 快捷 capsule + 3 room tools, and 2 footer actions", () => {
     seedSettings();
     app = new MenuMijiaWindowsApp(element("#app"));
 
@@ -133,8 +133,9 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     app.render();
     assertMissing(document.querySelector(".cc-header .cc-mode-pill"));
 
-    // Mic lives inside .cc-spotlight-bar; header omits Fluent extras.
-    assert.ok(element(".cc-spotlight-bar #btn-mic.cc-spotlight-mic"));
+    // Spotlight search input lives inside .cc-spotlight-bar; voice mic and Fluent extras are omitted.
+    assert.ok(element(".cc-spotlight-bar #command-input"));
+    assertMissing(document.querySelector("#btn-mic"));
     assertMissing(document.querySelector("#btn-toggle-assistant"));
     assertMissing(document.querySelector("#btn-hide-panel"));
 
@@ -152,8 +153,9 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.deepEqual(footerIcons, ["btn-refresh", "btn-settings"]);
   });
 
-  it("renders 5-category Settings sidebar, normalizes legacy 'system' tab, and routes anchors to safety/about", () => {
+  it("renders 4-category Settings sidebar, normalizes legacy 'system'/'assistant' tabs, and routes anchors to safety/about", () => {
     assert.equal(normalizeSettingsTab("system"), "safety");
+    assert.equal(normalizeSettingsTab("assistant"), "general");
     assert.equal(normalizeSettingsTab("unknown"), "general");
     assert.equal(getSettingsTabSpec("safety").title, "安全与提醒");
     assert.equal(getSettingsTabSpec("about").title, "关于与诊断");
@@ -170,7 +172,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     app.openSettingsSheet("general");
 
     const tabIds = [...document.querySelectorAll<HTMLElement>("[data-settings-tab]")].map((b) => b.dataset.settingsTab);
-    assert.deepEqual(tabIds, ["general", "connection", "assistant", "safety", "about"]);
+    assert.deepEqual(tabIds, ["general", "connection", "safety", "about"]);
     assert.ok(document.querySelector('[data-settings-panel="about"] #btn-settings-quit'));
   });
 
@@ -295,7 +297,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
         }),
       ],
       ["ha_token", "live-ha-token"],
-      ["assistant_api_key_deepseek", "sk-live-ds"],
     ]);
     const deleted: string[] = [];
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
@@ -322,8 +323,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     seedSettings({
       connectionMode: "homeAssistant",
       haBaseURL: "http://ha.local:8123",
-      assistantBaseURL: "https://api.deepseek.com/v1",
-      assistantKeyEndpoint: "api.deepseek.com",
     });
 
     app = new MenuMijiaWindowsApp(element("#app"));
@@ -334,7 +333,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
 
     assert.equal(app.settings.miSession?.userId, "99887766");
     assert.equal(app.settings.haToken, "live-ha-token");
-    assert.equal(app.settings.openRouterApiKey, "sk-live-ds");
 
     // Simulate main window writing stripped localStorage & emitting cross-window sync.
     writeSettingsForStorage({ ...app.settings, panelOpacity: 0.88 });

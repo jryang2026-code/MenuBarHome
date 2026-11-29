@@ -26,7 +26,7 @@ import { facetValue } from "../src/core/miotFacetText.js";
 import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import { joinsAllOffByDefault, type ApplianceSpec, type FacetControl, type SmartDevice } from "../src/core/models.js";
 import { SCHEDULED_COMMANDS_STORAGE_KEY, ScheduledCommandStore } from "../src/core/scheduledCommands.js";
-import { CredentialVault, credentialsFromSettings } from "../src/core/secureStore.js";
+import { CredentialVault, serializeMiSession } from "../src/core/secureStore.js";
 
 let dom: Window;
 
@@ -253,18 +253,7 @@ describe("Release audit fixes — Core & MIoT parity", () => {
     assert.deepEqual(actionOff.call.inputs, [0, false]);
   });
 
-  it("5-1: credentialsFromSettings preserves custom slot key across different custom endpoints and CredentialVault serializes concurrent persists", async () => {
-    const snap = credentialsFromSettings(
-      {
-        assistantBaseURL: "https://second-custom.example.com/v1",
-        assistantCustomKeyEndpoint: "https://first-custom.example.com/v1",
-        openRouterApiKey: "",
-      },
-      { custom: "sk-custom-first", openai: "sk-openai" },
-    );
-    assert.equal(snap.assistantApiKeys?.custom, "sk-custom-first");
-    assert.equal(snap.assistantApiKeys?.openai, "sk-openai");
-
+  it("5-1: CredentialVault serializes concurrent persists", async () => {
     const store = new Map<string, string>();
     const order: string[] = [];
     let releaseFirstSet!: () => void;
@@ -288,8 +277,8 @@ describe("Release audit fixes — Core & MIoT parity", () => {
       return null;
     });
 
-    const p1 = vault.persist({ miSession: null, haToken: "tok-1", assistantApiKey: "", assistantApiKeys: {} });
-    const p2 = vault.persist({ miSession: null, haToken: "tok-2", assistantApiKey: "", assistantApiKeys: {} });
+    const p1 = vault.persist({ miSession: null, haToken: "tok-1" });
+    const p2 = vault.persist({ miSession: null, haToken: "tok-2" });
     await flushAsync();
     assert.deepEqual(order, ["start:ha_token:tok-1"]);
     releaseFirstSet();
@@ -299,45 +288,6 @@ describe("Release audit fixes — Core & MIoT parity", () => {
 });
 
 describe("Release audit fixes — UI, cloud refresh, camera & localization", () => {
-  it("F31: voice input aborts cleanly on second mic click and ignores transcripts across source switches", async () => {
-    let lastInstance: { aborted: boolean; stopped: boolean; onresult: ((ev: unknown) => void) | null; onend: (() => void) | null } | null = null;
-    class FakeSpeechRecognition {
-      lang = "";
-      interimResults = false;
-      continuous = false;
-      aborted = false;
-      stopped = false;
-      onresult: ((ev: unknown) => void) | null = null;
-      onerror: (() => void) | null = null;
-      onend: (() => void) | null = null;
-      constructor() { lastInstance = this; }
-      start(): void {}
-      abort(): void { this.aborted = true; }
-      stop(): void { this.stopped = true; }
-    }
-    (window as unknown as Record<string, unknown>).SpeechRecognition = FakeSpeechRecognition;
-
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }));
-    const app = new MenuMijiaWindowsApp(element("#app"));
-    const handled: string[] = [];
-    app.handleNaturalCommand = async (text: string) => { handled.push(text); };
-
-    app.toggleVoiceInput();
-    assert.equal(app.isListeningVoice, true);
-    const firstRec = lastInstance!;
-    app.toggleVoiceInput();
-    assert.equal(app.isListeningVoice, false);
-    assert.equal(firstRec.aborted, true);
-    firstRec.onresult?.({ results: [[{ transcript: "关灯" }]] });
-    assert.deepEqual(handled, []);
-
-    app.toggleVoiceInput();
-    const secondRec = lastInstance!;
-    switchSource(app, "test-source-switch");
-    secondRec.onresult?.({ results: [[{ transcript: "打开客厅灯" }]] });
-    assert.deepEqual(handled, []);
-  });
-
   it("F32 & F33: transient homeRooms failure preserves cached homes, and selectHome invalidates stale in-flight refresh", async () => {
     const lightSpec: MiotDeviceSpec = {
       type: "urn:miot-spec-v2:device:light:0000A001:test-f32:1",
@@ -554,8 +504,9 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
     assert.equal(capturedTemp, 18);
   });
 
-  it("5-1: persistCredentials called while hydrateCredentials is awaiting vault.load does not clobber unhydrated preset keys", async () => {
-    const vaultStore = new Map<string, string>([["assistant_api_key_openai", "sk-saved-openai"]]);
+  it("5-1: persistCredentials called while hydrateCredentials is awaiting vault.load does not clobber unhydrated credentials", async () => {
+    const serializedSession = serializeMiSession(TEST_SESSION);
+    const vaultStore = new Map<string, string>([["mi_session", serializedSession]]);
     const loadGate: { release?: () => void } = {};
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
@@ -563,7 +514,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
         invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
           const name = String(args.name ?? "");
           if (cmd === "secure_store_get") {
-            if (name === "assistant_api_key_openai" && !loadGate.release) {
+            if (name === "mi_session" && !loadGate.release) {
               await new Promise<void>((resolve) => { loadGate.release = resolve; });
             }
             return vaultStore.get(name) ?? null;
@@ -575,7 +526,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
       },
     });
 
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, assistantBaseURL: "https://openrouter.ai/api/v1" }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }));
     const app = new MenuMijiaWindowsApp(element("#app"));
     await flushAsync();
     assert.ok(loadGate.release);
@@ -586,7 +537,7 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
     await flushAsync();
     await flushAsync();
 
-    assert.equal(vaultStore.get("assistant_api_key_openai"), "sk-saved-openai");
+    assert.equal(vaultStore.get("mi_session"), serializedSession);
     assert.equal(vaultStore.get("ha_token"), "ha-tok-early");
   });
 

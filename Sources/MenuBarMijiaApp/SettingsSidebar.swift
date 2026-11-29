@@ -200,9 +200,6 @@ extension SettingsTab {
         case .connection:
             return L10n.tr("连接 Home Assistant、米家云端与局域网电视。",
                            "Connect Home Assistant, Xiaomi Cloud and LAN TVs.")
-        case .assistant:
-            return L10n.tr("配置 AI 服务与建议偏好",
-                           "AI service and suggestion preferences")
         case .appearance:
             return L10n.tr("面板的明暗、主题与布局。",
                            "The panel's light or dark look, theme and layout.")

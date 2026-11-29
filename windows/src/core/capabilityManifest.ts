@@ -16,7 +16,7 @@ export type CapabilityMatrixCoverage = (typeof CAPABILITY_MATRIX_COVERAGES)[numb
 export const CONNECTION_CAPABILITY_IDS = ["xiaomi-cloud", "home-assistant"] as const;
 export type ConnectionCapabilityID = (typeof CONNECTION_CAPABILITY_IDS)[number];
 export const FEATURE_IDS = [
-  "voice-input", "ai-assistant", "proactive-suggestions",
+  "proactive-suggestions",
   "event-automation", "sensor-history", "plug-energy", "camera-live",
 ] as const;
 export type FeatureID = (typeof FEATURE_IDS)[number];
@@ -32,7 +32,7 @@ export const BASELINE_UNLISTED_DEVICE_CATEGORIES: ReadonlySet<DeviceCategoryID> 
 
 export const CAPABILITY_EXPECTED_KIND = {
   "xiaomi-cloud": "connection", "home-assistant": "connection",
-  "voice-input": "feature", "ai-assistant": "feature", "proactive-suggestions": "feature",
+  "proactive-suggestions": "feature",
   "event-automation": "feature",
   "sensor-history": "feature", "plug-energy": "feature", "camera-live": "feature",
   light: "deviceCategory", plug: "deviceCategory", climate: "deviceCategory", fan: "deviceCategory",

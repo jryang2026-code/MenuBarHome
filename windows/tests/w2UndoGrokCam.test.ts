@@ -10,7 +10,6 @@ import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { switchSource } from "../src/ui/sourceSwitch.js";
 import {
   classifyProactiveSuggestionSource,
-  maybeRefreshProactiveInBackground,
 } from "../src/ui/proactive.js";
 import {
   UNDO_AVAILABILITY_WINDOW_MS,
@@ -191,7 +190,7 @@ describe("Wave 2 — A12 Proactive Suggestion Source Icons, Confidence Badges & 
     await closeTestWindow(dom);
   });
 
-  it("renders source icons, confidence badges in Top Island notification bar, and drops proactive paint during active gestures (§16)", async () => {
+  it("classifies proactive suggestion sources and renders local suggestions in Top Island notification bar", async () => {
     app = new MenuMijiaWindowsApp(element("#app"));
     const light = app.devices.find((d) => d.kind.kind === "light" && d.isOnline);
     assert.ok(light && light.kind.kind === "light");
@@ -229,46 +228,22 @@ describe("Wave 2 — A12 Proactive Suggestion Source Icons, Confidence Badges & 
     assert.equal(classifyProactiveSuggestionSource(app, seqItem).kind, "sequence");
     assert.equal(classifyProactiveSuggestionSource(app, envItem).kind, "ambient");
 
-    const { proactiveSignature } = await import("../src/ui/proactive.js");
-    app.aiProactiveSignature = proactiveSignature(app);
-    app.aiProactiveSuggestions = [habitItem, seqItem, envItem];
+    const { timeBucketLabel } = await import("../src/core/assistant.js");
+    app.settings.habitEntries = [
+      {
+        bucket: timeBucketLabel(new Date().getHours()),
+        targetId: light.id,
+        operationKey: lightIsOn ? "power:off" : "power:on",
+        count: 5,
+      },
+    ];
     app.render();
 
     assertMissing(document.querySelector(".cc-grok-sidebar"));
     assert.ok(document.querySelector('[data-proactive-bar] [data-grok-source="habit"]'));
-    assert.ok(document.querySelector('[data-proactive-bar] [data-grok-source="sequence"]'));
-    assert.match(
-      document.querySelector('[data-proactive-bar] [data-grok-confidence="88"]')?.textContent ?? "",
-      /88%/,
-    );
-
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = "http://127.0.0.1:8123";
-    app.settings.haToken = "token";
-    app.settings.assistantBaseURL = "http://127.0.0.1:11434/v1";
-    app.aiProactiveSignature = null;
-    app.pendingCloudRender = false;
-    app.pointerIsDown = true;
-
-    let renderCallsDuringGesture = 0;
-    const origRender = app.render.bind(app);
-    app.render = () => {
-      renderCallsDuringGesture += 1;
-      origRender();
-    };
-    (app as unknown as { transport: (req: { body?: string }) => Promise<unknown> }).transport = async () => ({
-      status: 200,
-      headers: {},
-      body: JSON.stringify({ choices: [{ message: { content: "[]" } }] }),
-    });
-
-    maybeRefreshProactiveInBackground(app);
-    await waitFor(() => app?.isRefreshingProactive === false);
-    assert.equal(renderCallsDuringGesture, 0, "proactive refresh must drop paint while pointerIsDown");
-    assert.equal(app.pendingCloudRender, false, "dropped proactive paint must not queue pendingCloudRender");
   });
 
-  it("boosts layout.pinnedDeviceIds and excludes layout.hiddenDeviceIds across proactive suggestions and background AI context", async () => {
+  it("boosts layout.pinnedDeviceIds and excludes layout.hiddenDeviceIds across proactive suggestions", async () => {
     app = new MenuMijiaWindowsApp(element("#app"));
     const onlineLights = app.devices.filter((d) => d.kind.kind === "light" && d.isOnline);
     assert.ok(onlineLights.length >= 2, "expected at least two online demo lights");
@@ -295,16 +270,6 @@ describe("Wave 2 — A12 Proactive Suggestion Source Icons, Confidence Badges & 
       "pinnedDeviceIds promotes the pinned light to the top suggestion",
     );
 
-    const { proactiveSignature } = await import("../src/ui/proactive.js");
-    app.aiProactiveSignature = proactiveSignature(app);
-    app.aiProactiveSuggestions = [
-      {
-        id: "habit:hidden-pinned",
-        title: "控制已隐藏灯",
-        confidencePercent: 95,
-        intents: [{ targetId: pinnedLight.id, operation: { kind: "power", isOn: true } }],
-      },
-    ];
     extLayout.hiddenDeviceIds = [pinnedLight.id];
     app.render();
 
@@ -312,29 +277,6 @@ describe("Wave 2 — A12 Proactive Suggestion Source Icons, Confidence Badges & 
     assert.ok(
       afterHide.every((item) => item.intents.every((i) => i.targetId !== pinnedLight.id)),
       "hiddenDeviceIds must never appear in currentProactiveSuggestions",
-    );
-
-    let capturedRequestBody = "";
-    app.settings.connectionMode = "homeAssistant";
-    app.settings.haBaseURL = "http://127.0.0.1:8123";
-    app.settings.haToken = "token";
-    app.settings.assistantBaseURL = "http://127.0.0.1:11434/v1";
-    app.aiProactiveSignature = null;
-    (app as unknown as { transport: (req: { body?: string }) => Promise<unknown> }).transport = async (req) => {
-      capturedRequestBody = String(req.body ?? "");
-      return {
-        status: 200,
-        headers: {},
-        body: JSON.stringify({ choices: [{ message: { content: "[]" } }] }),
-      };
-    };
-    maybeRefreshProactiveInBackground(app);
-    await waitFor(() => app?.isRefreshingProactive === false);
-    assert.ok(capturedRequestBody.length > 0, "background proactive request was sent");
-    assert.equal(
-      capturedRequestBody.includes(pinnedLight.id),
-      false,
-      "hiddenDeviceIds must be excluded from background proactive AI context",
     );
   });
 });

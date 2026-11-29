@@ -5,7 +5,6 @@ import { afterEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 
 import { ManualControlPolicy } from "../src/core/assistant/actionPolicy.js";
-import { buildEnvironmentSummary } from "../src/core/assistant/context.js";
 import { applyCommandToDevices, inverseCommands } from "../src/core/commandEffects.js";
 import {
   HomeAssistantSynthesizer,
@@ -1592,14 +1591,6 @@ describe("Per-device optimistic write locks & 800ms delayed read-back", () => {
     assert.equal(dev.kind.currentHumidity, null);
     assert.equal(dev.kind.targetHumidity, 50);
     assert.equal(deviceStatusSummary(dev), "目标 50%");
-
-    assert.equal(
-      buildEnvironmentSummary([
-        { id: "env-living", label: "客厅温湿度", roomName: "客厅", temperature: 23.5, humidity: 1e300, battery: null },
-        { id: "env-bed", label: "卧室温湿度", roomName: "卧室", temperature: Number.NaN, humidity: 48, battery: null },
-      ]),
-      "客厅 23.5°C，卧室 48%",
-    );
   });
 
   it("scales HA plug power/energy units, prioritizes device_class power, normalizes kelvin bounds, and suppresses fabricated defaults", () => {

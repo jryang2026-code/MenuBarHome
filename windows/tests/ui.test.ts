@@ -1,4 +1,3 @@
-import { EventEmitter, once } from "node:events";
 import { readFileSync } from "node:fs";
 import { HomeAssistantSynthesizer, homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import assert from "node:assert/strict";
@@ -22,13 +21,6 @@ let dom: Window;
 
 async function click(selector: string): Promise<void> {
   element(selector).click();
-  await setImmediate();
-}
-
-async function pickProvider(id: string): Promise<void> {
-  const select = element("#settings-ai-provider") as HTMLSelectElement;
-  select.value = id;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
   await setImmediate();
 }
 
@@ -203,21 +195,21 @@ afterEach(async () => {
 describe("Service endpoint submission", () => {
   it("shows why a service endpoint was rejected", async () => {
     const invoke = async (command: string): Promise<unknown> => {
-      if (command === "set_service_endpoints") throw "AI 服务地址必须使用 https 或局域网地址：http://api.example.com";
+      if (command === "set_service_endpoints") throw "未授权访问来源：http://ha.example.com:8123";
       return undefined;
     };
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
-      assistantBaseURL: "http://api.example.com/v1",
+      haBaseURL: "http://ha.example.com:8123",
     }));
     const app = new MenuMijiaWindowsApp(element("#app"));
     await setImmediate();
-    assert.match(app.replyBanner?.text ?? "", /必须使用 https/);
+    assert.match(app.replyBanner?.text ?? "", /未授权访问来源/);
   });
 
-  it("sends the saved assistant and Home Assistant URLs and not a free origin list", async () => {
+  it("sends the saved Home Assistant URL and not a free origin list", async () => {
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
     const invoke = async (command: string, args: Record<string, unknown> = {}) => {
       calls.push({ command, args });
@@ -227,7 +219,6 @@ describe("Service endpoint submission", () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
-      assistantBaseURL: "HTTPS://API.DeepSeek.com:8443/v1",
       haBaseURL: "http://[::1]:8123/api",
     }));
 
@@ -236,7 +227,6 @@ describe("Service endpoint submission", () => {
 
     assert.deepEqual(calls.filter((call) => call.command === "set_service_endpoints").map((call) => call.args), [
       {
-        assistantUrl: "HTTPS://API.DeepSeek.com:8443/v1",
         haUrl: "http://[::1]:8123/api",
       },
     ]);
@@ -247,7 +237,7 @@ describe("Service endpoint submission", () => {
     const invoke = async (command: string) => {
       if (command === "set_service_endpoints") {
         endpointAttempts += 1;
-        throw new Error("未授权访问来源：https://api.deepseek.com:8443");
+        throw new Error("未授权访问来源：https://ha.example.com:8443");
       }
       return undefined;
     };
@@ -255,8 +245,7 @@ describe("Service endpoint submission", () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
-      assistantBaseURL: "https://api.deepseek.com:8443/v1",
-      haBaseURL: "",
+      haBaseURL: "https://ha.example.com:8443/api",
     }));
 
     new MenuMijiaWindowsApp(element("#app"));
@@ -1033,7 +1022,6 @@ describe("Credentials move out of localStorage (#28)", () => {
       connectionMode: "demo",
       hasCompletedOnboarding: true,
       panelTheme: "fluent",
-      assistantBaseURL: "https://openrouter.ai/api/v1",
       openRouterApiKey: "sk-live",
       haToken: "ha-token",
       miSession: {
@@ -1054,7 +1042,7 @@ describe("Credentials move out of localStorage (#28)", () => {
     assert.equal("miSession" in saved, false);
     assert.equal("haToken" in saved, false);
     assert.equal("openRouterApiKey" in saved, false);
-    assert.deepEqual([...store.keys()].sort(), ["assistant_api_key_openrouter_jev", "ha_token", "mi_session"]);
+    assert.deepEqual([...store.keys()].sort(), ["ha_token", "mi_session"]);
     assert.equal(store.get("mi_session")?.includes("passToken"), false);
     assert.equal(store.get("mi_session")?.includes("account-level-pass-token"), false);
 
@@ -1065,205 +1053,6 @@ describe("Credentials move out of localStorage (#28)", () => {
     await setImmediate();
     await click("#btn-settings");
     assert.match(document.body.textContent ?? "", /已登录 10\*\*\*\*00/);
-  });
-});
-
-describe("AI key stays with the server it was saved for (#19)", () => {
-  function keyField(): HTMLInputElement {
-    return element("#settings-api-key") as HTMLInputElement;
-  }
-
-  it("does not carry the saved key to another provider, and restores it when switching back", async () => {
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      panelTheme: "fluent",
-      assistantBaseURL: "https://openrouter.ai/api/v1",
-      openRouterApiKey: "sk-or-saved",
-    }));
-    new MenuMijiaWindowsApp(element("#app"));
-    await click("#btn-settings");
-    assert.equal(keyField().value, "sk-or-saved");
-
-    await pickProvider("deepseek");
-    assert.equal(keyField().value, "");
-
-    await pickProvider("openrouter_jev");
-    assert.equal(keyField().value, "sk-or-saved");
-
-    const base = element("#settings-base-url") as HTMLInputElement;
-    base.value = "https://openrouter.ai.evil.com/api/v1";
-    base.dispatchEvent(new Event("input", { bubbles: true }));
-    assert.equal(keyField().value, "");
-  });
-
-  it("never sends a key that was saved for a different server", async () => {
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      assistantBaseURL: "https://my-proxy.example.com/v1",
-      openRouterApiKey: "sk-saved-for-openrouter",
-      assistantKeyEndpoint: "openrouter.ai",
-    }));
-    new MenuMijiaWindowsApp(element("#app"));
-    await command("帮我想想今晚怎么安排灯光氛围");
-    assert.match(document.body.textContent ?? "", /未命中本地规则。请在设置中填写 AI 服务的 API Key/);
-  });
-
-  it("isolates saved API keys per provider preset when switching back and forth", async () => {
-    const store = new Map<string, string>();
-    const invoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> => {
-      const name = String(args["name"] ?? "");
-      if (cmd === "secure_store_set") {
-        store.set(name, String(args["value"] ?? ""));
-        return null;
-      }
-      if (cmd === "secure_store_get") return (store.get(name) ?? null) as T | null;
-      if (cmd === "secure_store_delete") {
-        store.delete(name);
-        return null;
-      }
-      return null;
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-    }));
-
-    new MenuMijiaWindowsApp(element("#app"));
-    await setImmediate();
-
-    await click("#btn-settings");
-    keyField().value = "sk-or-1";
-    await click("#btn-save-settings");
-    await setImmediate();
-
-    await click("#btn-settings");
-    await pickProvider("deepseek");
-    assert.equal(keyField().value, "");
-    keyField().value = "sk-ds-2";
-    await click("#btn-save-settings");
-    await setImmediate();
-
-    assert.equal(store.get("assistant_api_key_openrouter_jev"), "sk-or-1");
-    assert.equal(store.get("assistant_api_key_deepseek"), "sk-ds-2");
-
-    await click("#btn-settings");
-    assert.equal(keyField().value, "sk-ds-2");
-    await pickProvider("openrouter_jev");
-    assert.equal(keyField().value, "sk-or-1");
-    await pickProvider("deepseek");
-    assert.equal(keyField().value, "sk-ds-2");
-
-    // Saving a custom endpoint and then saving a built-in provider keeps the custom endpoint's binding intact.
-    const base = element("#settings-base-url") as HTMLInputElement;
-    base.value = "https://llm.example.com/v1";
-    base.dispatchEvent(new Event("input", { bubbles: true }));
-    assert.equal(keyField().value, "");
-    keyField().value = "sk-custom-3";
-    await click("#btn-save-settings");
-    await setImmediate();
-
-    await click("#btn-settings");
-    await pickProvider("deepseek");
-    assert.equal(keyField().value, "sk-ds-2");
-    await click("#btn-save-settings");
-    await setImmediate();
-
-    await click("#btn-settings");
-    const baseAgain = element("#settings-base-url") as HTMLInputElement;
-    baseAgain.value = "https://llm.example.com/v1";
-    baseAgain.dispatchEvent(new Event("input", { bubbles: true }));
-    assert.equal(keyField().value, "sk-custom-3");
-  });
-});
-
-describe("First cloud AI request asks once (#20)", () => {
-  function fakeModel(): string[] {
-    const urls: string[] = [];
-    const content = JSON.stringify({ actions: [], reply: "已经很合适了" });
-    const invoke = async (name: string, args: Record<string, unknown> = {}) => {
-      if (name !== "native_http") return undefined;
-      urls.push(String(args.url));
-      return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content } }] }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      assistantBaseURL: "https://api.deepseek.com/v1",
-      assistantModel: "deepseek-chat",
-      openRouterApiKey: "sk-deepseek",
-      assistantKeyEndpoint: "api.deepseek.com",
-    }));
-    return urls;
-  }
-
-  it("sends nothing until allowed, then remembers the service", async () => {
-    const urls = fakeModel();
-    new MenuMijiaWindowsApp(element("#app"));
-    await command("帮我想想今晚怎么安排灯光氛围");
-    assert.match(document.body.textContent ?? "", /要交给云端 AI（api\.deepseek\.com）处理吗/);
-    assert.equal(urls.length, 0);
-
-    await click("#btn-cloud-allow");
-    await setImmediate();
-    assert.deepEqual(urls, ["https://api.deepseek.com/v1/chat/completions"]);
-    const saved = JSON.parse(localStorage.getItem("menumijia.windows.settings.v2") ?? "{}") as { cloudConsentEndpoints?: string[] };
-    assert.deepEqual(saved.cloudConsentEndpoints, ["api.deepseek.com"]);
-
-    await command("帮我想想今晚怎么安排灯光氛围");
-    assert.equal(urls.length, 2);
-    assertMissing(document.querySelector("#btn-cloud-allow"));
-  });
-
-  it("declining sends nothing", async () => {
-    const urls = fakeModel();
-    new MenuMijiaWindowsApp(element("#app"));
-    await command("帮我想想今晚怎么安排灯光氛围");
-    await click("#btn-cloud-decline");
-    assert.match(document.body.textContent ?? "", /没有发送/);
-    assert.equal(urls.length, 0);
-  });
-});
-
-describe("AI suggestions wait for a tap (#21)", () => {
-  it("shows a chip for an unsure guess and runs it only when tapped", async () => {
-    const answers = {
-      target: { choice: "d3", confidence: 0.9 },
-      op: { choice: "power_off", confidence: 0.55 },
-      temp: { choice: "none", confidence: 0.99 },
-    };
-    const invoke = async (name: string) => {
-      if (name !== "native_http") return undefined;
-      return { status: 200, headers: {}, body: JSON.stringify({ answers }) };
-    };
-    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-    localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      panelTheme: "fluent",
-      assistantBaseURL: "https://openrouter.ai/api/v1",
-      assistantModel: "~typesafe/jev-latest",
-      openRouterApiKey: "sk-or-test",
-      assistantKeyEndpoint: "openrouter.ai",
-      cloudConsentEndpoints: ["openrouter.ai"],
-    }));
-    new MenuMijiaWindowsApp(element("#app"));
-    const before = tile("light.study_desk");
-    await command("帮我想想今晚怎么安排灯光氛围");
-    await setImmediate();
-    assert.match(document.body.textContent ?? "", /没把握直接执行，点下面的建议再执行/);
-    assert.equal(tile("light.study_desk"), before);
-
-    const chip = element("[data-suggestion-id]");
-    assert.match(chip.textContent ?? "", /关闭书房台灯 · 55%/);
-    chip.click();
-    await setImmediate();
-    await setImmediate();
-    assertMissing(document.querySelector("[data-suggestion-id]"));
-    assert.match(tile("light.study_desk"), /已关闭/);
   });
 });
 
@@ -2286,7 +2075,7 @@ describe("Panel placement (#204)", () => {
     assert.deepEqual(calls.filter((call) => call.command === "start_panel_drag").length, 1);
 
     calls.length = 0;
-    press("#btn-mic");
+    press("#btn-home-menu");
     assert.deepEqual(calls.filter((call) => call.command === "start_panel_drag").length, 0);
   });
 });
@@ -3186,51 +2975,6 @@ describe("Manual habit learning and proactive Top-4 (#113)", () => {
     assert.equal(habitEntries().length, 0);
   });
 
-  it("previews the draft habit sentence and writes the share switch only when saving", async () => {
-    const hour = new Date().getHours();
-    const bucket = hour >= 18 && hour < 23 ? "夜晚" : hour >= 14 && hour < 18 ? "下午" : hour >= 11 && hour < 14 ? "午间" : hour >= 6 && hour < 11 ? "清晨" : "深夜";
-    localStorage.setItem(settingsKey, JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      habitEntries: [{ bucket, targetId: "light.study_desk", operationKey: "power:off", count: 3 }],
-    }));
-    new MenuMijiaWindowsApp(element("#app"));
-    assert.equal((JSON.parse(localStorage.getItem(settingsKey) ?? "{}") as { habitShareEnabled?: boolean }).habitShareEnabled, false);
-    await click("#btn-settings");
-    const share = element("#settings-habit-share") as HTMLInputElement;
-    assert.equal(share.checked, false);
-    const sample = element("#settings-habit-share-sample") as HTMLInputElement;
-    sample.value = "书房台灯";
-    sample.dispatchEvent(new window.Event("input", { bubbles: true }));
-    assert.equal(element("#settings-habit-share-preview").textContent, "不会发送习惯摘要");
-    share.checked = true;
-    share.dispatchEvent(new window.Event("change", { bubbles: true }));
-    assert.match(element("#settings-habit-share-preview").textContent ?? "", /关闭书房台灯\(3次\)/);
-    assert.equal((JSON.parse(localStorage.getItem(settingsKey) ?? "{}") as { habitShareEnabled?: boolean }).habitShareEnabled, false);
-    await click("#btn-save-settings");
-    assert.equal((JSON.parse(localStorage.getItem(settingsKey) ?? "{}") as { habitShareEnabled?: boolean }).habitShareEnabled, true);
-  });
-
-  it("applies device aliases to the habit-sharing preview", async () => {
-    const hour = new Date().getHours();
-    const bucket = hour >= 18 && hour < 23 ? "夜晚" : hour >= 14 && hour < 18 ? "下午" : hour >= 11 && hour < 14 ? "午间" : hour >= 6 && hour < 11 ? "清晨" : "深夜";
-    localStorage.setItem(settingsKey, JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      habitEntries: [{ bucket, targetId: "light.study_desk", operationKey: "power:off", count: 3 }],
-      layout: { aliases: { "light.study_desk": "阅读灯" } },
-    }));
-    new MenuMijiaWindowsApp(element("#app"));
-    await click("#btn-settings");
-    const share = element("#settings-habit-share") as HTMLInputElement;
-    share.checked = true;
-    share.dispatchEvent(new window.Event("change", { bubbles: true }));
-    const sample = element("#settings-habit-share-sample") as HTMLInputElement;
-    sample.value = "阅读灯";
-    sample.dispatchEvent(new window.Event("input", { bubbles: true }));
-    assert.match(element("#settings-habit-share-preview").textContent ?? "", /关闭阅读灯\(3次\)/);
-  });
-
   it("learns nothing when habit learning is disabled", async () => {
     localStorage.setItem(settingsKey, JSON.stringify({
       connectionMode: "demo",
@@ -3473,135 +3217,6 @@ describe("Home Assistant source", () => {
     for (const key of keys) assert.equal(localStorage.getItem(key)?.includes("camera_proxy"), false);
     assert.deepEqual(credentialWrites, [], "An expiring camera URL does not belong in the credential vault");
   });
-  for (const responseState of ["cached", "pending"]) {
-    it(`isolates ${responseState} proactive recommendations across matching HA entity IDs`, async () => {
-      const responses = new EventEmitter();
-      const ticks: Array<() => void> = [];
-      let modelRequests = 0;
-      let oldResponseReturned = false;
-      Object.defineProperty(window, "setInterval", { value: (handler: () => void) => { ticks.push(handler); return ticks.length; }, configurable: true });
-      const invoke = async (name: string, args: Record<string, unknown> = {}) => {
-        if (name === "secure_store_get") return args.name === "ha_token" ? "controlled-token" : null;
-        if (name === "ha_snapshot") {
-          const source = String(args.baseUrl).endsWith("8124") ? "B" : "A";
-          return { areas: [], devices: [], entities: [], states: [{ entity_id: "light.study", state: "on", attributes: { friendly_name: `Source ${source} lamp` } }] };
-        }
-        if (name === "native_http") {
-          const request = ++modelRequests;
-          if (request === 1 && responseState === "pending") await once(responses, "old");
-          if (request === 2) await once(responses, "current");
-          if (request === 1) oldResponseReturned = true;
-          const content = JSON.stringify({ suggestions: [{ device: "d1", op: "power", value: false, confidence: 0.9 }] });
-          return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content } }] }) };
-        }
-        return undefined;
-      };
-      Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-      localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({ connectionMode: "homeAssistant", haBaseURL: "http://localhost:8123", hasCompletedOnboarding: true, assistantBaseURL: "http://localhost:1234/v1", assistantModel: "controlled-model" }));
-      // The weekly health report is due from Sunday 20:00 for two days, and its card takes the
-      // first slot of the Classic upper stack, hiding the proactive pill. This case owns the
-      // suggestion cache, not that calendar window, so mark the report delivered like the
-      // daily update check above.
-      localStorage.setItem("weekly_health_report_delivered_at_v1", String(Date.now()));
-      new MenuMijiaWindowsApp(element("#app"));
-      await waitFor(() => !!document.querySelector('[data-tile-id="light.study"]'));
-      for (const tick of ticks) tick();
-      await waitFor(() => modelRequests === 1);
-      if (responseState === "cached") await waitFor(() => !!document.querySelector('[data-proactive-id^="chat:"]'));
-      await click("#btn-settings");
-      const url = document.querySelector<HTMLInputElement>("#settings-ha-url");
-      assert.ok(url);
-      url.value = "http://localhost:8124";
-      await click("#btn-save-settings");
-      await waitFor(() => tile("light.study").includes("Source B lamp"));
-      assert.doesNotMatch(document.body.textContent ?? "", /Source A lamp/);
-      for (const tick of ticks) tick();
-      await setImmediate();
-      assert.equal(modelRequests, 2, "The new source must start its own recommendation request");
-      if (responseState === "pending") {
-        responses.emit("old");
-        await waitFor(() => oldResponseReturned);
-        await setImmediate();
-        assert.doesNotMatch(document.body.textContent ?? "", /Source A lamp/);
-        for (const tick of ticks) tick();
-        assert.equal(modelRequests, 2, "A stale completion must not unlock the current in-flight request");
-      }
-      responses.emit("current");
-      await waitFor(() => !!document.querySelector('[data-proactive-id^="chat:"]'));
-      assert.match(textOf('[data-proactive-id^="chat:"]'), /Source B lamp/);
-      assert.doesNotMatch(document.body.textContent ?? "", /Source A lamp/);
-    });
-  }
-  for (const outcome of ["action", "suggestion", "error", "same-source", "same-source-suggestion", "same-source-error"] as const) {
-    it(`binds a held model ${outcome} to its initiating HA source`, async () => {
-      const modelResponse = new EventEmitter();
-      let modelStarted = false;
-      let modelReturned = false;
-      const calls: Array<Record<string, unknown>> = [];
-      const invoke = async (name: string, args: Record<string, unknown> = {}) => {
-        if (name === "secure_store_get") return args.name === "ha_token" ? "account-a" : null;
-        if (name === "ha_snapshot") {
-          const snapshot = structuredClone(fixture);
-          snapshot.states.push({ entity_id: "camera.front", state: "idle", attributes: { friendly_name: "Front camera" } });
-          return snapshot;
-        }
-        if (name === "ha_execute") calls.push(args);
-        if (name === "native_http") {
-          if (!String(args.body).includes("让这里适合观星")) return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content: '{"suggestions":[]}' } }] }) };
-          modelStarted = true;
-          await once(modelResponse, "release");
-          modelReturned = true;
-          if (outcome.endsWith("error")) throw new Error("Late account A error");
-          const content = JSON.stringify({ actions: [{ device: outcome.endsWith("suggestion") ? "camera.front" : "d1", op: "power", value: false }], reply: "Account A model reply" });
-          return { status: 200, headers: {}, body: JSON.stringify({ choices: [{ message: { content } }] }) };
-        }
-        return undefined;
-      };
-      Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-      localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({ connectionMode: "homeAssistant", haBaseURL: "http://localhost:8123", hasCompletedOnboarding: true, panelTheme: "fluent", assistantBaseURL: "http://localhost:1234/v1", assistantModel: "controlled-model" }));
-      const app = new MenuMijiaWindowsApp(element("#app"));
-      try {
-        await waitFor(() => !!document.querySelector('[data-body-device="study-light"]'));
-        await command("让这里适合观星");
-        await waitFor(() => modelStarted);
-        if (!outcome.startsWith("same-source")) {
-          await click("#btn-settings");
-          const url = document.querySelector<HTMLInputElement>("#settings-ha-url");
-          assert.ok(url);
-          url.value = "http://localhost:8124";
-          await click("#btn-save-settings");
-          await waitFor(() => !!document.querySelector('[data-body-device="study-light"]'));
-        }
-        const before = localStorage.getItem("menumijia.windows.settings.v2");
-        const bannerBefore = document.querySelector(".cc-live-banner .cc-feedback-text")?.textContent;
-        modelResponse.emit("release");
-        await waitFor(() => modelReturned);
-        await setImmediate();
-        if (outcome === "same-source") {
-          assert.equal(calls.length, 1);
-          assert.match(tile("study-light"), /已关闭/);
-          assert.ok(document.querySelector("#btn-undo"));
-          const saved = JSON.parse(localStorage.getItem("menumijia.windows.settings.v2") ?? "{}");
-          assert.equal(saved.learnedShortcuts.length, 1);
-        } else if (outcome === "same-source-suggestion") {
-          assert.equal(calls.length, 0);
-          assert.ok(document.querySelector("[data-suggestion-id]"), "A current model suggestion must remain available");
-        } else if (outcome === "same-source-error") {
-          assert.equal(calls.length, 0);
-          assert.match(textOf(".cc-live-banner .cc-feedback-text"), /Late account A error/);
-        } else {
-          assert.equal(calls.length, 0, "An account A model response must never control account B's matching entity ID");
-          assert.ok(!document.querySelector("#btn-undo"), "A stale response must not install undo");
-          assert.ok(!document.querySelector("[data-suggestion-id]"), "A stale response must not publish suggestions");
-          assert.equal(localStorage.getItem("menumijia.windows.settings.v2"), before, "Late replies must not save learning or habit receipts");
-          assert.equal(document.querySelector(".cc-live-banner .cc-feedback-text")?.textContent, bannerBefore);
-          assert.doesNotMatch(document.body.textContent ?? "", /Account A model reply|Late account A error/);
-        }
-      } finally {
-        app.dispose();
-      }
-    });
-  }
   it("uses heat-only capability for card power and same-source undo", async () => {
     const snapshot = JSON.parse(readFileSync("../Tests/Fixtures/ha_regressions.json", "utf8"));
     const modes: unknown[] = [];

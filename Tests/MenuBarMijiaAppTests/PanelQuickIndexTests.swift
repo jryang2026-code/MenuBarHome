@@ -299,9 +299,6 @@ private final class QuickIndexHarness {
         #endif
         PanelSearchState.shared.end()
         PanelQuickIndexState.shared.clear()
-        SpeechInputController.shared.setPreviewState(
-            isListening: false, isHoldToTalk: false, draft: ""
-        )
 
         let root = AnyView(
             ControlCenterPanel(store: store)

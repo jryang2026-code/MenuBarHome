@@ -431,7 +431,6 @@ struct MiotCompatibilityTests {
         try await store.waitForTestSnapshot()
         // Keep the mock's unchanged standby snapshot from overwriting optimistic state under CI load.
         await mock.holdSnapshots()
-        store.setAIAssistantEnabled(true)
 
         await store.applyAssistantSuggestion(turnOnSuggestion, offersUndoBanner: true)
         store.pauseUndoBannerCountdown()

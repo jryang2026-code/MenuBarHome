@@ -1,36 +1,15 @@
 import { t, tr3 } from "../core/i18n.js";
 import { syncSlidingTabIndicators } from "./reconciler.js";
 import { trText } from "../core/quickActions.js";
-import {
-  ASSISTANT_PROVIDER_PRESETS,
-  ModelIntentResolver,
-  UserHabitMemory,
-  assistantEndpointIdentity,
-  endpointAllowsSendingSecrets,
-  forgetHabitItem,
-  inferAssistantPreset,
-  isAiAssistantEnabled,
-  isLocalNetworkEndpoint,
-  isProactiveSuggestionsEnabled,
-  listReadableHabits,
-  parseAssistantEndpoint,
-  removeAssistantProviderState,
-  shareHabitSentence,
-  type AssistantConfig,
-  type HabitLastAction,
-  type HabitSequenceEntry,
-} from "../core/assistant.js";
-import { normalizeMiCloudRegion, type HttpRequest, type HttpResponse, type HttpTransport } from "../core/miCloudClient.js";
+import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import {
   joinsAllOffByDefault,
-  type AssistantSuggestion,
   type EnvironmentReading,
   type FacetControl,
   type HomeScene,
   type SmartDevice,
 } from "../core/models.js";
 import {
-  assistantApiKeyCredentialName,
   credentialsFromSettings,
   secureStoreDelete,
 } from "../core/secureStore.js";
@@ -38,7 +17,7 @@ import {
   clearCachedXiaomiTopology,
   clearPersistedMiSessionExpired,
 } from "../core/pollingPolicy.js";
-import { withAliases, type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
+import { type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
 import { normalizePanelTheme } from "./panelTheme.js";
 import type { ConnectionMode, PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
 import { demoDevices, demoScenes } from "./demo.js";
@@ -54,15 +33,13 @@ import { ScheduledCommandStore } from "../core/scheduledCommands.js";
 import { scheduledCommandIdentity, setScheduledCommandsRunning } from "./scheduledCommands.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import {
-  importAmbientAssistantKey,
   mountOnboardingGuide,
-  presetSupportsEnvKeyImport,
   type OnboardingRenderViewHost,
 } from "./onboardingGuide.js";
-import { writeAskWhenUnsure, writeSettingsForStorage } from "./settings.js";
+import { writeSettingsForStorage } from "./settings.js";
 import { setPendingMiVaultDeletion } from "./speechGuard.js";
 import { switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
-import { createTransport, invokeTauriVoid } from "./transport.js";
+import { invokeTauriVoid } from "./transport.js";
 import { bindAutomationSettingsEvents } from "./automationSettingsView.js";
 import { bindConnectionsAndDiagEvents, reportProblemOnHost, type ConnectionsAndDiagHost } from "./connectionsAndDiagView.js";
 import { bindEnergySettingsEvents } from "./energySettingsView.js";
@@ -94,7 +71,6 @@ export interface SettingsEventsHost extends SourceSwitchHost {
     readonly activeLiveCameraId: string | null;
     closeCameraLiveView(): void;
   };
-  assistantKeysByPreset: Record<string, string>;
   devices: SmartDevice[];
   /** Off-panel Mi devices of the current snapshot, kept only for enabled safety alerts (P3a-W). */
   safetyRetainedDevices?: SmartDevice[];
@@ -113,8 +89,6 @@ export interface SettingsEventsHost extends SourceSwitchHost {
   activeSheet: "none" | "onboarding" | "settings";
   settingsTab: SettingsTab;
   availableUpdate: GitHubRelease | null;
-  aiProactiveSignature: string | null;
-  aiProactiveSuggestions: AssistantSuggestion[] | null;
   cloudValuesStale: boolean;
   /** 更多设置 rows from the latest snapshot; a backend switch drops them (#5). */
   deviceFacets: Readonly<Record<string, readonly FacetControl[]>>;
@@ -124,11 +98,8 @@ export interface SettingsEventsHost extends SourceSwitchHost {
   groupOwnerByMemberDid: Map<string, string>;
   hotkeyNeedsHint: boolean;
   isRecordingHotkey: boolean;
-  pendingCloudConsent: { utterance: string; endpoint: string } | null;
   replyBanner: ReplyBannerState | null;
   selectRoom(roomId: string | null, roomName?: string): void;
-  habitSequences(): readonly HabitSequenceEntry[];
-  lastHabitAction(): HabitLastAction | null;
   checkForAppUpdate(manual: boolean): Promise<void>;
   handleNaturalCommand(raw: string, fromScheduled?: boolean): Promise<void>;
   openSettingsSheet(tab?: SettingsTab, anchor?: SettingsAnchor): void;
@@ -142,29 +113,15 @@ export interface SettingsEventsHost extends SourceSwitchHost {
   signOutXiaomiAccount(): void;
   startUpdateInstall(): Promise<void>;
   startXiaomiQRLogin(): Promise<void>;
-  syncKeyFieldWithEndpoint(apiKeyEl: HTMLInputElement, baseURL: string): void;
-  apiKeyFor?(baseURL: string): string;
   escapeHtml?(value: string): string;
   /** Demo sample cards for the stored device types; falls back to the full sample home (P4b-W). */
   demoDevicesForEnabledTypes?(): SmartDevice[];
-  /** Invalidates in-flight AI requests after an enable/disable or provider change (P5a-W). */
-  advanceAssistantEpoch?(): void;
-  /**
-   * Invalidates only the in-flight suggestion run after the 主动建议 switch changes (P5b-W);
-   * user-initiated commands keep their own `assistantEpoch`.
-   */
-  advanceProactiveEpoch?(): void;
-  /** Current feature-level AI generation; request helpers capture and compare it (P5a-W). */
-  readonly assistantEpoch?: number;
-  /** False while startup credential hydration is still reading the vault (P5a-W). */
+  /** False while startup credential hydration is still reading the vault. */
   readonly timerCredentialsReady?: boolean;
 }
 
 interface SettingsUiSessionState {
   launchAtLoginSynced: boolean;
-  habitItemsExpanded: boolean;
-  aiTestStatus: { text: string; state: "idle" | "testing" | "ok" | "error" } | null;
-  envImportStatus: { text: string; isError: boolean } | null;
   haDiscovering: boolean;
   haDiscoverGeneration: number;
   haDiscoverResults: readonly HaDiscoveredInstance[];
@@ -178,9 +135,6 @@ function getSettingsSession(host: object): SettingsUiSessionState {
   if (!state) {
     state = {
       launchAtLoginSynced: false,
-      habitItemsExpanded: false,
-      aiTestStatus: null,
-      envImportStatus: null,
       haDiscovering: false,
       haDiscoverGeneration: 0,
       haDiscoverResults: [],
@@ -248,21 +202,6 @@ function syncSettingsHaDiscoveryUi(host: SettingsEventsHost, session: SettingsUi
   }
 }
 
-function storedKeyForURL(host: SettingsEventsHost, baseURL: string): string {
-  if (typeof host.apiKeyFor === "function") {
-    return host.apiKeyFor(baseURL);
-  }
-  const preset = inferAssistantPreset(baseURL);
-  if (preset.id !== "custom") {
-    return host.assistantKeysByPreset[preset.id] ?? "";
-  }
-  const endpoint = assistantEndpointIdentity(baseURL);
-  if (endpoint && host.settings.assistantCustomKeyEndpoint === endpoint) {
-    return host.assistantKeysByPreset["custom"] ?? "";
-  }
-  return "";
-}
-
 export async function syncLaunchAtLoginFromSystem(host: SettingsEventsHost): Promise<boolean> {
   const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
   if (!invoke) return host.settings.launchAtLogin;
@@ -297,286 +236,17 @@ export function hasUnsavedSettingsChanges(host: SettingsEventsHost): boolean {
     return true;
   }
 
-  const baseEl = root.querySelector<HTMLInputElement>("#settings-base-url");
-  if (baseEl && baseEl.value.trim() !== host.settings.assistantBaseURL.trim()) {
-    return true;
-  }
-
-  const modelEl = root.querySelector<HTMLInputElement>("#settings-model");
-  if (modelEl && modelEl.value.trim() !== host.settings.assistantModel.trim()) {
-    return true;
-  }
-
-  const apiKeyEl = root.querySelector<HTMLInputElement>("#settings-api-key");
-  if (apiKeyEl) {
-    const activeBase = baseEl ? baseEl.value : host.settings.assistantBaseURL;
-    const savedKey = storedKeyForURL(host, activeBase);
-    if (apiKeyEl.value.trim() !== savedKey.trim()) {
-      return true;
-    }
-  }
-
-  const habitEl = root.querySelector<HTMLInputElement>("#settings-habit");
-  if (habitEl && habitEl.checked !== host.settings.habitLearningEnabled) {
-    return true;
-  }
-
-  const habitShareEl = root.querySelector<HTMLInputElement>("#settings-habit-share");
-  if (habitShareEl && habitShareEl.checked !== host.settings.habitShareEnabled) {
-    return true;
-  }
-
   return false;
 }
 
-export async function probeAssistantConnection(
-  config: AssistantConfig & {
-    readonly haUrl?: string;
-    readonly restoreAssistantUrl?: string;
-    readonly restoreHaUrl?: string;
-    readonly resolveRestoreEndpoints?: () => {
-      readonly assistantUrl: string;
-      readonly haUrl: string;
-    };
-  },
-  transport?: HttpTransport,
-  /** Wraps every HTTP attempt (initial call and in-resolver retries); see P5a-W #1/#3. */
-  gate?: (request: HttpRequest) => Promise<HttpResponse>,
-): Promise<{ readonly ok: boolean; readonly latencyMs: number | null; readonly message: string }> {
-  const trimmedBase = config.baseURL.trim();
-  if (!trimmedBase) {
-    return {
-      ok: false,
-      latencyMs: null,
-      message: tr3(
-        "请先填写 AI 服务地址",
-        "請先填寫 AI 服務位址",
-        "Please enter an AI endpoint URL first",
-      ),
-    };
-  }
-  const parsed = parseAssistantEndpoint(trimmedBase);
-  if (!parsed) {
-    return {
-      ok: false,
-      latencyMs: null,
-      message: tr3(
-        "AI 服务地址格式无效，请检查 URL",
-        "AI 服務位址格式無效，請檢查 URL",
-        "Invalid AI endpoint URL format",
-      ),
-    };
-  }
-  if (!endpointAllowsSendingSecrets(trimmedBase)) {
-    return {
-      ok: false,
-      latencyMs: null,
-      message: tr3(
-        "非本机地址必须使用 HTTPS，已拦截明文请求",
-        "非本機位址必須使用 HTTPS，已攔截明文請求",
-        "Remote AI endpoints must use HTTPS; unencrypted request blocked",
-      ),
-    };
-  }
-  if (!isLocalNetworkEndpoint(parsed) && config.apiKey.trim() === "") {
-    return {
-      ok: false,
-      latencyMs: null,
-      message: tr3(
-        "请先填写 API Key 后再测试连接",
-        "請先填寫 API Key 後再測試連線",
-        "Please enter an API Key before testing the connection",
-      ),
-    };
-  }
-
-  const probeDevice: SmartDevice = {
-    id: "probe_study_light",
-    name: "书房灯",
-    roomId: "shu_fang",
-    roomName: "书房",
-    model: "yeelink.light.ceiling20",
-    isOnline: true,
-    kind: {
-      kind: "light",
-      entityId: "light.probe_study",
-      isOn: false,
-      brightnessPercent: 100,
-      colorTempKelvin: 4000,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      currentEffect: null,
-      availableEffects: ["Day", "Night"],
-    },
-  };
-
-  const preset = inferAssistantPreset(trimmedBase);
-  const model = config.model.trim() || preset.defaultModel || "gpt-4o-mini";
-  const baseTransport = transport ?? createTransport();
-  const effectiveTransport: HttpTransport = gate ? (request) => gate(request) : baseTransport;
-  const resolver = new ModelIntentResolver(
-    {
-      baseURL: trimmedBase,
-      model,
-      apiKey: config.apiKey.trim(),
-    },
-    effectiveTransport,
-  );
-
-  const start = performance.now();
-  try {
-    const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
-    const shouldAuthorizeDraft = !transport && Boolean(invoke);
-    const activeHaUrl = (config.haUrl ?? "").trim();
-    if (shouldAuthorizeDraft && invoke) {
-      await invoke("set_service_endpoints", {
-        assistantUrl: trimmedBase,
-        haUrl: activeHaUrl,
-      });
-    }
-    try {
-      await resolver.resolve("打开书房灯", [probeDevice], []);
-    } finally {
-      if (
-        shouldAuthorizeDraft &&
-        invoke &&
-        (config.resolveRestoreEndpoints !== undefined ||
-          config.restoreAssistantUrl !== undefined ||
-          config.restoreHaUrl !== undefined)
-      ) {
-        const currentSaved = config.resolveRestoreEndpoints?.();
-        const savedAssistant = (
-          currentSaved?.assistantUrl ??
-          config.restoreAssistantUrl ??
-          trimmedBase
-        ).trim();
-        const savedHa = (currentSaved?.haUrl ?? config.restoreHaUrl ?? activeHaUrl).trim();
-        if (savedAssistant !== trimmedBase || savedHa !== activeHaUrl) {
-          await invoke("set_service_endpoints", {
-            assistantUrl: savedAssistant,
-            haUrl: savedHa,
-          }).catch(() => {});
-        }
-      }
-    }
-    const latencyMs = Math.max(1, Math.round(performance.now() - start));
-    const label = preset.id === "custom" ? tr3("自定义", "自訂", "Custom") : preset.shortTitle;
-    return {
-      ok: true,
-      latencyMs,
-      message: tr3(
-        `连接成功（${label} · ${latencyMs} ms）`,
-        `連線成功（${label} · ${latencyMs} ms）`,
-        `Connected (${label} · ${latencyMs} ms)`,
-      ),
-    };
-  } catch (err: unknown) {
-    const reason = err instanceof Error && err.message.trim() ? err.message.trim() : String(err);
-    return {
-      ok: false,
-      latencyMs: null,
-      message: reason,
-    };
-  }
-}
-
 function clearRevokedCredentialInputs(root: HTMLElement): void {
-  for (const selector of ["#settings-ha-url", "#settings-ha-token", "#settings-api-key"]) {
+  for (const selector of ["#settings-ha-url", "#settings-ha-token"]) {
     const field = root.querySelector<HTMLInputElement>(selector);
     if (field) {
       field.value = "";
       field.defaultValue = "";
     }
   }
-}
-
-/**
- * Removes the provider currently shown in the AI settings form (P5a-W acceptance #2):
- * its saved key slot is deleted from the credential vault, its endpoint bindings and
- * cloud-send consent are cleared, and — when it is the configured provider — the config
- * falls back to the app default preset. Other providers' key slots and bindings stay.
- */
-export async function removeActiveAssistantProvider(host: SettingsEventsHost): Promise<void> {
-  // Removal targets what the form currently shows: the provider picker, which its own
-  // changes and the URL input keep in sync. The URL draft alone is ambiguous — an empty
-  // custom draft must mean "remove Custom", not fall back to the saved provider.
-  const selectedPresetId = host.root.querySelector<HTMLSelectElement>("#settings-ai-provider")?.value || undefined;
-  const baseEl = host.root.querySelector<HTMLInputElement>("#settings-base-url");
-  const draftBase = (baseEl?.value ?? "").trim();
-  const presetId =
-    selectedPresetId ?? inferAssistantPreset(draftBase !== "" ? draftBase : host.settings.assistantBaseURL).id;
-  // Startup hydration may still be reading the vault: mutating before it finishes lets
-  // hydrateCredentials merge the removed key back and re-persist it on save. Wait (bounded)
-  // for the hydration flag before touching provider state.
-  const hydrationDeadline = Date.now() + 5000;
-  while (host.timerCredentialsReady === false && Date.now() < hydrationDeadline) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  // Snapshot for the vault-failure rollback: after a failed persist the retry must target
-  // the same provider, not whatever the default-preset fallback re-activation shows.
-  const rollback = {
-    assistantBaseURL: host.settings.assistantBaseURL,
-    assistantModel: host.settings.assistantModel,
-    openRouterApiKey: host.settings.openRouterApiKey,
-    assistantKeyEndpoint: host.settings.assistantKeyEndpoint,
-    assistantCustomKeyEndpoint: host.settings.assistantCustomKeyEndpoint,
-    assistantLegacyKeyEndpoint: host.settings.assistantLegacyKeyEndpoint,
-    cloudConsentEndpoints: [...host.settings.cloudConsentEndpoints],
-    removedKey: host.assistantKeysByPreset[presetId],
-  };
-  // Mutates the saved settings and the in-memory key map in place; the vault persist below
-  // turns the dropped preset entry into a credential-store delete.
-  removeAssistantProviderState({
-    presetId,
-    settings: host.settings,
-    keysByPreset: host.assistantKeysByPreset,
-  });
-  // Advance before any await: a model result landing during the vault persist must not
-  // dispatch against the just-removed configuration (P5a-W #3).
-  host.advanceAssistantEpoch?.();
-
-  // MenuMijiaWindowsApp always carries the vault; the structural settings host does not name it.
-  const vault = (host as Partial<MenuMijiaWindowsApp>).credentialVault;
-  if (vault) {
-    try {
-      await vault.persist(credentialsFromSettings(host.settings, host.assistantKeysByPreset));
-    } catch {
-      host.settings.assistantBaseURL = rollback.assistantBaseURL;
-      host.settings.assistantModel = rollback.assistantModel;
-      host.settings.openRouterApiKey = rollback.openRouterApiKey;
-      host.settings.assistantKeyEndpoint = rollback.assistantKeyEndpoint;
-      host.settings.assistantCustomKeyEndpoint = rollback.assistantCustomKeyEndpoint;
-      host.settings.assistantLegacyKeyEndpoint = rollback.assistantLegacyKeyEndpoint;
-      host.settings.cloudConsentEndpoints = rollback.cloudConsentEndpoints;
-      if (rollback.removedKey !== undefined) {
-        host.assistantKeysByPreset[presetId] = rollback.removedKey;
-      }
-      host.replyBanner = {
-        text: t("无法从系统凭据库移除该服务商的密钥，请重试"),
-        source: t("出错提示"),
-        isError: true,
-      };
-      host.render();
-      return;
-    }
-  }
-  host.saveSettings();
-
-  host.replyBanner = {
-    text: t("已移除本机保存的该服务商配置与密钥"),
-    source: t("AI 一句话控制"),
-  };
-  // Drop the removed provider's typed draft (base URL / model / key): the draft capture
-  // would otherwise restore it after the re-render and a later save would re-write the
-  // removed key into the vault — the revoke-all path clears credential inputs the same way.
-  for (const selector of ["#settings-base-url", "#settings-model", "#settings-api-key"]) {
-    const field = host.root.querySelector<HTMLInputElement>(selector);
-    if (field) {
-      field.value = "";
-      field.defaultValue = "";
-    }
-  }
-  host.render();
 }
 
 export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<void> {
@@ -589,7 +259,6 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   }
   switchSource(host, "settings-sign-out-revoke-all");
   host.clearPendingHighRisk();
-  host.pendingCloudConsent = null;
 
   applyMiotTypePruneSnapshot(host, null);
   host.settings.miSession = null;
@@ -617,17 +286,7 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   host.settings.cachedHAHome = null;
   applyHaTypePruneSnapshot(host, null);
 
-  host.settings.openRouterApiKey = "";
-  host.settings.assistantKeyEndpoint = null;
-  host.settings.assistantCustomKeyEndpoint = null;
-  host.settings.assistantLegacyKeyEndpoint = null;
-  host.assistantKeysByPreset = {};
-  host.settings.cloudConsentEndpoints = [];
-  host.advanceAssistantEpoch?.();
-
   const session = getSettingsSession(host);
-  session.aiTestStatus = null;
-  session.envImportStatus = null;
   cancelSettingsHaDiscovery(session, true);
 
   host.settings.connectionMode = "demo";
@@ -665,15 +324,10 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   try {
     await revokeMultiAndDualPromise;
     if (vault) {
-      await vault.persist(credentialsFromSettings(host.settings, host.assistantKeysByPreset));
+      await vault.persist(credentialsFromSettings(host.settings));
       await vault.deleteMiSession();
     }
-    const slotNames = [
-      "mi_session" as const,
-      "ha_token" as const,
-      "assistant_api_key" as const,
-      ...ASSISTANT_PROVIDER_PRESETS.map((preset) => assistantApiKeyCredentialName(preset.id)),
-    ];
+    const slotNames = ["mi_session" as const, "ha_token" as const];
     const results = await Promise.allSettled(slotNames.map((slot) => secureStoreDelete(slot)));
     const failure = results.find(
       (result): result is PromiseRejectedResult => result.status === "rejected",
@@ -747,21 +401,10 @@ export function handleSettingsSheetEscape(host: SettingsEventsHost): void {
 }
 
 function commitSettingsSave(host: SettingsEventsHost): void {
-  const baseEl = host.root.querySelector<HTMLInputElement>("#settings-base-url");
-  const apiKeyEl = host.root.querySelector<HTMLInputElement>("#settings-api-key");
-  const modelEl = host.root.querySelector<HTMLInputElement>("#settings-model");
-  const habitEl = host.root.querySelector<HTMLInputElement>("#settings-habit");
-  const askUnsureEl = host.root.querySelector<HTMLInputElement>("#settings-ask-when-unsure");
   const haUrl = host.root.querySelector<HTMLInputElement>("#settings-ha-url");
   const haToken = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
 
   const prevHaScope = haConnectionScope(host.settings.haBaseURL, host.settings.haToken);
-  // Provider config comparison for the in-flight AI invalidation (P5a-W #3).
-  const prevAssistantBaseURL = host.settings.assistantBaseURL;
-  const prevAssistantModel = host.settings.assistantModel;
-  const prevOpenRouterApiKey = host.settings.openRouterApiKey;
-  const prevAssistantKeyEndpoint = host.settings.assistantKeyEndpoint;
-  const prevAssistantCustomKeyEndpoint = host.settings.assistantCustomKeyEndpoint;
 
   // P2c-W: Home Assistant uses one credential slot, so an unfinished removal owns it no matter
   // which endpoint the form is saving. Storing a new token now would be deleted by the retry.
@@ -832,64 +475,6 @@ function commitSettingsSave(host: SettingsEventsHost): void {
     });
   }
 
-  const isCustomPillActive =
-    host.root.querySelector<HTMLSelectElement>("#settings-ai-provider")?.value === "custom";
-  const rawBaseTrimmed = baseEl ? baseEl.value.trim() : host.settings.assistantBaseURL.trim();
-  const skipBlankCustomSave = isCustomPillActive && rawBaseTrimmed === "";
-
-  if (!skipBlankCustomSave) {
-    if (baseEl) {
-      host.settings.assistantBaseURL = rawBaseTrimmed || "https://openrouter.ai/api/v1";
-    }
-    const inferredPreset = inferAssistantPreset(host.settings.assistantBaseURL);
-    if (apiKeyEl) {
-      const trimmedKey = apiKeyEl.value.trim();
-      host.settings.openRouterApiKey = trimmedKey;
-      if (trimmedKey !== "") {
-        host.assistantKeysByPreset[inferredPreset.id] = trimmedKey;
-      } else {
-        delete host.assistantKeysByPreset[inferredPreset.id];
-      }
-    }
-    if (inferredPreset.id === "custom") {
-      const customEndpoint = host.settings.openRouterApiKey
-        ? assistantEndpointIdentity(host.settings.assistantBaseURL)
-        : null;
-      host.settings.assistantCustomKeyEndpoint = customEndpoint;
-      host.settings.assistantKeyEndpoint = customEndpoint;
-    } else {
-      host.settings.assistantKeyEndpoint = host.settings.openRouterApiKey
-        ? assistantEndpointIdentity(host.settings.assistantBaseURL)
-        : null;
-    }
-    const fallbackModel = inferredPreset.defaultModel || "gpt-4o-mini";
-    if (modelEl) {
-      host.settings.assistantModel = modelEl.value.trim() || fallbackModel;
-    }
-  }
-
-  if (
-    host.settings.assistantBaseURL !== prevAssistantBaseURL ||
-    host.settings.assistantModel !== prevAssistantModel ||
-    host.settings.openRouterApiKey !== prevOpenRouterApiKey ||
-    host.settings.assistantKeyEndpoint !== prevAssistantKeyEndpoint ||
-    host.settings.assistantCustomKeyEndpoint !== prevAssistantCustomKeyEndpoint
-  ) {
-    // A provider switch or key change must discard results still in flight (P5a-W #3).
-    host.advanceAssistantEpoch?.();
-  }
-
-  if (askUnsureEl) {
-    writeAskWhenUnsure(host.settings, askUnsureEl.checked);
-  }
-  if (habitEl) {
-    host.settings.habitLearningEnabled = habitEl.checked;
-  }
-  const habitShareEl = host.root.querySelector<HTMLInputElement>("#settings-habit-share");
-  if (habitShareEl) {
-    host.settings.habitShareEnabled = habitShareEl.checked;
-  }
-
   host.saveSettings(true);
   if (host.settings.connectionMode === "homeAssistant" && isHostHaEnabled(appHost)) {
     void host.refreshHADevices();
@@ -905,16 +490,6 @@ export function hasUnsavedSettingsDraft(host: SettingsEventsHost): boolean {
   if (haUrl && haUrl.value !== host.settings.haBaseURL) return true;
   const haToken = root.querySelector<HTMLInputElement>("#settings-ha-token");
   if (haToken && haToken.value !== host.settings.haToken) return true;
-  const baseUrl = root.querySelector<HTMLInputElement>("#settings-base-url");
-  if (baseUrl && baseUrl.value !== host.settings.assistantBaseURL) return true;
-  const model = root.querySelector<HTMLInputElement>("#settings-model");
-  if (model && model.value !== host.settings.assistantModel) return true;
-  const apiKey = root.querySelector<HTMLInputElement>("#settings-api-key");
-  if (apiKey && apiKey.value !== apiKey.defaultValue) return true;
-  const habit = root.querySelector<HTMLInputElement>("#settings-habit");
-  if (habit && habit.checked !== host.settings.habitLearningEnabled) return true;
-  const habitShare = root.querySelector<HTMLInputElement>("#settings-habit-share");
-  if (habitShare && habitShare.checked !== host.settings.habitShareEnabled) return true;
   return false;
 }
 
@@ -950,9 +525,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
   const session = getSettingsSession(host);
   if (host.activeSheet !== "settings") {
     session.launchAtLoginSynced = false;
-    session.habitItemsExpanded = false;
-    session.aiTestStatus = null;
-    session.envImportStatus = null;
     cancelSettingsHaDiscovery(session, true);
     clearSettingsHighlight(host.root);
   } else if (!session.launchAtLoginSynced) {
@@ -964,23 +536,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
   // A closed sheet ends the device-type draft (CODING_STANDARDS §13): reopening Settings starts from
   // the stored selection, not from an abandoned preview.
   if (host.activeSheet === "none") clearDeviceTypeSelectionSession(host);
-
-  host.root.querySelector("#btn-cloud-allow")?.addEventListener("click", () => {
-    const pending = host.pendingCloudConsent;
-    if (!pending) return;
-    host.pendingCloudConsent = null;
-    if (!host.settings.cloudConsentEndpoints.includes(pending.endpoint)) {
-      host.settings.cloudConsentEndpoints.push(pending.endpoint);
-      host.saveSettings(true);
-    }
-    void host.handleNaturalCommand(pending.utterance);
-  });
-
-  host.root.querySelector("#btn-cloud-decline")?.addEventListener("click", () => {
-    host.pendingCloudConsent = null;
-    host.replyBanner = { text: t("没有发送。「打开书房灯」这类简单指令不用联网。"), source: t("已取消") };
-    host.render();
-  });
 
   if (host.activeSheet === "onboarding") {
     bindAutomationSettingsEvents(host);
@@ -1018,13 +573,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
       host.saveSettings();
       host.render();
     });
-  });
-
-  host.root.querySelector("#btn-revoke-cloud")?.addEventListener("click", () => {
-    host.settings.cloudConsentEndpoints = [];
-    syncSettingsSaveHint(host, "auto-saved");
-    host.saveSettings();
-    host.render();
   });
 
   host.root.querySelectorAll<HTMLSelectElement>("[data-mi-region]").forEach((select) => {
@@ -1188,7 +736,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
       if (
         rawTab !== "general" &&
         rawTab !== "connection" &&
-        rawTab !== "assistant" &&
         rawTab !== "safety" &&
         rawTab !== "about" &&
         rawTab !== "system"
@@ -1277,218 +824,11 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     });
   });
 
-  const toggleHabitBtn = host.root.querySelector<HTMLElement>("#btn-toggle-habit-items");
-  const habitItemsListEl = host.root.querySelector<HTMLElement>("#settings-habit-items-list");
-  const syncHabitDisclosureUI = () => {
-    if (!toggleHabitBtn || !habitItemsListEl) return;
-    const count = listReadableHabits({
-      entries: host.settings.habitEntries,
-      sequences: host.habitSequences(),
-      phrases: host.settings.learnedShortcuts.map((s) => ({ phrase: s.phrase, summary: s.reply })),
-      devices: host.devices,
-      scenes: host.scenes,
-    }).length;
-    habitItemsListEl.hidden = !session.habitItemsExpanded;
-    toggleHabitBtn.setAttribute("aria-expanded", String(session.habitItemsExpanded));
-    toggleHabitBtn.textContent = session.habitItemsExpanded
-      ? tr3("收起列表", "收起清單", "Hide Items")
-      : tr3(`逐条查看 (${count})`, `逐條查看 (${count})`, `View Items (${count})`);
-  };
-  syncHabitDisclosureUI();
-
-  toggleHabitBtn?.addEventListener("click", () => {
-    session.habitItemsExpanded = !session.habitItemsExpanded;
-    syncHabitDisclosureUI();
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-forget-habit-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const itemId = btn.dataset.forgetHabitId;
-      if (!itemId) return;
-      const updated = forgetHabitItem(
-        {
-          entries: host.settings.habitEntries,
-          sequences: host.habitSequences(),
-          phrases: host.settings.learnedShortcuts,
-        },
-        itemId,
-      );
-      if (!updated.removed) return;
-      host.settings.habitEntries = updated.entries;
-      host.settings.learnedShortcuts = updated.phrases;
-      try {
-        localStorage.setItem(
-          "menumijia.windows.habit.sequences.v1",
-          JSON.stringify({
-            sequences: updated.sequences,
-            lastAction: host.lastHabitAction(),
-          }),
-        );
-      } catch {}
-      host.aiProactiveSuggestions = null;
-      host.aiProactiveSignature = null;
-      host.saveSettings();
-      host.render();
-    });
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-del-habit]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.delHabit);
-      if (!Number.isNaN(idx)) {
-        host.settings.learnedShortcuts.splice(idx, 1);
-        host.saveSettings();
-        host.render();
-      }
-    });
-  });
-
-  host.root.querySelector("#btn-clear-habits")?.addEventListener("click", () => {
-    session.habitItemsExpanded = false;
-    host.settings.habitEntries = [];
-    localStorage.removeItem("menumijia.windows.habit.sequences.v1");
-    host.aiProactiveSuggestions = null;
-    host.aiProactiveSignature = null;
-    host.saveSettings();
-    host.render();
-  });
-
-  const providerSelect = host.root.querySelector<HTMLSelectElement>("#settings-ai-provider");
-  const restoreProviderDefaultsBtn = host.root.querySelector<HTMLButtonElement>(
-    "#btn-restore-ai-provider-defaults",
-  );
-  providerSelect?.addEventListener("change", () => {
-    const presetId = providerSelect.value;
-    const preset = ASSISTANT_PROVIDER_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    const baseEl = host.root.querySelector<HTMLInputElement>("#settings-base-url");
-    const modelEl = host.root.querySelector<HTMLInputElement>("#settings-model");
-    const apiKeyEl = host.root.querySelector<HTMLInputElement>("#settings-api-key");
-    const prevPreset = inferAssistantPreset(baseEl?.value ?? host.settings.assistantBaseURL);
-
-    if (preset.id === "custom") {
-      if (baseEl) baseEl.value = "";
-      if (
-        modelEl &&
-        (modelEl.value === prevPreset.defaultModel || ModelIntentResolver.isSystemOneModel(modelEl.value))
-      ) {
-        modelEl.value = "gpt-4o-mini";
-      }
-      if (apiKeyEl) {
-        apiKeyEl.placeholder = preset.keyPlaceholder;
-        apiKeyEl.value = "";
-      }
-      // Custom needs 服务地址 and 模型, which live under 高级.
-      const advanced = host.root.querySelector<HTMLDetailsElement>('details[data-conn-section="assistantAdvanced"]');
-      if (advanced) advanced.open = true;
-    } else {
-      if (baseEl) baseEl.value = preset.defaultBaseURL;
-      if (modelEl) modelEl.value = preset.defaultModel;
-      if (apiKeyEl) {
-        apiKeyEl.placeholder = preset.keyPlaceholder;
-        host.syncKeyFieldWithEndpoint(apiKeyEl, preset.defaultBaseURL);
-      }
-    }
-
-    if (restoreProviderDefaultsBtn) restoreProviderDefaultsBtn.hidden = preset.id === "custom";
-    syncSettingsSaveHint(host, "draft");
-  });
-
-  restoreProviderDefaultsBtn?.addEventListener("click", () => {
-    const baseEl = host.root.querySelector<HTMLInputElement>("#settings-base-url");
-    const modelEl = host.root.querySelector<HTMLInputElement>("#settings-model");
-    const apiKeyEl = host.root.querySelector<HTMLInputElement>("#settings-api-key");
-    const selectedId = providerSelect?.value;
-    const preset =
-      (selectedId ? ASSISTANT_PROVIDER_PRESETS.find((p) => p.id === selectedId) : undefined) ??
-      inferAssistantPreset(baseEl?.value ?? host.settings.assistantBaseURL);
-    if (!preset || preset.id === "custom") return;
-    if (baseEl) baseEl.value = preset.defaultBaseURL;
-    if (modelEl) modelEl.value = preset.defaultModel;
-    if (apiKeyEl) {
-      apiKeyEl.placeholder = preset.keyPlaceholder;
-      host.syncKeyFieldWithEndpoint(apiKeyEl, preset.defaultBaseURL);
-    }
-    restoreProviderDefaultsBtn.hidden = false;
-    syncSettingsSaveHint(host, "draft");
-  });
-
-  const removeProviderBtn = host.root.querySelector<HTMLButtonElement>("#btn-remove-ai-provider");
-  if (removeProviderBtn) {
-    let armed = false;
-    let disarmTimer: number | undefined;
-    removeProviderBtn.addEventListener("click", () => {
-      if (!armed) {
-        armed = true;
-        removeProviderBtn.textContent = t("再点一次确认移除");
-        clearTimeout(disarmTimer);
-        disarmTimer = window.setTimeout(() => {
-          armed = false;
-          disarmTimer = undefined;
-          if (removeProviderBtn.isConnected) removeProviderBtn.textContent = t("移除此服务商");
-        }, 4000);
-        return;
-      }
-      clearTimeout(disarmTimer);
-      disarmTimer = undefined;
-      armed = false;
-      removeProviderBtn.textContent = t("移除此服务商");
-      void removeActiveAssistantProvider(host);
-    });
-  }
-
-  host.root.querySelector<HTMLInputElement>("#settings-base-url")?.addEventListener("input", (event) => {
-    const apiKeyEl = host.root.querySelector<HTMLInputElement>("#settings-api-key");
-    const target = event.target as HTMLInputElement;
-    const inferred = inferAssistantPreset(target.value);
-    const providerEl = host.root.querySelector<HTMLSelectElement>("#settings-ai-provider");
-    if (providerEl) providerEl.value = inferred.id;
-    if (restoreProviderDefaultsBtn) restoreProviderDefaultsBtn.hidden = inferred.id === "custom";
-    if (apiKeyEl) {
-      apiKeyEl.placeholder = inferred.keyPlaceholder;
-      host.syncKeyFieldWithEndpoint(apiKeyEl, target.value);
-    }
-    syncSettingsSaveHint(host, "draft");
-  });
-
-  for (const selector of ["#settings-ha-url", "#settings-ha-token", "#settings-model", "#settings-api-key"]) {
+  for (const selector of ["#settings-ha-url", "#settings-ha-token"]) {
     host.root.querySelector<HTMLInputElement>(selector)?.addEventListener("input", () => {
       syncSettingsSaveHint(host, "draft");
     });
   }
-  host.root.querySelector<HTMLInputElement>("#settings-habit")?.addEventListener("change", () => {
-    syncSettingsSaveHint(host, "draft");
-  });
-
-  host.root.querySelector<HTMLInputElement>("#settings-ask-when-unsure")?.addEventListener("change", (event) => {
-    const checked = (event.target as HTMLInputElement).checked;
-    writeAskWhenUnsure(host.settings, checked);
-    syncSettingsSaveHint(host, "auto-saved");
-    host.saveSettings();
-  });
-
-  host.root.querySelector<HTMLInputElement>("#settings-ai-enabled")?.addEventListener("change", (event) => {
-    const checked = (event.target as HTMLInputElement).checked;
-    if (isAiAssistantEnabled(host.settings) === checked) return;
-    host.settings.aiAssistantEnabled = checked;
-    host.saveSettings();
-    // Flipping the switch mid-request must discard the in-flight result (P5a-W #3).
-    host.advanceAssistantEpoch?.();
-    syncSettingsSaveHint(host, "auto-saved");
-    host.render();
-  });
-
-  host.root.querySelector<HTMLInputElement>("#settings-proactive-enabled")?.addEventListener("change", (event) => {
-    const checked = (event.target as HTMLInputElement).checked;
-    if (isProactiveSuggestionsEnabled(host.settings) === checked) return;
-    host.settings.proactiveSuggestionsEnabled = checked;
-    host.saveSettings();
-    // Closing 主动建议 drops a suggestion run that is still in flight (P5b-W); switching it back
-    // on lets the next shared tick start a fresh one. Commands and timers are not affected.
-    if (!checked) host.advanceProactiveEpoch?.();
-    syncSettingsSaveHint(host, "auto-saved");
-    host.render();
-  });
 
   host.root.querySelector<HTMLInputElement>("#settings-event-automation-enabled")?.addEventListener("change", (event) => {
     if (!isFullPanelHost(host)) return;
@@ -1543,175 +883,6 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     host.render();
   });
 
-  const envStatusEl = host.root.querySelector<HTMLElement>("#settings-env-import-status");
-  if (envStatusEl && session.envImportStatus) {
-    envStatusEl.textContent = session.envImportStatus.text;
-    envStatusEl.style.color = session.envImportStatus.isError ? "#e67e22" : "";
-  }
-  host.root.querySelector("#btn-import-env-key")?.addEventListener("click", () => {
-    const baseEl = host.root.querySelector<HTMLInputElement>("#settings-base-url");
-    const requestedBaseURL = (baseEl?.value ?? host.settings.assistantBaseURL).trim();
-    const preset = inferAssistantPreset(requestedBaseURL);
-    const requestedEndpoint = assistantEndpointIdentity(requestedBaseURL);
-    const capturedToken = host.sourceEpoch.capture();
-    if (!presetSupportsEnvKeyImport(preset.id)) {
-      const msg = tr3(
-        "当前预设无需或不支持从环境变量自动导入密钥",
-        "目前預設無需或不支援從環境變數自動匯入金鑰",
-        "This preset does not import keys from environment variables",
-      );
-      session.envImportStatus = { text: msg, isError: true };
-      const statusNode = host.root.querySelector<HTMLElement>("#settings-env-import-status");
-      if (statusNode) {
-        statusNode.textContent = msg;
-        statusNode.style.color = "#e67e22";
-      }
-      return;
-    }
-    void (async () => {
-      const hit = await importAmbientAssistantKey(preset.id);
-      const currentBaseEl = host.root.querySelector<HTMLInputElement>("#settings-base-url");
-      const currentBaseURL = (currentBaseEl?.value ?? host.settings.assistantBaseURL).trim();
-      const currentPreset = inferAssistantPreset(currentBaseURL);
-      const currentEndpoint = assistantEndpointIdentity(currentBaseURL);
-      if (
-        getSettingsSession(host) !== session ||
-        !capturedToken.isCurrent() ||
-        currentPreset.id !== preset.id ||
-        currentEndpoint !== requestedEndpoint
-      ) {
-        return;
-      }
-      const statusNode = host.root.querySelector<HTMLElement>("#settings-env-import-status");
-      const currentApiKeyEl = host.root.querySelector<HTMLInputElement>("#settings-api-key");
-      if (hit) {
-        if (currentApiKeyEl) currentApiKeyEl.value = hit.apiKey;
-        syncSettingsSaveHint(host, "draft");
-        const msg = tr3(
-          `已从 ${hit.envName} 导入密钥（点击底部「完成并保存」生效）`,
-          `已從 ${hit.envName} 匯入金鑰（點擊底部「完成並儲存」生效）`,
-          `Imported key from ${hit.envName} (click Save to persist)`,
-        );
-        session.envImportStatus = { text: msg, isError: false };
-        if (statusNode) {
-          statusNode.textContent = msg;
-          statusNode.style.color = "";
-        }
-      } else {
-        const msg = tr3(
-          `未在环境变量中找到 ${preset.shortTitle} 的 API Key`,
-          `未在環境變數中找到 ${preset.shortTitle} 的 API Key`,
-          `No ${preset.shortTitle} API key found in environment variables`,
-        );
-        session.envImportStatus = { text: msg, isError: true };
-        if (statusNode) {
-          statusNode.textContent = msg;
-          statusNode.style.color = "#e67e22";
-        }
-      }
-    })();
-  });
-
-  const aiTestBtn = host.root.querySelector<HTMLButtonElement>("#btn-test-ai-connection");
-  const aiTestStatusEl = host.root.querySelector<HTMLElement>("#settings-ai-test-status");
-  if (aiTestStatusEl && session.aiTestStatus) {
-    aiTestStatusEl.textContent = session.aiTestStatus.text;
-    aiTestStatusEl.dataset.testState = session.aiTestStatus.state;
-    aiTestStatusEl.style.color = session.aiTestStatus.state === "error" ? "#e67e22" : "";
-  }
-
-  aiTestBtn?.addEventListener("click", () => {
-    const aiTestStatusGate = host.root.querySelector<HTMLElement>("#settings-ai-test-status");
-    if (!isAiAssistantEnabled(host.settings)) {
-      // AI off (P5a-W): the probe is an AI request too, so it must not send.
-      const offText = tr3(
-        "AI 一句话控制已关闭，测试连接不可用",
-        "AI 一句話控制已關閉，測試連線不可用",
-        "AI command control is off; the connection check is unavailable",
-      );
-      session.aiTestStatus = { text: offText, state: "error" };
-      if (aiTestStatusGate) {
-        aiTestStatusGate.textContent = offText;
-        aiTestStatusGate.dataset.testState = "error";
-        aiTestStatusGate.style.color = "#e67e22";
-      }
-      return;
-    }
-    const baseEl = host.root.querySelector<HTMLInputElement>("#settings-base-url");
-    const modelEl = host.root.querySelector<HTMLInputElement>("#settings-model");
-    const apiKeyEl = host.root.querySelector<HTMLInputElement>("#settings-api-key");
-    const baseURL = baseEl ? baseEl.value : host.settings.assistantBaseURL;
-    const model = modelEl ? modelEl.value : host.settings.assistantModel;
-    const apiKey = apiKeyEl ? apiKeyEl.value : storedKeyForURL(host, baseURL);
-    const savedAssistantUrl = host.settings.assistantBaseURL;
-    const savedHaUrl = host.settings.haBaseURL;
-    if (baseURL.trim() !== savedAssistantUrl.trim()) {
-      (host as { lastSubmittedEndpoints?: string }).lastSubmittedEndpoints = "";
-    }
-
-    const testingText = tr3("正在测试连接…", "正在測試連線…", "Testing connection…");
-    session.aiTestStatus = { text: testingText, state: "testing" };
-    aiTestBtn.disabled = true;
-    const liveStatusEl = host.root.querySelector<HTMLElement>("#settings-ai-test-status");
-    if (liveStatusEl) {
-      liveStatusEl.textContent = testingText;
-      liveStatusEl.dataset.testState = "testing";
-      liveStatusEl.style.color = "";
-    }
-    // Gate every probe attempt: a disable (or provider change) while the probe runs must
-    // stop the initial POST and any in-resolver retry (P5a-W #1/#3). The gate wraps each
-    // attempt while the probe keeps its draft-endpoint authorization flow.
-    const probeEpoch = host.assistantEpoch;
-    const liveProbeTransport = createTransport();
-    const probeGate = (request: HttpRequest): Promise<HttpResponse> => {
-      if (host.assistantEpoch !== probeEpoch || !isAiAssistantEnabled(host.settings)) {
-        return Promise.reject(new Error("assistant request superseded"));
-      }
-      return liveProbeTransport(request);
-    };
-
-    void (async () => {
-      const result = await probeAssistantConnection({
-        baseURL,
-        model,
-        apiKey,
-        haUrl: savedHaUrl,
-        restoreAssistantUrl: savedAssistantUrl,
-        restoreHaUrl: savedHaUrl,
-        resolveRestoreEndpoints: () => ({
-          assistantUrl: host.settings.assistantBaseURL,
-          haUrl: host.settings.haBaseURL,
-        }),
-      }, undefined, probeGate);
-      const state = result.ok ? "ok" : "error";
-      const message = result.ok || result.message !== "assistant request superseded"
-        ? result.message
-        : tr3(
-            "AI 已关闭或服务商已切换，测试中止",
-            "AI 已關閉或服務商已切換，測試中止",
-            "AI was disabled or the provider changed; the check was aborted",
-          );
-      session.aiTestStatus = { text: message, state };
-      const btnNow = host.root.querySelector<HTMLButtonElement>("#btn-test-ai-connection");
-      if (btnNow) btnNow.disabled = false;
-      const statusNow = host.root.querySelector<HTMLElement>("#settings-ai-test-status");
-      if (statusNow) {
-        statusNow.textContent = message;
-        statusNow.dataset.testState = state;
-        statusNow.style.color = result.ok ? "" : "#e67e22";
-      }
-    })();
-  });
-
-  const refreshPreview = () => {
-    refreshHabitSharePreview(host);
-    syncSettingsSaveHint(host, "draft");
-  };
-  host.root.querySelector("#settings-habit-share")?.addEventListener("change", refreshPreview);
-  host.root.querySelector("#settings-habit-share-sample")?.addEventListener("input", () => {
-    refreshHabitSharePreview(host);
-  });
-  refreshHabitSharePreview(host);
   bindEnergySettingsEvents(host);
   bindAutomationSettingsEvents(host);
   bindConnectionsAndDiagEvents(host);
@@ -1805,25 +976,4 @@ export function showSettingsTab(root: HTMLElement, tab: SettingsTab): void {
   const body = root.querySelector<HTMLElement>(".cc-sheet-body");
   if (body) body.scrollTop = 0;
   syncSlidingTabIndicators(root);
-}
-
-/** Recomputes the habit-share preview from the current switch and sample text. */
-export function refreshHabitSharePreview(host: SettingsEventsHost): void {
-  const shareEl = host.root.querySelector<HTMLInputElement>("#settings-habit-share");
-  const sampleEl = host.root.querySelector<HTMLInputElement>("#settings-habit-share-sample");
-  const preview = host.root.querySelector<HTMLElement>("#settings-habit-share-preview");
-  if (!shareEl || !sampleEl || !preview) return;
-  const sentence = shareHabitSentence({
-    sharing: shareEl.checked ? "on" : "off",
-    memory: new UserHabitMemory(host.settings.habitEntries, host.habitSequences(), host.lastHabitAction()),
-    phrases: host.settings.learnedShortcuts.map((shortcut) => ({
-      phrase: shortcut.phrase,
-      intents: shortcut.intents,
-    })),
-    devices: withAliases(host.layout, host.devices),
-    scenes: host.scenes,
-    mention: { kind: "utterance", text: sampleEl.value },
-    now: new Date(),
-  });
-  preview.textContent = sentence.length > 0 ? sentence : t("不会发送习惯摘要");
 }

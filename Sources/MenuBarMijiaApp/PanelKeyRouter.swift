@@ -163,9 +163,6 @@ final class PanelTransientUIState {
     func resetOnPanelHide(store: HomeStore?) {
         cancelAllOffHold()
         cancelDeviceControlGesture()
-        if store?.pendingCloudConsent != nil {
-            store?.declinePendingCloudRequest()
-        }
         LayoutUIState.shared.dismissActivePrompt()
         PanelConnectionDetailState.shared.dismiss(restoreFocus: false)
         store?.expandedDeviceId = nil
@@ -214,7 +211,6 @@ enum PanelKeyRouter {
         var globalHotkeyEnabled = false
         var isRecordingHotkey = false
         var isGlobalHotkeyRegistered = false
-        var isHotkeyPhysicallyDown = false
         var isTextFieldFocused = false
         var isFormFieldFocused = false
         /// An IME has uncommitted marked text in the focused field: Esc cancels the composition, not the panel.
@@ -226,7 +222,6 @@ enum PanelKeyRouter {
         var hasExpandedReminders = false
         var hasExpandedOfflineDrawer = false
         var hasFocusedDevice = false
-        var voiceInputEnabled = true
     }
 
     enum Action: Equatable {
@@ -249,7 +244,7 @@ enum PanelKeyRouter {
         case leaveTextField(dismissAssistant: Bool)
         case roomOrder(HotkeyAndNotificationManager.RoomOrderKeyAction)
         case endDeviceLayoutEditing
-        case presentAssistant(voice: Bool)
+        case presentAssistant
         case toggleQuickDrawer
         case moveFocus(Int)
         case adjustFocusedDevice(Int)
@@ -341,7 +336,7 @@ enum PanelKeyRouter {
         }
 
         if context.globalHotkeyEnabled, !context.isRecordingHotkey, key.matchesGlobalHotkey {
-            let hide = !context.isGlobalHotkeyRegistered && !key.isRepeat && !context.isHotkeyPhysicallyDown
+            let hide = !context.isGlobalHotkeyRegistered && !key.isRepeat
             return .globalHotkeyEcho(hidePanel: hide)
         }
 
@@ -396,8 +391,7 @@ enum PanelKeyRouter {
         }
 
         let plain = !key.command && !key.option && !key.control
-        if plain, key.characters == "/" { return .presentAssistant(voice: false) }
-        if plain, context.voiceInputEnabled, key.characters?.lowercased() == "v" { return .presentAssistant(voice: true) }
+        if plain, key.characters == "/" { return .presentAssistant }
 
         switch key.code {
         case kVK_UpArrow: return .moveFocus(-1)

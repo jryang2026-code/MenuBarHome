@@ -389,7 +389,6 @@ fn main() {
             set_custom_global_shortcuts,
             set_launch_at_login,
             get_launch_at_login,
-            get_env_var,
             is_workstation_locked,
             system_power_status,
             awake_time_ms,
@@ -755,14 +754,8 @@ mod tests {
             Some("mi_session")
         );
         assert_eq!(allowed_credential_name("ha_token").ok(), Some("ha_token"));
-        assert_eq!(
-            allowed_credential_name("assistant_api_key").ok(),
-            Some("assistant_api_key")
-        );
-        assert_eq!(
-            allowed_credential_name("assistant_api_key_openrouter").ok(),
-            Some("assistant_api_key_openrouter")
-        );
+        assert!(allowed_credential_name("assistant_api_key").is_err());
+        assert!(allowed_credential_name("assistant_api_key_openrouter").is_err());
         assert!(allowed_credential_name("arbitrary_key").is_err());
         assert!(allowed_credential_name("assistant_api_key_").is_err());
         assert!(allowed_credential_name("assistant_api_key_a/b").is_err());
@@ -834,8 +827,7 @@ mod tests {
                 error: tauri::ipc::CallbackFn(1),
                 url: invoke_url.clone(),
                 body: tauri::ipc::InvokeBody::Json(serde_json::json!({
-                    "assistantUrl": "https://evil.example",
-                    "haUrl": ""
+                    "haUrl": "https://evil.example"
                 })),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.to_string(),
@@ -880,16 +872,10 @@ mod tests {
         let empty = HashSet::new();
         let granted = decide_service_origins(
             &empty,
-            "HTTPS://API.DeepSeek.com:8443/v1",
             "http://[::1]:8123/api",
             |_, _| true,
         )
-        .expect("confirmed endpoints authorize");
-        assert!(check_url_allowed(
-            &reqwest::Url::parse("https://api.deepseek.com:8443/v1/chat/completions").unwrap(),
-            &granted
-        )
-        .is_ok());
+        .expect("confirmed endpoint authorizes");
         assert!(check_url_allowed(
             &reqwest::Url::parse("http://[::1]:8123/api/states").unwrap(),
             &granted
@@ -901,7 +887,7 @@ mod tests {
         )
         .is_err());
         assert!(check_url_allowed(
-            &reqwest::Url::parse("http://api.deepseek.com:8443/v1").unwrap(),
+            &reqwest::Url::parse("https://[::1]:8123/api/states").unwrap(),
             &granted
         )
         .is_err());
@@ -909,7 +895,6 @@ mod tests {
         let denied = decide_service_origins(
             &granted,
             "https://evil.example",
-            "http://[::1]:8123/api",
             |_, _| false,
         );
         assert!(denied.is_err());
@@ -922,20 +907,14 @@ mod tests {
         let shrunk = decide_service_origins(
             &granted,
             "",
-            "http://[::1]:8123/api",
             |_, _| false,
         )
         .expect("dropping an endpoint does not need a new grant");
         assert!(check_url_allowed(
-            &reqwest::Url::parse("https://api.deepseek.com:8443/v1").unwrap(),
-            &shrunk
-        )
-        .is_err());
-        assert!(check_url_allowed(
             &reqwest::Url::parse("http://[::1]:8123/api/states").unwrap(),
             &shrunk
         )
-        .is_ok());
+        .is_err());
     }
 
     #[test]
@@ -952,9 +931,8 @@ mod tests {
             } else {
                 format!("http://{host}")
             };
-            let requested = requested_service_origins("", &url)
+            let requested = requested_service_origins(&url)
                 .expect("golden endpoint must parse");
-            assert!(requested.rejected_assistant.is_none(), "{host}");
             assert_eq!(requested.origins.len(), 1, "{host}");
             let (origin, warning) = requested.origins.iter().next().expect("requested origin");
             let message = confirmation_message(origin, *warning);
@@ -979,7 +957,6 @@ mod tests {
 
         decide_service_origins(
             &empty,
-            "https://api.deepseek.com/v1",
             "http://ha.example.com:8123/api",
             confirm,
         )
@@ -988,15 +965,11 @@ mod tests {
         assert!(messages.iter().any(|(origin, message)| {
             origin == "http://ha.example.com:8123" && message.contains(PLAINTEXT_WARNING)
         }));
-        assert!(messages.iter().any(|(origin, message)| {
-            origin == "https://api.deepseek.com:443" && !message.contains(PLAINTEXT_WARNING)
-        }));
         drop(messages);
 
         prompts.borrow_mut().clear();
         decide_service_origins(
             &empty,
-            "https://api.deepseek.com/v1",
             "http://192.168.1.8:8123/api",
             confirm,
         )
@@ -1010,7 +983,6 @@ mod tests {
         prompts.borrow_mut().clear();
         decide_service_origins(
             &empty,
-            "https://api.deepseek.com/v1",
             "https://ha.example.com/api",
             confirm,
         )
@@ -1019,77 +991,6 @@ mod tests {
             .borrow()
             .iter()
             .all(|(_, message)| !message.contains(PLAINTEXT_WARNING)));
-    }
-
-    #[test]
-    fn public_plaintext_ai_endpoints_are_rejected_without_prompting_their_origin() {
-        let prompts = std::cell::RefCell::new(Vec::<(String, bool)>::new());
-        let rejected = decide_service_origins(
-            &HashSet::new(),
-            "http://api.deepseek.com/v1",
-            "http://ha.example.com:8123/api",
-            |origin, warning| {
-                prompts.borrow_mut().push((origin.to_string(), warning));
-                true
-            },
-        );
-        assert!(rejected.is_err());
-        let prompts = prompts.borrow();
-        assert!(
-            !prompts
-                .iter()
-                .any(|(origin, _)| origin == "http://api.deepseek.com:80"),
-            "public plaintext AI must not open a dialog"
-        );
-        assert!(
-            prompts
-                .iter()
-                .any(|(origin, warning)| origin == "http://ha.example.com:8123" && *warning),
-            "an independently valid Home Assistant endpoint must still be confirmed"
-        );
-    }
-
-    #[test]
-    fn public_plaintext_ai_rejection_does_not_block_a_valid_home_assistant_origin() {
-        let _guard = ORIGIN_TEST_LOCK.lock().unwrap();
-        {
-            let mut guard = EXTRA_ALLOWED_ORIGINS.write().expect("allowlist lock");
-            guard.clear();
-        }
-        let prompts = std::cell::RefCell::new(Vec::<(String, bool)>::new());
-        let result = authorize_service_endpoints(
-            "http://api.deepseek.com/v1",
-            "https://ha.example.com/api",
-            |origin, warning| {
-                prompts.borrow_mut().push((origin.to_string(), warning));
-                true
-            },
-        );
-        let allowed = allowed_origins_snapshot().expect("allowlist snapshot");
-        EXTRA_ALLOWED_ORIGINS.write().expect("allowlist lock").clear();
-        assert!(result.is_err(), "public plaintext AI must still be rejected");
-        assert_eq!(
-            *prompts.borrow(),
-            vec![("https://ha.example.com:443".to_string(), false)]
-        );
-        assert!(allowed.contains("https://ha.example.com:443"));
-        assert!(!allowed.contains("http://api.deepseek.com:80"));
-    }
-
-    #[test]
-    fn lan_plaintext_ai_endpoints_keep_the_existing_confirmation() {
-        let mut prompts: Vec<(String, bool)> = Vec::new();
-        decide_service_origins(
-            &HashSet::new(),
-            "http://192.168.1.8:11434/v1",
-            "",
-            |origin, warning| {
-                prompts.push((origin.to_string(), warning));
-                true
-            },
-        )
-        .expect("LAN AI endpoint is confirmed");
-        assert_eq!(prompts, vec![("http://192.168.1.8:11434".to_string(), false)]);
     }
 
     #[test]

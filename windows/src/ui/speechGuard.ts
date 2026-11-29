@@ -4,8 +4,7 @@ import {
   type BuiltInURLSceneId,
   type UrlDeviceFocusResult,
 } from "../core/appUrlCommand.js";
-import { allOffResultText, speechLocale, t } from "../core/i18n.js";
-import { correctSpeechTranscript } from "../core/assistant.js";
+import { allOffResultText, t } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { cameraSupportsLiveView, hasDetailDrawer, isActiveDevice, type EnvironmentReading, type SmartDevice } from "../core/models.js";
 import { planQuickAction, quickActionTitle, type QuickActionId } from "../core/quickActions.js";
@@ -14,7 +13,6 @@ import type { MenuMijiaWindowsApp } from "./app.js";
 import { tr3, undoBannerMs, undoDeviceCount } from "./undoTracker.js";
 import type {
   PersistedSettings,
-  SpeechRecognitionInstance,
   UndoAction,
   UndoStep,
 } from "./appTypes.js";
@@ -59,7 +57,6 @@ interface UndoHoverPauseSnapshot {
 }
 
 interface HostRuntimeGuardState {
-  speechRecognition: SpeechRecognitionInstance | null;
   trackedUndoAction: UndoAction | null;
   undoBannerTimer: number | null;
   pointerInsideBanner: boolean;
@@ -111,7 +108,6 @@ function hostState(host: object): HostRuntimeGuardState {
   let state = runtimeStateByHost.get(host);
   if (!state) {
     state = {
-      speechRecognition: null,
       trackedUndoAction: null,
       undoBannerTimer: null,
       pointerInsideBanner: false,
@@ -142,196 +138,12 @@ export function shouldKeepPopoverPinned(host: MenuMijiaWindowsApp): boolean {
     host.pendingMoodCapture !== null ||
     host.pendingMoodConfirm !== null ||
     hasPendingUrlConfirmation(host) ||
-    host.isListeningVoice ||
     host.isHomeMenuOpen ||
     host.ctxMenu !== null ||
     host.pendingHighRisk !== null ||
     (host.cameraLive.activeLiveCameraId !== null &&
       !host.cameraLive.liveCameraHidden)
   );
-}
-
-export function abortVoiceInput(host: MenuMijiaWindowsApp): void {
-  const state = hostState(host);
-  const current = state.speechRecognition;
-  const wasListening = host.isListeningVoice || current !== null;
-  state.speechRecognition = null;
-  host.isListeningVoice = false;
-  if (wasListening) {
-    const inputEl = host.root.querySelector<HTMLInputElement>("#command-input");
-    if (inputEl && !host.panelSearch.query) {
-      inputEl.value = "";
-    }
-    invokeTauriVoid("set_pin_popover", { pin: shouldKeepPopoverPinned(host) });
-  }
-  if (current) {
-    try {
-      if (typeof current.abort === "function") {
-        current.abort();
-      } else {
-        current.stop();
-      }
-    } catch {
-      // Already stopped or aborted.
-    }
-  }
-}
-
-/** 语音输入 is on unless the user explicitly turned it off; legacy settings have no key. */
-export function isVoiceInputEnabled(
-  settings: Pick<PersistedSettings, "voiceInputEnabled">,
-): boolean {
-  return settings.voiceInputEnabled !== false;
-}
-
-/** Whether this WebView exposes Web Speech at all; the switch stays honest either way. */
-export function isSpeechRecognitionSupported(): boolean {
-  return Boolean(window.SpeechRecognition ?? window.webkitSpeechRecognition);
-}
-
-/**
- * Turns 语音输入 on or off. Turning it off aborts the live recognizer before the setting is
- * written, so a result that lands afterwards sees a closed session and is dropped instead of
- * submitting a command the user can no longer cancel.
- */
-export function setVoiceInputEnabled(
-  host: MenuMijiaWindowsApp,
-  enabled: boolean,
-  options?: { readonly persistSettings?: boolean; readonly render?: boolean },
-): void {
-  const persistSettings = options?.persistSettings ?? true;
-  const shouldRender = options?.render ?? true;
-  host.settings.voiceInputEnabled = enabled;
-  if (!enabled) {
-    abortVoiceInput(host);
-  }
-  if (persistSettings) {
-    host.saveSettings();
-  }
-  if (shouldRender) {
-    host.render();
-  }
-}
-
-export function toggleVoiceInput(host: MenuMijiaWindowsApp): void {
-  const state = hostState(host);
-  if (!isVoiceInputEnabled(host.settings)) {
-    // The mic entry is hidden while off; this also covers a stale click from a panel rendered
-    // before the switch flipped, and makes sure nothing keeps running.
-    abortVoiceInput(host);
-    return;
-  }
-  if (host.isListeningVoice) {
-    abortVoiceInput(host);
-    host.render();
-    return;
-  }
-
-  const SpeechCtor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-  if (!SpeechCtor) {
-    host.isShowingAssistantBar = true;
-    host.replyBanner = {
-      text: tr3(
-        "当前环境不支持在线语音识别（Web Speech API 不可用），请直接输入文字指令。",
-        "目前環境不支援線上語音辨識（Web Speech API 不可用），請直接輸入文字指令。",
-        "Online speech recognition (Web Speech API) is unavailable in this environment; please type your command.",
-      ),
-      source: t("语音提示"),
-    };
-    host.render();
-    host.root.querySelector<HTMLInputElement>("#command-input")?.focus();
-    return;
-  }
-
-  host.isShowingAssistantBar = true;
-  const startedRevision = host.sourceRevision;
-  const recognition = new SpeechCtor();
-  recognition.lang = speechLocale();
-  recognition.interimResults = true;
-  recognition.continuous = false;
-
-  let latestInterim = "";
-  let submittedFinal = false;
-  let hadError = false;
-
-  const normalizeSpokenCommand = (raw: string): string =>
-    correctSpeechTranscript(raw, { devices: host.devices, scenes: host.scenes, aliases: host.layout.aliases });
-
-  recognition.onresult = (event) => {
-    if (!isVoiceInputEnabled(host.settings)) return;
-    if (state.speechRecognition !== recognition || host.sourceRevision !== startedRevision) return;
-    let finalTranscript = "";
-    let interimTranscript = "";
-    const length = event.results?.length ?? 0;
-    for (let i = 0; i < length; i += 1) {
-      const item = event.results[i];
-      const piece = item?.[0]?.transcript ?? "";
-      if (!piece) continue;
-      if (item?.isFinal === true) {
-        finalTranscript += piece;
-      } else {
-        interimTranscript += piece;
-      }
-    }
-    const inputEl = host.root.querySelector<HTMLInputElement>("#command-input");
-    if (finalTranscript.trim()) {
-      submittedFinal = true;
-      latestInterim = "";
-      if (inputEl) inputEl.value = "";
-      const corrected = normalizeSpokenCommand(finalTranscript);
-      if (corrected) void host.handleNaturalCommand(corrected, false, true);
-      return;
-    }
-    if (interimTranscript) {
-      latestInterim = interimTranscript;
-      if (inputEl) {
-        inputEl.value = interimTranscript;
-      }
-    }
-  };
-  const finishRecognition = () => {
-    // A recognizer that was stopped and replaced must not end the session that replaced it.
-    if (state.speechRecognition !== recognition) return;
-    state.speechRecognition = null;
-    host.isListeningVoice = false;
-    invokeTauriVoid("set_pin_popover", { pin: shouldKeepPopoverPinned(host) });
-    host.render();
-  };
-  recognition.onerror = () => {
-    if (state.speechRecognition !== recognition) return;
-    hadError = true;
-    latestInterim = "";
-    const inputEl = host.root.querySelector<HTMLInputElement>("#command-input");
-    if (inputEl && !host.panelSearch.query) inputEl.value = "";
-    finishRecognition();
-  };
-  recognition.onend = () => {
-    if (state.speechRecognition !== recognition) return;
-    const pending =
-      !submittedFinal && !hadError && isVoiceInputEnabled(host.settings) && host.sourceRevision === startedRevision
-        ? normalizeSpokenCommand(latestInterim)
-        : "";
-    latestInterim = "";
-    const inputEl = host.root.querySelector<HTMLInputElement>("#command-input");
-    if (inputEl && !host.panelSearch.query) inputEl.value = "";
-    finishRecognition();
-    if (pending) {
-      submittedFinal = true;
-      void host.handleNaturalCommand(pending, false, true);
-    }
-  };
-
-  state.speechRecognition = recognition;
-  host.isListeningVoice = true;
-  // Pin before start() so OS mic permission dialogs or focus loss never collapse the popover.
-  invokeTauriVoid("set_pin_popover", { pin: true });
-  host.render();
-  try {
-    recognition.start();
-  } catch {
-    abortVoiceInput(host);
-    host.render();
-  }
 }
 
 export function isUndoHoverPaused(host: MenuMijiaWindowsApp): boolean {

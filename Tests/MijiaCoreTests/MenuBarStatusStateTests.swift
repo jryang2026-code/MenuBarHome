@@ -72,24 +72,6 @@ struct MenuBarStatusStateTests {
         #expect(!hazardWhileBlocked.usesTemplateRendering)
     }
 
-    @Test("Listening overrides the symbol to waveform while keeping badge semantics")
-    func iconStateListening() {
-        let listening = MenuBarIconState.resolve(MenuBarIconStateInput(
-            isListening: true,
-            activeDeviceCount: 1,
-            hasSafetyAlert: false,
-            panelHealth: .ok
-        ))
-        #expect(listening == MenuBarIconState(symbolName: "waveform", badge: .none))
-
-        let listeningWithAlert = MenuBarIconState.resolve(MenuBarIconStateInput(
-            isListening: true,
-            hasSafetyAlert: true,
-            panelHealth: .ok
-        ))
-        #expect(listeningWithAlert == MenuBarIconState(symbolName: "waveform", badge: .safetyAlert))
-    }
-
     // MARK: - MenuBarWidthStabilizer
 
     @Test("Width stabilizer reserves initial width and grows immediately without clipping")

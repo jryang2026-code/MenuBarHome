@@ -151,7 +151,6 @@ enum EmptyPanelDiagnosisPresenter {
             recentCrashTimestamps: crashTimestamps,
             extraSettings: [
                 L10n.tr("快捷键", "Shortcut") + ": " + HotkeyPreferences.load().displayString,
-                L10n.tr("本机语音", "On-device speech") + ": " + (store.prefersOnDeviceSpeech ? "on" : "off"),
             ],
             miHomeCount: store.hasMiSource ? store.homes.count : nil,
             miSharedHomeCount: store.hasMiSource ? store.homes.filter(\.isSharedHome).count : nil,

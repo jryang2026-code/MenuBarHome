@@ -194,7 +194,7 @@ fi
 
 # NSAllowsArbitraryLoads stays on on purpose: Home Assistant HLS camera streams, `.lan` hosts and
 # user DDNS addresses are often plain http, and ATS exceptions cannot name hosts known only at
-# runtime. Credentials are guarded in the app instead: the HA token and AI keys go only to https or
+# runtime. Credentials are guarded in the app instead: the HA token goes only to https or
 # LocalNetworkEndpoint addresses, and any other plain-http HA address needs per-address consent
 # (HAPlaintextConsent, #276).
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
@@ -257,8 +257,6 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <array>
         <string>_home-assistant._tcp</string>
     </array>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>用于通过语音指令直接控制米家智能家居设备。</string>
     <key>NSLocationUsageDescription</key>
     <string>用于读取当前 Wi-Fi 名称，以便按网络自动执行规则。</string>
     <key>NSLocationWhenInUseUsageDescription</key>
@@ -269,8 +267,6 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。</string>
     <key>NSCalendarsUsageDescription</key>
     <string>用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>用于将您的中文语音指令实时识别为智能家居控制动作。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
@@ -285,25 +281,21 @@ PLIST
 mkdir -p "$APP_DIR/Contents/Resources/zh-Hans.lproj"
 cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'STRINGS_ZH'
 "NSLocalNetworkUsageDescription" = "用于局域网自动发现并直连控制米家设备、实时摄像机、Home Assistant 及智能电视。";
-"NSMicrophoneUsageDescription" = "用于通过语音指令直接控制米家智能家居设备。";
 "NSLocationUsageDescription" = "用于读取当前 Wi-Fi 名称，以便按网络自动执行规则。";
 "NSLocationWhenInUseUsageDescription" = "用于读取当前 Wi-Fi 名称，以便按网络自动执行规则。";
 "NSFocusStatusUsageDescription" = "用于在专注模式切换时自动执行规则。";
 "NSCalendarsFullAccessUsageDescription" = "用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。";
 "NSCalendarsUsageDescription" = "用于在日历会议开始前自动执行规则，只读取事件开始时间，不修改日历。";
-"NSSpeechRecognitionUsageDescription" = "用于将您的语音指令实时识别为智能家居控制动作。";
 STRINGS_ZH
 
 mkdir -p "$APP_DIR/Contents/Resources/en.lproj"
 cat > "$APP_DIR/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS_EN'
 "NSLocalNetworkUsageDescription" = "Used to discover and control Xiaomi Home devices, live cameras, Home Assistant, and smart TVs directly on your local network.";
-"NSMicrophoneUsageDescription" = "Used to control your Xiaomi Home smart devices with voice commands.";
 "NSLocationUsageDescription" = "Used to read the current Wi-Fi network name so rules can run by network.";
 "NSLocationWhenInUseUsageDescription" = "Used to read the current Wi-Fi network name so rules can run by network.";
 "NSFocusStatusUsageDescription" = "Used to run rules when Focus mode changes.";
 "NSCalendarsFullAccessUsageDescription" = "Used to run rules before calendar meetings. Only event start times are read; calendar events are never modified.";
 "NSCalendarsUsageDescription" = "Used to run rules before calendar meetings. Only event start times are read; calendar events are never modified.";
-"NSSpeechRecognitionUsageDescription" = "Used to transcribe your voice commands into smart home actions in real time.";
 STRINGS_EN
 
 if [ -n "$MACOS_CERT_SHA1" ] && [ "$SIGN_IDENTITY" != "-" ]; then
@@ -319,7 +311,7 @@ if [ "$SIGN_IDENTITY" = "-" ]; then
     fi
     codesign --force --sign - "$APP_DIR"
 else
-    # 正式签名：开启 Hardened Runtime（苹果公证的前提），并声明麦克风、日历与定位权限。
+    # 正式签名：开启 Hardened Runtime（苹果公证的前提），并声明日历与定位权限。
     # 只有 Apple 签发的证书才向苹果申请时间戳；自签名证书没有 Apple 信任链，申请会失败。
     CODESIGN_ARGS=(--force --options runtime)
     if security find-certificate -c "$SIGN_IDENTITY" -p 2>/dev/null \

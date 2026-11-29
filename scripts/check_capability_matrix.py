@@ -102,17 +102,6 @@ CODE_ANCHORS = (
         },
     },
     {
-        "id": "voice",
-        "macos": {
-            "path": "Sources/MenuBarMijiaApp/AssistantCommandBar.swift",
-            "symbol": "SpeechRuntimeBridge",
-        },
-        "windows": {
-            "path": "windows/src/ui/appTypes.ts",
-            "symbol": "SpeechRecognitionInstance",
-        },
-    },
-    {
         "id": "local-command",
         "macos": {
             "path": "Sources/MijiaCore/LocalIntentParser.swift",
@@ -132,21 +121,10 @@ CODE_ANCHORS = (
         },
     },
     {
-        "id": "optional-ai",
-        "macos": {
-            "path": "Sources/MijiaCore/AssistantEndpoint.swift",
-            "symbol": "AssistantEndpoint",
-        },
-        "windows": {
-            "path": "windows/src/core/assistant/provider.ts",
-            "symbol": "parseAssistantEndpoint",
-        },
-    },
-    {
         "id": "proactive-suggestions",
         "macos": {
             "path": "Sources/MijiaCore/HomeStore+Assistant.swift",
-            "symbol": "maybeRefreshProactiveSuggestionsInBackground",
+            "symbol": "refreshProactiveSuggestionCacheIfStale",
         },
         "windows": {
             "path": "windows/src/ui/proactive.ts",

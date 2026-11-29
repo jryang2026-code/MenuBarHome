@@ -60,20 +60,15 @@ struct OnboardingChecklistTests {
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [], scenes: []))
         let first = HomeStore(provider: mock, defaults: defaults)
         #expect(first.onboardingMilestones.isEmpty)
-        #expect(first.askWhenUnsureBeforeAIActions)
 
         first.recordOnboardingMilestone(.searchedDevice)
         first.recordOnboardingMilestone(.searchedDevice)
         #expect(first.onboardingMilestones == [.searchedDevice])
         #expect(first.onboardingChecklist.isComplete(.searchDevice))
 
-        first.askWhenUnsureBeforeAIActions = false
-
         let second = HomeStore(provider: mock, defaults: defaults)
         #expect(second.onboardingMilestones == [.searchedDevice])
         #expect(second.onboardingChecklist.isComplete(.searchDevice))
-        #expect(second.askWhenUnsureBeforeAIActions == false)
-        #expect(second.aiConfirmationPolicy.askWhenUnsure == false)
     }
 
     @Test("All Off and its undo record the third step")

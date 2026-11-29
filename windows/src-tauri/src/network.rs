@@ -461,20 +461,6 @@ pub(crate) async fn native_http_bytes_with_scope(
     })
 }
 
-pub(crate) fn origin_from_endpoint(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let with_scheme = if trimmed.contains("://") {
-        trimmed.to_string()
-    } else {
-        format!("https://{trimmed}")
-    };
-    let url = reqwest::Url::parse(&with_scheme).ok()?;
-    url_origin(&url)
-}
-
 /// Validates a Home Assistant base URL (allowing reverse-proxy subpaths like `/hass` or `/ha/`)
 /// and returns `(origin, websocket_path)` while rejecting credentials, query, fragment, and dot segments.
 pub(crate) fn parse_ha_endpoint_parts(raw: &str, allow_schemeless: bool) -> Result<(String, String), String> {
@@ -552,34 +538,19 @@ pub(crate) fn ha_websocket_path(raw_path: &str) -> Result<String, String> {
     }
 }
 
-fn service_origin(raw: &str, is_assistant: bool) -> Result<Option<String>, String> {
+fn service_origin(raw: &str) -> Result<Option<String>, String> {
     if raw.trim().is_empty() {
         return Ok(None);
     }
-    if !is_assistant {
-        return parse_ha_endpoint_parts(raw, true)
-            .map(|(origin, _)| Some(origin))
-            .map_err(|_| format!("invalid configured endpoint: {raw}"));
-    }
-    origin_from_endpoint(raw)
-        .map(Some)
-        .ok_or_else(|| format!("invalid configured endpoint: {raw}"))
+    parse_ha_endpoint_parts(raw, true)
+        .map(|(origin, _)| Some(origin))
+        .map_err(|_| format!("invalid configured endpoint: {raw}"))
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct ServiceOrigins {
     /// Origin paired with whether its confirmation dialog needs the plaintext warning.
     pub(crate) origins: HashMap<String, bool>,
-    /// A public plaintext AI origin refused before confirmation.
-    pub(crate) rejected_assistant: Option<String>,
-}
-
-impl ServiceOrigins {
-    fn rejection(&self) -> Option<String> {
-        self.rejected_assistant
-            .as_deref()
-            .map(|origin| format!("AI 服务地址必须使用 https 或局域网地址：{origin}"))
-    }
 }
 
 const LOCAL_HOST_SUFFIXES: &[&str] = &[".local", ".lan", ".home.arpa", ".internal"];
@@ -610,29 +581,12 @@ fn origin_is_local_network(origin: &str) -> bool {
         .is_some_and(|host| is_local_network_host(&host))
 }
 
-/// Configured origins paired with whether their dialog needs a plaintext warning.
-///
-/// A public plaintext AI endpoint is left out and remembered for rejection, so an
-/// independently valid Home Assistant origin can still be authorized in the same save.
-pub(crate) fn requested_service_origins(
-    assistant_url: &str,
-    ha_url: &str,
-) -> Result<ServiceOrigins, String> {
+/// Configured Home Assistant origin paired with whether its dialog needs a plaintext warning.
+pub(crate) fn requested_service_origins(ha_url: &str) -> Result<ServiceOrigins, String> {
     let mut requested = ServiceOrigins::default();
-    for (raw, is_assistant) in [(assistant_url, true), (ha_url, false)] {
-        let Some(origin) = service_origin(raw, is_assistant)? else {
-            continue;
-        };
+    if let Some(origin) = service_origin(ha_url)? {
         let plaintext_warning = origin.starts_with("http://") && !origin_is_local_network(&origin);
-        if is_assistant && plaintext_warning {
-            requested.rejected_assistant = Some(origin);
-            continue;
-        }
-        requested
-            .origins
-            .entry(origin)
-            .and_modify(|warning| *warning |= plaintext_warning)
-            .or_insert(plaintext_warning);
+        requested.origins.insert(origin, plaintext_warning);
     }
     Ok(requested)
 }
@@ -710,46 +664,30 @@ fn confirm_novel_origins(
 
 pub(crate) fn decide_service_origins(
     current: &HashSet<String>,
-    assistant_url: &str,
     ha_url: &str,
     confirm: impl FnMut(&str, bool) -> bool,
 ) -> Result<HashSet<String>, String> {
-    let requested = requested_service_origins(
-        assistant_url,
-        ha_url,
-    )?;
-    let authorized = confirm_novel_origins(current, &requested, confirm)?;
-    if let Some(message) = requested.rejection() {
-        return Err(message);
-    }
-    Ok(authorized)
+    let requested = requested_service_origins(ha_url)?;
+    confirm_novel_origins(current, &requested, confirm)
 }
 
 pub(crate) fn authorize_service_endpoints(
-    assistant_url: &str,
     ha_url: &str,
     confirm: impl FnMut(&str, bool) -> bool,
 ) -> Result<(), String> {
     let current = allowed_origins_snapshot()?;
-    let requested = requested_service_origins(
-        assistant_url,
-        ha_url,
-    )?;
+    let requested = requested_service_origins(ha_url)?;
     let next = confirm_novel_origins(&current, &requested, confirm)?;
-    store_authorized(&next)?;
-    if let Some(message) = requested.rejection() {
-        return Err(message);
-    }
-    Ok(())
+    store_authorized(&next)
 }
 
-/// Shown when a plain-http origin outside the local network would carry a token or key (#277).
+/// Shown when a plain-http origin outside the local network would carry a token (#277).
 pub(crate) const PLAINTEXT_WARNING: &str =
-    "警告：这个地址使用明文 http，Home Assistant 令牌和 AI API Key 会以明文在网络上传输。";
+    "警告：这个地址使用明文 http，Home Assistant 令牌会以明文在网络上传输。";
 
 pub(crate) fn confirmation_message(origin: &str, plaintext_warning: bool) -> String {
     let mut text = format!(
-        "允许 MenuBarHome 连接这个地址吗？\n\n{origin}\n\n只有你在设置里填写的 Home Assistant 或 AI 服务地址才应该出现在这里。"
+        "允许 MenuBarHome 连接这个地址吗？\n\n{origin}\n\n只有你在设置里填写的 Home Assistant 地址才应该出现在这里。"
     );
     if plaintext_warning {
         text.push_str("\n\n");
@@ -794,15 +732,8 @@ pub(crate) fn user_confirms_origin(origin: &str, plaintext_warning: bool) -> boo
 }
 
 #[tauri::command]
-pub(crate) fn set_service_endpoints(
-    assistant_url: String,
-    ha_url: String,
-) -> Result<(), String> {
-    authorize_service_endpoints(
-        &assistant_url,
-        &ha_url,
-        user_confirms_origin,
-    )
+pub(crate) fn set_service_endpoints(ha_url: String) -> Result<(), String> {
+    authorize_service_endpoints(&ha_url, user_confirms_origin)
 }
 
 #[cfg(test)]
@@ -1117,7 +1048,7 @@ mod subpath_tests {
             "http://192.168.1.8:8123/\r\nha",
         ] {
             assert!(parse_ha_endpoint_parts(control, false).is_err(), "{control:?}");
-            assert!(requested_service_origins("", control).is_err(), "{control:?}");
+            assert!(requested_service_origins(control).is_err(), "{control:?}");
         }
         // Only the real `/api` suffix is stripped: a reverse proxy whose subpath is `/API` keeps it.
         assert_eq!(
@@ -1132,10 +1063,10 @@ mod subpath_tests {
             )
         );
 
-        let requested = requested_service_origins("", "https://home.example.com/hass/").unwrap();
+        let requested = requested_service_origins("https://home.example.com/hass/").unwrap();
         assert_eq!(requested.origins.get("https://home.example.com:443"), Some(&false));
 
-        let lan_requested = requested_service_origins("", "http://192.168.1.8:8123/ha/").unwrap();
+        let lan_requested = requested_service_origins("http://192.168.1.8:8123/ha/").unwrap();
         assert_eq!(lan_requested.origins.get("http://192.168.1.8:8123"), Some(&false));
 
         for invalid in [
@@ -1146,7 +1077,7 @@ mod subpath_tests {
             "https://home.example.com/hass/%2e%2e/admin",
         ] {
             assert!(parse_ha_endpoint_parts(invalid, false).is_err(), "{invalid}");
-            assert!(requested_service_origins("", invalid).is_err(), "{invalid}");
+            assert!(requested_service_origins(invalid).is_err(), "{invalid}");
         }
     }
 

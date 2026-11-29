@@ -130,8 +130,7 @@ export function computeUndoAvailability(
     };
   }
   const bannerUndoVisible = host.undoButtonVisible(now);
-  const shouldShowHeaderPill =
-    !bannerUndoVisible && !host.pendingCloudConsent && !host.isEditingLayout;
+  const shouldShowHeaderPill = !bannerUndoVisible && !host.isEditingLayout;
   return {
     isAvailable: true,
     shouldShowHeaderPill,

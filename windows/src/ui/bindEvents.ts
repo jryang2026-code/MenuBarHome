@@ -58,7 +58,6 @@ import { bindSensorHistoryEvents } from "./sensorHistoryView.js";
 import { syncSettingsSaveHint } from "./settingsEvents.js";
 import {
   rejectIfControlBlockedWhileLocked,
-  setVoiceInputEnabled,
   shouldKeepPopoverPinned,
 } from "./speechGuard.js";
 import { buildHostCapabilityContext, isDualSourceEnabled } from "./cloudRefresh.js";
@@ -292,10 +291,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
     bindPanelInput(host);
     host.root.querySelector("#btn-quick-drawer-toggle")?.addEventListener("click", () => {
       togglePanelQuickDrawer(host);
-    });
-    const micBtn = host.root.querySelector<HTMLButtonElement>("#btn-mic");
-    micBtn?.addEventListener("click", () => {
-      host.toggleVoiceInput();
     });
 
     host.root.querySelector("#btn-toggle-assistant")?.addEventListener("click", () => {
@@ -722,16 +717,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
     });
     host.root.querySelector<HTMLInputElement>("#settings-home-summary-row")?.addEventListener("change", (e) => {
       host.settings.showHomeSummaryRow = (e.target as HTMLInputElement).checked;
-      syncSettingsSaveHint(host, "auto-saved");
-      host.saveSettings();
-      host.render();
-    });
-
-    host.root.querySelector<HTMLInputElement>("#settings-voice-input")?.addEventListener("change", (e) => {
-      setVoiceInputEnabled(host, (e.target as HTMLInputElement).checked, {
-        persistSettings: false,
-        render: false,
-      });
       syncSettingsSaveHint(host, "auto-saved");
       host.saveSettings();
       host.render();

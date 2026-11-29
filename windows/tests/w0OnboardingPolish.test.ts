@@ -185,11 +185,11 @@ describe("W0-8 · onboarding address normalization, QR state and remaining guide
   it("keeps the guide's own sections free of inline styles (Nit-1/Nit-2)", async () => {
     await mountApp();
     assert.equal(document.querySelector(".cc-settings-sheet"), null);
+    assert.equal(document.querySelector("[data-onboarding-ai-section]"), null);
     for (const selector of [
       ".cc-sheet-header",
       '[data-onboarding-step="1"]',
       '[data-onboarding-step="4"]',
-      "[data-onboarding-ai-section]",
       ".cc-sheet-footer",
     ]) {
       assert.doesNotMatch(el(selector).outerHTML, /style="/, `${selector} is styled by class only`);

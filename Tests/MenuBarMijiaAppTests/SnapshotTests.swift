@@ -146,7 +146,7 @@ struct SnapshotTests {
     func settingsSnapshots() async throws {
         let fixture = try await SnapshotFixture(configuredHASource: false)
         defer { fixture.restore() }
-        for tab in [SettingsTab.general, .connection, .assistant, .appearance, .privacy, .about] {
+        for tab in [SettingsTab.general, .connection, .appearance, .privacy, .about] {
             assertRendered(
                 SettingsWindowView(store: fixture.store, selectedTab: tab)
                     .environment(\.colorScheme, .light)
@@ -237,21 +237,6 @@ struct SnapshotTests {
         column: Int = #column
     ) {
         _ = NSApplication.shared
-
-        let speech = SpeechInputController.shared
-        let savedListening = speech.isListening
-        let savedHoldToTalk = speech.isHoldToTalk
-        let savedDraft = speech.draft
-        let savedError = speech.errorMessage
-        speech.setPreviewState(isListening: false, isHoldToTalk: false, draft: "")
-        defer {
-            speech.setPreviewState(
-                isListening: savedListening,
-                isHoldToTalk: savedHoldToTalk,
-                draft: savedDraft,
-                errorMessage: savedError
-            )
-        }
 
         let hosting = NSHostingView(rootView: view.focusEffectDisabled())
         hosting.frame = NSRect(origin: .zero, size: size)
@@ -368,7 +353,6 @@ struct SnapshotFixture {
         defaults.set(TemperatureUnitPreference.celsius.rawValue, forKey: TemperatureUnitPreference.storageKey)
         defaults.set(false, forKey: "automatically_checks_for_updates")
         #expect(KeychainHelper.loadToken(defaults: defaults).isEmpty)
-        #expect(AssistantConfig.userStoredAPIKey(forBaseURL: AssistantConfig.defaultBaseURL, defaults: defaults).isEmpty)
         if let miSession {
             defaults.set(HomeBackend.xiaomiCloud.rawValue, forKey: "home_backend")
             guard MiSessionStore.save(miSession, defaults: defaults) else { throw MissingDefaults() }

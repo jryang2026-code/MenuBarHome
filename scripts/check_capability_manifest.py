@@ -13,7 +13,7 @@ ROOT_KEYS = frozenset({"schemaVersion", "hostCoreCapabilityMatrixIds", "capabili
 ENTRY_KEYS = frozenset({"id", "kind", "dependsOn", "defaultOnFreshInstall", "startupPolicy", "platforms", "capabilityMatrix"})
 EXPECTED_DEFAULTS: dict[str, bool] = {
     "xiaomi-cloud": False, "home-assistant": False,
-    "voice-input": False, "ai-assistant": False, "proactive-suggestions": True,
+    "proactive-suggestions": True,
     "event-automation": True, "sensor-history": True, "plug-energy": True, "camera-live": True,
     "light": True, "plug": True, "climate": True, "fan": True, "cover": True, "appliance": True, "fridge": True,
     "vacuum": True, "speaker": True, "tv": True, "camera": True, "sensor": True, "valve": True, "generic": True,
@@ -195,7 +195,7 @@ def run_self_test() -> int:
     expect_err(lambda m, _s, _t: m["capabilities"][0]["dependsOn"].append("ghost-id"), "未知 ID")
     expect_err(lambda m, _s, _t: m["capabilities"][0]["capabilityMatrix"]["rowIds"].append("ghost-doc"), "未知 ID")
     expect_err(lambda m, _s, _t: m["capabilities"].append(copy.deepcopy(m["capabilities"][0])), "重复 ID")
-    expect_err(lambda m, _s, _t: (m["capabilities"][2]["dependsOn"].append("ai-assistant"), m["capabilities"][3]["dependsOn"].append("voice-input")), "依赖环")
+    expect_err(lambda m, _s, _t: (m["capabilities"][2]["dependsOn"].append(m["capabilities"][3]["id"]), m["capabilities"][3]["dependsOn"].append(m["capabilities"][2]["id"])), "依赖环")
     expect_err(lambda _m, s, _t: s.pop("camera-live"), "缺映射")
     expect_err(lambda m, _s, _t: m["capabilities"][0]["capabilityMatrix"]["rowIds"].clear(), "缺映射")
     expect_err(lambda m, _s, _t: m["hostCoreCapabilityMatrixIds"].pop(), "缺映射")

@@ -36,10 +36,9 @@ enum PanelQuickDrawerPolicy {
         isExpanded: Bool,
         hasContent: Bool,
         isSearching: Bool,
-        isEditing: Bool,
-        isListening: Bool
+        isEditing: Bool
     ) -> Bool {
-        isExpanded && hasContent && !isSearching && !isEditing && !isListening
+        isExpanded && hasContent && !isSearching && !isEditing
     }
 }
 

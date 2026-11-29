@@ -24,25 +24,19 @@ struct PrivacyControlsTests {
         #expect(memory.phrases.isEmpty)
     }
 
-    @Test("Turning habit learning off stops recording; sharing, not learning, sends the summary")
+    @Test("Turning habit learning off stops recording")
     @MainActor
     func learningSwitch() async throws {
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [Self.ceiling], scenes: []))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.privacy.\(UUID().uuidString)")
         try await store.waitForTestSnapshot()
         #expect(store.isHabitLearningEnabled)
-        #expect(store.habitSharing == .off)
         _ = await store.runAssistantCommand("关闭书房吸顶灯")
         #expect(store.userHabitMemory.entries.count == 1)
-        #expect(store.buildAssistantContext(mention: .utterance("关闭书房吸顶灯")).habitSummary.isEmpty)
-
-        store.habitSharing = .on
-        #expect(store.buildAssistantContext(mention: .utterance("关闭书房吸顶灯")).habitSummary.contains("关闭书房吸顶灯"))
 
         store.isHabitLearningEnabled = false
         _ = await store.runAssistantCommand("打开书房吸顶灯")
         #expect(store.userHabitMemory.entries.count == 1)
-        #expect(store.buildAssistantContext(mention: .utterance("关闭书房吸顶灯")).habitSummary.contains("关闭书房吸顶灯"))
     }
 
     @Test("Privacy preferences persist across launches")
@@ -51,17 +45,13 @@ struct PrivacyControlsTests {
         let suite = "test.privacy.persist.\(UUID().uuidString)"
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [], scenes: []))
         let first = HomeStore(provider: mock, defaultsSuiteName: suite)
-        // Privacy-first default: on-device speech unless the user explicitly turned it off (#50).
-        #expect(first.prefersOnDeviceSpeech == true)
         first.isHabitLearningEnabled = false
-        first.prefersOnDeviceSpeech = false
         first.completeOnboarding()
         #expect(first.hasCompletedOnboarding == true)
         #expect(first.shouldShowOnboarding == false)
 
         let second = HomeStore(provider: mock, defaultsSuiteName: suite)
         #expect(second.isHabitLearningEnabled == false)
-        #expect(second.prefersOnDeviceSpeech == false)
         #expect(second.hasCompletedOnboarding == true)
 
         second.reopenOnboarding()

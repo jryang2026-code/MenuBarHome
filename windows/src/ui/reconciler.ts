@@ -9,7 +9,7 @@ import {
 } from "./motionSpring.js";
 import { renderPanel } from "./panelView.js";
 import { syncPanelSelection } from "./panelKeyboard.js";
-import { refreshHabitSharePreview, syncSettingsSaveHint } from "./settingsEvents.js";
+import { syncSettingsSaveHint } from "./settingsEvents.js";
 import { captureSettingsDraft, restoreSettingsDraft } from "./settingsViews.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 
@@ -1536,13 +1536,7 @@ export class PanelRenderPipeline {
       host.root.querySelector<HTMLElement>(".cc-sheet-body:not([data-exit-ghost])") ??
       host.root.querySelector<HTMLElement>(".cc-sheet:not([data-exit-ghost])");
     if (sheet) sheet.scrollTop = sheetScrollTop;
-    if (
-      restoreSettingsDraft(host.root, settingsDraft, (el, url) =>
-        host.syncKeyFieldWithEndpoint(el, url),
-      )
-    ) {
-      refreshHabitSharePreview(host);
-    }
+    restoreSettingsDraft(host.root, settingsDraft);
     if (settingsDraft) {
       syncSettingsSaveHint(host);
     }

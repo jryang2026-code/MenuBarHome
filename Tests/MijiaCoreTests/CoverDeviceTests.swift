@@ -48,13 +48,6 @@ struct CoverDeviceTests {
         #expect(store.menuBarText == "1开")
     }
 
-    @Test("Assistant active summary follows the ActiveDevice rule")
-    @MainActor
-    func activeSummariesIgnoreOpenCover() async throws {
-        let (store, _) = try await makeStore([Self.openCover])
-        #expect(store.buildAssistantContext(mention: .none).activeDevicesSummary == "全屋设备均关闭")
-    }
-
     @Test("全关 leaves an open cover alone")
     @MainActor
     func allOffIgnoresOpenCover() async throws {

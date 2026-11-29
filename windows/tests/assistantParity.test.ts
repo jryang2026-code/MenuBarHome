@@ -3,24 +3,14 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 import {
-  type AssistantContext,
-  buildIntentCatalog,
   DelayPhrase,
   IntentValidator,
   LocalIntentParser,
-  ModelIntentResolver,
   UndoPhrase,
 } from "../src/core/assistant.js";
 import type { SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
-
-const emptyCtx: AssistantContext = {
-  timeSummary: "",
-  environmentSummary: "",
-  activeDevicesSummary: "",
-  habitSummary: "",
-};
 
 function makeLight(overrides: Partial<SmartDevice> & { isOn?: boolean } = {}): SmartDevice {
   const { isOn = false, kind, ...rest } = overrides;
@@ -66,64 +56,15 @@ describe("Assistant cross-platform parity & hardening (F16, F18, F19, F20, F30h,
     assert.equal(DelayPhrase.formatDelay(5400), "1 小时 30 分钟");
   });
 
-  it("F18: buildIntentCatalog and LocalIntentParser separate same-named rooms from distinct roomIds", () => {
+  it("F18: LocalIntentParser separates same-named rooms from distinct roomIds", () => {
     const cn1 = makeLight({ id: "cn_l1", name: "吸顶灯", roomId: "account-cn/ke_ting", roomName: "客厅", isOn: true });
     const de1 = makeLight({ id: "de_l1", name: "吸顶灯", roomId: "account-de/ke_ting", roomName: "客厅", isOn: true });
-
-    const singlePerHome = buildIntentCatalog([cn1, de1], []);
-    assert.equal(singlePerHome.aliasToIds.get("room_lights:1"), undefined);
-
-    const cn2 = makeLight({ id: "cn_l2", name: "落地灯", roomId: "account-cn/ke_ting", roomName: "客厅", isOn: true });
-    const de2 = makeLight({ id: "de_l2", name: "落地灯", roomId: "account-de/ke_ting", roomName: "客厅", isOn: true });
-    const pairPerHome = buildIntentCatalog([cn1, cn2, de1, de2], []);
-    assert.deepEqual(pairPerHome.aliasToIds.get("room_lights:1"), ["cn_l1", "cn_l2"]);
-    assert.deepEqual(pairPerHome.aliasToIds.get("room_lights:2"), ["de_l1", "de_l2"]);
 
     assert.equal(LocalIntentParser.parse("关客厅的灯", [cn1, de1], []), null);
     const scoped = LocalIntentParser.parse("关客厅的灯", [cn1, de1], [], {
       panelRoom: { id: "account-cn/ke_ting", name: "客厅" },
     });
     assert.deepEqual(scoped?.intents, [{ targetId: "cn_l1", operation: { kind: "power", isOn: false } }]);
-  });
-
-  it("F20: chat suggestions preserve all group targets and deduplicate identical group intents", async () => {
-    const studyCeiling = makeLight({ id: "dev_study_ceiling", name: "书房吸顶灯", roomId: "study", roomName: "书房" });
-    const studyDesk = makeLight({ id: "dev_study_desk", name: "书房台灯", roomId: "study", roomName: "书房" });
-    const devices = [studyCeiling, studyDesk];
-    const resolver = new ModelIntentResolver(
-      { baseURL: "http://localhost:1234/v1", model: "local-chat", apiKey: "" },
-      async () => ({
-        status: 200,
-        headers: {},
-        body: JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  suggestions: [
-                    { device: "room_lights:1", op: "power", value: true, confidence: 88 },
-                    { device: "room_lights:1", op: "power", value: true, confidence: 72 },
-                  ],
-                }),
-              },
-            },
-          ],
-        }),
-      }),
-    );
-
-    const suggestions = await resolver.recommendProactiveSuggestions(devices, [], emptyCtx);
-    assert.deepEqual(suggestions, [
-      {
-        id: "chat:dev_study_ceiling:0",
-        title: "打开书房吸顶灯 等 2 台",
-        confidencePercent: 88,
-        intents: [
-          { targetId: "dev_study_ceiling", operation: { kind: "power", isOn: true } },
-          { targetId: "dev_study_desk", operation: { kind: "power", isOn: true } },
-        ],
-      },
-    ]);
   });
 
   it("F30h, F39 & F40: offline bare-category reply, FanSpeedMatcher parity, and consuming parser safety", () => {
@@ -191,93 +132,6 @@ describe("Assistant cross-platform parity & hardening (F16, F18, F19, F20, F30h,
     );
     assert.equal(deduped.length, 1);
   });
-
-  it("F41: extractFirstJSONObject and chat/SystemOne decoders resist non-JSON braces, <think>, and non-array fields", async () => {
-    assert.equal(
-      ModelIntentResolver.extractFirstJSONObject('Note {not json} result: {"reply":"ok","actions":[]} trailing {x}'),
-      '{"reply":"ok","actions":[]}',
-    );
-    assert.equal(
-      ModelIntentResolver.extractFirstJSONObject('<think>{"actions":[{"device":"d99"}]}</think>\n{"actions":[],"reply":"done"}'),
-      '{"actions":[],"reply":"done"}',
-    );
-    // Fallback when model puts valid JSON inside <think> and nothing after </think>.
-    assert.equal(
-      ModelIntentResolver.extractFirstJSONObject('<think>{"actions":[],"reply":"inside"}</think>'),
-      '{"actions":[],"reply":"inside"}',
-    );
-    assert.equal(ModelIntentResolver.extractFirstJSONObject('{"actions":[{"device":"d1"'), null);
-
-    const d1 = makeLight({ id: "l1", name: "书房灯" });
-    const catalog = buildIntentCatalog([d1], []);
-
-    // Non-array suggestions/actions must degrade cleanly instead of throwing TypeError (.forEach).
-    const nonArrayProactive = new ModelIntentResolver(
-      { baseURL: "http://localhost:1234/v1", model: "local-chat", apiKey: "" },
-      async () => ({
-        status: 200,
-        headers: {},
-        body: JSON.stringify({ choices: [{ message: { content: '{"suggestions":"none"}' } }] }),
-      }),
-    );
-    assert.deepEqual(await nonArrayProactive.recommendProactiveSuggestions([d1], [], emptyCtx), []);
-
-    const resolver = new ModelIntentResolver(
-      { baseURL: "http://localhost:1234/v1", model: "local-chat", apiKey: "" },
-      async () => ({
-        status: 200,
-        headers: {},
-        body: JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: 'Note {bad} {"actions":{"not":"array"},"suggestions":"nope","reply":"当前无需操作"}',
-              },
-            },
-          ],
-        }),
-      }),
-    );
-    const plan = await resolver.resolve("看看", [d1], []);
-    assert.deepEqual(plan.intents, []);
-    assert.deepEqual(plan.suggestions, []);
-    assert.equal(plan.reply, "当前无需操作");
-
-    // Empty string value or unit-suffixed numbers in chat actions.
-    const unitResolver = new ModelIntentResolver(
-      { baseURL: "http://localhost:1234/v1", model: "local-chat", apiKey: "" },
-      async () => ({
-        status: 200,
-        headers: {},
-        body: JSON.stringify({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  actions: [
-                    { device: "d1", op: "brightness", value: "" },
-                    { device: "d1", op: "brightness", value: "65%" },
-                  ],
-                  reply: "已调光",
-                }),
-              },
-            },
-          ],
-        }),
-      }),
-    );
-    const unitPlan = await unitResolver.resolve("调到65%", [d1], []);
-    assert.deepEqual(unitPlan.intents, [{ targetId: "l1", operation: { kind: "brightness", percent: 65 } }]);
-
-    // Extreme SystemOne probability clamps to 99.
-    const extremePlan = ModelIntentResolver.planFromSystemOne(
-      '{"answers":{"target":{"choice":"none","confidence":0.5},"op":{"choice":"power_on","confidence":0.5},"temp":{"choice":"none","confidence":0.5},"dev_d1":{"choice":"none","probabilities":{"none":0.55,"power_on":1e300},"confidence":0.55}}}',
-      catalog,
-      [d1],
-      [],
-    );
-    assert.equal(extremePlan.suggestions[0]?.confidencePercent, 99);
-  });
 });
 
 describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
@@ -318,7 +172,6 @@ describe("F16 Windows app naturalCommand undo-timer dispatch order", () => {
     await app.handleNaturalCommand(utterance);
     assert.match(app.replyBanner?.text ?? "", /^阅读灯：开着/);
     assert.deepEqual(app.pendingSuggestions, []);
-    assert.equal(app.pendingCloudConsent, null);
 
     await app.handleNaturalCommand("10分钟后阅读灯关了吗");
     assert.equal(app.replyBanner?.text, "定时查询仅支持查看当前状态");

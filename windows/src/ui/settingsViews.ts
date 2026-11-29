@@ -1,11 +1,3 @@
-import {
-  ASSISTANT_PROVIDER_PRESETS,
-  inferAssistantPreset,
-  isAiAssistantEnabled,
-  isProactiveSuggestionsEnabled,
-  listReadableHabits,
-  type HabitSequenceEntry,
-} from "../core/assistant.js";
 import { speechLocale, t, tr3 } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { quickActionTitle, trText } from "../core/quickActions.js";
@@ -20,8 +12,6 @@ import {
 import {
   getUpdateProgressForSettings,
   hasPendingMiVaultDeletion,
-  isSpeechRecognitionSupported,
-  isVoiceInputEnabled,
   type UpdateDownloadProgress,
 } from "./speechGuard.js";
 import { isPlainHttpRemoteEndpoint } from "./haEndpoint.js";
@@ -59,15 +49,13 @@ import {
   type ConnectionsAndDiagHost,
 } from "./connectionsAndDiagView.js";
 import { renderEnergySettingsSection, type HostEnergySession } from "./energySettingsView.js";
-import { readAskWhenUnsure } from "./settings.js";
 
-/** The five Settings categories aligned with macOS System Settings. */
-export type SettingsTab = "general" | "connection" | "assistant" | "safety" | "about";
+/** The four Settings categories aligned with macOS System Settings. */
+export type SettingsTab = "general" | "connection" | "safety" | "about";
 
 export function normalizeSettingsTab(raw: unknown): SettingsTab {
   switch (raw) {
     case "connection":
-    case "assistant":
     case "safety":
     case "about":
       return raw;
@@ -240,18 +228,6 @@ const SETTINGS_TABS: ReadonlyArray<SettingsTabSpec> = [
       ),
   },
   {
-    id: "assistant",
-    title: "AI 助手",
-    icon: SF_ICONS.sparkles,
-    color: "#705ce6",
-    subtitle: () =>
-      tr3(
-        "配置 AI 服务与建议偏好",
-        "設定 AI 服務與建議偏好",
-        "AI service and suggestion preferences",
-      ),
-  },
-  {
     id: "safety",
     title: "安全与提醒",
     icon: SF_ICONS.shieldCheck,
@@ -290,14 +266,10 @@ const DRAFT_VALUE_IDS: readonly string[] = [
   "settings-custom-home-title",
   "settings-ha-url",
   "settings-ha-token",
-  "settings-base-url",
-  "settings-model",
-  "settings-api-key",
-  "settings-habit-share-sample",
 ];
 
 /** Switches whose flipped state is a draft until 完成并保存 reads it. */
-const DRAFT_CHECK_IDS: readonly string[] = ["settings-habit", "settings-habit-share"];
+const DRAFT_CHECK_IDS: readonly string[] = [];
 
 export interface SettingsDraft {
   readonly values: ReadonlyArray<readonly [string, string]>;
@@ -330,17 +302,12 @@ export function captureSettingsDraft(root: HTMLElement): SettingsDraft | null {
   return { values, checks, openConnSections, unsavedConfirmOpen };
 }
 
-/**
- * Puts the drafts back after a re-render. Returns true when the habit-share sample carried text and
- * the preview under it therefore has to be recomputed.
- */
+/** Puts the drafts back after a re-render. */
 export function restoreSettingsDraft(
   root: HTMLElement,
   draft: SettingsDraft | null,
-  syncKeyField?: (apiKeyEl: HTMLInputElement, baseURL: string) => void,
-): boolean {
-  if (!draft) return false;
-  const hasKeyDraft = draft.values.some(([id]) => id === "settings-api-key");
+): void {
+  if (!draft) return;
   for (const [id, value] of draft.values) {
     const field = root.querySelector<HTMLInputElement>(`#${id}`);
     if (field) field.value = value;
@@ -370,22 +337,6 @@ export function restoreSettingsDraft(
       fillBtn.disabled = haUrlEl.value.trim().length > 0;
     }
   }
-  const baseEl = root.querySelector<HTMLInputElement>("#settings-base-url");
-  if (baseEl) {
-    const preset = inferAssistantPreset(baseEl.value);
-    const providerEl = root.querySelector<HTMLSelectElement>("#settings-ai-provider");
-    if (providerEl) providerEl.value = preset.id;
-    const restoreDefaultsBtn = root.querySelector<HTMLButtonElement>("#btn-restore-ai-provider-defaults");
-    if (restoreDefaultsBtn) restoreDefaultsBtn.hidden = preset.id === "custom";
-    const apiKeyEl = root.querySelector<HTMLInputElement>("#settings-api-key");
-    if (apiKeyEl) {
-      apiKeyEl.placeholder = preset.keyPlaceholder;
-      if (!hasKeyDraft && syncKeyField) {
-        syncKeyField(apiKeyEl, baseEl.value);
-      }
-    }
-  }
-  return (draft.values.find(([id]) => id === "settings-habit-share-sample")?.[1] ?? "") !== "";
 }
 
 export interface SettingsViewContext {
@@ -395,8 +346,6 @@ export interface SettingsViewContext {
   readonly moods?: readonly MoodSnapshot[];
   readonly availableUpdate: GitHubRelease | null;
   readonly activeTab: SettingsTab;
-  readonly apiKeyFor: (baseURL: string) => string;
-  readonly habitSequences: () => readonly HabitSequenceEntry[];
   readonly hotkeyNeedsHint: boolean;
   readonly hotkeyRegistrationError: string | null;
   readonly isPollingQR: boolean;
@@ -491,7 +440,6 @@ export interface SettingsViewContext {
               <div class="cc-sheet-body cc-settings-detail">
                 ${renderSettingsTabPanel(ctx, "general", renderGeneralPanel, activeTab)}
                 ${renderSettingsTabPanel(ctx, "connection", renderConnectionPanel, activeTab)}
-                ${renderSettingsTabPanel(ctx, "assistant", renderAssistantPanel, activeTab)}
                 ${renderSettingsTabPanel(ctx, "safety", renderSafetyPanel, activeTab)}
                 ${renderSettingsTabPanel(ctx, "about", renderAboutPanel, activeTab)}
               </div>
@@ -527,15 +475,6 @@ export function buildInactiveTabCacheKey(ctx: SettingsViewContext, tabId: Settin
       readCustomHomeTitle(ctx.settings), ctx.connDiagHost?.connDiagSession?.titleDraft,
       ctx.connDiagHost?.homeTitle, ctx.settings.selectedHomeId, ctx.connDiagHost?.homes.map((h) => [h.id, h.name]),
       hiddenDeviceIds(layout), layout?.aliases, layout?.roomAliases, ctx.devices.map((d) => [d.id, d.name, d.roomId, d.roomName]),
-    ]);
-  }
-  if (tabId === "assistant") {
-    return JSON.stringify([
-      t("服务商"),
-      ctx.settings.assistantBaseURL, ctx.settings.assistantModel, ctx.apiKeyFor(ctx.settings.assistantBaseURL),
-      readAskWhenUnsure(ctx.settings), ctx.settings.cloudConsentEndpoints, ctx.settings.habitLearningEnabled,
-      ctx.settings.habitShareEnabled, ctx.settings.learnedShortcuts, ctx.settings.habitEntries,
-      ctx.habitSequences(), ctx.devices.map((d) => [d.id, d.name]), (ctx.scenes ?? []).map((s) => [s.id, s.name]),
     ]);
   }
   return null;
@@ -753,20 +692,6 @@ function renderGeneralPanel(ctx: SettingsViewContext): string {
         <div class="cc-field cc-field-row" data-settings-anchor="homeSummaryRow">
           <label for="settings-home-summary-row">${t("面板顶部显示「我家现在」摘要行")}</label>
           <input id="settings-home-summary-row" type="checkbox" ${ctx.settings.showHomeSummaryRow ? "checked" : ""} />
-        </div>
-
-        <div class="cc-field cc-field-row" data-settings-anchor="voiceControl">
-          <div>
-            <label for="settings-voice-input">${t("语音输入")}</label>
-            ${
-              isSpeechRecognitionSupported()
-                ? ""
-                : `<p class="cc-field-hint" style="margin: 2px 0 0 0;">${ctx.escapeHtml(
-                    tr3("此电脑暂不支持语音识别", "此電腦暫不支援語音辨識", "Speech recognition isn't available on this PC"),
-                  )}</p>`
-            }
-          </div>
-          <input id="settings-voice-input" type="checkbox" ${isVoiceInputEnabled(ctx.settings) ? "checked" : ""} />
         </div>
       </div>
     </section>
@@ -1104,215 +1029,6 @@ function renderMiSessionNoteAndSignOut(ctx: SettingsViewContext): string {
   return `${expiryHint}<button type="button" class="cc-btn-secondary is-full" id="btn-signout-mi" ${ctx.isPollingQR ? "disabled" : ""}>${ctx.escapeHtml(t("退出米家登录"))}</button>`;
 }
 
-/** AI 与习惯: the decision model endpoint and everything the app learns from the user. */
-function renderAssistantPanel(ctx: SettingsViewContext): string {
-  const currentPreset = inferAssistantPreset(ctx.settings.assistantBaseURL);
-  const askWhenUnsure = readAskWhenUnsure(ctx.settings);
-  const sequences = ctx.habitSequences();
-  const readableHabits = listReadableHabits({
-    entries: ctx.settings.habitEntries,
-    sequences,
-    phrases: ctx.settings.learnedShortcuts.map((s) => ({ phrase: s.phrase, summary: s.reply })),
-    devices: ctx.devices,
-    scenes: ctx.scenes ?? [],
-  });
-
-  const aiEnabled = isAiAssistantEnabled(ctx.settings);
-  const advancedOpen =
-    currentPreset.id === "custom" ||
-    ctx.settings.assistantBaseURL.trim() === "" ||
-    ctx.settings.assistantModel.trim() === "";
-
-  return `
-    <div class="cc-field cc-field-row">
-      <div>
-        <label for="settings-ai-enabled">${t("启用 AI 助手")}</label>
-        <p class="cc-field-hint" id="settings-ai-off-hint" style="margin: 2px 0 0 0;" ${aiEnabled ? "hidden" : ""}>${t("仅本地解析，密钥保留")}</p>
-      </div>
-      <input id="settings-ai-enabled" type="checkbox" ${aiEnabled ? "checked" : ""} />
-    </div>
-
-    <div class="cc-field" data-settings-anchor="assistantProvider">
-      <label for="settings-ai-provider">${t("服务商")}</label>
-      <select id="settings-ai-provider" class="cc-input">
-        ${ASSISTANT_PROVIDER_PRESETS.map((preset) => {
-          const label =
-            preset.id === "custom"
-              ? tr3("自定义", "自訂", "Custom")
-              : preset.shortTitle;
-          return `<option value="${ctx.escapeHtml(preset.id)}" data-ai-preset="${ctx.escapeHtml(preset.id)}" ${currentPreset.id === preset.id ? "selected" : ""}>${ctx.escapeHtml(label)}</option>`;
-        }).join("")}
-      </select>
-    </div>
-
-    <div class="cc-field" data-settings-anchor="assistantAPIKey">
-      <label for="settings-api-key">API Key</label>
-      <input
-        id="settings-api-key"
-        class="cc-input"
-        type="password"
-        placeholder="${ctx.escapeHtml(currentPreset.keyPlaceholder)}"
-        value="${ctx.escapeHtml(ctx.apiKeyFor(ctx.settings.assistantBaseURL))}"
-      />
-    </div>
-
-    <div class="cc-field" data-settings-anchor="assistantTest">
-      <button type="button" class="cc-btn-secondary" id="btn-test-ai-connection">${ctx.escapeHtml(
-        tr3("测试连接", "測試連線", "Test Connection"),
-      )}</button>
-      <div id="settings-ai-test-status" class="cc-field-hint" style="margin-top: 4px;"></div>
-    </div>
-
-    <div class="cc-field cc-field-row" data-settings-anchor="proactiveSuggestions">
-      <label for="settings-proactive-enabled">${t("主动建议")}</label>
-      <input id="settings-proactive-enabled" type="checkbox" ${isProactiveSuggestionsEnabled(ctx.settings) ? "checked" : ""} />
-    </div>
-
-    <div class="cc-field cc-field-row" data-settings-anchor="askWhenUnsure">
-      <div>
-        <label for="settings-ask-when-unsure">${ctx.escapeHtml(
-          tr3("不确定时先问我", "不確定時先問我", "Ask Me When Unsure"),
-        )}</label>
-        <p class="cc-field-hint" style="margin: 2px 0 0 0;">${ctx.escapeHtml(
-          tr3("高风险操作仍需确认", "高風險操作仍需確認", "High-risk actions still ask first"),
-        )}</p>
-      </div>
-      <input id="settings-ask-when-unsure" type="checkbox" ${askWhenUnsure ? "checked" : ""} />
-    </div>
-
-    <p class="cc-field-hint" data-ai-cloud-notice>${ctx.escapeHtml(
-      tr3(
-        "本机听不懂的指令和主动建议，会连同设备名和状态发给 AI 服务；密钥存在本机",
-        "本機聽不懂的指令和主動建議，會連同裝置名稱和狀態傳給 AI 服務；金鑰存在本機",
-        "Commands this PC can't parse, and proactive suggestions, send device names and states to the AI service; keys are stored on this PC and sent only to that service",
-      ),
-    )}</p>
-
-    ${
-      ctx.settings.cloudConsentEndpoints.length > 0
-        ? `<div class="cc-field" data-settings-anchor="cloudConsent">
-      <label>${t("已允许发送到：{endpoints}", { endpoints: ctx.escapeHtml(ctx.settings.cloudConsentEndpoints.join("、")) })}</label>
-      <button type="button" class="cc-btn-secondary" id="btn-revoke-cloud">${t("撤销授权")}</button>
-    </div>`
-        : ""
-    }
-
-    <details class="cc-conn-secondary" data-conn-section="assistantAdvanced" ${advancedOpen ? "open" : ""}>
-      <summary class="cc-conn-secondary-summary">${ctx.escapeHtml(tr3("高级", "進階", "Advanced"))}</summary>
-
-    <div class="cc-field" data-settings-anchor="assistantBaseURL">
-      <label for="settings-base-url">${t("服务地址")}</label>
-      <input
-        id="settings-base-url"
-        class="cc-input"
-        type="text"
-        placeholder="https://openrouter.ai/api/v1"
-        value="${ctx.escapeHtml(ctx.settings.assistantBaseURL)}"
-      />
-    </div>
-
-    <div class="cc-field" data-settings-anchor="assistantModel">
-      <label for="settings-model">${t("模型")}</label>
-      <input
-        id="settings-model"
-        class="cc-input"
-        type="text"
-        value="${ctx.escapeHtml(ctx.settings.assistantModel)}"
-      />
-    </div>
-
-    <div class="cc-field">
-      <div class="cc-update-row" data-settings-anchor="assistantEnvImport" style="gap: 6px; flex-wrap: wrap;">
-        <button type="button" class="cc-inline-pill" id="btn-import-env-key">${ctx.escapeHtml(
-          tr3("从本机环境导入 Key", "從本機環境匯入 Key", "Import Key from Environment"),
-        )}</button>
-        <span id="settings-env-import-status" class="cc-field-hint" style="margin: 0;"></span>
-      </div>
-      <div class="cc-update-row" style="margin-top: 6px; gap: 6px; flex-wrap: wrap;">
-        <button type="button" class="cc-inline-pill" id="btn-restore-ai-provider-defaults" ${currentPreset.id === "custom" ? "hidden" : ""}>${ctx.escapeHtml(
-          tr3("恢复服务商默认值", "恢復服務商預設值", "Restore Provider Defaults"),
-        )}</button>
-        <button type="button" class="cc-inline-pill" id="btn-remove-ai-provider">${t("移除此服务商")}</button>
-      </div>
-    </div>
-
-    <div class="cc-field" data-settings-anchor="habitMemory">
-      <label class="cc-checkbox">
-        <input type="checkbox" id="settings-habit" ${ctx.settings.habitLearningEnabled ? "checked" : ""} />
-        <span>${t("学习使用习惯")}</span>
-      </label>
-      <div data-settings-anchor="habitShare">
-        <label class="cc-checkbox">
-          <input type="checkbox" id="settings-habit-share" ${ctx.settings.habitShareEnabled ? "checked" : ""} />
-          <span>${t("向 AI 附带习惯摘要")}</span>
-        </label>
-        <input id="settings-habit-share-sample" class="cc-input" type="text" aria-label="${ctx.escapeHtml(t("预览习惯摘要"))}" placeholder="${ctx.escapeHtml(t("输入一句话，预览附带的摘要"))}" />
-        <div id="settings-habit-share-preview">${t("不会发送习惯摘要")}</div>
-      </div>
-      ${
-        ctx.settings.learnedShortcuts.length > 0
-          ? `<div class="cc-timers-stack">
-              ${ctx.settings.learnedShortcuts
-                .map(
-                  (s, idx) => `
-                <div class="cc-timer-row">
-                  <span>「${ctx.escapeHtml(s.phrase)}」→ ${ctx.escapeHtml(s.reply)}</span>
-                  <button class="cc-inline-pill" data-del-habit="${idx}">${t("删除")}</button>
-                </div>
-              `,
-                )
-                .join("")}
-            </div>`
-          : ""
-      }
-      ${
-        ctx.settings.habitEntries.length > 0 || sequences.length > 0 || readableHabits.length > 0
-          ? `<div class="cc-timers-stack">
-              <div class="cc-timer-row" style="gap: 6px; flex-wrap: wrap;">
-                <span style="flex: 1;">${t("已学习 {count} 条习惯", {
-                  count: ctx.settings.habitEntries.length + sequences.length,
-                })}</span>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                  <button
-                    type="button"
-                    class="cc-inline-pill"
-                    id="btn-toggle-habit-items"
-                    aria-expanded="false"
-                    aria-controls="settings-habit-items-list"
-                  >${ctx.escapeHtml(
-                    tr3(
-                      `逐条查看 (${readableHabits.length})`,
-                      `逐條查看 (${readableHabits.length})`,
-                      `View Items (${readableHabits.length})`,
-                    ),
-                  )}</button>
-                  <button type="button" class="cc-inline-pill" id="btn-clear-habits">${t("清空")}</button>
-                </div>
-              </div>
-              <div id="settings-habit-items-list" hidden style="display: flex; flex-direction: column; gap: 4px; margin-top: 4px;">
-                ${readableHabits
-                  .map(
-                    (item) => `
-                  <div class="cc-timer-row" data-habit-item-row="${ctx.escapeHtml(item.id)}">
-                    <span>${ctx.escapeHtml(item.text)}</span>
-                    <button
-                      type="button"
-                      class="cc-inline-pill"
-                      data-forget-habit-id="${ctx.escapeHtml(item.id)}"
-                      title="${ctx.escapeHtml(tr3("忘掉这一条", "忘掉這一條", "Forget this habit"))}"
-                    >${t("删除")}</button>
-                  </div>`,
-                  )
-                  .join("")}
-              </div>
-            </div>`
-          : ""
-      }
-    </div>
-    </details>
-  `;
-}
-
 /** 安全与提醒: lock-screen blocking, scheduled commands, external URL control, high-risk writes, energy, automation/alerts, and All Off scope. */
 function renderSafetyPanel(ctx: SettingsViewContext): string {
   const allOffCandidates = ctx.devices.filter(
@@ -1472,9 +1188,9 @@ function renderAboutPanel(ctx: SettingsViewContext): string {
             )}</label>
             <p class="cc-field-hint" style="margin: 2px 0 0 0;">${ctx.escapeHtml(
               tr3(
-                "退出米家，清除 HA、AI 与本机集成密钥，回到示例家庭",
-                "登出米家，清除 HA、AI 與本機整合金鑰，回到範例家庭",
-                "Signs out of Xiaomi and clears HA, AI and local-integration keys, then returns to the demo home",
+                "退出米家，清除 HA 与本机集成密钥，回到示例家庭",
+                "登出米家，清除 HA 與本機整合金鑰，回到範例家庭",
+                "Signs out of Xiaomi and clears HA and local-integration keys, then returns to the demo home",
               ),
             )}</p>
           </div>
@@ -1491,9 +1207,9 @@ function renderAboutPanel(ctx: SettingsViewContext): string {
         >
           <span style="font-size: 12px;">${ctx.escapeHtml(
             tr3(
-              "确认退出并清除本机保存的所有账号会话、HA 密钥、全部 AI 密钥与本地桥接密钥？此操作不可撤销。",
-              "確認登出並清除本機儲存的所有帳號工作階段、HA 金鑰、全部 AI 金鑰與本機橋接金鑰？此操作無法復原。",
-              "Sign out and permanently delete all saved Xiaomi sessions, HA tokens, AI API keys, and local bridge tokens?",
+              "确认退出并清除本机保存的所有账号会话、HA 密钥与本地桥接密钥？此操作不可撤销。",
+              "確認登出並清除本機儲存的所有帳號工作階段、HA 金鑰與本機橋接金鑰？此操作無法復原。",
+              "Sign out and permanently delete all saved Xiaomi sessions, HA tokens, and local bridge tokens?",
             ),
           )}</span>
           <div style="display: flex; gap: 6px; margin-left: auto;">

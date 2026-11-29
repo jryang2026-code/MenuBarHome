@@ -330,7 +330,7 @@ struct DeviceTypeSelectionStoreTests {
         #expect(uncertain.capabilitySelection.enabledCategories == allTypes)
     }
 
-    @Test("Closing a type takes its cards off the panel, AI catalog and Raycast at once, before any refresh prunes them")
+    @Test("Closing a type takes its cards off the panel and local command targets at once, before any refresh prunes them")
     func closedTypeCardsLeaveImmediately() async throws {
         var activePlug = Self.plug
         if case .plug(var spec) = activePlug.kind {
@@ -340,14 +340,6 @@ struct DeviceTypeSelectionStoreTests {
         let store = try await makeStore(
             provider: MockHomeProvider(snapshot: Self.homeSnapshot(devices: [Self.light, activePlug, Self.leakSensor]))
         )
-        store.setAIAssistantEnabled(true)
-        let capturedBodies = CapturedBodies()
-        store.assistantResolverOverride = ModelIntentResolver(config: AssistantConfig(model: "glm-5.1"), transport: { request in
-            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
-            capturedBodies.append(body)
-            let ok = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": #"{"actions":[],"reply":""}"#]]]])
-            return (ok, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-        })
 
         let picked = allTypes.subtracting([.plug])
 
@@ -358,30 +350,13 @@ struct DeviceTypeSelectionStoreTests {
         #expect(!store.panelVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(store.filteredDevices.map(\.id).sorted() == [Self.leakSensor.id, Self.light.id].sorted())
 
-        _ = await store.runAssistantCommand("我要睡觉了")
-        let closedCatalog = try #require(capturedBodies.last)
-        #expect(!closedCatalog.contains(Self.plug.name))
-        #expect(closedCatalog.contains(Self.light.name))
-        #expect(!store.buildAssistantContext(mention: .none).activeDevicesSummary.contains(Self.plug.name))
-
         #expect(store.applyDeviceCategorySelection(allTypes) == .applied)
         #expect(store.categoryVisibleDevices.contains { $0.id == Self.plug.id })
         #expect(store.filteredDevices.contains { $0.id == Self.plug.id }, "reopening the type brings the card back")
         #expect(store.panelVisibleDevices.contains { $0.id == Self.plug.id })
-
-        _ = await store.runAssistantCommand("我要睡觉了")
-        let reopenedCatalog = try #require(capturedBodies.last)
-        #expect(reopenedCatalog.contains(Self.plug.name))
     }
 }
 
 private extension DeviceTypeSelectionOutcome {
     var isRefused: Bool { if case .refused = self { true } else { false } }
-}
-
-private final class CapturedBodies: @unchecked Sendable {
-    private let lock = NSLock()
-    private var bodies: [String] = []
-    func append(_ body: String) { lock.withLock { bodies.append(body) } }
-    var last: String? { lock.withLock { bodies.last } }
 }

@@ -2,16 +2,9 @@ import Foundation
 import Testing
 @testable import MijiaCore
 
-/// #113: the panel opens with four zero-delay local suggestions, and a configured model
-/// refreshes that cache silently whenever the time bucket or room climate changes.
+/// Local proactive suggestions populate immediately without network requests and refresh when context changes.
 @MainActor
 struct ProactiveSuggestionRefreshTests {
-    private actor CallCounter {
-        var count = 0
-        func increment() { count += 1 }
-        func value() -> Int { count }
-    }
-
     private static let ceiling = SmartDevice(
         id: "dev_ceiling", name: "客厅吸顶灯", roomId: "ke_ting", roomName: "客厅",
         model: "yeelink.light.ceiling20", isOnline: true,
@@ -55,139 +48,29 @@ struct ProactiveSuggestionRefreshTests {
         let mock = MockHomeProvider(snapshot: snapshot)
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.proactive.refresh.\(UUID().uuidString)")
         try await store.waitForTestSnapshot()
-        store.setAIAssistantEnabled(true)
         return (store, mock)
     }
 
-    @Test("Panel opens with four actionable suggestions and no network wait")
+    @Test("Panel opens with four actionable local suggestions and no network wait")
     func zeroDelayFill() async throws {
         let (store, _) = try await makeStore()
 
         store.presentAssistantBar()
 
         #expect(store.assistantSuggestions.count == 4)
-        #expect(store.isProactiveRecommending == false)
-        #expect(store.pendingCloudConsent == nil)
-    }
-
-    @Test("A configured model refreshes the cache silently in the background")
-    func backgroundRefreshUpdatesCacheSilently() async throws {
-        let (store, _) = try await makeStore()
-        store.homeBackend = .xiaomiCloud
-        let content = #"{"suggestions":[{"device":"d1","op":"power","value":false,"confidence":85}]}"#
-        store.assistantResolverOverride = ModelIntentResolver(config: AssistantConfig(
-            baseURL: "http://127.0.0.1:9/v1", model: "glm-5.1", apiKey: "test"
-        ), transport: { request in
-            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
-            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-        })
-
-        store.presentAssistantBar()
-        #expect(store.assistantSuggestions.count == 4, "the panel must not wait for the model")
-
-        await store.proactiveRefreshTask?.value
-
-        #expect(store.assistantSuggestions.map(\.id) == ["chat:dev_ceiling:0"])
-        // Silent: no thinking/done/failed state was surfaced for the refresh.
-        #expect(store.assistantState == .idle)
-        #expect(store.isProactiveRecommending == false)
-    }
-
-    @Test("The background refresh fires only when the ambient signature changes")
-    func signatureGatesRefreshes() async throws {
-        let (store, mock) = try await makeStore()
-        store.homeBackend = .xiaomiCloud
-        let counter = CallCounter()
-        let content = #"{"suggestions":[{"device":"d1","op":"power","value":false,"confidence":85}]}"#
-        store.assistantResolverOverride = ModelIntentResolver(config: AssistantConfig(
-            baseURL: "http://127.0.0.1:9/v1", model: "glm-5.1", apiKey: "test"
-        ), transport: { request in
-            await counter.increment()
-            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
-            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-        })
-
-        store.presentAssistantBar()
-        await store.proactiveRefreshTask?.value
-        #expect(await counter.value() == 1)
-
-        // Same context: no refresh.
-        #expect(store.maybeRefreshProactiveSuggestionsInBackground() == nil)
-
-        // A 1 °C room-temperature change crosses the signature threshold; the snapshot hook
-        // fires the refresh itself (#113).
-        let cooled = SynthesizedHome(
-            devices: [Self.ceiling, Self.floorLamp, Self.deskLamp, Self.ac, Self.plug],
-            environmentReadings: Self.readings(temperature: 28.0),
-            scenes: []
-        )
-        await mock.updateSnapshot(cooled)
-        for _ in 0..<50 where store.environmentReadings.first?.temperature != 28.0 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        await store.proactiveRefreshTask?.value
-        #expect(await counter.value() == 2)
-        // The same context again: no refresh.
-        #expect(store.maybeRefreshProactiveSuggestionsInBackground() == nil)
-    }
-
-    @Test("Background refresh never triggers the cloud consent prompt")
-    func backgroundNeverAsksForConsent() async throws {
-        let (store, _) = try await makeStore()
-        store.homeBackend = .xiaomiCloud
-        AssistantConfig(baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: "k")
-            .save(to: store.userDefaults)
-
-        let task = store.maybeRefreshProactiveSuggestionsInBackground()
-
-        #expect(task == nil)
-        #expect(store.pendingCloudConsent == nil)
         #expect(store.assistantState == .idle)
     }
 
-    @Test("A failed background refresh keeps the cache, stays silent, and retries after the cooldown")
-    func failedRefreshStaysSilent() async throws {
-        let (store, _) = try await makeStore()
-        store.homeBackend = .xiaomiCloud
-        store.assistantResolverOverride = ModelIntentResolver(config: AssistantConfig(
-            baseURL: "http://127.0.0.1:9/v1", model: "glm-5.1", apiKey: "test"
-        ), transport: { request in
-            (Data(), HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: nil)!)
-        })
-
-        store.presentAssistantBar()
-        await store.proactiveRefreshTask?.value
-
-        #expect(store.assistantSuggestions.count == 4, "the local cache survives a failed refresh")
-        #expect(store.assistantState == .idle)
-        #expect(store.isProactiveRecommending == false)
-        // The failed context is not marked served: it retries once the cooldown passes (Codex #116).
-        #expect(store.lastProactiveRefreshSignature == nil)
-        #expect(store.maybeRefreshProactiveSuggestionsInBackground() == nil, "throttled inside the cooldown")
-        store.proactiveRetryEarliest = .distantPast
-        #expect(store.maybeRefreshProactiveSuggestionsInBackground() != nil, "retries after the cooldown")
-    }
-
-    @Test("Switching homes invalidates the proactive signature for a fresh refresh")
+    @Test("Switching homes invalidates the proactive signature")
     func homeSwitchInvalidatesProactiveSignature() async throws {
         let (store, _) = try await makeStore()
         store.homeBackend = .xiaomiCloud
-        let content = #"{"suggestions":[{"device":"d1","op":"power","value":false,"confidence":85}]}"#
-        store.assistantResolverOverride = ModelIntentResolver(config: AssistantConfig(
-            baseURL: "http://127.0.0.1:9/v1", model: "glm-5.1", apiKey: "test"
-        ), transport: { request in
-            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
-            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-        })
 
         store.presentAssistantBar()
-        await store.proactiveRefreshTask?.value
         #expect(store.lastProactiveRefreshSignature != nil)
 
-        // A different Mi Home with the same ambient signature must still be refreshed (#116 re-review).
         store.selectMiHome("home-2")
         #expect(store.lastProactiveRefreshSignature == nil)
-        #expect(store.maybeRefreshProactiveSuggestionsInBackground() != nil, "the new home's context is not yet served")
     }
 
     @Test("Presenting the bar never clobbers a pending choice or a running command")

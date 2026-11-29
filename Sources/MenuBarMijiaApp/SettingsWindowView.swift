@@ -307,8 +307,6 @@ public struct SettingsWindowView: View {
                 store: store,
                 advancedConnections: $connectionAdvancedDisclosure
             )
-        case .assistant:
-            AssistantSettingsTab(store: store)
         case .privacy:
             PrivacySettingsTab(store: store, disclosure: $safetyDisclosure)
         case .about:
@@ -320,13 +318,12 @@ public struct SettingsWindowView: View {
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case connection
-    case assistant
     case appearance
     case privacy
     case about
 
     static var allCases: [SettingsTab] {
-        [.general, .connection, .assistant, .privacy, .about]
+        [.general, .connection, .privacy, .about]
     }
 
     var canonicalTab: SettingsTab {
@@ -339,7 +336,6 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return L10n.tr("常规", "General")
         case .connection: return L10n.tr("家居连接", "Connections")
-        case .assistant: return L10n.tr("AI 助手", "AI Assistant")
         case .appearance: return L10n.tr("外观", "Appearance")
         case .privacy: return L10n.tr("安全与提醒", "Safety & Alerts")
         case .about: return L10n.tr("关于与诊断", "About & Diagnostics")
@@ -692,22 +688,6 @@ private struct GeneralSettingsTab: View {
                     title: L10n.tr("操作声音反馈", "Play Feedback Sounds"),
                     isOn: $soundFeedbackEnabled
                 )
-
-                SettingsToggleRow(
-                    title: L10n.tr("语音输入", "Voice Input"),
-                    isOn: Binding(
-                        get: { store.enableVoiceInput },
-                        set: { store.enableVoiceInput = $0 }
-                    )
-                )
-
-                Text(L10n.tr(
-                    "按 V，或长按菜单栏图标、快捷键说话",
-                    "Press V, or hold the menu bar icon or shortcut, to speak"
-                ))
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
             }
 
             SettingsSection(title: L10n.tr("启动与快捷键", "Startup & Shortcuts")) {
@@ -1714,8 +1694,8 @@ private struct ConnectionSettingsTab: View {
             }
         } message: {
             Text(L10n.tr(
-                "只删除这条无法读取的记录（原始数据已另存备份），不会删除任何米家会话、Home Assistant 钥匙或 AI 密钥。之后账号会恢复显示；如仍想移除某个连接，请重新发起移除。",
-                "Only this unreadable record is deleted (a backup of the raw data is kept). No Xiaomi session, Home Assistant token, or AI key is deleted. Accounts reappear afterwards; to remove a connection, start the removal again."
+                "只删除这条无法读取的记录（原始数据已另存备份），不会删除任何米家会话或 Home Assistant 钥匙。之后账号会恢复显示；如仍想移除某个连接，请重新发起移除。",
+                "Only this unreadable record is deleted (a backup of the raw data is kept). No Xiaomi session or Home Assistant token is deleted. Accounts reappear afterwards; to remove a connection, start the removal again."
             ))
         }
     }
@@ -2019,19 +1999,6 @@ private struct ConnectionSettingsTab: View {
         }
         let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
-// MARK: - AI Assistant
-
-private struct AssistantSettingsTab: View {
-    let store: HomeStore
-
-    var body: some View {
-        let _ = store.effectiveLanguage
-        VStack(alignment: .leading, spacing: 16) {
-            AssistantSettingsSection(store: store)
-        }
     }
 }
 
@@ -2504,7 +2471,7 @@ private struct AboutSettingsTab: View {
                 }
                 refreshDiagnosticsPreviewIfNeeded()
             }
-            .alert(L10n.tr("退出米家并清除 HA 与 AI 密钥？", "Sign out of Xiaomi Home and clear HA and AI keys?"), isPresented: $confirmsRevoke) {
+            .alert(L10n.tr("退出米家并清除 HA 密钥？", "Sign out of Xiaomi Home and clear HA key?"), isPresented: $confirmsRevoke) {
                 Button(L10n.tr("取消", "Cancel"), role: .cancel) {}
                 Button(L10n.tr("退出并清除", "Sign Out & Clear"), role: .destructive) {
                     scanner.reset()
@@ -2513,8 +2480,8 @@ private struct AboutSettingsTab: View {
                 }
             } message: {
                 Text(L10n.tr(
-                    "米家会话、HA 访问密钥、AI 密钥与云端授权将从本机删除；摄像机与电视凭据、历史和偏好保留。",
-                    "Xiaomi Home sessions, the HA access token, AI keys and cloud consent are removed from this Mac; camera and TV credentials, history and preferences stay."
+                    "米家会话、HA 访问密钥与明文授权将从本机删除；摄像机与电视凭据、历史和偏好保留。",
+                    "Xiaomi Home sessions, the HA access token and plaintext consent are removed from this Mac; camera and TV credentials, history and preferences stay."
                 ))
             }
     }
@@ -2616,7 +2583,6 @@ private struct AboutSettingsTab: View {
 
     private var aboutPrivacy: some View {
         SettingsSection(title: L10n.tr("隐私", "Privacy")) {
-            privacyBullet(L10n.tr("语音只在本机识别时可完全离线；不支持的语种会提示改用苹果服务器。", "On-device speech stays on this Mac; unsupported languages say they fall back to Apple's servers."))
             privacyBullet(L10n.tr("诊断报告不含设备 ID、令牌、服务器地址或账号信息。", "Diagnostics never include device IDs, tokens, server addresses or account info."))
             privacyBullet(L10n.tr("演示模式完全离线，不发起任何网络请求。", "Demo mode is fully offline and sends no requests."))
             privacyBullet(L10n.tr("最近错误只记录次数与时间，不保存错误原文。", "Recent errors are counted by time only; the raw text is not stored."))
@@ -2802,7 +2768,7 @@ private struct AboutSettingsTab: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(L10n.tr("退出米家并清除 HA 与 AI 密钥", "Sign Out of Xiaomi Home & Clear HA and AI Keys"))
+                            Text(L10n.tr("退出米家并清除 HA 密钥", "Sign Out of Xiaomi Home & Clear HA Key"))
                                 .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
 
                             Text(L10n.tr(
@@ -2824,7 +2790,7 @@ private struct AboutSettingsTab: View {
                     .padding(.top, 6)
                 }
             } label: {
-                Text(L10n.tr("清除米家、HA 与 AI 凭据", "Clear Xiaomi Home, HA and AI credentials"))
+                Text(L10n.tr("清除米家与 HA 凭据", "Clear Xiaomi Home and HA credentials"))
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                     .foregroundStyle(DesignTokens.secondaryText)
             }
@@ -2891,7 +2857,6 @@ private struct AboutSettingsTab: View {
             recentCrashTimestamps: crashTimestamps,
             extraSettings: [
                 L10n.tr("快捷键", "Shortcut") + ": " + HotkeyPreferences.load().displayString,
-                L10n.tr("本机语音", "On-device speech") + ": " + (store.prefersOnDeviceSpeech ? "on" : "off"),
             ],
             miHomeCount: store.hasMiSource ? store.homes.count : nil,
             miSharedHomeCount: store.hasMiSource ? store.homes.filter(\.isSharedHome).count : nil,
