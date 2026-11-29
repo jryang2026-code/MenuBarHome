@@ -11,32 +11,22 @@ const windowsRoot = path.resolve(path.dirname(scriptPath), "..");
 const repoRoot = path.resolve(windowsRoot, "..");
 const usageText = "usage: npm --prefix windows run verify:ui -- [--require-chrome] [--no-build] [--dist <dir>] [--out-dir <dir>] [--chrome <bin>] [--self-test]";
 
-function scenario(id, panelHeight, height, interfaceLanguage, appearance, view, panelTheme = "fluent", customWidth = null) {
-  const width = customWidth ?? (panelTheme === "classic" ? 472 : 412);
-  return { id, panelTheme, panelHeight, width, height, interfaceLanguage, appearance, view };
+function scenario(id, panelHeight, height, interfaceLanguage, appearance, view, customWidth = null) {
+  const width = customWidth ?? 472;
+  return { id, panelHeight, width, height, interfaceLanguage, appearance, view };
 }
 
 export const SCENARIOS = [
-  scenario("standard-zh-hans-dark-all", "standard", 680, "zh-Hans", "dark", "all", "fluent"),
-  scenario("standard-zh-hans-light-all", "standard", 680, "zh-Hans", "light", "all", "fluent"),
-  scenario("standard-zh-hant-dark-room", "standard", 680, "zh-Hant", "dark", "room", "fluent"),
-  scenario("standard-en-light-subpage", "standard", 680, "en", "light", "subpage", "fluent"),
-  scenario("compact-zh-hans-dark-subpage", "compact", 580, "zh-Hans", "dark", "subpage", "fluent"),
-  scenario("compact-zh-hant-light-all", "compact", 580, "zh-Hant", "light", "all", "fluent"),
-  scenario("compact-en-dark-all", "compact", 580, "en", "dark", "all", "fluent"),
-  scenario("compact-en-light-room", "compact", 580, "en", "light", "room", "fluent"),
-  scenario("compact-zh-hans-dark-room-browse", "compact", 580, "zh-Hans", "dark", "roomBrowse", "fluent"),
-  scenario("narrow-190-zh-hans-dark-room-browse", "compact", 580, "zh-Hans", "dark", "roomBrowse", "fluent", 190),
-  scenario("classic-standard-zh-hans-dark-all", "standard", 680, "zh-Hans", "dark", "all", "classic"),
-  scenario("classic-standard-zh-hans-light-all", "standard", 680, "zh-Hans", "light", "all", "classic"),
-  scenario("classic-standard-zh-hant-dark-room", "standard", 680, "zh-Hant", "dark", "room", "classic"),
-  scenario("classic-standard-en-light-drawer", "standard", 680, "en", "light", "drawer", "classic"),
-  scenario("classic-compact-zh-hans-dark-drawer", "compact", 580, "zh-Hans", "dark", "drawer", "classic"),
-  scenario("classic-compact-zh-hant-light-all", "compact", 580, "zh-Hant", "light", "all", "classic"),
-  scenario("classic-compact-en-dark-all", "compact", 580, "en", "dark", "all", "classic"),
-  scenario("classic-compact-en-light-room", "compact", 580, "en", "light", "room", "classic"),
-  scenario("classic-standard-zh-hans-dark-room-browse", "standard", 680, "zh-Hans", "dark", "roomBrowse", "classic"),
-  scenario("classic-compact-en-light-room-browse", "compact", 580, "en", "light", "roomBrowse", "classic"),
+  scenario("classic-standard-zh-hans-dark-all", "standard", 680, "zh-Hans", "dark", "all"),
+  scenario("classic-standard-zh-hans-light-all", "standard", 680, "zh-Hans", "light", "all"),
+  scenario("classic-standard-zh-hant-dark-room", "standard", 680, "zh-Hant", "dark", "room"),
+  scenario("classic-standard-en-light-drawer", "standard", 680, "en", "light", "drawer"),
+  scenario("classic-compact-zh-hans-dark-drawer", "compact", 580, "zh-Hans", "dark", "drawer"),
+  scenario("classic-compact-zh-hant-light-all", "compact", 580, "zh-Hant", "light", "all"),
+  scenario("classic-compact-en-dark-all", "compact", 580, "en", "dark", "all"),
+  scenario("classic-compact-en-light-room", "compact", 580, "en", "light", "room"),
+  scenario("classic-standard-zh-hans-dark-room-browse", "standard", 680, "zh-Hans", "dark", "roomBrowse"),
+  scenario("classic-compact-en-light-room-browse", "compact", 580, "en", "light", "roomBrowse"),
 ];
 
 function approxEqual(actual, expected, tolerance = 0.75) {
@@ -45,8 +35,7 @@ function approxEqual(actual, expected, tolerance = 0.75) {
 
 export function evaluateSnapshot(snapshot, sc) {
   const failures = [];
-  const isClassic = sc.panelTheme === "classic";
-  const expectedWidth = sc.width ?? (isClassic ? 472 : 412), expectedHeight = sc.height, inset = 16;
+  const expectedWidth = sc.width ?? 472, expectedHeight = sc.height, inset = 16;
   const expectedPopoverWidth = expectedWidth - inset * 2, expectedPopoverHeight = expectedHeight - inset * 2;
   const expectedLight = sc.appearance === "light";
   if (snapshot.scenarioId !== sc.id) failures.push(`scenarioId must be ${sc.id} (got ${String(snapshot.scenarioId)})`);
@@ -64,29 +53,19 @@ export function evaluateSnapshot(snapshot, sc) {
   if (!pop || !approxEqual(pop.width, expectedPopoverWidth) || !approxEqual(pop.height, expectedPopoverHeight) || !approxEqual(pop.left, inset) || !approxEqual(pop.top, inset) || !approxEqual(pop.right, expectedWidth - inset) || !approxEqual(pop.bottom, expectedHeight - inset)) {
     failures.push(`.cc-popover must be ${expectedPopoverWidth}x${expectedPopoverHeight} at inset ${inset}px (got ${pop ? JSON.stringify(pop) : "null"})`);
   }
-  const islands = Array.isArray(snapshot.islands) ? snapshot.islands : [];
-  if (isClassic) {
-    if (snapshot.panelThemeAttr !== "classic") {
-      failures.push(`#app[data-panel-theme] must be "classic" (got ${String(snapshot.panelThemeAttr)})`);
-    }
-    if (snapshot.isUnifiedPopover !== true) {
-      failures.push(`.cc-popover.cc-rim.is-unified-popover must be true in classic (got ${String(snapshot.isUnifiedPopover)})`);
-    }
-    const islandCount = snapshot.islandDomCount ?? islands.length;
-    if (islandCount !== 0 || islands.length !== 0) {
-      failures.push(`classic theme must render zero .win-island nodes (got ${String(islandCount)})`);
-    }
-    for (const slider of Array.isArray(snapshot.liquidSliders) ? snapshot.liquidSliders : []) {
-      if (!slider || typeof slider.height !== "number" || slider.height < 24) {
-        failures.push(`.cc-liquid-slider height must be >= 24px (got ${JSON.stringify(slider)})`);
-      }
-    }
-  } else {
-    if (islands.length === 0) failures.push("expected at least one visible .win-island");
-    for (const island of islands) {
-      if (island.left < inset - 0.75 || island.right > expectedWidth - inset + 0.75 || island.top < inset - 0.75 || island.bottom > expectedHeight - inset + 0.75) {
-        failures.push(`.win-island (${island.className}) overflows [16, ${expectedWidth - 16}]x[16, ${expectedHeight - 16}]: ${JSON.stringify(island)}`);
-      }
+  if (snapshot.panelThemeAttr !== null) {
+    failures.push(`#app[data-panel-theme] must be absent (got ${String(snapshot.panelThemeAttr)})`);
+  }
+  if (snapshot.isUnifiedPopover !== true) {
+    failures.push(`.cc-popover.cc-rim.is-unified-popover must be true (got ${String(snapshot.isUnifiedPopover)})`);
+  }
+  const islandCount = snapshot.islandDomCount ?? 0;
+  if (islandCount !== 0) {
+    failures.push(`classic panel must render zero .win-island nodes (got ${String(islandCount)})`);
+  }
+  for (const slider of Array.isArray(snapshot.liquidSliders) ? snapshot.liquidSliders : []) {
+    if (!slider || typeof slider.height !== "number" || slider.height < 24) {
+      failures.push(`.cc-liquid-slider height must be >= 24px (got ${JSON.stringify(slider)})`);
     }
   }
   if (typeof snapshot.documentElementScrollWidth !== "number" || snapshot.documentElementScrollWidth > expectedWidth) {
@@ -108,17 +87,6 @@ export function evaluateSnapshot(snapshot, sc) {
     failures.push(`.cc-scroll-area height (${String(snapshot.scrollAreaHeight)}px) is below minimum ${minScrollHeight}px for ${expectedWidth}x${expectedHeight}px flyout`);
   }
   if (sc.view === "room" && snapshot.activeRoomId !== "room_living") failures.push(`room view did not activate room_living (activeRoomId=${String(snapshot.activeRoomId)})`);
-  if (sc.view === "subpage") {
-    const sub = snapshot.subpage;
-    if (!sub || sub.mounted !== true) failures.push('.cc-tile.is-subpage[data-tile-id="light.living_ceiling"] did not mount');
-    else {
-      for (const [name, box] of Object.entries(sub.hiddenControls ?? {})) {
-        if (!box || box.width !== 0 || box.height !== 0 || box.display !== "none") failures.push(`subpage background control ${name} must be display:none and 0x0 (got ${JSON.stringify(box)})`);
-      }
-      if ((sub.visibleSiblingTileCount ?? 0) !== 0) failures.push(`subpage must hide all non-subpage .cc-tile nodes (visibleSiblingTileCount=${sub.visibleSiblingTileCount})`);
-      if (!sub.backButton || sub.backButton.width <= 0 || sub.backButton.height <= 0) failures.push(`subpage back button must be visible with non-zero bounds (got ${JSON.stringify(sub.backButton)})`);
-    }
-  }
   if (sc.view === "drawer") {
     const drw = snapshot.drawer;
     if (!drw || drw.mounted !== true || drw.isExpanded !== true) {
@@ -424,7 +392,6 @@ function buildInitScript(sc) {
         }
       : null,
     cachedXiaomiDevices: isRoomBrowse ? buildRoomBrowseSeedDevices() : [],
-    panelTheme: sc.panelTheme ?? "fluent",
     interfaceLanguage: sc.interfaceLanguage,
     appearance: sc.appearance,
     panelHeight: sc.panelHeight,
@@ -461,9 +428,6 @@ function buildSnapshotExpression(sc) {
     if (view === "room") {
       const pill = document.querySelector('.cc-room-pill[data-room-id="room_living"]');
       if (pill && !pill.classList.contains("is-active")) pill.click();
-    } else if (view === "subpage") {
-      const expandBtn = document.querySelector('[data-expand-device="light.living_ceiling"]');
-      if (expandBtn && !document.querySelector('.cc-tile.is-subpage[data-tile-id="light.living_ceiling"]')) expandBtn.click();
     } else if (view === "drawer") {
       const expandBtn = document.querySelector('[data-expand-device="light.living_ceiling"]');
       if (expandBtn && !document.querySelector('.cc-tile[data-tile-id="light.living_ceiling"] .cc-expander-grid')) expandBtn.click();
@@ -477,30 +441,15 @@ function buildSnapshotExpression(sc) {
     }
     const app = document.getElementById("app"), popover = document.querySelector(".cc-popover"), scrollArea = document.querySelector(".cc-scroll-area");
     const islandDomCount = document.querySelectorAll(".win-island").length;
-    const islands = Array.from(document.querySelectorAll(".win-island")).filter((el) => effectiveDisplay(el) !== "none" && el.getBoundingClientRect().height > 0).map((el) => ({ className: el.className, ...roundRect(el) }));
     const liquidSliders = Array.from(document.querySelectorAll(".cc-liquid-slider")).filter((el) => effectiveDisplay(el) !== "none" && el.getBoundingClientRect().width > 0).map((el) => roundRect(el));
     const chromeLabels = [];
-    for (const selector of [".cc-home-title", ".cc-footer-label", ".cc-subpage-back", ".win-subpage-back"]) {
+    for (const selector of [".cc-home-title", ".cc-footer-label"]) {
       for (const el of document.querySelectorAll(selector)) {
         const r = el.getBoundingClientRect();
         if (effectiveDisplay(el) !== "none" && r.width > 0 && r.height > 0) chromeLabels.push({ selector, text: (el.textContent || "").trim(), clientWidth: el.clientWidth, scrollWidth: el.scrollWidth });
       }
     }
     const activeRoomPill = document.querySelector(".cc-room-pill.is-active");
-    let subpage = null;
-    if (view === "subpage") {
-      const subEl = document.querySelector('.cc-tile.is-subpage[data-tile-id="light.living_ceiling"]'), hiddenControls = {};
-      for (const sel of ["#command-input", '.cc-room-pill[data-room-id="room_living"]', ".win-slider-deck"]) {
-        const el = document.querySelector(sel), r = roundRect(el);
-        hiddenControls[sel] = { width: r ? r.width : 0, height: r ? r.height : 0, display: el ? effectiveDisplay(el) : "none" };
-      }
-      const visibleSiblingTileCount = Array.from(document.querySelectorAll(".cc-scroll-area .cc-tile:not(.is-subpage)")).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return effectiveDisplay(el) !== "none" || r.width > 0 || r.height > 0;
-      }).length;
-      const backBtn = document.querySelector("#btn-subpage-back, .cc-subpage-back, .win-subpage-back");
-      subpage = { mounted: Boolean(subEl && effectiveDisplay(subEl) !== "none" && subEl.getBoundingClientRect().height > 0), hiddenControls, visibleSiblingTileCount, backButton: roundRect(backBtn) };
-    }
     let drawer = null;
     if (view === "drawer") {
       const tileEl = document.querySelector('.cc-tile[data-tile-id="light.living_ceiling"]');
@@ -547,13 +496,13 @@ function buildSnapshotExpression(sc) {
       schemeLight: Boolean(popover && popover.classList.contains("scheme-light")),
       isNativeHost: Boolean(app && app.classList.contains("is-native-host")),
       isParked: Boolean(app && app.classList.contains("is-parked")), appRect: roundRect(app), popoverRect: roundRect(popover),
-      islandDomCount, islands, liquidSliders,
+      islandDomCount, liquidSliders,
       documentElementScrollWidth: document.documentElement.scrollWidth,
       horizontalOverflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
       scrollAreaOverflowX: Boolean(scrollArea && scrollArea.scrollWidth > scrollArea.clientWidth + 1),
       chromeLabels,
       scrollAreaHeight: scrollArea ? round(scrollArea.getBoundingClientRect().height) : 0,
-      activeRoomId: activeRoomPill ? activeRoomPill.getAttribute("data-room-id") : null, subpage, drawer, roomBrowse,
+      activeRoomId: activeRoomPill ? activeRoomPill.getAttribute("data-room-id") : null, drawer, roomBrowse,
     };
   })()`;
 }
@@ -764,7 +713,6 @@ async function main() {
           snapshot.readyState === "complete" &&
           snapshot.popoverRect?.height > 0 &&
           (sc.view !== "room" || snapshot.activeRoomId === "room_living") &&
-          (sc.view !== "subpage" || snapshot.subpage?.mounted === true) &&
           (sc.view !== "drawer" || snapshot.drawer?.mounted === true) &&
           (sc.view !== "roomBrowse" || snapshot.roomBrowse?.mounted === true)
         ) break;

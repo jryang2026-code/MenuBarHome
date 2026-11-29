@@ -1406,9 +1406,6 @@ export function buildActivityFeed(
     });
   }
 
-  if (items.length <= 1 && host.settings.panelTheme !== "classic") {
-    center.isExpanded = false;
-  }
   return items;
 }
 
@@ -1601,30 +1598,6 @@ function renderPeekBackplates(totalCount: number): string {
   return plates.join("");
 }
 
-export function renderActivityStack(host: MenuMijiaWindowsApp, nowMs = Date.now(), interleavedHtml = ""): string {
-  const items = buildActivityFeed(host, nowMs);
-  if (items.length === 0) {
-    if (interleavedHtml === "") return "";
-    return `<section class="cc-activity-stack is-expanded" data-activity-stack data-activity-count="0" data-activity-expanded="false">${interleavedHtml}</section>`;
-  }
-  const tiered = partitionActivityFeed(host, items);
-  syncOrdinaryExpansion(host, tiered.ordinary);
-  const pinnedHtml = tiered.pinned
-    .map((item) => renderSingleActivityRow(host, item, { stackCount: tiered.pinned.length, showStackControls: false }))
-    .join("");
-  const ordinaryHtml = tiered.ordinary.length > 0 ? renderOrdinaryAlertCapsule(host, tiered.ordinary) : "";
-  if (tiered.pinned.length === 1 && tiered.ordinary.length === 0 && interleavedHtml === "") {
-    return `<section class="cc-activity-stack" data-activity-stack data-activity-count="1" data-activity-expanded="false">${pinnedHtml}</section>`;
-  }
-  const ordinaryExpanded = getHostActivityCenter(host).ordinaryExpanded;
-  // Pinned alerts first, then the never-auto-run missed timers, then the foldable ordinary capsule.
-  return `<section class="cc-activity-stack is-expanded cc-activity-stack--tiered" data-activity-stack data-activity-count="${items.length}" data-activity-expanded="${ordinaryExpanded}" data-activity-tiered="true">
-    ${pinnedHtml ? `<div class="cc-activity-stack-list" style="display:flex;flex-direction:column;gap:6px;">${pinnedHtml}</div>` : ""}
-    ${interleavedHtml}
-    ${ordinaryHtml}
-  </section>`;
-}
-
 interface UpperCardFactory {
   readonly id: string;
   readonly kind: UpperStackCardKind;
@@ -1634,8 +1607,7 @@ interface UpperCardFactory {
 
 /**
  * #104: returns the aliased wall-switch device when an active, current-revision primary-power
- * `pendingHighRisk` confirmation should offer «这是灯，以后不再询问». Shared by Fluent `liveBanner`
- * and Classic `reply:banner` so both themes apply identical eligibility rules.
+ * `pendingHighRisk` confirmation should offer «这是灯，以后不再询问».
  */
 export function primaryPowerSwitchLightMarkDevice(
   host: MenuMijiaWindowsApp,
@@ -1721,7 +1693,12 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
   const undoDismissKey = host.lastUndoAction ? `undo:${host.lastUndoAction.expiresAtMs}:${host.lastUndoAction.summary}` : "";
   let replyConsumedByUndo = false;
   let manualUndoRendered = false;
-  if (undoState.isAvailable && host.lastUndoAction && !center.dismissedActivityIds.has(undoDismissKey)) {
+  if (
+    undoState.isAvailable &&
+    host.undoButtonVisible(nowMs) &&
+    host.lastUndoAction &&
+    !center.dismissedActivityIds.has(undoDismissKey)
+  ) {
     const reply = host.replyBanner;
     const mergeReply = Boolean(reply && !reply.isError && host.pendingHighRisk === null);
     if (mergeReply) replyConsumedByUndo = true;
@@ -1750,7 +1727,7 @@ function buildUpperCardFactories(host: MenuMijiaWindowsApp, nowMs = Date.now()):
     else factories.push(replyFactory);
   }
   if (host.pendingSuggestions.length > 0) {
-    factories.push(wrapCard("suggestions:pending", "suggestions", true, "cc-feedback-card", (btns) => `<div class="cc-feedback-row"><div class="cc-suggestion-row" style="flex:1;">${host.pendingSuggestions.map((item) => `<button class="cc-inline-pill" data-suggestion-id="${host.escapeHtml(item.id)}">${host.escapeHtml(item.title)}${item.confidencePercent !== null ? ` · ${item.confidencePercent}%` : ""}</button>`).join("")}</div>${btns}</div>`, " data-quick-drawer-item"));
+    factories.push(wrapCard("suggestions:pending", "suggestions", true, "cc-feedback-card", (btns) => `<div class="cc-feedback-row"><div class="cc-suggestion-row" style="flex:1;">${host.pendingSuggestions.map((item) => `<button class="cc-inline-pill" data-suggestion-id="${host.escapeHtml(item.id)}">${host.escapeHtml(item.title)}${item.confidencePercent !== null ? ` · ${item.confidencePercent}%` : ""}</button>`).join("")}</div>${btns}</div>`));
   }
   if (host.pendingSuggestions.length === 0) {
     const items = host.currentProactiveSuggestions();
@@ -1777,7 +1754,11 @@ export function collectUpperStackCards(host: MenuMijiaWindowsApp, nowMs = Date.n
 export function classicStackForcedExpanded(host: MenuMijiaWindowsApp, nowMs = Date.now()): boolean {
   const leading = host.haConnectionError ? 1 : 0;
   const pinned = partitionActivityFeed(host, buildActivityFeed(host, nowMs)).pinned.length;
-  return leading + pinned > 1;
+  return (
+    leading + pinned > 1 ||
+    Boolean(host.replyBanner?.isError) ||
+    host.pendingSuggestions.length > 0
+  );
 }
 
 export function renderClassicUnifiedUpperStack(host: MenuMijiaWindowsApp, nowMs = Date.now()): string {
@@ -1832,8 +1813,7 @@ export function dismissActivityById(host: MenuMijiaWindowsApp, activityId: strin
     }
   }
   const feed = buildActivityFeed(host);
-  const remaining = host.settings.panelTheme === "classic" ? collectUpperStackCards(host).length : feed.length;
-  if (remaining <= 1) center.isExpanded = false;
+  if (collectUpperStackCards(host).length <= 1) center.isExpanded = false;
   syncOrdinaryExpansion(host, partitionActivityFeed(host, feed).ordinary);
 }
 
@@ -1846,9 +1826,7 @@ export function dismissAllActivities(host: MenuMijiaWindowsApp): void {
   }
   center.recentSafetyAlerts = [];
   center.doorbellCoordinator.clearAll();
-  if (host.settings.panelTheme === "classic") {
-    for (const id of ["undo:manual", "proactive:suggestions", "reply:banner", "suggestions:pending"]) dismissActivityById(host, id);
-  }
+  for (const id of ["undo:manual", "proactive:suggestions", "reply:banner", "suggestions:pending"]) dismissActivityById(host, id);
   center.isExpanded = false;
   center.ordinaryExpanded = false;
 }
@@ -2011,11 +1989,6 @@ export function bindActivityStackAfterRender(host: MenuMijiaWindowsApp): void {
   }
 
   bindUnifiedUpperStack(host);
-
-  const hideBtn = host.root.querySelector<HTMLButtonElement>("#btn-hide-panel");
-  if (hideBtn) {
-    hideBtn.addEventListener("click", () => hideActivitySurfaces(host));
-  }
 
   const hostWithActivity = host as HostWithActivity;
   if (!hostWithActivity.activityWindowLifecycleAbort) {

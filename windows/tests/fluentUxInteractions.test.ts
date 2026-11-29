@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
 import { setLanguage } from "../src/core/i18n.js";
@@ -163,37 +162,34 @@ describe("Fluent UX & Interaction Holistic Contract", () => {
     assert.equal(document.activeElement, saveBtn);
   });
 
-  it("Alt+ArrowLeft inside an L2 subpage exits L2 and restores focus to the opener button", () => {
-    const app = startDemoApp({ panelTheme: "fluent" });
+  it("Alt+ArrowLeft collapses an expanded inline drawer and restores focus to the opener button", () => {
+    const app = startDemoApp();
     const expandBtn = element<HTMLButtonElement>('[data-expand-device="light.living_ceiling"]');
     expandBtn.focus();
     expandBtn.click();
 
     assert.equal(app.expandedDeviceId, "light.living_ceiling");
-    assert.ok(document.querySelector(".cc-tile.is-subpage"));
+    assert.ok(document.querySelector('[data-tile-id="light.living_ceiling"] .cc-expander-grid'));
 
     const altLeft = dispatchWindowKey("ArrowLeft", { altKey: true });
     assert.equal(altLeft.defaultPrevented, true);
     assert.equal(app.expandedDeviceId, null);
-    assert.equal(document.querySelector(".cc-tile.is-subpage"), null);
+    assert.equal(
+      Boolean(document.querySelector('[data-tile-id="light.living_ceiling"] .cc-expander-grid:not([data-exit-ghost])')),
+      false,
+    );
 
     const restoredBtn = element<HTMLButtonElement>('[data-expand-device="light.living_ceiling"]');
     assert.equal(document.activeElement, restoredBtn);
   });
 
-  it("shouldKeepPopoverPinned tracks menus and high-risk arming, and #btn-hide-panel awaits set_pin_popover(false) before hide_panel", async () => {
+  it("shouldKeepPopoverPinned tracks menus and high-risk arming and unpins on expiry", async () => {
     const callOrder: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
-    let resolveUnpin: (() => void) | null = null;
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: (cmd: string, args?: Record<string, unknown>) => {
           if (cmd === "set_pin_popover" || cmd === "hide_panel") {
             callOrder.push({ cmd, args });
-          }
-          if (cmd === "set_pin_popover" && args?.pin === false) {
-            return new Promise<void>((resolve) => {
-              resolveUnpin = resolve;
-            });
           }
           return Promise.resolve(null);
         },
@@ -201,7 +197,7 @@ describe("Fluent UX & Interaction Holistic Contract", () => {
       configurable: true,
     });
 
-    const app = startDemoApp({ panelTheme: "fluent" });
+    const app = startDemoApp();
     assert.equal(shouldKeepPopoverPinned(app), false);
 
     app.isHomeMenuOpen = true;
@@ -219,21 +215,6 @@ describe("Fluent UX & Interaction Holistic Contract", () => {
       sourceRevision: app.sourceRevision,
     });
     assert.equal(shouldKeepPopoverPinned(app), true);
-
-    callOrder.length = 0;
-    element("#btn-hide-panel").click();
-    await setImmediate();
-
-    assert.equal(callOrder.length, 1);
-    assert.deepEqual(callOrder[0], { cmd: "set_pin_popover", args: { pin: false } });
-    assert.ok(resolveUnpin);
-    const finishUnpin: () => void = resolveUnpin;
-    finishUnpin();
-    await setImmediate();
-
-    assert.equal(callOrder.length, 2);
-    assert.equal(callOrder[1]?.cmd, "hide_panel");
-    assert.notEqual(callOrder[1]?.args?.returnFocus, true);
 
     callOrder.length = 0;
     app.setPendingHighRisk({

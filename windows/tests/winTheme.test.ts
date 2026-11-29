@@ -26,15 +26,14 @@ function makeSnapshot(overrides: Partial<WinThemeSnapshot> = {}): WinThemeSnapsh
   };
 }
 
-test("applyWinThemeToDom applies native acrylic only to Classic on supported builds and never to Fluent", () => {
+test("applyWinThemeToDom applies native acrylic on supported Win11 builds and falls back on older builds", () => {
   const win = new Window();
   const docEl = win.document.documentElement as unknown as HTMLElement;
   const root = win.document.createElement("div") as unknown as HTMLElement;
   const snap = makeSnapshot();
 
-  // Classic + Win11 22H2+ -> native acrylic + dark accent palette
+  // Win11 22H2+ dark -> native acrylic + dark accent palette
   applyWinThemeToDom(root, docEl, snap, {
-    panelTheme: "classic",
     effectiveAppearance: "dark",
     isStandaloneSettingsWindow: false,
   });
@@ -43,19 +42,17 @@ test("applyWinThemeToDom applies native acrylic only to Classic on supported bui
   assert.equal(docEl.style.getPropertyValue("--win-accent"), "#72d6ff");
   assert.equal(docEl.style.getPropertyValue("--win-text-on-accent"), "#0c1117");
 
-  // Fluent two-island -> NEVER native acrylic, still gets real system accent
+  // Win11 22H2+ light -> native acrylic + light accent palette
   applyWinThemeToDom(root, docEl, snap, {
-    panelTheme: "fluent",
     effectiveAppearance: "light",
     isStandaloneSettingsWindow: false,
   });
-  assert.equal(root.dataset.nativeBackdrop, undefined);
+  assert.equal(root.dataset.nativeBackdrop, "acrylic");
   assert.equal(docEl.style.getPropertyValue("--win-accent"), "#0067c0");
   assert.equal(docEl.style.getPropertyValue("--win-text-on-accent"), "#ffffff");
 
   // Win10 / <22621 or transparency disabled -> falls back cleanly
   applyWinThemeToDom(root, docEl, makeSnapshot({ windowsBuild: 19045, supportsSystemBackdrop: false }), {
-    panelTheme: "classic",
     effectiveAppearance: "dark",
     isStandaloneSettingsWindow: false,
   });
@@ -68,7 +65,6 @@ test("applyWinThemeToDom applies native Mica to standalone settings window only 
   const root = win.document.createElement("div") as unknown as HTMLElement;
 
   applyWinThemeToDom(root, docEl, makeSnapshot({ supportsSystemBackdrop: true }), {
-    panelTheme: "classic",
     effectiveAppearance: "dark",
     isStandaloneSettingsWindow: true,
   });
@@ -76,7 +72,6 @@ test("applyWinThemeToDom applies native Mica to standalone settings window only 
   assert.equal(root.dataset.nativeBackdrop, undefined);
 
   applyWinThemeToDom(root, docEl, makeSnapshot({ supportsSystemBackdrop: false }), {
-    panelTheme: "classic",
     effectiveAppearance: "dark",
     isStandaloneSettingsWindow: true,
   });
@@ -84,7 +79,6 @@ test("applyWinThemeToDom applies native Mica to standalone settings window only 
 
   // Null snapshot clears injected CSS accent vars so CSS defaults apply
   applyWinThemeToDom(root, docEl, null, {
-    panelTheme: "classic",
     effectiveAppearance: "dark",
     isStandaloneSettingsWindow: false,
   });

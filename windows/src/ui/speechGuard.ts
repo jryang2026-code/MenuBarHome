@@ -340,17 +340,6 @@ export function bindUndoBannerHoverGuard(host: MenuMijiaWindowsApp): void {
     if (related?.closest(".cc-live-banner")) return;
     resumeUndoHoverPause(host);
   });
-  host.root.addEventListener(
-    "click",
-    (event) => {
-      const target = asElement(event.target);
-      if (target?.closest("#btn-hide-panel")) {
-        dismissPendingUrlConfirmation(host, false);
-        resumeUndoHoverPause(host);
-      }
-    },
-    true,
-  );
   window.addEventListener("blur", () => resumeUndoHoverPause(host));
   document.addEventListener("visibilitychange", () => {
     if (isPanelHidden()) {

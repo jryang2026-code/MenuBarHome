@@ -4,8 +4,6 @@
 //! Design invariants (verified against reports 07 & 11):
 //! * Builds `< 22621` or `EnableTransparency == 0` never apply `DWMWA_SYSTEMBACKDROP_TYPE`
 //!   and never fall back to legacy `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)`.
-//! * The Fluent two-island flyout never receives DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`) because
-//!   DWM renders across the entire HWND rectangle, including the inter-island gap and outer padding.
 //! * Classic single-card flyout on Build >= 22621 with transparency enabled removes its 16 px CSS
 //!   shadow padding and uses native DWM shadow + `DWMWCP_ROUND` + `DWMSBT_TRANSIENTWINDOW`, always
 //!   clearing to `DWMSBT_NONE` whenever hidden to prevent ghost acrylic artifacts.
@@ -13,7 +11,6 @@
 //! * `AppsUseLightTheme` (panel/settings scheme) and `SystemUsesLightTheme` (taskbar tray icon)
 //!   are read independently from `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`.
 
-use crate::window::PanelTheme;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
@@ -91,24 +88,18 @@ pub(crate) const fn supports_system_backdrop(build: u32, enable_transparency: bo
     build >= WIN11_22H2_BUILD && enable_transparency
 }
 
-pub(crate) const fn classic_uses_native_chrome(
-    theme: PanelTheme,
-    supports_backdrop: bool,
-) -> bool {
-    matches!(theme, PanelTheme::Classic) && supports_backdrop
+pub(crate) const fn classic_uses_native_chrome(supports_backdrop: bool) -> bool {
+    supports_backdrop
 }
 
 pub(crate) const fn desired_panel_backdrop(
-    theme: PanelTheme,
     supports_backdrop: bool,
     visible: bool,
 ) -> BackdropKind {
-    if !visible {
-        return BackdropKind::None;
-    }
-    match theme {
-        PanelTheme::Classic if supports_backdrop => BackdropKind::TransientAcrylic,
-        PanelTheme::Classic | PanelTheme::Fluent => BackdropKind::None,
+    if visible && supports_backdrop {
+        BackdropKind::TransientAcrylic
+    } else {
+        BackdropKind::None
     }
 }
 
@@ -569,30 +560,18 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_policy_never_applies_acrylic_to_fluent_or_hidden_windows() {
+    fn backdrop_policy_applies_acrylic_only_to_visible_classic_panel_and_mica_to_settings() {
         // Classic visible on Win11 22H2+ with transparency -> TransientAcrylic
         assert_eq!(
-            desired_panel_backdrop(PanelTheme::Classic, true, true),
+            desired_panel_backdrop(true, true),
             BackdropKind::TransientAcrylic
         );
         // Classic hidden -> MUST clear to None (EarTrumpet ghost acrylic guard)
-        assert_eq!(
-            desired_panel_backdrop(PanelTheme::Classic, true, false),
-            BackdropKind::None
-        );
+        assert_eq!(desired_panel_backdrop(true, false), BackdropKind::None);
         // Classic on Win10 / <22621 or transparency disabled -> None
-        assert_eq!(
-            desired_panel_backdrop(PanelTheme::Classic, false, true),
-            BackdropKind::None
-        );
-        // Fluent two-island -> NEVER Acrylic even when visible on Win11 22H2+
-        assert_eq!(
-            desired_panel_backdrop(PanelTheme::Fluent, true, true),
-            BackdropKind::None
-        );
-        assert!(!classic_uses_native_chrome(PanelTheme::Fluent, true));
-        assert!(classic_uses_native_chrome(PanelTheme::Classic, true));
-        assert!(!classic_uses_native_chrome(PanelTheme::Classic, false));
+        assert_eq!(desired_panel_backdrop(false, true), BackdropKind::None);
+        assert!(classic_uses_native_chrome(true));
+        assert!(!classic_uses_native_chrome(false));
 
         // Settings window -> Mica on 22621+ with transparency, else None
         assert_eq!(desired_settings_backdrop(true), BackdropKind::Mica);

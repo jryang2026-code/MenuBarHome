@@ -533,7 +533,6 @@ describe("Sensor card inline SVG trend chart UI & interactions", () => {
         connectionMode: "demo",
         hasCompletedOnboarding: true,
         autoCheckUpdates: false,
-        panelTheme: "fluent",
       }),
     );
 
@@ -553,7 +552,7 @@ describe("Sensor card inline SVG trend chart UI & interactions", () => {
     const drawer = root.querySelector<HTMLElement>('[data-sensor-history-drawer="sensor.living_env"]');
     assert.ok(drawer);
     const expandedCard = root.querySelector<HTMLElement>('[data-sensor-card="sensor.living_env"]')!;
-    assert.match(expandedCard.getAttribute("style") ?? "", /span 6/);
+    assert.match(expandedCard.getAttribute("style") ?? "", /span 12/);
 
     const linePath = drawer.querySelector<SVGPathElement>("[data-sensor-line-path]");
     const areaPath = drawer.querySelector<SVGPathElement>("[data-sensor-area-path]");

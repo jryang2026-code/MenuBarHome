@@ -26,11 +26,10 @@ function memoryStorage() {
   };
 }
 
-function startDemoApp(panelTheme: "fluent" | "classic" = "fluent", extra: Record<string, unknown> = {}): MenuMijiaWindowsApp {
+function startDemoApp(extra: Record<string, unknown> = {}): MenuMijiaWindowsApp {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({
     connectionMode: "demo",
     hasCompletedOnboarding: true,
-    panelTheme,
     ...extra,
   }));
   app = new MenuMijiaWindowsApp(element("#app"));
@@ -77,20 +76,16 @@ describe("Panel quick drawer fold (W2A-9b / P1-3)", () => {
     assert.equal(readPanelQuickDrawerExpanded(storage), false);
   });
 
-  it("renders one accessible 快捷 capsule in both Fluent and Classic shells, folded by default", () => {
-    for (const panelTheme of ["fluent", "classic"] as const) {
-      app?.dispose();
-      app = null;
-      localStorage.removeItem(PANEL_QUICK_DRAWER_STORAGE_KEY);
-      startDemoApp(panelTheme);
+  it("renders one accessible 快捷 capsule in the Classic shell, folded by default", () => {
+    localStorage.removeItem(PANEL_QUICK_DRAWER_STORAGE_KEY);
+    startDemoApp();
 
-      const toggle = element<HTMLButtonElement>("#btn-quick-drawer-toggle");
-      assert.equal(toggle.getAttribute("aria-expanded"), "false");
-      assert.match(toggle.getAttribute("aria-label") ?? "", /快捷操作与为你推荐/);
-      assert.match(toggle.getAttribute("title") ?? "", /Ctrl\+K/);
-      assert.equal(element("#app").dataset.quickDrawer, "collapsed");
-      assert.equal(document.querySelectorAll("#btn-quick-drawer-toggle").length, 1);
-    }
+    const toggle = element<HTMLButtonElement>("#btn-quick-drawer-toggle");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.match(toggle.getAttribute("aria-label") ?? "", /快捷操作与为你推荐/);
+    assert.match(toggle.getAttribute("title") ?? "", /Ctrl\+K/);
+    assert.equal(element("#app").dataset.quickDrawer, "collapsed");
+    assert.equal(document.querySelectorAll("#btn-quick-drawer-toggle").length, 1);
   });
 
   it("toggles with Ctrl+K, keeps focus on the capsule, and restores the persisted state on a new app instance", () => {
@@ -128,7 +123,7 @@ describe("Panel quick drawer fold (W2A-9b / P1-3)", () => {
 
   it("keeps a previously hidden quick bar hidden even when the drawer is expanded", () => {
     localStorage.setItem(PANEL_QUICK_DRAWER_STORAGE_KEY, "1");
-    startDemoApp("fluent", { showQuickActionsBar: false });
+    startDemoApp({ showQuickActionsBar: false });
     assert.equal(element<HTMLButtonElement>("#btn-quick-drawer-toggle").getAttribute("aria-expanded"), "true");
     assert.equal(document.querySelector(".cc-quick-strip"), null);
   });

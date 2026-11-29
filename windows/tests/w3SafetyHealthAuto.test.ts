@@ -559,7 +559,6 @@ describe("B9 Single-Owner Lifecycle, Lock-Screen Interception & Activity Stack U
 
   it("enforces single-owner lifecycle: caps at 10 deduped alerts, keeps urgent long-run cards item-by-item, wakes dismissed alerts on recurrence, cleans orphans, and clears on home/backend switch", async () => {
     const app = createCloudApp();
-    app.settings.panelTheme = "fluent";
     const devices = Array.from({ length: 12 }, (_, idx) =>
       makePlug({ id: `p.${idx}`, name: `插座${idx}`, powerWatts: 800 }),
     );
@@ -581,7 +580,7 @@ describe("B9 Single-Owner Lifecycle, Lock-Screen Interception & Activity Stack U
     assert.equal(center.recentSafetyAlerts.length, 10);
     app.render();
 
-    assert.equal(element("[data-activity-stack]").dataset.activityExpanded, "false");
+    assert.equal(element("[data-upper-stack]").classList.contains("is-expanded"), true);
     assert.equal(document.querySelectorAll("[data-activity-card]").length, 10);
     assert.equal(
       document.querySelector("[data-activity-toggle-expand]"),
@@ -611,16 +610,17 @@ describe("B9 Single-Owner Lifecycle, Lock-Screen Interception & Activity Stack U
     assert.equal(center.recentSafetyAlerts.some((r) => r.alert.deviceId === "p.11"), false);
     assert.equal(center.dismissedActivityIds.has("safety:longrun:p.10"), false);
 
-    assert.equal(center.isExpanded, false);
-    await click("#btn-hide-panel");
-    assert.equal(center.isExpanded, false);
+    assert.equal(center.isExpanded, true);
+    window.dispatchEvent(new window.Event("blur"));
+    // Forced-open urgent safety cards stay expanded across hide/reopen until dismissed or switched away.
+    assert.equal(center.isExpanded, true);
     app.settings.selectedHomeId = "home_parents_2";
     switchSource(app, "test-source-switch");
     app.render();
     assert.equal(center.recentSafetyAlerts.length, 0);
     assert.equal(center.dismissedActivityIds.size, 0);
     assert.equal(center.isExpanded, false);
-    assert.equal(document.querySelector("[data-activity-stack]"), null);
+    assert.equal(document.querySelectorAll("[data-activity-card]").length, 0);
   });
 
   it("re-surfaces dismissed Mi session expiry notice when renewed session has a new expiry timestamp, and safely falls back on desktop notifications", async () => {

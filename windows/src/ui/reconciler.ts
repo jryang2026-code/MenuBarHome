@@ -23,36 +23,13 @@ export function prefersReducedMotion(): boolean {
 
 type ControlIdentityKey = string;
 
-const FLUENT_MOTION = {
+const SURFACE_MOTION = {
   decelerateEasing: "cubic-bezier(0, 0, 0, 1)",
   accelerateEasing: "cubic-bezier(0.7, 0, 1, 0.5)",
   linearEasing: "linear",
-  enterDurationMs: 250,
   fastEnterDurationMs: 167,
-  exitDurationMs: 167,
   dialogExitDurationMs: 150,
   menuExitDurationMs: 120,
-  flipDurationMs: 250,
-  subpageEnterKeyframes: [
-    { opacity: 0, transform: "translateX(28px)" },
-    { opacity: 1, transform: "translateX(0)" },
-  ] as Keyframe[],
-  subpageExitKeyframes: [
-    { opacity: 1, transform: "translateX(0)" },
-    { opacity: 0, transform: "translateX(24px)" },
-  ] as Keyframe[],
-  drillOutReturnKeyframes: [
-    { opacity: 0, transform: "translateX(-24px)" },
-    { opacity: 1, transform: "translateX(0)" },
-  ] as Keyframe[],
-  sheetEnterKeyframes: [
-    { opacity: 0, transform: "translateY(14px) scale(0.985)" },
-    { opacity: 1, transform: "translateY(0) scale(1)" },
-  ] as Keyframe[],
-  sheetExitKeyframes: [
-    { opacity: 1, transform: "translateY(0) scale(1)" },
-    { opacity: 0, transform: "translateY(10px) scale(0.985)" },
-  ] as Keyframe[],
   backdropEnterKeyframes: [{ opacity: 0 }, { opacity: 1 }] as Keyframe[],
   backdropExitKeyframes: [{ opacity: 1 }, { opacity: 0 }] as Keyframe[],
   dialogEnterKeyframes: [
@@ -71,14 +48,6 @@ const FLUENT_MOTION = {
     { opacity: 1, transform: "translateY(0)" },
     { opacity: 0, transform: "translateY(-6px)" },
   ] as Keyframe[],
-  bannerEnterKeyframes: [
-    { opacity: 0, transform: "translateY(-8px)" },
-    { opacity: 1, transform: "translateY(0)" },
-  ] as Keyframe[],
-  bannerExitKeyframes: [
-    { opacity: 1, transform: "translateY(0)" },
-    { opacity: 0, transform: "translateY(-6px)" },
-  ] as Keyframe[],
 } as const;
 
 const STATE_ONLY_DATA_ATTRS = new Set([
@@ -89,7 +58,6 @@ const STATE_ONLY_DATA_ATTRS = new Set([
   "data-max-c",
   "data-keyboard-nav",
   "data-scheme",
-  "data-panel-theme",
   "data-flyout-edge",
   "data-exit-ghost",
   "data-activity-count",
@@ -115,7 +83,6 @@ const GHOST_CLASS_RENAMES: ReadonlyArray<readonly [string, string]> = [
   ["cc-sheet-body", "cc-sheet-body-ghost"],
   ["cc-menu", "cc-menu-ghost"],
   ["cc-prompt", "cc-prompt-ghost"],
-  ["is-subpage", "is-subpage-ghost"],
   ["cc-tile", "cc-tile-ghost"],
   ["win-notif-card", "win-notif-card-ghost"],
   ["cc-live-banner", "cc-live-banner-ghost"],
@@ -130,7 +97,7 @@ function extractControlIdentityKey(el: Element): ControlIdentityKey | null {
 
   const tileId = el.getAttribute("data-tile-id");
   if (tileId) {
-    return el.classList.contains("is-subpage") ? `subpage:${tileId}` : `tile:${tileId}`;
+    return `tile:${tileId}`;
   }
 
   if (el.classList.contains("cc-sheet-backdrop")) {
@@ -179,17 +146,12 @@ function extractControlIdentityKey(el: Element): ControlIdentityKey | null {
   if (el.hasAttribute("data-settings-tab")) return `tab:${el.getAttribute("data-settings-tab")}`;
   if (el.hasAttribute("data-settings-panel")) return `panel:${el.getAttribute("data-settings-panel")}`;
 
-  if (el.classList.contains("win-island--top")) return "slot:island-top";
-  if (el.classList.contains("win-island--bottom")) return "slot:island-bottom";
-  if (el.classList.contains("win-notif-stack")) return "slot:notif-stack";
   if (el.classList.contains("cc-header")) return "slot:header";
   if (el.hasAttribute("data-activity-stack")) return "slot:activity-stack";
   if (el.hasAttribute("data-sensor-history-drawer")) {
     return `slot:sensor-history:${el.getAttribute("data-sensor-history-drawer")}`;
   }
-  if (el.classList.contains("cc-env-strip")) return "slot:env-strip";
   if (el.classList.contains("cc-scroll-area")) return "slot:scroll-area";
-  if (el.classList.contains("win-slider-deck")) return "slot:slider-deck";
   if (el.classList.contains("cc-quick-strip")) return "slot:quick-strip";
   if (el.classList.contains("cc-room-bar")) return "slot:room-bar";
   if (el.classList.contains("cc-kind-scroll")) return "slot:kind-scroll";
@@ -197,7 +159,6 @@ function extractControlIdentityKey(el: Element): ControlIdentityKey | null {
   if (el.classList.contains("cc-footer")) return "slot:footer";
   if (el.classList.contains("cc-tile-fill")) return "slot:tile-fill";
   if (el.classList.contains("cc-tile-header")) return "slot:tile-header";
-  if (el.classList.contains("win-split-pill")) return "slot:split-pill";
   if (el.classList.contains("cc-expander-grid")) return "slot:expander-grid";
   if (el.classList.contains("cc-tile-drawer")) return "slot:tile-drawer";
   if (el.classList.contains("cc-climate-more")) return "slot:climate-more";
@@ -576,7 +537,6 @@ function preserveSlidingTrackState(existingPopover: Element, desiredPopover: Ele
 }
 
 function resolveOriginSurfaceAnim(
-  isClassic: boolean,
   originRect: DOMRect | null | undefined,
   surfaceRect: DOMRect | null | undefined,
   fallbackTx: number,
@@ -588,34 +548,18 @@ function resolveOriginSurfaceAnim(
     tx = Math.round((originRect.left + originRect.width / 2 - (surfaceRect.left + surfaceRect.width / 2)) * 0.18 * 100) / 100;
     ty = Math.round((originRect.top + originRect.height / 2 - (surfaceRect.top + surfaceRect.height / 2)) * 0.18 * 100) / 100;
   }
-  if (isClassic) {
-    return {
-      keyframes: buildSpringSurfaceKeyframes({ tx, ty, fromScale: 0.94, direction, spec: APPLE_SPRINGS.snappy }),
-      durationMs: APPLE_SPRINGS.snappy.durationMs,
-      easing: FLUENT_MOTION.linearEasing,
-    };
-  }
-  const shifted = { opacity: 0, transform: `translate3d(${tx}px, ${ty}px, 0) scale(0.94)` };
-  const rest = { opacity: 1, transform: "translate3d(0px, 0px, 0) scale(1)" };
   return {
-    keyframes: direction === "enter" ? [shifted, rest] : [rest, shifted],
-    durationMs: direction === "enter" ? FLUENT_MOTION.enterDurationMs : FLUENT_MOTION.exitDurationMs,
-    easing: FLUENT_MOTION.decelerateEasing,
+    keyframes: buildSpringSurfaceKeyframes({ tx, ty, fromScale: 0.94, direction, spec: APPLE_SPRINGS.snappy }),
+    durationMs: APPLE_SPRINGS.snappy.durationMs,
+    easing: SURFACE_MOTION.linearEasing,
   };
 }
 
-function animateFlipShift(el: HTMLElement, dx: number, dy: number, isClassic: boolean): void {
-  if (isClassic) {
-    el.animate?.(buildSpringTranslateKeyframes(dx, dy, APPLE_SPRINGS.reveal), {
-      duration: APPLE_SPRINGS.reveal.durationMs,
-      easing: FLUENT_MOTION.linearEasing,
-    });
-  } else {
-    el.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }], {
-      duration: FLUENT_MOTION.flipDurationMs,
-      easing: FLUENT_MOTION.decelerateEasing,
-    });
-  }
+function animateFlipShift(el: HTMLElement, dx: number, dy: number): void {
+  el.animate?.(buildSpringTranslateKeyframes(dx, dy, APPLE_SPRINGS.reveal), {
+    duration: APPLE_SPRINGS.reveal.durationMs,
+    easing: SURFACE_MOTION.linearEasing,
+  });
 }
 
 function groupFlipKey(el: Element, index: number): string {
@@ -808,7 +752,6 @@ class CameraStandbyController {
     backdrop.style.pointerEvents = "none";
 
     const exitAnim = resolveOriginSurfaceAnim(
-      root.dataset.panelTheme === "classic",
       this.originRectProvider?.(),
       sheet.getBoundingClientRect(),
       0,
@@ -826,9 +769,9 @@ class CameraStandbyController {
 
     const backdropAnim =
       typeof backdrop.animate === "function"
-        ? backdrop.animate(FLUENT_MOTION.backdropExitKeyframes as Keyframe[], {
+        ? backdrop.animate(SURFACE_MOTION.backdropExitKeyframes as Keyframe[], {
             duration: exitAnim.durationMs,
-            easing: FLUENT_MOTION.accelerateEasing,
+            easing: SURFACE_MOTION.accelerateEasing,
           })
         : null;
     backdropAnim?.finished?.catch?.(() => {});
@@ -941,10 +884,9 @@ export class PanelRenderPipeline {
     isMenuOpen: false,
     isPromptOpen: false,
   };
-  private prevNotifKeys = new Set<string>();
   private hasRenderedOnce = false;
   private focusOrigins = new Map<string, string>();
-  private layerOriginRects = new Map<"sheet" | "camera" | "subpage", DOMRect>();
+  private layerOriginRects = new Map<"sheet" | "camera", DOMRect>();
   private lastTriggerCapture: { readonly rect: DOMRect; readonly timestampMs: number } | null = null;
   private activeGhostCleanups = new Set<() => void>();
   private activeExpanderCleanups = new Map<string, () => void>();
@@ -980,7 +922,7 @@ export class PanelRenderPipeline {
     });
   }
 
-  private captureLayerOriginRect(layerKey: "sheet" | "camera" | "subpage", scope: ParentNode | null, fallbackSelector: string): void {
+  private captureLayerOriginRect(layerKey: "sheet" | "camera", scope: ParentNode | null, fallbackSelector: string): void {
     if (this.lastTriggerCapture && Date.now() - this.lastTriggerCapture.timestampMs <= 600) {
       this.layerOriginRects.set(layerKey, this.lastTriggerCapture.rect);
       this.lastTriggerCapture = null;
@@ -1072,7 +1014,6 @@ export class PanelRenderPipeline {
     this.focusOrigins.clear();
     this.layerOriginRects.clear();
     this.lastTriggerCapture = null;
-    this.prevNotifKeys.clear();
     this.hasRenderedOnce = false;
     this.prevLayers = {
       activeSheet: null,
@@ -1171,14 +1112,10 @@ export class PanelRenderPipeline {
     }
     if (!tile) return;
 
-    const splitPill = tile.querySelector<HTMLElement>(".win-split-pill");
     let fillEl = tile.querySelector<HTMLElement>(".cc-tile-fill");
 
     if (percent === null) {
       tile.classList.remove("is-dimming");
-      if (tile.classList.contains("is-capsule") && fillEl) {
-        fillEl.remove();
-      }
       return;
     }
 
@@ -1187,11 +1124,7 @@ export class PanelRenderPipeline {
       if (!fillEl) {
         fillEl = tile.ownerDocument.createElement("span");
         fillEl.className = "cc-tile-fill";
-        if (splitPill) {
-          splitPill.insertBefore(fillEl, splitPill.firstChild);
-        } else {
-          tile.insertBefore(fillEl, tile.firstChild);
-        }
+        tile.insertBefore(fillEl, tile.firstChild);
       }
       fillEl.setAttribute("style", `width:${percent}%;--fill-scale:${(percent / 100).toFixed(3)}`);
     } else if (fillEl) {
@@ -1265,7 +1198,7 @@ export class PanelRenderPipeline {
     popover.appendChild(ghost);
     const anim = ghost.animate(keyframes as Keyframe[], {
       duration: durationMs,
-      easing: staged.easing ?? FLUENT_MOTION.accelerateEasing,
+      easing: staged.easing ?? SURFACE_MOTION.accelerateEasing,
       fill: "forwards",
     });
     anim?.finished?.catch?.(() => {});
@@ -1327,12 +1260,7 @@ export class PanelRenderPipeline {
         triggerSelector.includes(escapedId)
           ? triggerSelector
           : defaultExpandSelector;
-      this.focusOrigins.set("subpage", origin);
-      this.captureLayerOriginRect(
-        "subpage",
-        existingPopover ?? host.root,
-        `${origin}, [data-tile-id="${escapedId}"]`,
-      );
+      this.focusOrigins.set("expanded", origin);
     }
     if (!prev.isCameraOpen && next.isCameraOpen && next.cameraDeviceId) {
       const escapedId = next.cameraDeviceId.replace(/"/g, '\\"');
@@ -1378,21 +1306,14 @@ export class PanelRenderPipeline {
           }
         : null;
 
-    const prevSubpageEl = host.root.querySelector<HTMLElement>(
-      ".cc-tile.is-subpage:not([data-exit-ghost])",
-    );
-    const prevSubpageId = prevSubpageEl?.dataset.tileId ?? null;
-    const prevHasSubpage = Boolean(prevSubpageEl);
     const ownerWin = (host.root.ownerDocument?.defaultView ?? window) as Window & typeof globalThis;
     const canAnimate = !prefersReducedMotion() && hasActiveWebAnimations(ownerWin);
-    const isClassic = host.settings.panelTheme === "classic";
 
     const stagedGhosts: StagedDepartureGhost[] = [];
-    const stagedNotifGhosts = new Map<string, StagedDepartureGhost>();
     const collapsingExpanders = new Map<string, HTMLElement>();
 
-    if (!prefersReducedMotion() && this.hasRenderedOnce && existingPopover && isClassic) {
-      existingPopover.querySelectorAll<HTMLElement>("[data-tile-id]:not(.is-subpage):not([data-exit-ghost])").forEach((tileEl) => {
+    if (!prefersReducedMotion() && this.hasRenderedOnce && existingPopover) {
+      existingPopover.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])").forEach((tileEl) => {
         const tileId = tileEl.dataset.tileId;
         const expEl = tileEl.querySelector<HTMLElement>(":scope > .cc-expander-grid:not([data-exit-ghost])");
         if (tileId && expEl) collapsingExpanders.set(tileId, sanitizeDepartureGhost(expEl));
@@ -1400,19 +1321,11 @@ export class PanelRenderPipeline {
     }
 
     if (canAnimate && existingPopover && this.hasRenderedOnce) {
-      if (prev.expandedDeviceId !== null && next.expandedDeviceId === null) {
-        const subpageEl = existingPopover.querySelector<HTMLElement>(".cc-tile.is-subpage:not([data-exit-ghost])");
-        if (subpageEl) {
-          const rect = subpageEl.getBoundingClientRect();
-          const exitAnim = resolveOriginSurfaceAnim(isClassic, this.layerOriginRects.get("subpage"), rect, 24, 0, "exit");
-          stagedGhosts.push({ ghost: sanitizeDepartureGhost(subpageEl), rect, ...exitAnim, zIndex: "25" });
-        }
-      }
       if (isSheetOpen(prev.activeSheet) && !isSheetOpen(next.activeSheet)) {
         const sheetEl = existingPopover.querySelector<HTMLElement>(".cc-sheet:not(.cc-camera-live-sheet):not([data-exit-ghost])");
         if (sheetEl) {
           const rect = sheetEl.getBoundingClientRect();
-          const exitAnim = resolveOriginSurfaceAnim(isClassic, this.layerOriginRects.get("sheet"), rect, 0, 10, "exit");
+          const exitAnim = resolveOriginSurfaceAnim(this.layerOriginRects.get("sheet"), rect, 0, 10, "exit");
           stagedGhosts.push({ ghost: sanitizeDepartureGhost(sheetEl), rect, ...exitAnim, zIndex: "35" });
         }
       }
@@ -1424,8 +1337,8 @@ export class PanelRenderPipeline {
           stagedGhosts.push({
             ghost: sanitizeDepartureGhost(promptEl),
             rect: promptEl.getBoundingClientRect(),
-            keyframes: FLUENT_MOTION.dialogExitKeyframes,
-            durationMs: FLUENT_MOTION.dialogExitDurationMs,
+            keyframes: SURFACE_MOTION.dialogExitKeyframes,
+            durationMs: SURFACE_MOTION.dialogExitDurationMs,
             zIndex: "55",
           });
         }
@@ -1438,31 +1351,17 @@ export class PanelRenderPipeline {
           stagedGhosts.push({
             ghost: sanitizeDepartureGhost(menuEl),
             rect: menuEl.getBoundingClientRect(),
-            keyframes: FLUENT_MOTION.menuExitKeyframes,
-            durationMs: FLUENT_MOTION.menuExitDurationMs,
+            keyframes: SURFACE_MOTION.menuExitKeyframes,
+            durationMs: SURFACE_MOTION.menuExitDurationMs,
             zIndex: "45",
           });
         }
       }
-      existingPopover
-        .querySelectorAll<HTMLElement>(".win-notif-stack .win-notif-card:not([data-exit-ghost])")
-        .forEach((cardEl) => {
-          const key = extractControlIdentityKey(cardEl);
-          if (key) {
-            stagedNotifGhosts.set(key, {
-              ghost: sanitizeDepartureGhost(cardEl),
-              rect: cardEl.getBoundingClientRect(),
-              keyframes: FLUENT_MOTION.bannerExitKeyframes,
-              durationMs: FLUENT_MOTION.dialogExitDurationMs,
-              zIndex: "20",
-            });
-          }
-        });
     }
 
     const beforeTiles = new Map<string, DOMRect>();
     const beforeGroups = new Map<string, DOMRect>();
-    if (canAnimate && !prevHasSubpage) {
+    if (canAnimate) {
       host.root
         .querySelectorAll<HTMLElement>(".cc-group:not([data-exit-ghost])")
         .forEach((el, idx) => {
@@ -1494,40 +1393,12 @@ export class PanelRenderPipeline {
     syncPanelSelection(host);
     this.prevLayers = next;
 
-    const currentNotifKeys = new Set<string>();
-    const newlyAddedNotifCards: HTMLElement[] = [];
-    host.root
-      .querySelectorAll<HTMLElement>(".win-notif-stack .win-notif-card:not([data-exit-ghost])")
-      .forEach((cardEl) => {
-        const key = extractControlIdentityKey(cardEl);
-        if (key) {
-          currentNotifKeys.add(key);
-          if (this.hasRenderedOnce && !this.prevNotifKeys.has(key)) {
-            newlyAddedNotifCards.push(cardEl);
-          }
-        }
-      });
-    this.prevNotifKeys = currentNotifKeys;
     const wasFirstRender = !this.hasRenderedOnce;
     this.hasRenderedOnce = true;
 
-    const nextSubpageEl = host.root.querySelector<HTMLElement>(
-      ".cc-tile.is-subpage:not([data-exit-ghost])",
-    );
-    const nextSubpageId = nextSubpageEl?.dataset.tileId ?? null;
-    const nextHasSubpage = Boolean(nextSubpageEl);
     const area = host.root.querySelector(".cc-scroll-area");
     if (area) {
-      if (prevSubpageId === null && nextSubpageId !== null) {
-        host.savedGridScrollTop = scrollTop;
-        area.scrollTop = 0;
-      } else if (prevSubpageId !== null && nextSubpageId === null) {
-        area.scrollTop = host.savedGridScrollTop;
-      } else if (prevSubpageId !== nextSubpageId) {
-        area.scrollTop = 0;
-      } else {
-        area.scrollTop = scrollTop;
-      }
+      area.scrollTop = scrollTop;
     }
     const strip = host.root.querySelector<HTMLElement>(".cc-room-scroll");
     if (strip) strip.scrollLeft = roomLeft;
@@ -1540,22 +1411,20 @@ export class PanelRenderPipeline {
       syncSettingsSaveHint(host);
     }
 
-    if (isClassic) {
-      host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not(.is-subpage):not([data-exit-ghost])").forEach((tileEl) => {
-        const tileId = tileEl.dataset.tileId;
-        if (!tileId) return;
-        if (tileEl.querySelector(":scope > .cc-expander-grid:not([data-exit-ghost])")) {
-          this.activeExpanderCleanups.get(tileId)?.();
-          return;
-        }
-        const clone = collapsingExpanders.get(tileId);
-        if (clone && !tileEl.classList.contains("is-size-small")) this.mountCollapsingExpander(tileEl, tileId, clone);
-      });
-    }
+    host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])").forEach((tileEl) => {
+      const tileId = tileEl.dataset.tileId;
+      if (!tileId) return;
+      if (tileEl.querySelector(":scope > .cc-expander-grid:not([data-exit-ghost])")) {
+        this.activeExpanderCleanups.get(tileId)?.();
+        return;
+      }
+      const clone = collapsingExpanders.get(tileId);
+      if (clone && !tileEl.classList.contains("is-size-small")) this.mountCollapsingExpander(tileEl, tileId, clone);
+    });
     syncSlidingTabIndicators(host.root);
 
     const closedSheet = isSheetOpen(prev.activeSheet) && !isSheetOpen(next.activeSheet);
-    const closedSubpage = prev.expandedDeviceId !== null && next.expandedDeviceId === null;
+    const closedExpanded = prev.expandedDeviceId !== null && next.expandedDeviceId === null;
     const closedCamera = prev.isCameraOpen && !next.isCameraOpen;
     const closedMenu = prev.isMenuOpen && !next.isMenuOpen;
     const closedPrompt = prev.isPromptOpen && !next.isPromptOpen;
@@ -1565,11 +1434,11 @@ export class PanelRenderPipeline {
 
     if (closedSheet && !keepCommandFocus) {
       this.restoreFocusOrigin(host.root, "sheet", "#btn-settings");
-    } else if (closedSubpage && !keepCommandFocus && prev.expandedDeviceId) {
+    } else if (closedExpanded && !keepCommandFocus && prev.expandedDeviceId) {
       const escapedId = prev.expandedDeviceId.replace(/"/g, '\\"');
       this.restoreFocusOrigin(
         host.root,
-        "subpage",
+        "expanded",
         `[data-expand-device="${escapedId}"], [data-body-device="${escapedId}"], [data-tile-id="${escapedId}"]`,
       );
     } else if (closedCamera && !keepCommandFocus && prev.cameraDeviceId) {
@@ -1615,23 +1484,18 @@ export class PanelRenderPipeline {
         for (const staged of stagedGhosts) {
           this.mountDepartureGhost(popover, staged);
         }
-        for (const [key, staged] of stagedNotifGhosts) {
-          if (!currentNotifKeys.has(key)) {
-            this.mountDepartureGhost(popover, staged);
-          }
-        }
       }
 
       if (isSheetOpen(next.activeSheet) && next.activeSheet !== prev.activeSheet) {
         const sheetEl = host.root.querySelector<HTMLElement>(".cc-sheet:not(.cc-camera-live-sheet):not([data-exit-ghost])");
         const backdropEl = sheetEl?.closest<HTMLElement>(".cc-sheet-backdrop") ?? null;
         if (sheetEl) {
-          const enterAnim = resolveOriginSurfaceAnim(isClassic, this.layerOriginRects.get("sheet"), sheetEl.getBoundingClientRect(), 0, 14, "enter");
+          const enterAnim = resolveOriginSurfaceAnim(this.layerOriginRects.get("sheet"), sheetEl.getBoundingClientRect(), 0, 14, "enter");
           sheetEl.animate?.(enterAnim.keyframes, { duration: enterAnim.durationMs, easing: enterAnim.easing });
         }
-        backdropEl?.animate?.(FLUENT_MOTION.backdropEnterKeyframes as Keyframe[], {
-          duration: FLUENT_MOTION.fastEnterDurationMs,
-          easing: FLUENT_MOTION.decelerateEasing,
+        backdropEl?.animate?.(SURFACE_MOTION.backdropEnterKeyframes as Keyframe[], {
+          duration: SURFACE_MOTION.fastEnterDurationMs,
+          easing: SURFACE_MOTION.decelerateEasing,
         });
       }
 
@@ -1639,26 +1503,16 @@ export class PanelRenderPipeline {
         const cameraSheetEl = host.root.querySelector<HTMLElement>(".cc-camera-live-sheet:not([data-exit-ghost])");
         const backdropEl = cameraSheetEl?.closest<HTMLElement>(".cc-sheet-backdrop") ?? null;
         if (cameraSheetEl) {
-          const enterAnim = resolveOriginSurfaceAnim(isClassic, this.layerOriginRects.get("camera"), cameraSheetEl.getBoundingClientRect(), 0, 14, "enter");
+          const enterAnim = resolveOriginSurfaceAnim(this.layerOriginRects.get("camera"), cameraSheetEl.getBoundingClientRect(), 0, 14, "enter");
           cameraSheetEl.animate?.(enterAnim.keyframes, { duration: enterAnim.durationMs, easing: enterAnim.easing });
         }
-        backdropEl?.animate?.(FLUENT_MOTION.backdropEnterKeyframes as Keyframe[], {
-          duration: FLUENT_MOTION.fastEnterDurationMs,
-          easing: FLUENT_MOTION.decelerateEasing,
+        backdropEl?.animate?.(SURFACE_MOTION.backdropEnterKeyframes as Keyframe[], {
+          duration: SURFACE_MOTION.fastEnterDurationMs,
+          easing: SURFACE_MOTION.decelerateEasing,
         });
       }
 
-      if (nextSubpageEl && nextSubpageId !== null && nextSubpageId !== prevSubpageId) {
-        const enterAnim = resolveOriginSurfaceAnim(isClassic, this.layerOriginRects.get("subpage"), nextSubpageEl.getBoundingClientRect(), 28, 0, "enter");
-        nextSubpageEl.animate?.(enterAnim.keyframes, { duration: enterAnim.durationMs, easing: enterAnim.easing });
-      } else if (prevSubpageId !== null && nextSubpageId === null) {
-        host.root
-          .querySelector<HTMLElement>(".cc-scroll-area")
-          ?.animate?.(FLUENT_MOTION.drillOutReturnKeyframes as Keyframe[], {
-            duration: FLUENT_MOTION.enterDurationMs,
-            easing: FLUENT_MOTION.decelerateEasing,
-          });
-      } else if (!prevHasSubpage && !nextHasSubpage && (beforeGroups.size > 0 || beforeTiles.size > 0)) {
+      if (beforeGroups.size > 0 || beforeTiles.size > 0) {
         const groupEls = Array.from(host.root.querySelectorAll<HTMLElement>(".cc-group:not([data-exit-ghost])"));
         const tileEls = Array.from(host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])"));
         const nextGroupRects = groupEls.map((el) => el.getBoundingClientRect());
@@ -1671,7 +1525,7 @@ export class PanelRenderPipeline {
           const dx = old.left - now.left, dy = old.top - now.top;
           if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
           groupDeltas.set(el, { dx, dy });
-          animateFlipShift(el, dx, dy, isClassic);
+          animateFlipShift(el, dx, dy);
         });
         tileEls.forEach((el, idx) => {
           const id = el.dataset.tileId as string;
@@ -1681,17 +1535,17 @@ export class PanelRenderPipeline {
           const groupShift = el.closest(".cc-group") ? groupDeltas.get(el.closest(".cc-group")!) : undefined;
           const dx = old.left - now.left - (groupShift?.dx ?? 0), dy = old.top - now.top - (groupShift?.dy ?? 0);
           if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-          animateFlipShift(el, dx, dy, isClassic);
+          animateFlipShift(el, dx, dy);
         });
       }
 
-      if (isClassic && host.poppedDeviceId) {
+      if (host.poppedDeviceId) {
         const escapedId = host.poppedDeviceId.replace(/"/g, '\\"');
         host.root
           .querySelector<HTMLElement>(`[data-tile-id="${escapedId}"]:not([data-exit-ghost]) .cc-tile-orb`)
           ?.animate?.(buildOrbBounceKeyframes(APPLE_SPRINGS.orbBounce), {
             duration: APPLE_SPRINGS.orbBounce.durationMs,
-            easing: FLUENT_MOTION.linearEasing,
+            easing: SURFACE_MOTION.linearEasing,
           });
       }
 
@@ -1702,13 +1556,13 @@ export class PanelRenderPipeline {
         const backdropEl = host.root.querySelector<HTMLElement>(
           ".cc-prompt-backdrop:not([data-exit-ghost])",
         );
-        promptEl?.animate?.(FLUENT_MOTION.dialogEnterKeyframes as Keyframe[], {
-          duration: FLUENT_MOTION.fastEnterDurationMs,
-          easing: FLUENT_MOTION.decelerateEasing,
+        promptEl?.animate?.(SURFACE_MOTION.dialogEnterKeyframes as Keyframe[], {
+          duration: SURFACE_MOTION.fastEnterDurationMs,
+          easing: SURFACE_MOTION.decelerateEasing,
         });
-        backdropEl?.animate?.(FLUENT_MOTION.backdropEnterKeyframes as Keyframe[], {
-          duration: FLUENT_MOTION.fastEnterDurationMs,
-          easing: FLUENT_MOTION.decelerateEasing,
+        backdropEl?.animate?.(SURFACE_MOTION.backdropEnterKeyframes as Keyframe[], {
+          duration: SURFACE_MOTION.fastEnterDurationMs,
+          easing: SURFACE_MOTION.decelerateEasing,
         });
       }
 
@@ -1716,16 +1570,9 @@ export class PanelRenderPipeline {
         const menuEl = host.root.querySelector<HTMLElement>(
           ".cc-menu:not([data-exit-ghost])",
         );
-        menuEl?.animate?.(FLUENT_MOTION.menuEnterKeyframes as Keyframe[], {
-          duration: FLUENT_MOTION.fastEnterDurationMs,
-          easing: FLUENT_MOTION.decelerateEasing,
-        });
-      }
-
-      for (const cardEl of newlyAddedNotifCards) {
-        cardEl.animate?.(FLUENT_MOTION.bannerEnterKeyframes as Keyframe[], {
-          duration: FLUENT_MOTION.enterDurationMs,
-          easing: FLUENT_MOTION.decelerateEasing,
+        menuEl?.animate?.(SURFACE_MOTION.menuEnterKeyframes as Keyframe[], {
+          duration: SURFACE_MOTION.fastEnterDurationMs,
+          easing: SURFACE_MOTION.decelerateEasing,
         });
       }
     }

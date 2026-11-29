@@ -89,12 +89,12 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     await closeTestWindow(dom);
   });
 
-  it("defaults panelTheme to 'classic' while retaining 'fluent' as selectable fallback", () => {
-    assert.deepEqual(PANEL_THEMES, ["classic", "fluent"]);
+  it("converges panelTheme to 'classic' and normalizes legacy 'fluent' values", () => {
+    assert.deepEqual(PANEL_THEMES, ["classic"]);
     assert.equal(DEFAULT_PANEL_THEME, "classic");
     assert.equal(normalizePanelTheme(undefined), "classic");
     assert.equal(normalizePanelTheme("invalid"), "classic");
-    assert.equal(normalizePanelTheme("fluent"), "fluent");
+    assert.equal(normalizePanelTheme("fluent"), "classic");
     assert.equal(loadSettings().settings.panelTheme, "classic");
   });
 
@@ -202,7 +202,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     });
 
     // Save from standalone window notifies main window with sourceLabel="settings".
-    app.settings.panelTheme = "fluent";
+    app.settings.panelHeight = "tall";
     saveSettings(app);
     assert.equal(
       invoked.some((c) => c.cmd === "notify_settings_changed" && c.args?.sourceLabel === "settings"),
@@ -221,7 +221,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     seedSettings({ panelTheme: "classic" });
     app = new MenuMijiaWindowsApp(element("#app"));
     assert.equal(app.isStandaloneSettingsWindow, false);
-    assert.equal(element("#app").dataset.panelTheme, "classic");
+    assert.equal(element("#app").hasAttribute("data-panel-theme"), false);
 
     // With __TAURI_INTERNALS__.metadata present, openSettingsSheet delegates to open_settings_window.
     openSettingsSheet(app, "safety");
@@ -256,10 +256,11 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     );
 
     // Cross-window sync reloads persisted localStorage changes written by standalone settings window.
-    writeSettingsForStorage({ ...app.settings, panelTheme: "fluent" });
+    writeSettingsForStorage({ ...app.settings, panelHeight: "compact" });
     window.dispatchEvent(new window.CustomEvent("menumijia:settings-sync"));
-    assert.equal(app.settings.panelTheme, "fluent");
-    assert.equal(element("#app").dataset.panelTheme, "fluent");
+    assert.equal(app.settings.panelHeight, "compact");
+    assert.equal(app.settings.panelTheme, "classic");
+    assert.equal(element("#app").hasAttribute("data-panel-theme"), false);
 
     // Without __TAURI_INTERNALS__.metadata (pure web / DOM test fallback), openSettingsSheet opens in-DOM.
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
@@ -337,7 +338,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     await setImmediate();
 
     // Toggling an unrelated preference in standalone Settings must not wipe vault credentials.
-    app.settings.panelTheme = "fluent";
+    app.settings.panelHeight = "tall";
     saveSettings(app);
     await setImmediate();
     await setImmediate();
@@ -417,7 +418,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     app.render();
 
     const expectedSubtitle = app.classicStatusSummaryText;
-    assert.notEqual(expectedSubtitle, app.statusSummaryText);
     assert.equal(element(".cc-subtitle").textContent, expectedSubtitle);
 
     patchCloudPresentation(app);

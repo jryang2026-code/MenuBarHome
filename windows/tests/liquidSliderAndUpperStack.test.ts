@@ -130,7 +130,6 @@ describe("Unified Collapsible Upper Stack with 3-Card Peek & Swipe-to-Dismiss", 
 
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, panelTheme: "classic" }));
     app = new MenuMijiaWindowsApp(element("#app"));
-    app.isShowingAssistantBar = false;
     const nowMs = Date.now();
     recordSafetyAlerts(app, [{ id: "longrun:light.living_ceiling", deviceId: "light.living_ceiling", category: "longRun", priority: "normal", title: "客厅主灯已连续开启 8 小时", body: "建议确认是否需要关闭" }], nowMs);
     app.lastUndoAction = { summary: "已关闭客厅主灯", expiresAtMs: nowMs + 600_000, steps: [{ deviceId: "light.living_ceiling", commands: [{ kind: "setSwitch", entityId: "light.living_ceiling", isOn: true }] }] };

@@ -45,18 +45,6 @@ function startDemo(): MenuMijiaWindowsApp {
   return activeApp;
 }
 
-function seedFluentSettings(): void {
-  const raw = localStorage.getItem("menumijia.windows.settings.v2");
-  const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({ ...parsed, panelTheme: "fluent" }));
-}
-
-function startFluentDemo(): MenuMijiaWindowsApp {
-  const app = startDemo();
-  app.setPanelTheme("fluent");
-  return app;
-}
-
 async function flushPendingTimeouts(): Promise<void> {
   for (const [id, entry] of [...capturedTimeouts.entries()]) {
     capturedTimeouts.delete(id);
@@ -425,7 +413,6 @@ describe("Windows device control and undo", () => {
       { targetId: "fixture-light", operation: { kind: "brightness", percent: 80 } },
       { targetId: "fixture-light", operation: { kind: "colorTemperature", kelvin: 5500 } },
     ]);
-    seedFluentSettings();
     new MenuMijiaWindowsApp(element("#app"));
     await setImmediate();
     assert.match(tile("fixture-light"), /50% · 4100K/);
@@ -459,7 +446,6 @@ describe("Windows device control and undo", () => {
 
   it("preserves final power correction when a failed undo is retried", async () => {
     const cloud = cloudFixture([]);
-    seedFluentSettings();
     cloud.values.set(1, false);
     new MenuMijiaWindowsApp(element("#app"));
     await setImmediate();
@@ -488,7 +474,6 @@ describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
   }> {
     const cloud = cloudFixture([]);
     configure?.(cloud);
-    seedFluentSettings();
     let timerTick: (() => void) | null = null;
     const timerWindow = window as unknown as {
       setInterval: (handler: () => void, timeout?: number) => number;
@@ -552,9 +537,6 @@ describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
     const rooms = () => Array.from(document.querySelectorAll<HTMLElement>("[data-room]"), (node) => node.dataset.room);
     const initialIds = ids();
     const initialRooms = rooms();
-    const envLabels = () => Array.from(document.querySelectorAll(".cc-env-label"), (node) => node.textContent);
-    const initialEnvLabels = envLabels();
-    assert.deepEqual(initialEnvLabels, ["主卧", "阳台"]);
     const popover = element(".cc-popover");
     for (let i = 0; i < 4; i++) {
       await advanceToTopologyPoll();
@@ -570,9 +552,8 @@ describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
       await setImmediate();
       assert.deepEqual(ids(), initialIds, "cloud response order moved device tiles");
       assert.deepEqual(rooms(), initialRooms, "cloud response order moved room tabs");
-      assert.deepEqual(envLabels(), initialEnvLabels, "cloud response order moved environment chips");
       assert.match(tile("fixture-light"), new RegExp(`${51 + i}%`));
-      assert.match(textOf(".cc-env-strip"), new RegExp(`${24 + i}\\.0`));
+      assert.match(textOf('[data-tile-id="sensor-bedroom"]'), new RegExp(`${24 + i}\\.0`));
       assert.ok(element(".cc-popover") === popover, "order-only refresh rebuilt the panel");
     }
   });
@@ -1051,7 +1032,7 @@ describe("Credentials move out of localStorage (#28)", () => {
 
 describe("Bare category commands (#273)", () => {
   it("关灯 with several lights on offers the lit lights and one 全部关掉", async () => {
-    startFluentDemo();
+    startDemo();
     await command("关灯");
     assert.match(document.body.textContent ?? "", /开着：客厅吸顶灯、书房台灯。请说出房间或设备名/);
     assert.match(tile("light.living_ceiling"), /已开启/);
@@ -1319,39 +1300,37 @@ describe("Bare category opens (#274)", () => {
     assert.match(tile("plug.living"), /供电中/);
   });
 
-  for (const panelTheme of ["classic", "fluent"] as const) {
-    it(`keeps the wall-switch rename hint on a typed confirmation that shares the undo card (#104, ${panelTheme})`, async () => {
-      const app = await startWithDevices([
-        light("light.study_desk", "书房台灯", "study", "书房", false),
-        { ...plug("wall.hall", "左键", "hall", "玄关"), model: "lumi.switch.b1nacn02" },
-      ], { panelTheme });
-      await command("打开书房台灯");
-      assert.match(tile("light.study_desk"), /已开启/);
-      assert.ok(app.lastUndoAction, "the light write leaves an undo");
+  it("keeps the wall-switch rename hint on a typed confirmation that shares the undo card (#104)", async () => {
+    const app = await startWithDevices([
+      light("light.study_desk", "书房台灯", "study", "书房", false),
+      { ...plug("wall.hall", "左键", "hall", "玄关"), model: "lumi.switch.b1nacn02" },
+    ]);
+    await command("打开书房台灯");
+    assert.match(tile("light.study_desk"), /已开启/);
+    assert.ok(app.lastUndoAction, "the light write leaves an undo");
 
-      await command("打开左键");
-      assert.equal(app.pendingHighRisk, null, "a typed confirmation waits on the chip, not a second tile tap");
-      const card = document.querySelector(".cc-feedback-hint")?.closest(".cc-feedback-card");
-      assert.ok(card, "the rename hint is rendered");
-      assert.match(card.textContent ?? "", /「打开左键」属于高风险设备，再点一次确认执行/);
-      assert.match(card.textContent ?? "", /加上「灯」/);
-      assert.doesNotMatch(card.textContent ?? "", /这是灯，以后不再询问/);
-      assert.equal(document.querySelector("[data-mark-switch-light]"), null, "typed confirmation never offers the mark pill");
-      assert.ok(card.querySelector("#btn-undo"), "the confirmation shares the card with the earlier undo");
-      if (panelTheme === "classic") assert.equal(card.getAttribute("data-upper-card-id"), "undo:manual");
-      assert.match(tile("wall.hall"), /已断电/, "the hint does not run the switch");
-      assert.deepEqual(app.pendingSuggestions.map((item) => item.id), ["confirm:local"], "the same confirm chip still decides");
+    await command("打开左键");
+    assert.equal(app.pendingHighRisk, null, "a typed confirmation waits on the chip, not a second tile tap");
+    const card = document.querySelector(".cc-feedback-hint")?.closest(".cc-feedback-card");
+    assert.ok(card, "the rename hint is rendered");
+    assert.match(card.textContent ?? "", /「打开左键」属于高风险设备，再点一次确认执行/);
+    assert.match(card.textContent ?? "", /加上「灯」/);
+    assert.doesNotMatch(card.textContent ?? "", /这是灯，以后不再询问/);
+    assert.equal(document.querySelector("[data-mark-switch-light]"), null, "typed confirmation never offers the mark pill");
+    assert.ok(card.querySelector("#btn-undo"), "the confirmation shares the card with the earlier undo");
+    assert.equal(card.getAttribute("data-upper-card-id"), "undo:manual");
+    assert.match(tile("wall.hall"), /已断电/, "the hint does not run the switch");
+    assert.deepEqual(app.pendingSuggestions.map((item) => item.id), ["confirm:local"], "the same confirm chip still decides");
 
-      if (!document.querySelector('[data-suggestion-id="confirm:local"]')) {
-        element("[data-upper-toggle-expand]").click();
-        await setImmediate();
-      }
-      element('[data-suggestion-id="confirm:local"]').click();
+    if (!document.querySelector('[data-suggestion-id="confirm:local"]')) {
+      element("[data-upper-toggle-expand]").click();
       await setImmediate();
-      await setImmediate();
-      assert.match(tile("wall.hall"), /供电中/);
-    });
-  }
+    }
+    element('[data-suggestion-id="confirm:local"]').click();
+    await setImmediate();
+    await setImmediate();
+    assert.match(tile("wall.hall"), /供电中/);
+  });
 
   it("a panel room auto-resolving several heaters waits for confirmation", async () => {
     const app = await startWithDevices([
@@ -1379,9 +1358,9 @@ describe("Bare category opens (#274)", () => {
 
 describe("全关 (#23)", () => {
   it("needs a hold and leaves the plug on", async () => {
-    startFluentDemo();
+    startDemo();
     const button = element("#btn-all-off");
-    assert.match(button.textContent ?? "", /全关 \(3\)/);
+    assert.match(button.textContent ?? "", /全关 3 台/);
     button.click();
     await setImmediate();
     assert.match(tile("light.living_ceiling"), /已开启/);
@@ -2643,7 +2622,6 @@ describe("Air purifier support (#98)", () => {
       JSON.stringify({
         connectionMode: "xiaomiCloud",
         hasCompletedOnboarding: true,
-        panelTheme: "fluent",
         miSession: { userId: "10001", cUserId: "", ssecurity: security, serviceToken: "tok", passToken: "", region: "cn" },
         cachedModelTypes: {
           "zhimi.airp.rma3": rma3Spec.type,
@@ -2653,9 +2631,9 @@ describe("Air purifier support (#98)", () => {
       }),
     );
 
-    new MenuMijiaWindowsApp(element("#app"));
-    await waitFor(() => document.querySelectorAll(".cc-env-chip").length === 2);
-    const chipLabels = Array.from(document.querySelectorAll(".cc-env-label"), (node) => node.textContent);
+    const app = new MenuMijiaWindowsApp(element("#app"));
+    await waitFor(() => app.computedEnvironmentReadings.length === 2);
+    const chipLabels = app.computedEnvironmentReadings.map((reading) => reading.label);
     assert.deepEqual(chipLabels, ["客厅", "书房空净"]);
   });
 
@@ -2702,15 +2680,9 @@ describe("Air purifier support (#98)", () => {
     assert.equal(tempEl().textContent, "24.5°C");
   });
 
-  it("switches between light (daylight) and dark appearance in Settings and via the footer toggle", async () => {
-    startFluentDemo();
+  it("switches between light (daylight) and dark appearance in Settings", async () => {
+    startDemo();
     const popover = () => element(".cc-popover");
-    const startedLight = popover().classList.contains("scheme-light");
-
-    // Quick toggle in the footer flips between Light (daylight) and Dark mode.
-    await click("#btn-toggle-appearance");
-    assert.equal(popover().classList.contains(startedLight ? "scheme-dark" : "scheme-light"), true);
-    assert.equal(element("#app").dataset.scheme, startedLight ? "dark" : "light");
 
     // Settings sheet exposes System / Light / Dark segmented options.
     await click("#btn-settings");
@@ -2729,7 +2701,7 @@ describe("Air purifier support (#98)", () => {
   });
 
   it("renders bottom-right corner arc resize handles in layout edit mode and supports drag resizing and tap cycling without reordering (#115)", async () => {
-    startFluentDemo();
+    startDemo();
     const lightSelector = '[data-tile-id="light.living_ceiling"]';
     element(lightSelector).dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 80 }));
     await click("[data-start-editing]");
@@ -2786,11 +2758,15 @@ describe("Air purifier support (#98)", () => {
     await setImmediate();
     assert.deepEqual(readSavedOrder(), []);
 
-    // 3. Light tap/click on .cc-resize-handle still cycles half -> full -> panel -> half.
+    // 3. Light tap/click on .cc-resize-handle cycles half -> hero -> full -> panel -> small -> half.
+    await click(handleSelector);
+    assert.equal(readSavedSizes()["all|light.living_ceiling"], "hero");
     await click(handleSelector);
     assert.equal(readSavedSizes()["all|light.living_ceiling"], "full");
     await click(handleSelector);
     assert.equal(readSavedSizes()["all|light.living_ceiling"], "panel");
+    await click(handleSelector);
+    assert.equal(readSavedSizes()["all|light.living_ceiling"], "small");
     await click(handleSelector);
     assert.equal(readSavedSizes()["all|light.living_ceiling"], "half");
   });
@@ -2829,15 +2805,14 @@ describe("Manual habit learning and proactive Top-4 (#113)", () => {
     assert.deepEqual(habitEntries().map((e) => e.operationKey), ["brightness:30", "brightness:42"]);
   });
 
-  it("shows four zero-delay proactive suggestions in the top notification island", () => {
+  it("shows four zero-delay proactive suggestions in the classic upper stack", () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
-      panelTheme: "fluent",
     }));
     new MenuMijiaWindowsApp(element("#app"));
     // Demo home: two lights on (全屋关灯), then running AC, plug, and camera power-offs.
-    const pills = [...document.querySelectorAll<HTMLElement>(".win-island--top [data-proactive-bar] [data-proactive-id]")];
+    const pills = [...document.querySelectorAll<HTMLElement>(".cc-classic-upper-stack [data-proactive-bar] [data-proactive-id]")];
     assert.equal(pills.length, 4);
     assert.match(pills[0]?.textContent ?? "", /全屋关灯/);
   });
@@ -3034,7 +3009,7 @@ describe("Home Assistant source", () => {
       assert.deepEqual([...document.querySelectorAll<HTMLElement>("[data-tile-id]")].map((node) => node.dataset.tileId), order);
       assert.equal(!!document.querySelector("#btn-all-off"), power);
       if (power) {
-        assert.match(textOf("#btn-all-off"), /全关.*\(1\)/);
+        assert.match(textOf("#btn-all-off"), /全关.*1 台/);
         assert.match(element("#btn-all-off").getAttribute("aria-label") ?? "", /1 台/);
       }
     }
@@ -3097,7 +3072,8 @@ describe("Home Assistant source", () => {
     new MenuMijiaWindowsApp(element("#app"));
     await setImmediate();
     for (const key of keys) assert.equal(localStorage.getItem(key)?.includes("old-camera-bearer"), false);
-    await click("#btn-toggle-appearance");
+    await click("#btn-settings");
+    await click('[data-appearance="light"]');
     for (const key of keys) assert.equal(localStorage.getItem(key)?.includes("camera_proxy"), false);
     assert.deepEqual(credentialWrites, [], "An expiring camera URL does not belong in the credential vault");
   });
@@ -3147,14 +3123,13 @@ describe("Home Assistant source", () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({ connectionMode: "homeAssistant", haBaseURL: "http://localhost:8123", hasCompletedOnboarding: true, panelTheme: "fluent", cachedHAHome: { identity: homeAssistantIdentity("http://localhost:8123", "controlled-token"), home: HomeAssistantSynthesizer.synthesize(fixture) } }));
     new MenuMijiaWindowsApp(element("#app"));
     await waitFor(() => !!document.querySelector("[data-ha-error]"));
-    await click("#btn-toggle-assistant");
     assert.match(textOf("[data-ha-error]"), /Connection lost/);
     assert.match(tile("study-light"), /书房灯/);
     failing = false;
     await click("#btn-refresh");
     await waitFor(() => !document.querySelector("[data-ha-error]"));
     assert.match(tile("study-light"), /书房灯/);
-    assert.ok(document.querySelector("#command-input"), "search stays available when the assistant extras are hidden");
+    assert.ok(document.querySelector("#command-input"), "search stays available");
   });
   it("rejects malformed cached HA homes and refreshes into an empty state", async () => {
     let snapshots = 0;
@@ -3362,49 +3337,8 @@ describe("Home Assistant source", () => {
   });
 });
 
-describe("Windows 11 Fluent 2 two-island flyout, Quick Settings capsules & taskbar motion", () => {
-  it("renders Win+N notification island + Win+A Quick Settings island without GrokBall UI", async () => {
-    startFluentDemo();
-    assert.ok(document.querySelector(".win-island--top .cc-header"));
-    assert.ok(document.querySelector(".win-island--top .win-notif-stack"));
-    assert.ok(document.querySelector(".win-island--bottom .win-island-controls #command-input"));
-    assert.ok(document.querySelector(".win-island--bottom .cc-footer"));
-    assertMissing(document.querySelector("#btn-grok-ball"));
-    assertMissing(document.querySelector(".cc-grok-sidebar"));
-    assertMissing(document.querySelector(".cc-grok-stage"));
-
-    const proactiveDetails = element('.win-island--top details[data-notif-card="proactive"]') as HTMLDetailsElement;
-    assert.equal(proactiveDetails.open, true);
-    proactiveDetails.open = false;
-    proactiveDetails.dispatchEvent(new Event("toggle"));
-    await click("#btn-toggle-appearance");
-    const afterRender = element('.win-island--top details[data-notif-card="proactive"]') as HTMLDetailsElement;
-    assert.equal(afterRender.open, false, "Win+N notification group collapse state persists across renders");
-  });
-
-  it("drills down Win+A split-pill capsules into in-place sub-flyouts and drives the WinUI 3 slider deck", async () => {
-    startFluentDemo();
-    const ceiling = element('[data-tile-id="light.living_ceiling"]');
-    assert.ok(ceiling.classList.contains("is-capsule"), "Compact device tiles render as Win+A split-pill capsules");
-    assert.ok(ceiling.querySelector(".win-split-pill .win-pill-toggle"));
-    assert.ok(ceiling.querySelector(".win-split-pill .win-pill-expand"));
-
-    // WinUI 3 bottom slider deck updates active light brightness and --val track fill.
-    const deckBri = element('[data-deck-brightness="light.living_ceiling"]') as HTMLInputElement;
-    assert.ok(deckBri.style.getPropertyValue("--val").endsWith("%"));
-    await setRange('[data-deck-brightness="light.living_ceiling"]', "55");
-    assert.match(tile("light.living_ceiling"), /55%/);
-
-    // Expanding a capsule opens the in-place Win+A sub-flyout with a Back button.
-    await click('[data-expand-device="light.living_ceiling"]');
-    const subpage = element('[data-tile-id="light.living_ceiling"]');
-    assert.ok(subpage.classList.contains("is-subpage"));
-    assert.ok(subpage.querySelector(".win-subpage-back"));
-    await click('[data-tile-id="light.living_ceiling"] .win-subpage-back');
-    assert.ok(element('[data-tile-id="light.living_ceiling"]').classList.contains("is-capsule"));
-  });
-
-  it("surfaces Home Assistant connection errors in the top Win+N notification island", async () => {
+describe("Classic flyout errors & taskbar edge motion", () => {
+  it("surfaces Home Assistant connection errors in the classic upper stack", async () => {
     const invoke = async (name: string) => {
       if (name === "secure_store_get") return "controlled-token";
       if (name === "ha_snapshot") throw new Error("Home Assistant unreachable");
@@ -3412,10 +3346,10 @@ describe("Windows 11 Fluent 2 two-island flyout, Quick Settings capsules & taskb
     };
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
     localStorage.setItem(["menumijia", "windows", "settings", "v2"].join("."), JSON.stringify({
-      connectionMode: "homeAssistant", haBaseURL: "http://localhost:8123", hasCompletedOnboarding: true, panelTheme: "fluent",
+      connectionMode: "homeAssistant", haBaseURL: "http://localhost:8123", hasCompletedOnboarding: true,
     }));
     new MenuMijiaWindowsApp(element("#app"));
-    await waitFor(() => !!document.querySelector(".win-island--top .win-notif-stack [data-ha-error]"));
+    await waitFor(() => !!document.querySelector(".cc-classic-upper-stack [data-ha-error]"));
     assertMissing(document.querySelector(".cc-grok-ball"));
   });
 
@@ -3428,7 +3362,7 @@ describe("Windows 11 Fluent 2 two-island flyout, Quick Settings capsules & taskb
     };
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
     const root = element("#app");
-    startFluentDemo();
+    startDemo();
 
     for (const edge of ["right", "top", "left", "bottom"] as const) {
       window.dispatchEvent(new window.CustomEvent("menumijia:panel-present", { detail: { edge } }));
@@ -3532,7 +3466,7 @@ describe("只显示在线设备 (#158)", () => {
     assert.deepEqual(tileIds(), ["online-living"]);
     await click("[data-offline-drawer-toggle]");
     assert.deepEqual(tileIds(), ["offline-living", "offline-study", "online-living"]);
-    assert.match(element("#btn-all-off").textContent ?? "", /全关 \(3\)/);
+    assert.match(element("#btn-all-off").textContent ?? "", /全关 3 台/);
 
     await click("#btn-toggle-hide-offline");
     const enabled = element("#btn-toggle-hide-offline");
@@ -3541,7 +3475,7 @@ describe("只显示在线设备 (#158)", () => {
     assert.equal(enabled.getAttribute("title"), "当前只显示在线设备（点击显示全部）");
     assert.deepEqual(tileIds(), ["online-living"]);
     assert.equal(document.querySelector("[data-offline-drawer]"), null);
-    assert.match(element("#btn-all-off").textContent ?? "", /全关 \(1\)/);
+    assert.match(element("#btn-all-off").textContent ?? "", /全关 1 台/);
     const stored = JSON.parse(localStorage.getItem("menumijia.windows.settings.v2") ?? "{}") as { hideOfflineDevices?: boolean };
     assert.equal(stored.hideOfflineDevices, true);
 
@@ -3716,7 +3650,7 @@ describe("light-group folding (#214)", () => {
       intents: [{ targetId: memberA, operation: { kind: "power", isOn: false } }],
     });
     assert.deepEqual(tileIds(), ["fixture-light", groupDid].sort());
-    assert.match(element("#btn-all-off").textContent ?? "", /全关 \(4\)/);
+    assert.match(element("#btn-all-off").textContent ?? "", /全关 4 台/);
 
     await click("#btn-settings");
     const box = document.querySelector<HTMLInputElement>("#settings-hide-grouped-lights");
@@ -4548,97 +4482,92 @@ describe("Manual control parity with macOS (#143)", () => {
     assert.equal(document.querySelector("[data-mark-switch-light]"), null, "a heater confirmation offers no mark pill");
   });
 
-  for (const panelTheme of ["fluent", "classic"] as const) {
-    it(`marks a wall switch from primary-power confirmation once and never on cancel (#104, ${panelTheme})`, async () => {
-      const wall: SmartDevice = {
-        ...plug(),
-        id: `wall.primary.${panelTheme}`,
-        name: "左键",
-        model: "lumi.switch.b1nacn02",
+  it("marks a wall switch from primary-power confirmation once and never on cancel (#104)", async () => {
+    const wall: SmartDevice = {
+      ...plug(),
+      id: "wall.primary.classic",
+      name: "左键",
+      model: "lumi.switch.b1nacn02",
+    };
+    const studyLight: SmartDevice = {
+      ...lightWithFacets(),
+      id: "light.study",
+      name: "书房台灯",
+      kind: {
+        ...(lightWithFacets().kind as Extract<SmartDevice["kind"], { kind: "light" }>),
+        isOn: false,
+      },
+    };
+    try {
+      const app = await startWithDevices([studyLight, wall]);
+      // Seed an undo card so Classic exercises the stacked banner priority too.
+      await command("打开书房台灯");
+      assert.ok(app.lastUndoAction);
+
+      // 1) Cancelling primary-power confirmation via Escape never writes the mark or leaves a
+      //    dangling button-prompt hint.
+      await click(`[data-toggle-device="${wall.id}"]`);
+      assert.equal(app.pendingHighRisk?.deviceId, wall.id);
+      assert.equal(
+        document.querySelector<HTMLElement>("[data-mark-switch-light]")?.dataset.markSwitchLight,
+        wall.id,
+        "classic surfaces the mark pill on the top primary-power banner",
+      );
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await setImmediate();
+      assert.equal(app.pendingHighRisk, null);
+      assert.equal(isSwitchMarkedAsLight(wall.id), false, "cancelling never persists the mark");
+      assert.equal(document.querySelector("[data-mark-switch-light]"), null);
+      assert.doesNotMatch(
+        document.querySelector(".cc-feedback-hint")?.textContent ?? "",
+        /这是灯，以后不再询问/,
+        "dismissed banner never points at a removed mark button",
+      );
+
+      // 2) Detail/expanded card primary-power confirmation offers the same mark pill and runs
+      //    the underlying command at most once even if clicked twice.
+      app.deviceFacets = {
+        [wall.id]: [{
+          ...facetControl(wall.id),
+          id: "3.1",
+          name: "indicator-light",
+          title: "指示灯",
+          serviceName: "indicator-light",
+        }],
       };
-      const studyLight: SmartDevice = {
-        ...lightWithFacets(),
-        id: "light.study",
-        name: "书房台灯",
-        kind: {
-          ...(lightWithFacets().kind as Extract<SmartDevice["kind"], { kind: "light" }>),
-          isOn: false,
-        },
+      app.expandedDeviceId = wall.id;
+      app.render();
+
+      let primaryExecutions = 0;
+      const origExec = app.executeSingleCommand.bind(app);
+      app.executeSingleCommand = async (...args) => {
+        primaryExecutions += 1;
+        return origExec(...args);
       };
-      try {
-        const app = await startWithDevices(
-          [studyLight, wall],
-          { panelTheme },
-        );
-        // Seed an undo card so Classic theme exercises the stacked banner priority too.
-        await command("打开书房台灯");
-        assert.ok(app.lastUndoAction);
 
-        // 1) Cancelling primary-power confirmation via Escape never writes the mark or leaves a
-        //    dangling button-prompt hint.
-        await click(`[data-toggle-device="${wall.id}"]`);
-        assert.equal(app.pendingHighRisk?.deviceId, wall.id);
-        assert.equal(
-          document.querySelector<HTMLElement>("[data-mark-switch-light]")?.dataset.markSwitchLight,
-          wall.id,
-          `${panelTheme} surfaces the mark pill on the top primary-power banner`,
-        );
-        document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        await setImmediate();
-        assert.equal(app.pendingHighRisk, null);
-        assert.equal(isSwitchMarkedAsLight(wall.id), false, "cancelling never persists the mark");
-        assert.equal(document.querySelector("[data-mark-switch-light]"), null);
-        assert.doesNotMatch(
-          document.querySelector(".cc-feedback-hint")?.textContent ?? "",
-          /这是灯，以后不再询问/,
-          "dismissed banner never points at a removed mark button",
-        );
+      await click(`[data-toggle-device="${wall.id}"]`);
+      const pill = document.querySelector<HTMLElement>("[data-mark-switch-light]");
+      assert.ok(pill, "classic detail primary-power confirmation offers the mark pill");
+      pill!.click();
+      pill!.click();
+      await setImmediate();
+      await setImmediate();
 
-        // 2) Detail/expanded card primary-power confirmation offers the same mark pill and runs
-        //    the underlying command at most once even if clicked twice.
-        app.deviceFacets = {
-          [wall.id]: [{
-            ...facetControl(wall.id),
-            id: "3.1",
-            name: "indicator-light",
-            title: "指示灯",
-            serviceName: "indicator-light",
-          }],
-        };
-        app.expandedDeviceId = wall.id;
-        app.render();
+      assert.equal(isSwitchMarkedAsLight(wall.id), true, "mark persisted");
+      assert.equal(primaryExecutions, 1, "primary power executed once");
+      const afterOn = app.devices.find((d) => d.id === wall.id)?.kind;
+      assert.ok(afterOn?.kind === "plug" && afterOn.isOn);
+      assert.equal(app.pendingHighRisk, null);
 
-        let primaryExecutions = 0;
-        const origExec = app.executeSingleCommand.bind(app);
-        app.executeSingleCommand = async (...args) => {
-          primaryExecutions += 1;
-          return origExec(...args);
-        };
-
-        await click(`[data-toggle-device="${wall.id}"]`);
-        const pill = document.querySelector<HTMLElement>("[data-mark-switch-light]");
-        assert.ok(pill, `${panelTheme} detail primary-power confirmation offers the mark pill`);
-        pill!.click();
-        pill!.click();
-        await setImmediate();
-        await setImmediate();
-
-        assert.equal(isSwitchMarkedAsLight(wall.id), true, "mark persisted");
-        assert.equal(primaryExecutions, 1, "primary power executed once");
-        const afterOn = app.devices.find((d) => d.id === wall.id)?.kind;
-        assert.ok(afterOn?.kind === "plug" && afterOn.isOn);
-        assert.equal(app.pendingHighRisk, null);
-
-        // Subsequent off + on primary-power taps run directly without confirmation.
-        await click(`[data-toggle-device="${wall.id}"]`);
-        await click(`[data-toggle-device="${wall.id}"]`);
-        assert.equal(app.pendingHighRisk, null);
-        assert.equal(primaryExecutions, 3);
-      } finally {
-        unmarkSwitchAsLight(wall.id);
-      }
-    });
-  }
+      // Subsequent off + on primary-power taps run directly without confirmation.
+      await click(`[data-toggle-device="${wall.id}"]`);
+      await click(`[data-toggle-device="${wall.id}"]`);
+      assert.equal(app.pendingHighRisk, null);
+      assert.equal(primaryExecutions, 3);
+    } finally {
+      unmarkSwitchAsLight(wall.id);
+    }
+  });
 
   it("typed, delayed, context-menu, and auxiliary-switch flows never offer the mark pill (#104)", async () => {
     const wall: SmartDevice = {
@@ -4850,7 +4779,7 @@ describe("Manual control parity with macOS (#143)", () => {
     assert.equal(app.pendingHighRisk, null);
   });
 
-  it("keeps the confirmation out of another device's feedback and visible without the assistant bar", async () => {
+  it("keeps the confirmation out of another device's feedback card", async () => {
     const app = await startWithDevices([heater(), lightWithFacets()]);
     app.layout.tileSizes["heater"] = "half";
     app.render();
@@ -4858,7 +4787,6 @@ describe("Manual control parity with macOS (#143)", () => {
     await setRange('[data-actemp="heater"]', "27");
 
     app.replyBanner = { text: "已打开书房灯带", source: "实时控制" };
-    app.isShowingAssistantBar = false;
     app.render();
     assert.ok(document.querySelector('[data-tile-id="heater"] [data-high-risk-confirm="heater"]'));
     assert.ok(document.querySelector(".cc-feedback-card [data-high-risk-confirm]") === null);
@@ -5026,7 +4954,6 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo",
       hasCompletedOnboarding: true,
-      panelTheme: "fluent",
     }));
     return new MenuMijiaWindowsApp(element("#app"));
   }
@@ -5067,11 +4994,9 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     };
   }
 
-  it("shows undo after All Off while the assistant extras are collapsed, and undo restores the lights", async () => {
+  it("shows undo after All Off, and undo restores the lights", async () => {
     startDemoApp();
-    element("#btn-toggle-assistant").click();
     assert.ok(document.querySelector("#command-input"), "search stays in the page");
-    assertMissing(document.querySelector("[data-suggestion-id]"));
     element("#btn-all-off").dispatchEvent(new Event("pointerdown"));
     await flushPendingTimeouts();
 
@@ -5087,9 +5012,8 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.match(tile("light.living_ceiling"), /已开启/);
   });
 
-  it("keeps an error banner until it is dismissed, even with the assistant extras hidden", async () => {
+  it("keeps an error banner until it is dismissed", async () => {
     const app = startDemoApp();
-    app.isShowingAssistantBar = false;
     app.replyBanner = { text: "米家云同步失败：超时", source: "连接异常", isError: true };
     app.render();
     assert.equal(element(".cc-live-banner").getAttribute("role"), "alert");
@@ -5204,7 +5128,7 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     app.render();
 
     assert.deepEqual(app.allOffTargets.map((d) => d.id), ["light.living_ceiling"]);
-    assert.match(textOf("#btn-all-off"), /全关 \(1\)/);
+    assert.match(textOf("#btn-all-off"), /全关 1 台/);
 
     const dispatched: string[] = [];
     const origApply = app.applyCommand.bind(app);
@@ -5306,7 +5230,7 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     app.render();
 
     assert.deepEqual(app.allOffTargets.map((d) => d.id), ["light.living_ceiling"]);
-    assert.match(textOf("#btn-all-off"), /全关 \(1\)/);
+    assert.match(textOf("#btn-all-off"), /全关 1 台/);
 
     const dispatched: string[] = [];
     const origApply = app.applyCommand.bind(app);
@@ -5715,24 +5639,23 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.doesNotMatch(tile("light.living_ceiling"), /已开启/);
   });
 
-  it("keeps a pending confirmation visible while the assistant extras are collapsed", async () => {
+  it("keeps a pending confirmation visible in the feedback banner", async () => {
     const app = startDemoApp();
     app.devices = app.devices.map((device) =>
       device.id === "plug.entry_socket" && device.kind.kind === "plug"
         ? { ...device, kind: { ...device.kind, isOn: false } }
         : device,
     );
-    app.isShowingAssistantBar = false;
     app.render();
     await command("打开插座");
     assert.match(textOf(".cc-feedback-text"), /再点一次确认执行/);
     const chip = document.querySelector<HTMLElement>('[data-suggestion-id="confirm:local"]');
-    assert.ok(chip, "the confirmation cannot hide with the collapsed extras");
+    assert.ok(chip, "the confirmation chip renders in the feedback surface");
     await click('[data-suggestion-id="confirm:local"]');
     assert.match(tile("plug.entry_socket"), /供电中/);
   });
 
-  it("keeps a pending disambiguation visible while the assistant extras are collapsed", async () => {
+  it("keeps a pending disambiguation visible in the feedback banner", async () => {
     const app = startDemoApp();
     const template = app.devices.find((device) => device.id === "plug.entry_socket");
     assert.ok(template && template.kind.kind === "plug");
@@ -5750,12 +5673,11 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
         : device,
     );
     app.devices = [...app.devices, second];
-    app.isShowingAssistantBar = false;
     app.render();
     await command("打开插座");
     assert.ok(
       document.querySelector('[data-suggestion-id="bare:on:plug.entry_socket"]'),
-      "disambiguation options cannot hide with the collapsed extras",
+      "disambiguation options render in the feedback surface",
     );
     assert.ok(document.querySelector('[data-suggestion-id="bare:on:plug.study_socket"]'));
   });
@@ -5817,36 +5739,10 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.doesNotMatch(document.body.textContent ?? "", /25°制冷/);
   });
 
-  it("toggles and expands the slider deck primary light even when its custom group is collapsed", async () => {
-    const app = startDemoApp();
-    app.layout.groups = [{ id: "g-lights", name: "主灯" }];
-    app.layout.groupMap = {
-      "light.living_ceiling": "g-lights",
-      "light.study_desk": "g-lights",
-    };
-    app.layout.collapsed = ["all|g-lights"];
-    app.render();
-    assert.ok(document.querySelector('[data-collapse="g-lights"].is-collapsed'));
-    assertMissing(document.querySelector('[data-tile-id="light.living_ceiling"]'));
-    const deckToggle = document.querySelector<HTMLElement>('[data-deck-toggle="light.living_ceiling"]');
-    assert.ok(deckToggle, "slider deck still mounts for the collapsed group's primary light");
-    deckToggle.click();
-    await setImmediate();
-    const livingLight = app.devices.find((d) => d.id === "light.living_ceiling")!;
-    assert.equal(livingLight.kind.kind === "light" && livingLight.kind.isOn, false);
-
-    // Toggle light.study_desk off too or expand whichever primary light is now on the deck (both are in collapsed g-lights).
-    const deckExpand = document.querySelector<HTMLElement>('[data-deck-expand="light.study_desk"]');
-    assert.ok(deckExpand);
-    deckExpand.click();
-    await setImmediate();
-    assert.ok(document.querySelector('.cc-tile.is-subpage[data-tile-id="light.study_desk"]'));
-  });
-
-  it("aligns standard panel height with the 680px two-island Tauri window", async () => {
+  it("aligns standard panel height with the 680px classic Tauri window", async () => {
     const heights: number[] = [];
     const invoke = async (name: string, args?: { height?: number }) => {
-      if ((name === "set_panel_height" || name === "set_panel_geometry") && typeof args?.height === "number") heights.push(args.height);
+      if (name === "set_panel_height" && typeof args?.height === "number") heights.push(args.height);
       if (name === "panel_is_visible") return true;
       return undefined;
     };
@@ -5884,7 +5780,7 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.equal(root.classList.contains("is-parked"), true);
   });
 
-  it("animates subpages and sheets only on entrance instead of re-flashing on internal clicks", async () => {
+  it("animates settings sheets only on entrance instead of re-flashing on internal clicks", async () => {
     const animatedTargets: string[] = [];
     const proto = window.HTMLElement.prototype as HTMLElement & { animate?: typeof HTMLElement.prototype.animate };
     const origAnimate = proto.animate;
@@ -5895,13 +5791,6 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     try {
       const app = startDemoApp();
       animatedTargets.length = 0;
-
-      await click('[data-expand-device="light.living_ceiling"]');
-      assert.equal(animatedTargets.some((cls) => cls.includes("is-subpage")), true);
-      animatedTargets.length = 0;
-
-      await click('[data-tile-id="light.living_ceiling"] [data-effect="Night"]');
-      assert.equal(animatedTargets.some((cls) => cls.includes("is-subpage")), false);
 
       await click("#btn-settings");
       assert.equal(animatedTargets.some((cls) => cls.includes("cc-settings-sheet")), true);
@@ -6031,58 +5920,24 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
     assert.equal(app.layout.aliases["light.living_ceiling"], "主卧吊灯");
   });
 
-  it("keeps resting active light capsules uniform without a .cc-tile-fill seam while showing fill during drag-to-dim", () => {
-    const app = startDemoApp();
-    assertMissing(
-      document.querySelector('[data-tile-id="light.living_ceiling"] .win-split-pill .cc-tile-fill'),
-    );
-    assertMissing(
-      document.querySelector('[data-tile-id="light.study_desk"] .win-split-pill .cc-tile-fill'),
-    );
-
-    app.dimPreview = { id: "light.living_ceiling", percent: 42 };
-    app.render();
-    assert.match(
-      document.querySelector('[data-tile-id="light.living_ceiling"] .win-split-pill .cc-tile-fill')?.getAttribute("style") ?? "",
-      /width:42%/,
-    );
-
-    app.dimPreview = null;
-    app.render();
-    assertMissing(
-      document.querySelector('[data-tile-id="light.living_ceiling"] .win-split-pill .cc-tile-fill'),
-    );
-  });
-
-  it("consolidates room and kind filters into one strip, keeps demo footer concise, and renders Variant B camera preview", async () => {
-    const app = startDemoApp();
-    assert.equal(document.querySelectorAll(".win-island--bottom .cc-room-bar").length, 1);
-    assert.ok(document.querySelector('.win-island--bottom .cc-room-bar [data-room="全部"]'));
-    assert.ok(document.querySelector('.win-island--bottom .cc-room-bar [data-kind="light"]'));
+  it("renders room and kind filter strips and keeps demo footer concise", () => {
+    startDemoApp();
+    assert.equal(document.querySelectorAll(".cc-room-bar").length, 1);
+    assert.ok(document.querySelector('.cc-room-bar [data-room="全部"]'));
+    assert.ok(document.querySelector('.cc-kind-bar [data-kind="light"]'));
     assert.equal(textOf(".cc-footer-label"), "示例家庭，不会控制真实设备");
-
-    const camCard = element('.win-island--top details.win-camera-card') as HTMLDetailsElement;
-    camCard.open = true;
-    assert.ok(camCard.querySelector('.win-camera-preview[data-open-camera="camera.living_cam"]'));
-    assert.ok(camCard.querySelector('.win-camera-actions [data-toggle-device="camera.living_cam"]'));
-    assert.ok(camCard.querySelector('.win-camera-actions [data-open-camera="camera.living_cam"]'));
-
-    await click('.win-island--top .win-camera-actions [data-toggle-device="camera.living_cam"]');
-    await click('.win-island--top .win-camera-actions [data-toggle-device="camera.living_cam"]');
-    const cam = app.devices.find((d) => d.id === "camera.living_cam")!;
-    assert.equal(cam.kind.kind === "camera" && cam.kind.isOn, false);
   });
 
-  it("closes an open subpage on Ctrl+F or / search shortcuts and reveals filtered-out camera drawers from Top Island", async () => {
+  it("closes an open inline drawer on Ctrl+F or / search shortcuts", async () => {
     const app = startDemoApp();
 
     await click('[data-tile-id="light.living_ceiling"] [data-expand-device]');
     assert.equal(app.expandedDeviceId, "light.living_ceiling");
-    assert.ok(document.querySelector('.cc-tile.is-subpage[data-tile-id="light.living_ceiling"]'));
+    assert.ok(document.querySelector('.cc-tile.is-expanded[data-tile-id="light.living_ceiling"]'));
 
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
     assert.equal(app.expandedDeviceId, null);
-    assertMissing(document.querySelector(".cc-tile.is-subpage"));
+    assertMissing(document.querySelector(".cc-tile.is-expanded"));
     assert.equal(document.activeElement?.id, "command-input");
 
     (document.activeElement as HTMLElement | null)?.blur();
@@ -6091,41 +5946,16 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
 
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "/", bubbles: true }));
     assert.equal(app.expandedDeviceId, null);
-    assertMissing(document.querySelector(".cc-tile.is-subpage"));
+    assertMissing(document.querySelector(".cc-tile.is-expanded"));
     assert.equal(document.activeElement?.id, "command-input");
-
-    (document.activeElement as HTMLElement | null)?.blur();
-    await click('.win-island--bottom .cc-room-bar [data-kind="light"]');
-    app.panelSearch.query = "台灯";
-    app.render();
-    assertMissing(document.querySelector('[data-tile-id="camera.living_cam"]'));
-
-    await click('.win-island--top .win-camera-actions [data-reveal-device="camera.living_cam"]');
-    assert.equal(app.panelSearch.query, "");
-    assert.equal(app.listCut.kind, "all");
-    assert.equal(app.expandedDeviceId, "camera.living_cam");
-    assert.ok(document.querySelector('.cc-tile.is-subpage[data-tile-id="camera.living_cam"]'));
-
-    await click('.win-island--top .win-camera-actions [data-reveal-device="camera.living_cam"]');
-    assert.equal(app.expandedDeviceId, null);
-    assertMissing(document.querySelector(".cc-tile.is-subpage"));
   });
 
-  it("isolates subpage scrollTop from grid scroll, preserves active kind scroll on reopen, and reveals cameras from edit or panel mode", async () => {
+  it("preserves active kind scroll on reopen and localizes the English demo footer", async () => {
     const app = startDemoApp();
-    const scrollArea = element(".cc-scroll-area");
-    scrollArea.scrollTop = 74;
 
-    await click('[data-tile-id="camera.living_cam"] [data-expand-device]');
-    assert.equal(element(".cc-scroll-area").scrollTop, 0);
-
-    element(".cc-scroll-area").scrollTop = 28;
-    await click(".win-subpage-back");
-    assert.equal(element(".cc-scroll-area").scrollTop, 74);
-
-    await click('.win-island--bottom .cc-room-bar [data-kind="sensor"]');
+    await click('.cc-kind-bar [data-kind="sensor"]');
     assert.equal(app.listCut.kind, "deviceKind");
-    const strip = element(".cc-room-scroll");
+    const strip = element(".cc-kind-scroll");
     const activeKind = element('.cc-room-pill.is-kind.is-active[data-kind="sensor"]');
     Object.defineProperty(strip, "clientWidth", { value: 260, configurable: true });
     Object.defineProperty(activeKind, "offsetLeft", { value: 360, configurable: true });
@@ -6134,28 +5964,6 @@ describe("Tray feedback, status, search and keyboard (UX-03, UX-04, UX-19, UX-20
 
     window.dispatchEvent(new window.CustomEvent("menumijia:panel-present", { detail: { seq: 9, edge: "bottom" } }));
     assert.ok(strip.scrollLeft > 0, "reopening flyout must keep active kind chip scrolled into view");
-
-    app.startEditing();
-    assert.equal(app.isEditingLayout, true);
-    await click('.win-island--top .win-camera-actions [data-reveal-device="camera.living_cam"]');
-    assert.equal(app.isEditingLayout, false);
-    assert.equal(app.expandedDeviceId, "camera.living_cam");
-    assert.ok(document.querySelector('.cc-tile.is-subpage[data-tile-id="camera.living_cam"]'));
-
-    app.expandedDeviceId = null;
-    app.layout.tileSizes["camera.living_cam"] = "panel";
-    app.render();
-    let scrolledTileId: string | null = null;
-    const prevScrollIntoView = window.HTMLElement.prototype.scrollIntoView;
-    window.HTMLElement.prototype.scrollIntoView = function () {
-      scrolledTileId = (this as HTMLElement).dataset?.tileId ?? null;
-    };
-    try {
-      await click('.win-island--top .win-camera-actions [data-reveal-device="camera.living_cam"]');
-    } finally {
-      window.HTMLElement.prototype.scrollIntoView = prevScrollIntoView;
-    }
-    assert.equal(scrolledTileId, "camera.living_cam");
 
     localStorage.setItem(
       "menumijia.windows.settings.v2",

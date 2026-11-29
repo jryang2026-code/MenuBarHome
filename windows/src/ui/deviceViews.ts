@@ -6,15 +6,15 @@ import { renderApplianceDrawer, renderClimateSwingRow, renderCoverDrawer, render
 import { renderMoreSettings } from "./facetViews.js";
 import { renderSpeakerMediaSection, renderTvMediaSection, speakerDrawerHasMedia, tvDrawerHasMedia } from "./tvMediaDrawer.js";
 import {
-  cameraSupportsLiveView, deviceCanTogglePower, devicePresentsAsActive, deviceReadout, deviceStatusSummary, hasDetailDrawer,
+  cameraSupportsLiveView, devicePresentsAsActive, deviceReadout, deviceStatusSummary, hasDetailDrawer,
   localizeAirQuality, localizeApplianceMode, localizeFanPreset, localizeFridgeMode, localizeNightShot,
-  type EnvironmentReading, type FacetControl, type SmartDevice,
+  type FacetControl, type SmartDevice,
 } from "../core/models.js";
 import { TILE_SIZES, comfort, localizeEffect, localizeFanMode, tr3, type TileSize } from "./panelPrefs.js";
 import { formatTemperature, formatTemperatureValue, getTemperatureUnit, displayStep, temperatureSymbol } from "../core/temperature.js";
 import { SF_ICONS } from "./appConstants.js";
 import type { PendingHighRiskConfirmation } from "./appTypes.js";
-import { resolveTilePresentation, type PanelTheme } from "./panelTheme.js";
+import { resolveTilePresentation } from "./panelTheme.js";
 import { renderLiquidGlassSlider } from "./liquidGlassSlider.js";
 import { hasPlottableSensorMetrics, renderSensorHistorySection, renderSensorHoverSparklineLayer, type SensorHistoryUiState } from "./sensorHistoryView.js";
 import {
@@ -1093,7 +1093,6 @@ export interface DeviceTileViewState {
   readonly unsupportedLightEffects?: ReadonlySet<string>;
   readonly speakerDrawerState?: { readonly mode?: SpeakerTextMode; readonly draft?: string };
   readonly sensorHistoryUi?: SensorHistoryUiState;
-  readonly panelTheme?: PanelTheme;
   readonly isCompactGridMode?: boolean;
   readonly escapeHtml: (value: string) => string;
 }
@@ -1126,7 +1125,6 @@ function renderInlineRangeRow(options: {
 function renderCollapsedInlineSlider(options: {
   readonly dev: SmartDevice;
   readonly size: Exclude<TileSize, "auto">;
-  readonly panelTheme?: PanelTheme;
   readonly isExpanded: boolean;
   readonly isOn: boolean;
   readonly readout: string;
@@ -1134,7 +1132,7 @@ function renderCollapsedInlineSlider(options: {
   readonly isEditingLayout: boolean;
   readonly escape: (value: string) => string;
 }): string {
-  const { dev, size, panelTheme, isExpanded, isOn, readout, dim, isEditingLayout, escape } = options;
+  const { dev, size, isExpanded, isOn, readout, dim, isEditingLayout, escape } = options;
   if ((size !== "full" && size !== "hero") || isExpanded || !dev.isOnline || readout === "possiblyStale") {
     return "";
   }
@@ -1174,59 +1172,57 @@ function renderCollapsedInlineSlider(options: {
     });
   }
 
-  if (size === "hero" || panelTheme === "classic") {
-    if (k.kind === "fan" && isOn && k.speedWritable !== false && k.percentage !== null) {
-      const pct = Math.max(1, Math.min(100, Math.round(k.percentage)));
-      return renderInlineRangeRow({
-        id,
-        icon: SF_ICONS.fanbladesFill,
-        rangeClass: "is-blue",
-        min: 1,
-        max: 100,
-        val: pct,
-        dataAttr: "data-inline-fanpercent",
-        ariaLabel: escape(`${dev.name} ${t("风速")}`),
-        disabledAttr,
-      });
-    }
-    if (k.kind === "humidifier" && isOn && k.humidityWritable) {
-      const min = k.minHumidity;
-      const max = Math.max(min + 1, k.maxHumidity);
-      const pct = Math.max(min, Math.min(max, Math.round(k.targetHumidity ?? k.currentHumidity ?? 50)));
-      return renderInlineRangeRow({
-        id,
-        icon: DEVICE_ICONS.humidifier,
-        rangeClass: "is-blue",
-        min,
-        max,
-        val: pct,
-        dataAttr: "data-inline-humidity",
-        ariaLabel: escape(`${dev.name} ${t("目标湿度")}`),
-        disabledAttr,
-      });
-    }
-    if ((k.kind === "speaker" || (k.kind === "tv" && k.volumePresent !== false)) && isOn && k.volumeWritable) {
-      const vol = Math.max(0, Math.min(100, Math.round(k.volumePercent)));
-      return renderInlineRangeRow({
-        id,
-        icon: SF_ICONS.speakerFill,
-        rangeClass: "",
-        min: 0,
-        max: 100,
-        val: vol,
-        dataAttr: "data-inline-volume",
-        ariaLabel: escape(`${dev.name} ${t("音量")}`),
-        disabledAttr,
-      });
-    }
-    if (size === "hero" && k.kind === "vacuum" && k.actionsWritable !== false) {
-      const status = k.status.toLowerCase();
-      return `<div class="cc-hero-primary-bar"><div class="cc-segmented-pills">
-          <button class="cc-seg-pill ${status === "cleaning" ? "is-active" : ""}" data-vacuumaction="${id}|start"${disabledAttr}>${t("开始清扫")}</button>
-          <button class="cc-seg-pill ${status === "paused" ? "is-active" : ""}" data-vacuumaction="${id}|pause"${disabledAttr}>${t("暂停")}</button>
-          <button class="cc-seg-pill ${status === "returning" ? "is-active" : ""}" data-vacuumaction="${id}|returnToBase"${disabledAttr}>${t("回充")}</button>
-        </div></div>`;
-    }
+  if (k.kind === "fan" && isOn && k.speedWritable !== false && k.percentage !== null) {
+    const pct = Math.max(1, Math.min(100, Math.round(k.percentage)));
+    return renderInlineRangeRow({
+      id,
+      icon: SF_ICONS.fanbladesFill,
+      rangeClass: "is-blue",
+      min: 1,
+      max: 100,
+      val: pct,
+      dataAttr: "data-inline-fanpercent",
+      ariaLabel: escape(`${dev.name} ${t("风速")}`),
+      disabledAttr,
+    });
+  }
+  if (k.kind === "humidifier" && isOn && k.humidityWritable) {
+    const min = k.minHumidity;
+    const max = Math.max(min + 1, k.maxHumidity);
+    const pct = Math.max(min, Math.min(max, Math.round(k.targetHumidity ?? k.currentHumidity ?? 50)));
+    return renderInlineRangeRow({
+      id,
+      icon: DEVICE_ICONS.humidifier,
+      rangeClass: "is-blue",
+      min,
+      max,
+      val: pct,
+      dataAttr: "data-inline-humidity",
+      ariaLabel: escape(`${dev.name} ${t("目标湿度")}`),
+      disabledAttr,
+    });
+  }
+  if ((k.kind === "speaker" || (k.kind === "tv" && k.volumePresent !== false)) && isOn && k.volumeWritable) {
+    const vol = Math.max(0, Math.min(100, Math.round(k.volumePercent)));
+    return renderInlineRangeRow({
+      id,
+      icon: SF_ICONS.speakerFill,
+      rangeClass: "",
+      min: 0,
+      max: 100,
+      val: vol,
+      dataAttr: "data-inline-volume",
+      ariaLabel: escape(`${dev.name} ${t("音量")}`),
+      disabledAttr,
+    });
+  }
+  if (size === "hero" && k.kind === "vacuum" && k.actionsWritable !== false) {
+    const status = k.status.toLowerCase();
+    return `<div class="cc-hero-primary-bar"><div class="cc-segmented-pills">
+        <button class="cc-seg-pill ${status === "cleaning" ? "is-active" : ""}" data-vacuumaction="${id}|start"${disabledAttr}>${t("开始清扫")}</button>
+        <button class="cc-seg-pill ${status === "paused" ? "is-active" : ""}" data-vacuumaction="${id}|pause"${disabledAttr}>${t("暂停")}</button>
+        <button class="cc-seg-pill ${status === "returning" ? "is-active" : ""}" data-vacuumaction="${id}|returnToBase"${disabledAttr}>${t("回充")}</button>
+      </div></div>`;
   }
   return "";
 }
@@ -1311,7 +1307,6 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
   const kind = dev.kind.kind;
   const palette = devicePaletteClass(dev);
   const svg = deviceSvgIcon(dev);
-  const writable = dev.isOnline && deviceCanTogglePower(dev);
   const facets = state.deviceFacets[dev.id] ?? [];
   const effectiveDevForDrawer =
     dev.kind.kind === "light" && state.unsupportedLightEffects && state.unsupportedLightEffects.size > 0
@@ -1337,18 +1332,11 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
     state.unsupportedLightEffects,
   );
   const presentation = resolveTilePresentation({
-    theme: state.panelTheme ?? "fluent",
     size,
     isExpanded,
-    hasDrawer,
     isCompactGridMode: state.isCompactGridMode ?? true,
   });
-  const isClassic = state.panelTheme === "classic";
-  const effectiveSpan = isClassic
-    ? presentation.cssColumnSpan
-    : presentation.mode === "fluentCapsule"
-      ? 6
-      : (size === "small" && !isExpanded ? 3 : state.span);
+  const effectiveSpan = presentation.cssColumnSpan;
   const rowSpanStyle = presentation.cssRowSpan === 2 ? " grid-row: span 2;" : "";
   const attrs = `data-tile-id="${id}" style="grid-column: span ${effectiveSpan};${rowSpanStyle} --i: ${Math.min(state.index, 12)}; --jd: -${Math.round((performance.now() + (state.index * 137) % 560) % 560)}ms"`;
   const sizeClass = `is-size-${size}`;
@@ -1371,7 +1359,6 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
   const fill = kind === "light" && !isExpanded
     ? dim ?? (isOn && dev.kind.kind === "light" ? dev.kind.brightnessPercent ?? 100 : 0)
     : 0;
-  const capsuleFill = kind === "light" && !isExpanded && dim !== null ? dim : 0;
   const shownSubtitle = readout === "waiting"
     ? t("等待中")
     : readout === "possiblyStale"
@@ -1407,8 +1394,6 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
   }
 
   const staleClass = readout === "possiblyStale" ? "is-stale" : "";
-  const isSubpage = presentation.mountsSubpage;
-  const isCapsule = presentation.mode === "fluentCapsule";
   const roomHeroPill =
     size === "hero" && dev.roomName
       ? `<span class="cc-hero-room-pill">${escape(dev.roomName)}</span>`
@@ -1464,142 +1449,9 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
       ? ""
       : `aria-pressed="${isOn}"`;
 
-  if (isCapsule) {
-    const pillClass =
-      actionLayout.kind === "split"
-        ? "has-expand"
-        : actionLayout.kind === "adjustOnly"
-          ? "is-adjust-only"
-          : actionLayout.kind === "readOnly"
-            ? "is-readonly"
-            : "is-primary-only";
-
-    const pillInner =
-      actionLayout.kind === "split"
-        ? `${renderPrimaryOrbButton(actionLayout.primary, "cc-tile-orb win-pill-toggle")}
-           <button
-             type="button"
-             class="cc-tile-chevron win-pill-expand"
-             data-expand-device="${id}"
-             title="${escape(deviceAdjustTooltip(isExpanded))}"
-             aria-label="${escape(deviceAdjustAriaLabel(dev.name, isExpanded))}"
-             aria-expanded="${isExpanded}"
-           >
-             ${SF_ICONS.chevronRight}
-           </button>`
-        : actionLayout.kind === "primaryOnly"
-          ? renderPrimaryOrbButton(actionLayout.primary, "cc-tile-orb win-pill-toggle")
-          : actionLayout.kind === "adjustOnly"
-            ? hasDrawer
-              ? `<button
-                   type="button"
-                   class="cc-tile-chevron win-pill-expand is-full-pill"
-                   data-expand-device="${id}"
-                   title="${escape(deviceAdjustTooltip(isExpanded))}"
-                   aria-label="${escape(deviceAdjustAriaLabel(dev.name, isExpanded))}"
-                   aria-expanded="${isExpanded}"
-                 >
-                   <span class="cc-tile-orb win-pill-toggle" aria-hidden="true">${svg}</span>
-                   <span class="cc-pill-adjust-arrow" aria-hidden="true">${SF_ICONS.chevronRight}</span>
-                 </button>`
-              : `<span class="cc-tile-orb win-pill-toggle" title="${escape(dev.name)}" aria-hidden="true">${svg}</span>`
-            : `<span class="cc-tile-orb win-pill-toggle" title="${escape(dev.name)}" aria-hidden="true">${svg}</span>`;
-
-    const captionHtml =
-      actionLayout.kind === "readOnly"
-        ? `<div
-             class="cc-tile-body win-pill-caption is-readonly"
-             role="group"
-             data-body-device="${id}"
-             aria-label="${escape(dev.name)}，${escape(shownSubtitle)}"
-           >
-             <div class="cc-tile-name">${escape(dev.name)}</div>
-             <div class="cc-tile-status" title="${escape(shownSubtitle)}">${escape(shownSubtitle)}</div>
-           </div>`
-        : `<button
-             type="button"
-             class="cc-tile-body win-pill-caption"
-             data-body-device="${id}"
-             title="${bodyTitle}"
-             aria-label="${escape(dev.name)}，${escape(shownSubtitle)}"
-             ${bodyA11yAttr}
-           >
-             <div class="cc-tile-name">${escape(dev.name)}</div>
-             <div class="cc-tile-status" title="${escape(shownSubtitle)}">${escape(shownSubtitle)}</div>
-           </button>`;
-
-    return `
-      <div class="cc-tile is-capsule is-action-${actionLayout.kind} ${palette} ${isOn ? "is-active" : ""} ${isWaiting ? "is-waiting" : ""} ${hasActiveHighRisk ? "is-caution-armed" : ""} ${dim !== null ? "is-dimming" : ""} ${dev.isOnline ? "" : "is-offline"} ${staleClass} ${kind === "light" ? "is-light" : ""} ${motion}" data-tile-size="${size}" data-action-layout="${actionLayout.kind}" ${canPlotSensor ? `data-sensor-card="${id}" aria-expanded="false"` : ""} ${attrs}>
-        ${renderPinStarBadge(pinned, escape)}
-        ${badge}
-        <div class="cc-tile-header win-capsule-stack">
-          <div class="win-split-pill ${pillClass}">
-            ${capsuleFill > 0 ? `<span class="cc-tile-fill" style="width:${capsuleFill}%;--fill-scale:${(capsuleFill / 100).toFixed(3)}"></span>` : ""}
-            ${readOnlyBadge}
-            ${pillInner}
-          </div>
-          ${captionHtml}
-        </div>
-        ${!hasDrawer ? renderPendingHighRiskRow(dev.id, state.pendingHighRisk, escape) : ""}
-      </div>
-    `;
-  }
-
-  if (isSubpage) {
-    return `
-      <div class="cc-tile is-expanded is-subpage is-span-row is-action-${actionLayout.kind} ${palette} ${isOn ? "is-active" : ""} ${isWaiting ? "is-waiting" : ""} ${hasActiveHighRisk ? "is-caution-armed" : ""} ${dev.isOnline ? "" : "is-offline"} ${staleClass} ${kind === "light" ? "is-light" : ""} ${motion}" data-tile-size="${size}" data-action-layout="${actionLayout.kind}" ${attrs}>
-        ${renderPinStarBadge(pinned, escape)}
-        ${badge}
-        <div class="cc-tile-header win-subpage-header">
-          <button
-            type="button"
-            class="cc-tile-chevron win-subpage-back is-open"
-            data-expand-device="${id}"
-            title="${escape(deviceAdjustTooltip(true))}"
-            aria-label="${escape(deviceAdjustAriaLabel(dev.name, true))}"
-            aria-expanded="true"
-          >
-            ${SF_ICONS.chevronLeft}
-          </button>
-          <button
-            type="button"
-            class="cc-tile-body win-subpage-title"
-            data-body-device="${id}"
-            title="${t("点击收起精细调节")}"
-            aria-label="${escape(dev.name)}，${escape(shownSubtitle)}"
-            aria-expanded="true"
-          >
-            <div class="cc-tile-title-row">
-              <div class="cc-tile-name">${escape(dev.name)}</div>
-              ${roomHeroPill}
-            </div>
-            <div class="cc-tile-status" title="${escape(shownSubtitle)}">${escape(shownSubtitle)}</div>
-          </button>
-          ${readOnlyBadge}
-          ${
-            writable
-              ? `<button
-            type="button"
-            class="cc-tile-orb win-subpage-power"
-            data-toggle-device="${id}"
-            title="${t("点击直接切换开关")}"
-            aria-label="${escape(t("{name} 开关", { name: dev.name }))}"
-            aria-pressed="${isOn}"
-          >
-            ${svg}
-          </button>`
-              : `<span class="cc-tile-orb win-subpage-power" title="${escape(dev.name)}" aria-hidden="true">${svg}</span>`
-          }
-        </div>
-        ${renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState)}
-      </div>
-    `;
-  }
-
   const rawInlineSlider = renderCollapsedInlineSlider({
     dev,
     size,
-    panelTheme: state.panelTheme,
     isExpanded,
     isOn,
     readout,
@@ -1672,7 +1524,7 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
           ${classicChevronHtml}
         </div>
         ${inlineSlider}
-        ${canPlotSensor && !isExpanded && dev.isOnline && staleClass === "" ? renderSensorHoverSparklineLayer(dev, facets, escape, isCapsule) : ""}
+        ${canPlotSensor && !isExpanded && dev.isOnline && staleClass === "" ? renderSensorHoverSparklineLayer(dev, facets, escape, false) : ""}
         ${
           isExpanded && hasDrawer
             ? renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState)
@@ -1682,46 +1534,6 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
         ${
           !hasDrawer
             ? renderPendingHighRiskRow(dev.id, state.pendingHighRisk, escape)
-            : ""
-        }
-      </div>
-    `;
-}
-
-export function renderEnvironmentStrip(options: {
-  readonly readings: readonly EnvironmentReading[];
-  readonly watts: number;
-  readonly valuesAreStale: boolean;
-  readonly escapeHtml: (value: string) => string;
-}): string {
-  if (options.valuesAreStale) {
-    return `<div class="cc-env-strip"><div class="cc-env-chip"><span class="cc-env-label">${t("可能过期")}</span></div></div>`;
-  }
-  const envChips = options.readings;
-  const watts = options.watts;
-  if (envChips.length === 0 && watts < 1) return "";
-  return `
-      <div class="cc-env-strip">
-        ${envChips
-          .map(
-            (env) => `
-          <div class="cc-env-chip">
-            <span class="cc-env-icon">${SF_ICONS.sensorFill}</span>
-            <span class="cc-env-label">${options.escapeHtml(env.label)}</span>
-            ${env.temperature !== null ? `<strong class="cc-env-val">${formatTemperature(env.temperature, undefined, 1)}</strong>` : ""}
-            ${env.humidity !== null ? `<span class="cc-env-hum">· ${Math.round(env.humidity)}%</span>` : ""}
-          </div>
-        `,
-          )
-          .join("")}
-        ${
-          watts >= 1
-            ? `
-          <div class="cc-env-chip is-power">
-            <span class="cc-env-icon">${SF_ICONS.boltFill}</span>
-            <strong class="cc-env-val">${Math.round(watts)}W</strong>
-          </div>
-        `
             : ""
         }
       </div>

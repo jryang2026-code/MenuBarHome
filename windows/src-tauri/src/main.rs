@@ -374,7 +374,6 @@ fn main() {
             quit_app,
             panel_is_visible,
             set_panel_height,
-            set_panel_geometry,
             open_settings_window,
             close_settings_window,
             notify_settings_changed,

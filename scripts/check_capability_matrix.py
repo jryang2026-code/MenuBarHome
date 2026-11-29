@@ -300,7 +300,7 @@ CODE_ANCHORS = (
         },
         "windows": {
             "path": "windows/src/ui/styles.css",
-            "symbol": "--win-island-rgb",
+            "symbol": "--classic-popover-shadow",
         },
     },
     {

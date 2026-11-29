@@ -442,7 +442,7 @@ describe("WP5b-1 · keyboard-reachable details and Escape routing", () => {
     assert.equal(host.panelSearch.query, "");
     click("#btn-connection-status");
     click("[data-ordinary-alerts-toggle]");
-    click("#btn-hide-panel");
+    window.dispatchEvent(new window.Event("blur"));
     assert.equal(host.connectionDetailsOpen, false);
     assert.equal(getHostActivityCenter(host).ordinaryExpanded, false);
     assert.equal(document.querySelector("#cc-connection-details"), null);
@@ -510,9 +510,8 @@ describe("WP5b-1 · silent refresh keeps the honest footer", () => {
 });
 
 describe("WP5b-1 · urgent card order and reachability", () => {
-  it("orders pinned alerts ahead of the ordinary capsule in both themes", () => {
+  it("orders pinned alerts ahead of the ordinary capsule in the upper stack", () => {
     const host = startDemo();
-    host.settings.panelTheme = "classic";
     recordSafetyAlerts(host, [offline(1), smoke]);
     host.render();
     const classicIds = collectUpperStackCards(host).map((card) => card.id);
@@ -532,13 +531,6 @@ describe("WP5b-1 · urgent card order and reachability", () => {
       (card) => card.dataset.upperCardId,
     );
     assert.ok(mounted.indexOf(`safety:${smoke.id}`) < mounted.indexOf("ordinary:alerts"));
-
-    // Liquid Glass keeps the same order inside its notification stack.
-    host.settings.panelTheme = "fluent";
-    host.render();
-    const stackChildren = [...el("[data-activity-stack]").children];
-    assert.ok(stackChildren[0]?.querySelector(`[data-activity-card="safety:${smoke.id}"]`));
-    assert.ok(stackChildren.indexOf(el("[data-ordinary-alerts]")) > 0);
   });
 
   it("never folds a pinned safety card behind the HA error or a second urgent card", () => {

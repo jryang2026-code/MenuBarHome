@@ -282,71 +282,30 @@ impl PanelVisibilityState {
 static PANEL_VISIBILITY: LazyLock<std::sync::Mutex<PanelVisibilityState>> =
     LazyLock::new(|| std::sync::Mutex::new(PanelVisibilityState::default()));
 
-/// Window pixels reserved around the card column for the panel's own drop shadow. `#app { padding }`
-/// in `styles.css` carries the same value on all four sides.
+/// Window pixels reserved around the card column for the panel's own drop shadow when native
+/// DWM Acrylic is unavailable. `#app { padding }` in `styles.css` carries the same value on all four sides.
 pub(crate) const PANEL_PADDING: f64 = 16.0;
-/// Logical width of the Win11 `Win+N` + `Win+A` two-island flyout column (matches native `Win+A` 360–380 epx).
-pub(crate) const PANEL_MAIN_WIDTH: f64 = 380.0;
 pub(crate) const CLASSIC_MAIN_WIDTH: f64 = 440.0;
 pub(crate) const PANEL_MIN_WORK_HEIGHT: f64 = 480.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum PanelTheme {
-    Fluent,
-    #[default]
-    Classic,
+pub(crate) const fn panel_window_width() -> f64 {
+    CLASSIC_MAIN_WIDTH + PANEL_PADDING * 2.0
 }
 
-impl PanelTheme {
-    pub(crate) const fn main_width(self) -> f64 {
-        match self { Self::Fluent => PANEL_MAIN_WIDTH, Self::Classic => CLASSIC_MAIN_WIDTH }
+pub(crate) const fn panel_window_width_for_backdrop(supports_backdrop: bool) -> f64 {
+    if crate::win_theme::classic_uses_native_chrome(supports_backdrop) {
+        CLASSIC_MAIN_WIDTH
+    } else {
+        panel_window_width()
     }
-
-    pub(crate) const fn window_width(self) -> f64 {
-        self.main_width() + PANEL_PADDING * 2.0
-    }
-
-    pub(crate) const fn window_width_for_backdrop(self, supports_backdrop: bool) -> f64 {
-        if crate::win_theme::classic_uses_native_chrome(self, supports_backdrop) {
-            self.main_width()
-        } else {
-            self.window_width()
-        }
-    }
-
-    const fn as_u8(self) -> u8 {
-        match self { Self::Fluent => 0, Self::Classic => 1 }
-    }
-
-    const fn from_u8(raw: u8) -> Self {
-        if raw == 0 { Self::Fluent } else { Self::Classic }
-    }
-}
-
-static ACTIVE_PANEL_THEME: std::sync::atomic::AtomicU8 =
-    std::sync::atomic::AtomicU8::new(PanelTheme::Classic.as_u8());
-
-pub(crate) fn active_panel_theme() -> PanelTheme {
-    PanelTheme::from_u8(ACTIVE_PANEL_THEME.load(Ordering::SeqCst))
-}
-
-pub(crate) fn set_active_panel_theme(theme: PanelTheme) {
-    ACTIVE_PANEL_THEME.store(theme.as_u8(), Ordering::SeqCst);
-}
-
-pub(crate) fn panel_window_width() -> f64 {
-    active_panel_theme().window_width()
 }
 
 pub(crate) fn effective_panel_window_width() -> f64 {
-    active_panel_theme()
-        .window_width_for_backdrop(crate::win_theme::current_supports_system_backdrop())
+    panel_window_width_for_backdrop(crate::win_theme::current_supports_system_backdrop())
 }
 
 pub(crate) fn effective_main_column_inset(scale: f64) -> i32 {
     if crate::win_theme::classic_uses_native_chrome(
-        active_panel_theme(),
         crate::win_theme::current_supports_system_backdrop(),
     ) {
         0
@@ -357,9 +316,8 @@ pub(crate) fn effective_main_column_inset(scale: f64) -> i32 {
 
 pub(crate) fn sync_main_window_chrome(window: &WebviewWindow, visible: bool) {
     let snapshot = crate::win_theme::current_theme_snapshot();
-    let theme = active_panel_theme();
     let native_classic =
-        crate::win_theme::classic_uses_native_chrome(theme, snapshot.supports_system_backdrop);
+        crate::win_theme::classic_uses_native_chrome(snapshot.supports_system_backdrop);
     let _ = window.set_shadow(native_classic);
     crate::win_theme::apply_window_corner_preference(window, native_classic);
     if snapshot.windows_build > 0 {
@@ -367,7 +325,7 @@ pub(crate) fn sync_main_window_chrome(window: &WebviewWindow, visible: bool) {
     }
     crate::win_theme::apply_window_backdrop(
         window,
-        crate::win_theme::desired_panel_backdrop(theme, snapshot.supports_system_backdrop, visible),
+        crate::win_theme::desired_panel_backdrop(snapshot.supports_system_backdrop, visible),
     );
 }
 
@@ -971,7 +929,7 @@ pub(crate) fn current_flyout_edge(
     flyout_edge_name(taskbar_edge(full, work), current_panel_placement().anchor)
 }
 
-/// Resizes the two-island Win11 flyout height while keeping the 380 px column anchored to its work-area corner.
+/// Resizes the classic flyout height while keeping the 440 px column anchored to its work-area corner.
 #[tauri::command]
 pub(crate) fn set_panel_height(app: AppHandle, height: f64) -> bool {
     remember_panel_logical_height(height);
@@ -983,42 +941,10 @@ pub(crate) fn set_panel_height(app: AppHandle, height: f64) -> bool {
         .map(monitor_rects)
         .unwrap_or((Rect::new(0, 0, 1920, 1080), Rect::new(0, 0, 1920, 1080)));
     let margin = 0;
-    // The work area already excludes the taskbar, whichever edge it is docked to (#204). `#app` reserves
-    // `PANEL_PADDING` (16 px) around the islands so the visible border sits 16 px off the taskbar edge.
+    // The work area already excludes the taskbar, whichever edge it is docked to (#204). When native
+    // DWM Acrylic is unavailable, `#app` reserves `PANEL_PADDING` (16 px) around the card for CSS shadows.
     let target_h = clamp_outer_panel_height(height, work.height as f64 / scale);
     let (new_w, new_h) = compute_target_physical_size(effective_panel_window_width(), target_h, work, margin, scale);
-    let old_pos = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
-    let old_size = window.outer_size().unwrap_or(PhysicalSize::new(new_w as u32, new_h as u32));
-    let work_left = work.x + margin;
-    let work_right = work.right() - margin;
-    let x = old_pos.x.clamp(work_left, (work_right - new_w).max(work_left));
-    let corner = current_panel_placement().anchor.corner(taskbar_edge(full, work));
-    let y = resized_top(work, margin, old_pos.y, old_size.height as i32, new_h, corner);
-    suppress_move_snaps();
-    set_window_bounds_sync(&window, x, y, new_w, new_h);
-    false
-}
-
-#[tauri::command]
-pub(crate) fn set_panel_geometry(app: AppHandle, theme: PanelTheme, height: f64) -> bool {
-    set_active_panel_theme(theme);
-    remember_panel_logical_height(height);
-    let Some(window) = app.get_webview_window("main") else { return false };
-    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
-    let scale = sanitize_scale(monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0));
-    let (full, work) = monitor
-        .as_ref()
-        .map(monitor_rects)
-        .unwrap_or((Rect::new(0, 0, 1920, 1080), Rect::new(0, 0, 1920, 1080)));
-    let margin = 0;
-    let target_h = clamp_outer_panel_height(height, work.height as f64 / scale);
-    let (new_w, new_h) = compute_target_physical_size(
-        theme.window_width_for_backdrop(crate::win_theme::current_supports_system_backdrop()),
-        target_h,
-        work,
-        margin,
-        scale,
-    );
     let old_pos = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
     let old_size = window.outer_size().unwrap_or(PhysicalSize::new(new_w as u32, new_h as u32));
     let work_left = work.x + margin;
@@ -1080,7 +1006,7 @@ pub(crate) fn position_popover(
         anchor: effective_anchor,
         preference,
         main_inset: effective_main_column_inset(scale),
-        main_width: (active_panel_theme().main_width() * scale).round() as i32,
+        main_width: (CLASSIC_MAIN_WIDTH * scale).round() as i32,
     });
     suppress_move_snaps();
     set_window_bounds_sync(window, x, y, win_w, win_h);
@@ -1245,7 +1171,7 @@ pub(crate) fn snap_panel_to_work_area(window: &WebviewWindow) {
         anchor: None,
         preference: anchor,
         main_inset: effective_main_column_inset(scale),
-        main_width: (active_panel_theme().main_width() * scale).round() as i32,
+        main_width: (CLASSIC_MAIN_WIDTH * scale).round() as i32,
     });
     suppress_move_snaps();
     set_window_bounds_sync(window, x, y, win_w, fitted_h);
@@ -1543,28 +1469,10 @@ mod tests {
 
     #[test]
     fn panel_window_geometry_preserves_outer_heights_and_work_area_clamp() {
-        assert_eq!(PanelTheme::default(), PanelTheme::Classic);
+        assert_eq!(CLASSIC_MAIN_WIDTH, 440.0);
         assert_eq!(panel_window_width(), 472.0);
-        set_active_panel_theme(PanelTheme::Fluent);
-        assert_eq!(panel_window_width(), 412.0);
-        assert_eq!(PanelTheme::Fluent.main_width(), 380.0);
-        assert_eq!(PanelTheme::Fluent.window_width(), 412.0);
-        assert_eq!(PanelTheme::Classic.main_width(), 440.0);
-        assert_eq!(PanelTheme::Classic.window_width(), 472.0);
-        assert_eq!(PanelTheme::Classic.window_width_for_backdrop(true), 440.0);
-        assert_eq!(PanelTheme::Classic.window_width_for_backdrop(false), 472.0);
-        assert_eq!(PanelTheme::Fluent.window_width_for_backdrop(true), 412.0);
-        assert_eq!(PanelTheme::Fluent.window_width_for_backdrop(false), 412.0);
-        set_active_panel_theme(PanelTheme::Classic);
-        assert_eq!(panel_window_width(), 472.0);
-        assert_eq!(
-            serde_json::from_str::<PanelTheme>(r#""classic""#).unwrap(),
-            PanelTheme::Classic
-        );
-        assert_eq!(
-            serde_json::from_str::<PanelTheme>(r#""fluent""#).unwrap(),
-            PanelTheme::Fluent
-        );
+        assert_eq!(panel_window_width_for_backdrop(true), 440.0);
+        assert_eq!(panel_window_width_for_backdrop(false), 472.0);
         assert_eq!(clamp_outer_panel_height(680.0, 1040.0), 680.0);
         assert_eq!(clamp_outer_panel_height(580.0, 1040.0), 580.0);
         assert_eq!(clamp_outer_panel_height(780.0, 720.0), 720.0);

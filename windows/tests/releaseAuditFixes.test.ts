@@ -534,10 +534,8 @@ describe("Release audit fixes — UI, cloud refresh, camera & localization", () 
     const app = new MenuMijiaWindowsApp(element("#app"));
     await flushAsync();
 
-    app.isShowingAssistantBar = false;
     app.render();
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "/", bubbles: true }));
-    assert.equal(app.isShowingAssistantBar, true);
     assert.equal(document.activeElement?.id, "command-input");
 
     (document.activeElement as HTMLElement | null)?.blur();

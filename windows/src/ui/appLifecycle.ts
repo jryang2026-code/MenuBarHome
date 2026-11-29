@@ -1441,7 +1441,6 @@ export function bindGlobalKeys(
       invokeTauriVoid("hide_panel", { returnFocus: true });
     } else if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && document.activeElement?.tagName !== "INPUT") {
       e.preventDefault();
-      host.isShowingAssistantBar = true;
       host.render();
       host.root.querySelector<HTMLInputElement>("#command-input")?.focus();
     }

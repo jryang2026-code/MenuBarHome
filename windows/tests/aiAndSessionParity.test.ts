@@ -624,19 +624,14 @@ describe("Proactive favorites/aliases, collapsed assistant bar & missed timers (
     app.layout.aliases["l1"] = "老杨阅读灯";
     app.layout.groups = [{ id: "g_fav", name: "常用置顶" }];
     app.layout.groupMap["l1"] = "g_fav";
-    app.isShowingAssistantBar = true;
     app.render();
 
-    const barChips = [...document.querySelectorAll<HTMLElement>(".win-island--top [data-proactive-bar] [data-proactive-id]")];
+    const barChips = [...document.querySelectorAll<HTMLElement>(".cc-classic-upper-stack [data-proactive-bar] [data-proactive-id]")];
     assert.ok(barChips.length > 0);
     assert.equal(barChips[0]?.dataset.proactiveId, "fav:l1:on");
     assert.match(barChips[0]?.textContent ?? "", /老杨阅读灯/);
     assertMissing(document.querySelector(".cc-grok-stage"));
     assertMissing(document.querySelector(".cc-grok-sidebar"));
-
-    app.isShowingAssistantBar = false;
-    app.render();
-    assertMissing(document.querySelector("[data-proactive-bar]"));
   });
 });
 

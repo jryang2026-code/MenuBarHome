@@ -208,9 +208,9 @@ const SETTINGS_TABS: ReadonlyArray<SettingsTabSpec> = [
     color: "#737885",
     subtitle: () =>
       tr3(
-        "托盘外观、设备卡片、面板主题与快捷键。",
-        "托盤外觀、裝置卡片、面板主題與快速鍵。",
-        "Appearance, device cards, panel theme, and shortcuts.",
+        "托盘外观、设备卡片与快捷键。",
+        "托盤外觀、裝置卡片與快速鍵。",
+        "Appearance, device cards, and shortcuts.",
       ),
   },
   {
@@ -458,7 +458,7 @@ export function buildInactiveTabCacheKey(ctx: SettingsViewContext, tabId: Settin
     return JSON.stringify([
       t("外观模式"), ctx.availableUpdate, ctx.isCheckingUpdate, ctx.isInstallingUpdate, ctx.updateStatusMessage,
       ctx.updateProgress ?? getUpdateProgressForSettings(ctx.settings), ctx.settings.autoCheckUpdates,
-      ctx.settings.appearance, ctx.settings.panelTheme, ctx.settings.panelOpacity, ctx.settings.interfaceLanguage,
+      ctx.settings.appearance, ctx.settings.panelOpacity, ctx.settings.interfaceLanguage,
       ctx.settings.temperatureUnit, ctx.settings.panelHeight, ctx.panelAnchor, ctx.settings.climatePanel,
       ctx.settings.isCompactGridMode, ctx.settings.hideOfflineDevices, ctx.settings.hideGroupedLights, ctx.settings.showQuickActionsBar, ctx.settings.showHomeSummaryRow,
       ctx.deviceTypes?.key,
@@ -767,14 +767,6 @@ function renderGeneralPanel(ctx: SettingsViewContext): string {
         tr3("高级显示", "進階顯示", "Advanced Display"),
       )}</summary>
       <div class="cc-settings-group-card">
-        <div class="cc-field" data-settings-anchor="panelTheme">
-          <label>${t("面板风格")}</label>
-          <div class="cc-segmented-pills is-even">
-            <button type="button" class="cc-seg-pill ${ctx.settings.panelTheme === "classic" ? "is-active" : ""}" data-panel-theme="classic" aria-pressed="${ctx.settings.panelTheme === "classic"}">${ctx.escapeHtml(t("macOS 控制中心"))}</button>
-            <button type="button" class="cc-seg-pill ${ctx.settings.panelTheme === "fluent" ? "is-active" : ""}" data-panel-theme="fluent" aria-pressed="${ctx.settings.panelTheme === "fluent"}">${ctx.escapeHtml(t("Win11 双岛"))}</button>
-          </div>
-        </div>
-
         <div class="cc-field" data-settings-anchor="panelHeight">
           <label>${t("面板高度")}</label>
           <div class="cc-segmented-pills">

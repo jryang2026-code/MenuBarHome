@@ -9,7 +9,6 @@ import { HomeAssistantClient, homeAssistantIdentity, type HAInvoke } from "../co
 import { adoptPairedDevicePreferences, applyOrder, homeOptions, scopedKey, spans, tr3 } from "./panelPrefs.js";
 import { filterByListCut, foldGroupedLights, kindChips, memberGroupOwners, showsKindRow } from "./listCut.js";
 import { hasMatchingDomShape, morphMatchingDom, parseSingleElement } from "./dom.js";
-import { getPanelThemeProfile, normalizePanelTheme } from "./panelTheme.js";
 import { hasPendingMiVaultDeletion } from "./speechGuard.js";
 import { environmentReadingPriority, type FacetControl, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
 import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
@@ -42,7 +41,6 @@ import { ingestHostHASnapshotForDoorbell, structuralActivityStackKey } from "./a
 import { structuralSensorHistoryKey, syncSensorHistoryHost } from "./sensorHistoryView.js";
 import { availableQuickActions } from "../core/quickActions.js";
 import { normalizeSearch } from "../core/panelSearch.js";
-import { renderSliderDeck } from "./panelView.js";
 import { buildPanelDeviceGridModel, renderLongTailBarHtml } from "./panelSplitTiles.js";
 import { isWorkstationLocked } from "./transport.js";
 import {
@@ -1330,83 +1328,42 @@ export function patchCloudPresentation(host: MenuMijiaWindowsApp): boolean {
       }
     }
     if (host.settings.connectionMode === "homeAssistant") {
-      const isClassic = getPanelThemeProfile(host.settings.panelTheme).shellLayout === "unifiedPopover";
       const current = host.root.querySelector<HTMLElement>("#btn-all-off");
-      const desired = parseSingleElement(host.renderAllOffControl(isClassic));
-      const helperText = isClassic ? host.allOffHelperText() : "";
+      const desired = parseSingleElement(host.renderAllOffControl());
+      const helperText = host.allOffHelperText();
       if (current && desired) {
         morphMatchingDom(current, desired);
-        if (isClassic) {
-          const stack = current.closest(".cc-all-off-stack");
-          const caption = stack?.querySelector<HTMLElement>(".cc-all-off-caption");
-          if (helperText) {
-            if (caption) {
-              caption.textContent = helperText;
-            } else if (stack) {
-              const span = document.createElement("span");
-              span.className = "cc-all-off-caption";
-              span.textContent = helperText;
-              stack.append(span);
-            }
-          } else {
-            caption?.remove();
+        const stack = current.closest(".cc-all-off-stack");
+        const caption = stack?.querySelector<HTMLElement>(".cc-all-off-caption");
+        if (helperText) {
+          if (caption) {
+            caption.textContent = helperText;
+          } else if (stack) {
+            const span = document.createElement("span");
+            span.className = "cc-all-off-caption";
+            span.textContent = helperText;
+            stack.append(span);
           }
+        } else {
+          caption?.remove();
         }
       } else if (current) {
         const stack = current.closest(".cc-all-off-stack");
         if (stack) stack.remove();
         else current.remove();
       } else if (desired) {
-        if (isClassic) {
-          const headerControls = host.root.querySelector(".cc-header-controls");
-          const stack = document.createElement("div");
-          stack.className = "cc-all-off-stack";
-          stack.append(desired);
-          if (helperText) {
-            const span = document.createElement("span");
-            span.className = "cc-all-off-caption";
-            span.textContent = helperText;
-            stack.append(span);
-          }
-          headerControls?.append(stack);
-        } else {
-          host.root.querySelector(".cc-footer-status")?.append(desired);
+        const headerControls = host.root.querySelector(".cc-header-controls");
+        const stack = document.createElement("div");
+        stack.className = "cc-all-off-stack";
+        stack.append(desired);
+        if (helperText) {
+          const span = document.createElement("span");
+          span.className = "cc-all-off-caption";
+          span.textContent = helperText;
+          stack.append(span);
         }
+        headerControls?.append(stack);
         host.bindAllOffControl();
-      }
-    }
-
-    const envHTML = host.renderEnvironmentStrip();
-    const currentEnv = host.root.querySelector<HTMLElement>(".cc-env-strip");
-    if (currentEnv) {
-      const desiredEnv = parseSingleElement(envHTML);
-      if (!desiredEnv) {
-        currentEnv.remove();
-      } else if (hasMatchingDomShape(currentEnv, desiredEnv)) {
-        morphMatchingDom(currentEnv, desiredEnv);
-      } else {
-        currentEnv.replaceWith(desiredEnv);
-      }
-    } else if (envHTML) {
-      host.root.querySelector(".cc-header-top")?.insertAdjacentHTML("afterend", envHTML);
-    }
-
-    if (!host.root.querySelector(".win-slider-deck:focus-within")) {
-      const deckHTML = renderSliderDeck(host);
-      const currentDeck = host.root.querySelector<HTMLElement>(".win-slider-deck");
-      const desiredDeck = parseSingleElement(deckHTML);
-      if (currentDeck && !desiredDeck) {
-        currentDeck.remove();
-      } else if (currentDeck && desiredDeck) {
-        if (hasMatchingDomShape(currentDeck, desiredDeck)) {
-          morphMatchingDom(currentDeck, desiredDeck);
-        } else {
-          currentDeck.replaceWith(desiredDeck);
-          host.bindDeckEvents();
-        }
-      } else if (!currentDeck && desiredDeck) {
-        host.root.querySelector(".cc-footer")?.before(desiredDeck);
-        host.bindDeckEvents();
       }
     }
 
@@ -1414,9 +1371,7 @@ export function patchCloudPresentation(host: MenuMijiaWindowsApp): boolean {
     if (subtitle) {
       subtitle.textContent = host.isEditingLayout
         ? t("拖动卡片排序 · 点右下角圆弧手柄改大小")
-        : normalizePanelTheme(host.settings.panelTheme) === "classic"
-          ? host.classicStatusSummaryText
-          : host.statusSummaryText;
+        : host.classicStatusSummaryText;
     }
     host.root
       .querySelector<HTMLElement>(".cc-home-badge")

@@ -423,9 +423,10 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     const advDetails = gen.querySelector<HTMLDetailsElement>('details.cc-conn-secondary[data-conn-section="advancedDisplay"]');
     assert.ok(advDetails, "高级显示 must be a collapsible details section");
     assert.equal(advDetails.open, false);
-    for (const anchor of ["panelTheme", "panelHeight", "panelOpacity", "panelAnchor", "climatePanelModule", "hideGroupedLights"]) {
+    for (const anchor of ["panelHeight", "panelOpacity", "panelAnchor", "climatePanelModule", "hideGroupedLights"]) {
       assert.ok(advDetails.querySelector(`[data-settings-anchor="${anchor}"]`), `${anchor} must live inside 高级显示`);
     }
+    assert.equal(advDetails.querySelector('[data-settings-anchor="panelTheme"]'), null);
     const heightPills = [...advDetails.querySelectorAll<HTMLElement>("[data-panel-height]")].map((b) => b.dataset.panelHeight);
     assert.deepEqual(heightPills, ["compact", "standard", "tall", "max"]);
 

@@ -139,14 +139,13 @@ describe("Panel keyboard on the rendered demo", () => {
       else { app.sourceEpoch.advance("source"); app.render(); }
       assert.equal(app.panelSearch.isComposing, false);
       if (transition === "settings") assert.ok(document.querySelector(".cc-sheet"));
-      app.activeSheet = "none"; app.isShowingAssistantBar = true; app.render();
+      app.activeSheet = "none"; app.render();
       input("sftd"); assert.deepEqual(ids(), ["light.study_desk"]);
     });
   }
-  it("keeps the search field and an open composition when the assistant extras collapse", () => {
+  it("keeps the search field and an open composition across panel re-renders", () => {
     const field = input("书");
     field.dispatchEvent(new window.CompositionEvent("compositionstart", { bubbles: true }));
-    app.isShowingAssistantBar = false;
     app.render();
     assert.ok(document.querySelector("#command-input") === field);
     assert.equal(app.panelSearch.isComposing, true);
@@ -223,15 +222,15 @@ describe("Panel keyboard on the rendered demo", () => {
     key("Enter"); await setImmediate();
     assert.equal(app.devices[0]!.kind.kind === "cover" && app.devices[0]!.kind.positionPercent, 100);
   });
-  it("Ctrl+F opens the field but keys in another text editor do not control cards", () => {
-    app.isShowingAssistantBar = false; app.render(); key("f", { ctrlKey: true });
+  it("Ctrl+F focuses the search field but keys in another text editor do not control cards", () => {
+    app.render(); key("f", { ctrlKey: true });
     assert.equal(document.activeElement?.id, "command-input");
     const area = document.createElement("textarea"); document.body.append(area); area.focus();
     key("ArrowDown"); key("Enter"); key("Escape");
     assert.equal(app.panelSearch.selectedDeviceId, null);
     assert.ok(document.activeElement === area);
-    app.isShowingAssistantBar = false; app.render(); area.focus(); key("/");
-    assert.equal(app.isShowingAssistantBar, false);
+    key("/");
+    assert.ok(document.activeElement === area);
   });
   it("Escape clears search before the next Escape hides the native panel", async () => {
     const calls: string[] = [];
@@ -239,29 +238,8 @@ describe("Panel keyboard on the rendered demo", () => {
     input("书房"); key("Escape"); assert.ok(!calls.includes("hide_panel"));
     key("Escape"); await setImmediate(); assert.ok(calls.includes("hide_panel"));
   });
-  it("excludes hidden sibling cards from keyboard navigation while a device subpage is open", async () => {
-    app.setPanelTheme("fluent");
-    app.devices = [light("one", "书房主灯"), light("two", "书房台灯")];
-    app.render();
-    input("书房");
-    assert.deepEqual(ids(), ["one", "two"]);
-    key("ArrowRight");
-    assert.equal(app.expandedDeviceId, "one");
-    assert.equal(app.panelSearch.selectedDeviceId, "one");
-    assert.ok(document.querySelector('.cc-tile.is-subpage[data-tile-id="one"]'));
-    key("ArrowDown");
-    assert.equal(app.panelSearch.selectedDeviceId, "one");
-    assert.equal(document.querySelector('[data-tile-id="two"]')?.classList.contains("is-keyboard-selected"), false);
-    key("Enter");
-    await setImmediate();
-    const first = app.devices.find((item) => item.id === "one")!;
-    const second = app.devices.find((item) => item.id === "two")!;
-    assert.equal(first.kind.kind === "light" && first.kind.isOn, true);
-    assert.equal(second.kind.kind === "light" && second.kind.isOn, false);
-  });
 
-  it("Escape pops an open subpage before clearing active search or hiding the panel, even when a range slider is focused", async () => {
-    app.setPanelTheme("fluent");
+  it("Escape collapses an open inline drawer before clearing active search or hiding the panel, even when a range slider is focused", async () => {
     const calls: string[] = [];
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: { invoke: async (command: string) => { calls.push(command); } },
@@ -274,7 +252,7 @@ describe("Panel keyboard on the rendered demo", () => {
     assert.equal(app.expandedDeviceId, "one");
     assert.equal(app.panelSearch.query, "书房");
 
-    const range = document.querySelector<HTMLInputElement>('.cc-tile.is-subpage input[type="range"]');
+    const range = document.querySelector<HTMLInputElement>('.cc-tile.is-expanded input[type="range"]');
     assert.ok(range);
     range.focus();
 
@@ -300,8 +278,7 @@ describe("Panel keyboard on the rendered demo", () => {
     assert.ok(calls.includes("hide_panel"));
   });
 
-  it("digit shortcuts 1-9 only activate visible room tabs and ignore kind chips or open subpages", () => {
-    app.setPanelTheme("fluent");
+  it("digit shortcuts 1-9 only activate visible room tabs and ignore kind chips", () => {
     app.render();
     const roomCount = document.querySelectorAll(".cc-room-pill[data-room]").length;
     const kindChipIndex = roomCount + 1;
@@ -312,15 +289,5 @@ describe("Panel keyboard on the rendered demo", () => {
 
     key("2");
     assert.equal(app.listCut.kind, "room");
-    const chosenRoom = app.selectedRoom;
-
-    const target = app.presentationDevices[0]!;
-    app.expandedDeviceId = target.id;
-    app.render();
-    assert.ok(document.querySelector(".cc-tile.is-subpage"));
-
-    key("1");
-    assert.equal(app.expandedDeviceId, target.id);
-    assert.equal(app.selectedRoom, chosenRoom);
   });
 });

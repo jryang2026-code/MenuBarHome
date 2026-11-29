@@ -701,7 +701,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
     app.settings.haBaseURL = HA_URL;
     app.settings.haToken = "ha-tok-gate";
     app.settings.blockControlWhileLocked = false;
-    app.settings.panelTheme = "fluent";
 
     await app.refreshHADevices(false);
 
@@ -790,7 +789,6 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       confidencePercent: null,
       intents: [{ targetId: heaterDev.id, operation: { kind: "power", isOn: true } }],
     }];
-    app.isShowingAssistantBar = true;
     app.render();
     document.querySelector<HTMLElement>('[data-suggestion-id="confirm:stale_ha"]')!.click();
     assert.match(bannerText(), /Home Assistant 已停用/);

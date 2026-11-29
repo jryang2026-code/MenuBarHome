@@ -196,24 +196,6 @@ describe("A6 computeTotalPowerWatts + 30+ semantic SVG icons", () => {
     assert.equal(computeTotalPowerWatts(devices), 170);
   });
 
-  it("wires computeTotalPowerWatts into MenuMijiaWindowsApp environment strip", async () => {
-    dom = mountTestWindow();
-    localStorage.setItem(
-      "menumijia.windows.update.v1",
-      JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-    );
-    const devices: SmartDevice[] = [
-      makeDevice("temp-1", { kind: "sensor", temperature: 24.5, humidity: 50, battery: 90}),
-      makeDevice("plug-live", { kind: "plug", switchEntityId: "switch.live", isOn: true, powerWatts: 62, childLockEntityId: null, isChildLocked: false}),
-      makeDevice("plug-off", { kind: "plug", switchEntityId: "switch.off", isOn: false, powerWatts: 500, childLockEntityId: null, isChildLocked: false}),
-      makeDevice( "plug-offline", { kind: "plug", switchEntityId: "switch.offline", isOn: true, powerWatts: 900, childLockEntityId: null, isChildLocked: false}, { isOnline: false }, ),
-    ];
-    await mountHADevices(devices, { panelTheme: "fluent" });
-    const stripText = document.querySelector(".cc-env-strip")?.textContent ?? "";
-    assert.match(stripText, /62W/);
-    assert.doesNotMatch(stripText, /562W|962W|1462W/);
-  });
-
   it("provides 30+ distinct semantic inline SVGs across device kinds, subtypes, and appliances", () => {
     const samples: Array<[string, SmartDevice]> = [
       [

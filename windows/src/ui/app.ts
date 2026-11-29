@@ -48,7 +48,6 @@ import {
   type FacetControl,
   type HomeScene,
   type SmartDevice,
-  computeTotalPowerWatts,
   deviceEnvironmentReading,
   environmentReadingPriority,
   isActiveDevice,
@@ -71,7 +70,6 @@ import {
   withAliases,
   type HomeOption,
 } from "./panelPrefs.js";
-import { getPanelThemeProfile, normalizePanelTheme, type PanelTheme } from "./panelTheme.js";
 import { applyWinThemeToDom, parseWinThemeSnapshot, type WinThemeSnapshot } from "./winTheme.js";
 import { formatTemperatureValue } from "../core/temperature.js";
 import {
@@ -96,9 +94,9 @@ import { createTransport, invokeTauriVoid } from "./transport.js";
 import { evaluateLegacyOnboardingMigration, loadSettings } from "./settings.js";
 import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import { CameraLiveController } from "./cameraLive.js";
-import { renderDeviceTile as renderDeviceTileView, renderEnvironmentStrip as renderEnvironmentStripView } from "./deviceViews.js";
+import { renderDeviceTile as renderDeviceTileView } from "./deviceViews.js";
 import { renderContextMenu, renderHomeMenu, renderOnboardingModal, renderPrompt, renderSettingsModal } from "./menuViews.js";
-import { bindDeckEvents, bindEvents as bindEventsImpl, toggleDeviceForHost } from "./bindEvents.js";
+import { bindEvents as bindEventsImpl, toggleDeviceForHost } from "./bindEvents.js";
 import {
   partitionUndoStepsByHighRiskConfirmation,
   releaseActivityWindowLifecycle,
@@ -409,7 +407,6 @@ export class MenuMijiaWindowsApp {
   }
 
   public selectRoom(roomId: string | null, roomName?: string): void {
-    this.savedGridScrollTop = 0;
     this.isRoomBrowseMenuOpen = false;
     this.isOfflineDrawerExpanded = false;
     this.listCut = roomId === null
@@ -418,7 +415,6 @@ export class MenuMijiaWindowsApp {
   }
 
   public selectDeviceKind(tag: DeviceKindTag): void {
-    this.savedGridScrollTop = 0;
     this.isRoomBrowseMenuOpen = false;
     this.isOfflineDrawerExpanded = false;
     this.listCut = { kind: "deviceKind", tag };
@@ -437,7 +433,6 @@ export class MenuMijiaWindowsApp {
   public isRoomBrowseMenuOpen = false;
   public hasInteractedInPanelSession = false;
   public prioritySnapshot: PanelPrioritySnapshot | null = null;
-  public savedGridScrollTop = 0;
   public lastAppliedPanelHeightKey: string | null = null;
   /**
    * A high-risk manual write that needs one more tap on the same card within a few seconds.
@@ -455,7 +450,6 @@ export class MenuMijiaWindowsApp {
         readonly cancelTitle: string;
       }) => boolean)
     | null = null;
-  public isShowingAssistantBar = true;
   public readonly isStandaloneSettingsWindow: boolean = false;
   public activeSheet: "none" | "onboarding" | "settings" = "none";
   /**
@@ -481,8 +475,6 @@ export class MenuMijiaWindowsApp {
   public pendingRoomGroupConfirm: PendingRoomGroupConfirm | null = null;
   /** Disambiguation choices that wait for a tap instead of running by themselves (#21). */
   public pendingSuggestions: AssistantSuggestion[] = [];
-  /** Collapsible Win+N notification cards in the Top Island; quick camera starts compact. */
-  public collapsedNotifCards = new Set<string>(["camera"]);
   public panelGeometryUpdates: Promise<void> = Promise.resolve();
   /** Panel anchor the backend persists (#204); the window position itself is owned by Rust. */
   public panelAnchor: PanelAnchor = "auto";
@@ -655,7 +647,6 @@ export class MenuMijiaWindowsApp {
     this.applyInterfaceLanguage();
     this.qrStatusText = t("点击下方按钮获取安全二维码，用手机「米家 App → 扫一扫」即可同步真实全屋设备。");
     this.applyTemperatureSetting();
-    this.root.dataset.panelTheme = normalizePanelTheme(this.settings.panelTheme);
     const haCache = haCacheIfEnabled(this, { requireIdentityMatch: true })?.home ?? null;
     const primaryDisabledOnly =
       this.settings.miSession !== null &&
@@ -877,7 +868,6 @@ export class MenuMijiaWindowsApp {
     const reloaded = loadSettings();
     if (reloaded.settingsReadError) return;
     const prevMode = this.settings.connectionMode;
-    const prevTheme = this.settings.panelTheme;
     const prevHeight = this.settings.panelHeight;
     const prevHaBaseURL = this.settings.haBaseURL;
     const prevMiSession = this.settings.miSession;
@@ -915,7 +905,6 @@ export class MenuMijiaWindowsApp {
     }
     this.applyInterfaceLanguage();
     this.applyTemperatureSetting();
-    this.root.dataset.panelTheme = normalizePanelTheme(this.settings.panelTheme);
     if (this.settings.connectionMode === "demo" && !isDualSourceEnabled(this)) {
       this.devices = this.demoDevicesForEnabledTypes();
       this.scenes = demoScenes();
@@ -943,7 +932,7 @@ export class MenuMijiaWindowsApp {
     }
     void initializeCredentials(this, { overwriteExisting: true });
     if (!this.isStandaloneSettingsWindow) {
-      if (prevTheme !== this.settings.panelTheme || prevHeight !== this.settings.panelHeight) {
+      if (prevHeight !== this.settings.panelHeight) {
         this.lastAppliedPanelHeightKey = null;
         this.syncPanelGeometry();
       }
@@ -1093,10 +1082,6 @@ export class MenuMijiaWindowsApp {
 
   private get onlineDeviceCount(): number {
     return this.devices.filter((d) => d.isOnline).length;
-  }
-
-  private get totalPowerWatts(): number {
-    return computeTotalPowerWatts(this.devices);
   }
 
   public get computedEnvironmentReadings(): EnvironmentReading[] {
@@ -1277,32 +1262,23 @@ export class MenuMijiaWindowsApp {
       : t("保留 {count} 台开启", { count: excluded.length });
   }
 
-  private allOffButtonText(count: number, isClassic = false): string {
-    if (isClassic) {
-      if (this.listCut.kind === "all") return t("全关 {count} 台", { count });
-      const scope =
-        this.listCut.kind === "room"
-          ? roomDisplayName(this.layout, this.listCut.roomId, this.listCut.roomName)
-          : t(KIND_CHIP[this.listCut.tag].title);
-      return t("全关 {room} {count} 台", { room: this.escapeHtml(scope), count });
-    }
-    if (this.listCut.kind === "all") return `${t("全关")} (${count})`;
-    const scope = this.listCut.kind === "room"
-      ? this.listCut.roomName
-      : t(KIND_CHIP[this.listCut.tag].title);
-    return `${t("全关·{room}", { room: this.escapeHtml(scope) })} (${count})`;
+  private allOffButtonText(count: number): string {
+    if (this.listCut.kind === "all") return t("全关 {count} 台", { count });
+    const scope =
+      this.listCut.kind === "room"
+        ? roomDisplayName(this.layout, this.listCut.roomId, this.listCut.roomName)
+        : t(KIND_CHIP[this.listCut.tag].title);
+    return t("全关 {room} {count} 台", { room: this.escapeHtml(scope), count });
   }
 
-  public renderAllOffControl(
-    isClassic = getPanelThemeProfile(this.settings.panelTheme).shellLayout === "unifiedPopover",
-  ): string {
+  public renderAllOffControl(): string {
     if (this.isEditingLayout) return `<button class="cc-all-off-pill is-done" id="btn-done-editing" aria-label="${t("完成布局编辑")}">${t("完成")}</button>`;
     const count = this.allOffTargets.length;
     if (count === 0) return "";
     return `<button class="cc-all-off-pill is-hold" id="btn-all-off" title="${t("按住 0.6 秒关闭这 {count} 台（插座、扫地机默认不参与，可在设置里调整）", { count })}" aria-label="${t("全关，关闭 {count} 台设备，按住 0.6 秒确认", { count })}">
       <span class="cc-hold-fill"></span>
       ${SF_ICONS.power}
-      <span>${this.allOffButtonText(count, isClassic)}</span>
+      <span>${this.allOffButtonText(count)}</span>
     </button>`;
   }
 
@@ -1928,21 +1904,6 @@ export class MenuMijiaWindowsApp {
     return summary;
   }
 
-  public get statusSummaryText(): string {
-    if (this.valuesAreStale) return t("可能过期");
-    if (this.settings.connectionMode === "homeAssistant") return this.isSyncingCloud ? "Home Assistant · Connecting" : `Home Assistant · ${this.onlineDeviceCount} online`;
-    if (this.settings.connectionMode === "xiaomiCloud") {
-      if (this.isSyncingCloud && this.devices.length === 0) {
-        return t("正在从小米云端同步真实设备...");
-      }
-      if (this.activeDeviceCount > 0) {
-        return t("{count} 台开启中 · 共 {online} 台在线", { count: this.activeDeviceCount, online: this.onlineDeviceCount });
-      }
-      return t("全屋待机 · {online} 台实时在线", { online: this.onlineDeviceCount });
-    }
-    return t("演示预览 · 点击下方「扫码直连」同步你的真机");
-  }
-
   public get effectiveAppearance(): "light" | "dark" {
     const prefersLight =
       this.winThemeSnapshot && this.winThemeSnapshot.windowsBuild > 0
@@ -1954,7 +1915,6 @@ export class MenuMijiaWindowsApp {
 
   public applyNativeWinTheme(): void {
     applyWinThemeToDom(this.root, this.root.ownerDocument?.documentElement ?? null, this.winThemeSnapshot, {
-      panelTheme: normalizePanelTheme(this.settings.panelTheme),
       effectiveAppearance: this.effectiveAppearance,
       isStandaloneSettingsWindow: this.isStandaloneSettingsWindow,
     });
@@ -1992,25 +1952,12 @@ export class MenuMijiaWindowsApp {
     ) {
       this.isRoomBrowseMenuOpen = false;
     }
-    this.root.dataset.panelTheme = normalizePanelTheme(this.settings.panelTheme);
     this.applyNativeWinTheme();
     this.pipeline.commitRender(this);
     if (this.activeSheet === "settings") {
       restoreActiveSettingsHighlight(this.root);
     }
     syncTimerLoopSchedule(this);
-  }
-
-  public renderEnvironmentStrip(): string {
-    if (getPanelThemeProfile(this.settings.panelTheme).shellLayout === "unifiedPopover") {
-      return "";
-    }
-    return renderEnvironmentStripView({
-      readings: this.computedEnvironmentReadings,
-      watts: this.totalPowerWatts,
-      valuesAreStale: this.valuesAreStale,
-      escapeHtml: (v) => this.escapeHtml(v),
-    });
   }
 
   public renderDeviceGrid(): string {
@@ -2308,7 +2255,6 @@ export class MenuMijiaWindowsApp {
       unsupportedLightEffects: getUnsupportedLightEffects(this, dev.id),
       speakerDrawerState: getSpeakerDrawerItemState(this, dev.id),
       sensorHistoryUi: this.sensorHistoryUi,
-      panelTheme: this.settings.panelTheme,
       isCompactGridMode: this.settings.isCompactGridMode,
       escapeHtml: (v) => this.escapeHtml(v),
     });
@@ -2337,12 +2283,6 @@ export class MenuMijiaWindowsApp {
   public bindEvents(): void {
     bindEventsImpl(this);
     bindPersistentUndoEvents(this);
-  }
-
-  public bindDeckEvents(): void {
-    this.pipeline.eventScope.bindWithinCurrentScope(this.root, () => {
-      bindDeckEvents(this);
-    });
   }
 
   public startEditing(): void {
@@ -2504,13 +2444,14 @@ export class MenuMijiaWindowsApp {
     };
 
     const scrollActiveRoomIntoView = (): void => {
-      const strip = this.root.querySelector<HTMLElement>(".cc-room-scroll");
-      const active = strip?.querySelector<HTMLElement>(".cc-room-pill.is-active");
-      if (strip && active) {
-        strip.scrollLeft =
-          this.listCut.kind === "all"
-            ? 0
-            : active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+      for (const strip of this.root.querySelectorAll<HTMLElement>(".cc-room-scroll")) {
+        const active = strip.querySelector<HTMLElement>(".cc-room-pill.is-active");
+        if (active) {
+          strip.scrollLeft =
+            this.listCut.kind === "all" && !strip.classList.contains("cc-kind-scroll")
+              ? 0
+              : active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+        }
       }
     };
 
@@ -2678,27 +2619,17 @@ export class MenuMijiaWindowsApp {
     return `${availLeft},${availTop},${availWidth}x${availHeight}@${dpr}|${window.innerWidth}x${window.innerHeight}`;
   }
 
-  public setPanelTheme(raw: unknown): void {
-    const next: PanelTheme = normalizePanelTheme(raw);
-    this.settings.panelTheme = next;
-    this.root.dataset.panelTheme = next;
-    this.saveSettings();
-    this.syncPanelGeometry();
-    this.render();
-  }
-
   public syncPanelGeometry(): void {
     const invoke = window.__TAURI_INTERNALS__?.invoke;
     if (!invoke) return;
-    const theme = normalizePanelTheme(this.settings.panelTheme);
     const h = PANEL_HEIGHTS.find((item) => item.id === this.settings.panelHeight) ?? PANEL_HEIGHTS[1]!;
     this.panelGeometryUpdates = this.panelGeometryUpdates.then(async () => {
       const backdropFlag = this.winThemeSnapshot?.supportsSystemBackdrop ? "1" : "0";
-      const key = `${theme}:${backdropFlag}:${h.px}:${this.panelMonitorGeometryKey()}`;
+      const key = `${backdropFlag}:${h.px}:${this.panelMonitorGeometryKey()}`;
       if (this.lastAppliedPanelHeightKey === key) return;
       this.lastAppliedPanelHeightKey = key;
       try {
-        await invoke("set_panel_geometry", { theme, height: h.px });
+        await invoke("set_panel_height", { height: h.px });
       } catch (error) {
         this.lastAppliedPanelHeightKey = null;
         throw error;

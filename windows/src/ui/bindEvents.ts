@@ -65,7 +65,6 @@ import {
 } from "./commandDispatch.js";
 import {
   positionRoomBrowseMenu,
-  resetPanelSplitTransientState,
   resolveDeviceTileActionLayout,
 } from "./panelSplitTiles.js";
 import { applyCustomGlobalHotkeys, hasAnyConnectedOrSelectedDataSource } from "./appLifecycle.js";
@@ -271,32 +270,9 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         track.addEventListener("scroll", () => syncSlidingTabIndicators(track), { passive: true });
       });
     bindConnectionsAndDiagPanelEvents(host);
-    host.root.querySelectorAll<HTMLDetailsElement>("details[data-notif-card]").forEach((details) => {
-      details.addEventListener("toggle", () => {
-        const key = details.dataset.notifCard;
-        if (!key) return;
-        if (details.open) {
-          host.collapsedNotifCards.delete(key);
-          details.scrollIntoView?.({ block: "nearest" });
-        } else {
-          host.collapsedNotifCards.add(key);
-        }
-      });
-    });
     bindPanelInput(host);
     host.root.querySelector("#btn-quick-drawer-toggle")?.addEventListener("click", () => {
       togglePanelQuickDrawer(host);
-    });
-
-    host.root.querySelector("#btn-toggle-assistant")?.addEventListener("click", () => {
-      host.isShowingAssistantBar = !host.isShowingAssistantBar;
-      if (host.isShowingAssistantBar) {
-        host.expandedDeviceId = null;
-      }
-      host.render();
-      if (host.isShowingAssistantBar) {
-        host.root.querySelector<HTMLInputElement>("#command-input")?.focus();
-      }
     });
 
     host.bindAllOffControl();
@@ -502,7 +478,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         if (!dev) return;
         host.layout.tileSizes[scopedKey(host.pageKey, dev.id)] = nextSizeForTheme(
           host.tileSize(dev),
-          host.settings.panelTheme,
         );
         host.saveLayout();
         host.render();
@@ -632,11 +607,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         host.saveSettings();
       });
     }
-    host.root.querySelector("#btn-toggle-appearance")?.addEventListener("click", () => {
-      host.settings.appearance = host.effectiveAppearance === "light" ? "dark" : "light";
-      host.saveSettings();
-      host.render();
-    });
     host.root.querySelectorAll<HTMLElement>("[data-interface-language]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const value = btn.dataset.interfaceLanguage;
@@ -808,20 +778,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         void applyCustomGlobalHotkeys(host);
         host.render();
       });
-    });
-
-    host.root.querySelector("#btn-hide-panel")?.addEventListener("click", () => {
-      host.isHomeMenuOpen = false;
-      host.ctxMenu = null;
-      host.expandedDeviceId = null;
-      resetPanelSplitTransientState(host);
-      host.clearPendingHighRisk({ syncPin: false });
-      void (async () => {
-        try {
-          await window.__TAURI_INTERNALS__?.invoke?.("set_pin_popover", { pin: false });
-        } catch {}
-        invokeTauriVoid("hide_panel");
-      })();
     });
 
     host.root.querySelector("#btn-settings-quit")?.addEventListener("click", () => {
@@ -1102,7 +1058,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
             languagePreference: host.settings.interfaceLanguage,
           });
           if (gateMsg !== null) {
-            host.isShowingAssistantBar = true;
             host.replyBanner = { text: gateMsg, source: t("控制失败"), isError: true };
             host.render();
             return;
@@ -1111,7 +1066,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         const aliasedDevices = withAliases(host.layout, host.devices);
         const intents = IntentValidator.sanitize(suggestion.intents, aliasedDevices, host.scenes);
         if (intents.length === 0) return;
-        host.isShowingAssistantBar = true;
         void host.executeIntents(intents, IntentReply.describe(intents, aliasedDevices, host.scenes), t("猜你想控"), { recordHabits: true });
       });
     });
@@ -1464,12 +1418,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
           getUnsupportedLightEffects(host, id),
         );
         if (actionLayout.kind === "readOnly") return;
-        const tile = btn.closest<HTMLElement>(".cc-tile");
-        if (tile?.classList.contains("is-subpage")) {
-          host.expandedDeviceId = null;
-          host.render();
-          return;
-        }
         if (actionLayout.kind === "primaryOnly") {
           if (actionLayout.primary === "openCamera") {
             openCameraPrimaryForHost(id);
@@ -1517,13 +1465,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         e.stopPropagation();
         const id = btn.dataset.revealDevice ?? null;
         if (!id) return;
-        const alreadyVisibleSubpage =
-          host.root.querySelector<HTMLElement>(".cc-tile.is-subpage")?.dataset.tileId === id;
-        if (alreadyVisibleSubpage) {
-          host.expandedDeviceId = null;
-          host.render();
-          return;
-        }
         if (host.isEditingLayout) {
           host.stopEditing();
         }
@@ -1545,12 +1486,10 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         }
         host.expandedDeviceId = id;
         host.render();
-        if (!host.root.querySelector(".cc-tile.is-subpage")) {
-          const inlineTile = Array.from(host.root.querySelectorAll<HTMLElement>("[data-tile-id]")).find(
-            (tile) => tile.dataset.tileId === id,
-          );
-          inlineTile?.scrollIntoView?.({ block: "nearest" });
-        }
+        const inlineTile = Array.from(host.root.querySelectorAll<HTMLElement>("[data-tile-id]")).find(
+          (tile) => tile.dataset.tileId === id,
+        );
+        inlineTile?.scrollIntoView?.({ block: "nearest" });
       });
     });
 
@@ -2145,7 +2084,6 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
     host.bindSettingsEvents();
     bindSensorHistoryEvents(host);
     syncAllRanges(host.root);
-    bindDeckEvents(host);
   }
 
   function syncRangeFill(slider: HTMLInputElement): void {
@@ -2158,133 +2096,9 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
 
   function syncAllRanges(scope: ParentNode): void {
     scope.querySelectorAll<HTMLInputElement>("input.cc-range").forEach((slider) => {
-      if (!slider.hasAttribute("data-deck-brightness") && !slider.hasAttribute("data-deck-volume")) {
-        syncRangeFill(slider);
-      }
+      syncRangeFill(slider);
       slider.addEventListener("input", () => {
         syncRangeFill(slider);
-      });
-    });
-  }
-
-  export function bindDeckEvents(host: MenuMijiaWindowsApp): void {
-    const deck = host.root.querySelector<HTMLElement>(".win-slider-deck");
-    if (!deck) return;
-
-    deck.querySelectorAll<HTMLInputElement>("input.cc-range").forEach((slider) => {
-      const showDeckBadge = (): void => {
-        const formatted = `${Math.round(Number(slider.value))}%`;
-        host.pipeline.updateSliderThumbBadge(slider, formatted, true);
-      };
-      const hideDeckBadge = (): void => {
-        host.pipeline.updateSliderThumbBadge(slider, "", false);
-      };
-      slider.addEventListener("pointerdown", showDeckBadge);
-      slider.addEventListener("input", () => {
-        syncRangeFill(slider);
-        const valLabel = slider.closest(".win-slider-row")?.querySelector(".win-deck-val");
-        if (valLabel) valLabel.textContent = `${Math.round(Number(slider.value))}%`;
-        showDeckBadge();
-      });
-      slider.addEventListener("pointerup", hideDeckBadge);
-      slider.addEventListener("pointercancel", hideDeckBadge);
-      slider.addEventListener("change", hideDeckBadge);
-      slider.addEventListener("blur", hideDeckBadge);
-    });
-
-    deck.querySelectorAll<HTMLInputElement>("[data-deck-brightness]").forEach((slider) => {
-      const readDeckBrightness = () => {
-        const id = slider.dataset.deckBrightness;
-        if (!id) return null;
-        const dev = host.devices.find((d) => d.id === id);
-        if (!dev || dev.kind.kind !== "light" || dev.kind.brightnessWritable === false) return null;
-        const percent = Math.max(1, Math.min(100, Math.round(Number(slider.value))));
-        const command: DeviceCommand = { kind: "setLightBrightness", entityId: dev.kind.entityId, percent };
-        const summary = t("已将{name}亮度设为 {percent}%", { name: dev.name, percent });
-        const intent: DeviceIntent = { targetId: dev.id, operation: { kind: "brightness", percent } };
-        return { dev, percent, command, summary, intent };
-      };
-      slider.addEventListener("input", () => {
-        const next = readDeckBrightness();
-        if (!next) return;
-        dispatchLiveLanSlider(host, slider, next.percent, `${next.dev.id}.brightness`, next.dev, next.command, next.summary, next.intent);
-      });
-      slider.addEventListener("change", () => {
-        const next = readDeckBrightness();
-        if (!next || consumeSliderLiveValue(slider, next.percent)) return;
-        void submitSliderWrite(host, {
-          slotKey: `${next.dev.id}.brightness`,
-          device: next.dev,
-          command: next.command,
-          summary: next.summary,
-          intent: next.intent,
-        });
-      });
-    });
-
-    deck.querySelectorAll<HTMLInputElement>("[data-deck-volume]").forEach((slider) => {
-      const readDeckVolume = () => {
-        const id = slider.dataset.deckVolume;
-        if (!id) return null;
-        const dev = host.devices.find((d) => d.id === id);
-        if (!dev || dev.kind.kind !== "speaker" || !dev.kind.volumeWritable) return null;
-        const percent = Math.max(0, Math.min(100, Math.round(Number(slider.value))));
-        const command: DeviceCommand = { kind: "mediaSetVolume", entityId: dev.kind.mediaEntityId, level: percent / 100 };
-        const summary = t("已将{name}音量设为 {percent}%", { name: dev.name, percent });
-        return { dev, percent, command, summary };
-      };
-      slider.addEventListener("input", () => {
-        const next = readDeckVolume();
-        if (!next) return;
-        dispatchLiveLanSlider(host, slider, next.percent, `${next.dev.id}.volume`, next.dev, next.command, next.summary);
-      });
-      slider.addEventListener("change", () => {
-        const next = readDeckVolume();
-        if (!next || consumeSliderLiveValue(slider, next.percent)) return;
-        void submitSliderWrite(host, {
-          slotKey: `${next.dev.id}.volume`,
-          device: next.dev,
-          command: next.command,
-          summary: next.summary,
-        });
-      });
-    });
-
-    deck.querySelectorAll<HTMLElement>("[data-deck-toggle]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.deckToggle;
-        if (!id) return;
-        toggleDeviceForHost(host, id);
-      });
-    });
-
-    deck.querySelectorAll<HTMLElement>("[data-deck-mute]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.deckMute;
-        if (!id) return;
-        const dev = host.devices.find((d) => d.id === id);
-        if (!dev || dev.kind.kind !== "speaker" || !dev.kind.muteSwitchEntityId) return;
-        const next = !dev.kind.isMuted;
-        void host.executeSingleCommand(
-          dev,
-          { kind: "setSwitch", entityId: dev.kind.muteSwitchEntityId, isOn: next },
-          t("已{action}{name}静音", { action: next ? t("开启") : t("关闭"), name: dev.name }),
-        );
-      });
-    });
-
-    deck.querySelectorAll<HTMLElement>("[data-deck-expand]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.deckExpand;
-        if (!id) return;
-        host.expandedDeviceId = host.expandedDeviceId === id ? null : id;
-        host.render();
-        if (host.expandedDeviceId === id && !host.root.querySelector(".cc-tile.is-subpage")) {
-          const inlineTile = Array.from(host.root.querySelectorAll<HTMLElement>("[data-tile-id]")).find(
-            (tile) => tile.dataset.tileId === id,
-          );
-          inlineTile?.scrollIntoView?.({ block: "nearest" });
-        }
       });
     });
   }

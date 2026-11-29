@@ -255,26 +255,20 @@ afterEach(async () => {
 });
 
 describe("WP5b-2 · 2-column compact split-tile defaults and settings toggle", () => {
-  it("defaults isCompactGridMode to true on fresh install and uses 2-column span (6) across Fluent and Classic", () => {
+  it("defaults isCompactGridMode to true on fresh install and uses 2-column span (6)", () => {
     const loaded = loadSettings();
     assert.equal(loaded.settings.isCompactGridMode, true);
 
     assert.equal(
-      resolveTilePresentation({ theme: "fluent", size: "half", isExpanded: false, hasDrawer: true }).cssColumnSpan,
-      6,
-    );
-    assert.equal(
-      resolveTilePresentation({ theme: "classic", size: "half", isExpanded: false, hasDrawer: true }).cssColumnSpan,
+      resolveTilePresentation({ size: "half", isExpanded: false }).cssColumnSpan,
       6,
     );
 
-    const { host } = startApp([
+    startApp([
       makeLight("light-1", "客厅主灯", { isOn: true }),
       makeLight("light-2", "餐厅吊灯", { isOn: false }),
     ]);
 
-    assert.equal(el('[data-tile-id="light-1"]').style.gridColumn, "span 6");
-    host.setPanelTheme("classic");
     assert.equal(el('[data-tile-id="light-1"]').style.gridColumn, "span 6");
     assert.ok(el('[data-tile-id="light-1"]').classList.contains("is-bento-card"));
   });
@@ -294,7 +288,7 @@ describe("WP5b-2 · 2-column compact split-tile defaults and settings toggle", (
 });
 
 describe("WP5b-2 · 4-way tile action layout, hit zones, a11y, camera lock guard, and high-risk confirm", () => {
-  it("resolves split / primaryOnly / adjustOnly / readOnly identically across Fluent and Classic", async () => {
+  it("resolves split / primaryOnly / adjustOnly / readOnly on Classic split tiles", async () => {
     const splitLight = makeLight("light-split", "吸顶灯", { isOn: false, brightness: 80 });
     const primaryPlug = makeSimplePlug("plug-primary", "桌面排插", { isOn: true, energyKwh: null });
     const adjustCurtain = makeAdjustOnlyCurtain("curtain-adjust", "卧室纱帘");
@@ -312,78 +306,60 @@ describe("WP5b-2 · 4-way tile action layout, hit zones, a11y, camera lock guard
     assert.equal(resolveDeviceTileActionLayout(roSensor, []).kind, "readOnly");
 
     const { host, commands } = startApp([splitLight, primaryPlug, adjustCurtain, roSensor]);
+    host.expandedDeviceId = null;
+    host.render();
 
-    for (const theme of ["fluent", "classic"] as const) {
-      host.setPanelTheme(theme);
-      host.expandedDeviceId = null;
-      host.render();
+    assert.equal(el('[data-tile-id="light-split"]').dataset.actionLayout, "split");
+    assert.equal(el('[data-tile-id="plug-primary"]').dataset.actionLayout, "primaryOnly");
+    assert.equal(el('[data-tile-id="curtain-adjust"]').dataset.actionLayout, "adjustOnly");
+    assert.equal(el('[data-tile-id="gen-ro"]').dataset.actionLayout, "readOnly");
 
-      assert.equal(el('[data-tile-id="light-split"]').dataset.actionLayout, "split");
-      assert.equal(el('[data-tile-id="plug-primary"]').dataset.actionLayout, "primaryOnly");
-      assert.equal(el('[data-tile-id="curtain-adjust"]').dataset.actionLayout, "adjustOnly");
-      assert.equal(el('[data-tile-id="gen-ro"]').dataset.actionLayout, "readOnly");
+    // primaryOnly: has toggle, never renders misleading expand chevron
+    assert.ok(document.querySelector('[data-tile-id="plug-primary"] [data-toggle-device="plug-primary"]'));
+    assert.equal(document.querySelector('[data-tile-id="plug-primary"] [data-expand-device]'), null);
 
-      // primaryOnly: has toggle, never renders misleading expand chevron
-      assert.ok(document.querySelector('[data-tile-id="plug-primary"] [data-toggle-device="plug-primary"]'));
-      assert.equal(document.querySelector('[data-tile-id="plug-primary"] [data-expand-device]'), null);
+    // adjustOnly: has expand affordance, never renders dead power toggle
+    assert.equal(document.querySelector('[data-tile-id="curtain-adjust"] [data-toggle-device]'), null);
+    assert.ok(document.querySelector('[data-tile-id="curtain-adjust"] [data-expand-device="curtain-adjust"]'));
 
-      // adjustOnly: has expand affordance, never renders dead power toggle
-      assert.equal(document.querySelector('[data-tile-id="curtain-adjust"] [data-toggle-device]'), null);
-      assert.ok(document.querySelector('[data-tile-id="curtain-adjust"] [data-expand-device="curtain-adjust"]'));
+    // readOnly: renders read-only badge + non-button group, no power toggle or expand chevron
+    assert.ok(document.querySelector('[data-tile-id="gen-ro"] .cc-readonly-badge'));
+    assert.equal(document.querySelector('[data-tile-id="gen-ro"] [data-toggle-device]'), null);
+    assert.equal(document.querySelector('[data-tile-id="gen-ro"] [data-expand-device]'), null);
+    assert.equal(el('[data-body-device="gen-ro"]').tagName, "DIV");
+    el('[data-body-device="gen-ro"]').click();
+    assert.equal(host.expandedDeviceId, null);
 
-      // readOnly: renders read-only badge + non-button group, no power toggle or expand chevron
-      assert.ok(document.querySelector('[data-tile-id="gen-ro"] .cc-readonly-badge'));
-      assert.equal(document.querySelector('[data-tile-id="gen-ro"] [data-toggle-device]'), null);
-      assert.equal(document.querySelector('[data-tile-id="gen-ro"] [data-expand-device]'), null);
-      assert.equal(el('[data-body-device="gen-ro"]').tagName, "DIV");
-      el('[data-body-device="gen-ro"]').click();
-      assert.equal(host.expandedDeviceId, null);
+    // split left primary zone toggles power without expanding drawer
+    const beforeCount = commands.length;
+    el<HTMLButtonElement>('[data-toggle-device="light-split"]').click();
+    await flushImmediate();
+    assert.equal(commands.length, beforeCount + 1);
+    assert.equal(host.expandedDeviceId, null);
 
-      // In Fluent capsule, split/adjustOnly caption button exposes aria-expanded (never aria-pressed)
-      if (theme === "fluent") {
-        const splitCaption = el<HTMLButtonElement>('[data-body-device="light-split"]');
-        assert.equal(splitCaption.getAttribute("aria-expanded"), "false");
-        assert.equal(splitCaption.hasAttribute("aria-pressed"), false);
-        const primaryCaption = el<HTMLButtonElement>('[data-body-device="plug-primary"]');
-        assert.equal(primaryCaption.getAttribute("aria-pressed"), "true");
-        assert.equal(primaryCaption.hasAttribute("aria-expanded"), false);
-      }
+    // Classic 2-column split card follows the same rule as every card: the name opens the drawer, it never switches.
+    const body = el<HTMLButtonElement>('[data-body-device="light-split"]');
+    assert.equal(body.getAttribute("aria-expanded"), "false");
+    assert.equal(body.hasAttribute("aria-pressed"), false);
+    body.click();
+    await flushImmediate();
+    assert.equal(commands.length, beforeCount + 1);
+    assert.equal(host.expandedDeviceId, "light-split");
+    host.expandedDeviceId = null;
+    host.render();
 
-      // split left primary zone toggles power without expanding drawer
-      const beforeCount = commands.length;
-      el<HTMLButtonElement>('[data-toggle-device="light-split"]').click();
-      await flushImmediate();
-      assert.equal(commands.length, beforeCount + 1);
-      assert.equal(host.expandedDeviceId, null);
+    // split right adjust button expands and collapses detail drawer with exact aria-label & aria-expanded
+    const adjustBtn = el<HTMLButtonElement>('[data-expand-device="light-split"]');
+    assert.equal(adjustBtn.getAttribute("aria-label"), "调节 吸顶灯");
+    assert.equal(adjustBtn.getAttribute("aria-expanded"), "false");
+    adjustBtn.click();
+    assert.equal(host.expandedDeviceId, "light-split");
 
-      // Classic 2-column split card follows the same rule as every card: the name opens the drawer, it never switches.
-      if (theme === "classic") {
-        const body = el<HTMLButtonElement>('[data-body-device="light-split"]');
-        assert.equal(body.getAttribute("aria-expanded"), "false");
-        assert.equal(body.hasAttribute("aria-pressed"), false);
-        body.click();
-        await flushImmediate();
-        assert.equal(commands.length, beforeCount + 1);
-        assert.equal(host.expandedDeviceId, "light-split");
-        host.expandedDeviceId = null;
-        host.render();
-      }
-
-      // split right adjust button expands and collapses detail drawer with exact aria-label & aria-expanded
-      const adjustBtn = el<HTMLButtonElement>('[data-expand-device="light-split"]');
-      assert.equal(adjustBtn.getAttribute("aria-label"), "调节 吸顶灯");
-      assert.equal(adjustBtn.getAttribute("aria-expanded"), "false");
-      adjustBtn.click();
-      assert.equal(host.expandedDeviceId, "light-split");
-
-      if (theme === "classic") {
-        const collapseBtn = el<HTMLButtonElement>('[data-expand-device="light-split"]');
-        assert.equal(collapseBtn.getAttribute("aria-label"), "收起 吸顶灯 详细控制");
-        assert.equal(collapseBtn.getAttribute("aria-expanded"), "true");
-        collapseBtn.click();
-        assert.equal(host.expandedDeviceId, null);
-      }
-    }
+    const collapseBtn = el<HTMLButtonElement>('[data-expand-device="light-split"]');
+    assert.equal(collapseBtn.getAttribute("aria-label"), "收起 吸顶灯 详细控制");
+    assert.equal(collapseBtn.getAttribute("aria-expanded"), "true");
+    collapseBtn.click();
+    assert.equal(host.expandedDeviceId, null);
   });
 
   it("enters openCameraLiveView on locked workstation without silent wake writes or swallowed clicks", async () => {
@@ -483,47 +459,44 @@ describe("WP5b-2 · 4-way tile action layout, hit zones, a11y, camera lock guard
       primary: "openCamera",
     });
 
-    for (const theme of ["fluent", "classic"] as const) {
-      host.setPanelTheme(theme);
-      host.expandedDeviceId = null;
-      host.cameraLive.closeCameraLiveView();
-      host.render();
+    host.expandedDeviceId = null;
+    host.cameraLive.closeCameraLiveView();
+    host.render();
 
-      // Split camera: name area expands detail drawer instead of opening live view
-      const splitBody = el<HTMLButtonElement>('[data-body-device="cam-split"]');
-      assert.equal(splitBody.getAttribute("aria-expanded"), "false");
-      assert.equal(splitBody.hasAttribute("aria-pressed"), false);
-      splitBody.click();
-      await flushImmediate();
-      assert.equal(host.expandedDeviceId, "cam-split");
-      assert.equal(document.querySelector(".cc-camera-live-sheet"), null);
+    // Split camera: name area expands detail drawer instead of opening live view
+    const splitBody = el<HTMLButtonElement>('[data-body-device="cam-split"]');
+    assert.equal(splitBody.getAttribute("aria-expanded"), "false");
+    assert.equal(splitBody.hasAttribute("aria-pressed"), false);
+    splitBody.click();
+    await flushImmediate();
+    assert.equal(host.expandedDeviceId, "cam-split");
+    assert.equal(document.querySelector(".cc-camera-live-sheet"), null);
 
-      // Detail drawer still provides entry into live view via [data-camera-live]
-      const drawerLiveBtn = el<HTMLButtonElement>('[data-camera-live="cam-split"]');
-      drawerLiveBtn.click();
-      await flushImmediate();
-      assert.ok(document.querySelector(".cc-camera-live-sheet"));
-      host.cameraLive.closeCameraLiveView();
+    // Detail drawer still provides entry into live view via [data-camera-live]
+    const drawerLiveBtn = el<HTMLButtonElement>('[data-camera-live="cam-split"]');
+    drawerLiveBtn.click();
+    await flushImmediate();
+    assert.ok(document.querySelector(".cc-camera-live-sheet"));
+    host.cameraLive.closeCameraLiveView();
 
-      // Collapse drawer, then verify tile orb [data-open-camera] opens live view directly
-      host.expandedDeviceId = null;
-      host.render();
-      el<HTMLButtonElement>('[data-tile-id="cam-split"] [data-open-camera="cam-split"]').click();
-      await flushImmediate();
-      assert.equal(host.expandedDeviceId, null);
-      assert.ok(document.querySelector(".cc-camera-live-sheet"));
-      host.cameraLive.closeCameraLiveView();
+    // Collapse drawer, then verify tile orb [data-open-camera] opens live view directly
+    host.expandedDeviceId = null;
+    host.render();
+    el<HTMLButtonElement>('[data-tile-id="cam-split"] [data-open-camera="cam-split"]').click();
+    await flushImmediate();
+    assert.equal(host.expandedDeviceId, null);
+    assert.ok(document.querySelector(".cc-camera-live-sheet"));
+    host.cameraLive.closeCameraLiveView();
 
-      // Drawerless (primaryOnly) camera: name area falls back to opening live view
-      const primaryBody = el<HTMLButtonElement>('[data-body-device="cam-primary"]');
-      assert.equal(primaryBody.hasAttribute("aria-expanded"), false);
-      assert.equal(primaryBody.hasAttribute("aria-pressed"), false);
-      primaryBody.click();
-      await flushImmediate();
-      assert.equal(host.expandedDeviceId, null);
-      assert.ok(document.querySelector(".cc-camera-live-sheet"));
-      host.cameraLive.closeCameraLiveView();
-    }
+    // Drawerless (primaryOnly) camera: name area falls back to opening live view
+    const primaryBody = el<HTMLButtonElement>('[data-body-device="cam-primary"]');
+    assert.equal(primaryBody.hasAttribute("aria-expanded"), false);
+    assert.equal(primaryBody.hasAttribute("aria-pressed"), false);
+    primaryBody.click();
+    await flushImmediate();
+    assert.equal(host.expandedDeviceId, null);
+    assert.ok(document.querySelector(".cc-camera-live-sheet"));
+    host.cameraLive.closeCameraLiveView();
   });
 
   it("preserves two-step high-risk protection on compact split tiles and [data-high-risk-confirm] inside drawers (ui.md:178)", async () => {

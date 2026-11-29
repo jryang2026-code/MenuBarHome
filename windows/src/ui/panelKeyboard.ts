@@ -14,16 +14,8 @@ import {
 import { invokeTauriVoid } from "./transport.js";
 import { dismissPendingMoodPrompts } from "./moods.js";
 
-function allTiles(host: MenuMijiaWindowsApp): HTMLElement[] {
-  return [...host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])")];
-}
-
 function tiles(host: MenuMijiaWindowsApp): HTMLElement[] {
-  const subpage = host.root.querySelector<HTMLElement>(
-    ".cc-tile.is-subpage[data-tile-id]:not([data-exit-ghost])",
-  );
-  if (subpage) return [subpage];
-  return allTiles(host);
+  return [...host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])")];
 }
 
 function selectedTile(host: MenuMijiaWindowsApp): HTMLElement | undefined {
@@ -36,14 +28,6 @@ export function syncPanelSelection(host: MenuMijiaWindowsApp): void {
     host.panelSearch.selectedDeviceId = normalizeSearch(host.panelSearch.query) ? cards[0]?.dataset.tileId ?? null : null;
     host.panelSearch.explicitSelection = false;
   }
-  const visibleCards = new Set(cards);
-  allTiles(host).forEach((card) => {
-    if (!visibleCards.has(card)) {
-      card.removeAttribute("id");
-      card.classList.remove("is-keyboard-selected");
-      card.removeAttribute("aria-current");
-    }
-  });
   cards.forEach((card, index) => {
     card.id = `panel-device-${index}`;
     const selected = card.dataset.tileId === host.panelSearch.selectedDeviceId;
@@ -203,16 +187,6 @@ export function focusPanelOnActivate(host: MenuMijiaWindowsApp): void {
     }
     return;
   }
-  if (host.expandedDeviceId !== null) {
-    const subpage = host.root.querySelector<HTMLElement>(".cc-tile.is-subpage:not([data-exit-ghost])");
-    if (subpage) {
-      const active = document.activeElement as HTMLElement | null;
-      if (!active || !subpage.contains(active)) {
-        modalFocusableElements(subpage)[0]?.focus({ preventScroll: true });
-      }
-      return;
-    }
-  }
   const inputEl = host.root.querySelector<HTMLInputElement>("#command-input");
   if (inputEl && !inputEl.disabled) {
     inputEl.focus({ preventScroll: true });
@@ -273,7 +247,6 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
     ),
   );
   const isNonTextInput = Boolean(active?.matches("input")) && !inInput && !isEditable;
-  const hasSubpage = Boolean(host.root.querySelector(".cc-tile.is-subpage:not([data-exit-ghost])"));
 
   if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) {
     if (host.prompt !== null) {
@@ -367,7 +340,6 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
     // Classic's unified stack is the same reminder list the Liquid Glass capsule represents: a manually expanded
     // stack collapses first. A forced-open safety stack stays mounted so one Escape never hides an urgent card.
     if (
-      host.settings.panelTheme === "classic" &&
       host.activityCenter?.isExpanded &&
       host.root.querySelector("[data-upper-stack].is-expanded") &&
       !classicStackForcedExpanded(host)
@@ -395,7 +367,7 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
       host.activityCenter.ordinaryExpanded = false;
     }
     if (isEditable && !inInput) return true;
-    if (host.expandedDeviceId !== null && (hasSubpage || !inInput || !host.panelSearch.query)) {
+    if (host.expandedDeviceId !== null && (!inInput || !host.panelSearch.query)) {
       event.preventDefault();
       host.expandedDeviceId = null;
       host.render();
@@ -482,7 +454,6 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "f") {
     if (isEditable && !inInput) return false;
     event.preventDefault();
-    host.isShowingAssistantBar = true;
     host.expandedDeviceId = null;
     host.render();
     host.root.querySelector<HTMLInputElement>("#command-input")?.focus();
@@ -515,7 +486,7 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return false;
   if (isEditable && !inInput) return true;
-  if (!hasSubpage && event.key === "Tab" && isUnfocusedContainer(host, active)) {
+  if (event.key === "Tab" && isUnfocusedContainer(host, active)) {
     const roomPills = [...host.root.querySelectorAll<HTMLButtonElement>(".cc-room-pill[data-room]")];
     if (roomPills.length > 0) {
       event.preventDefault();
@@ -569,7 +540,6 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
   }
   if (!inInput && !isEditable && event.key === "/") {
     event.preventDefault();
-    host.isShowingAssistantBar = true;
     host.expandedDeviceId = null;
     host.render();
     const field = host.root.querySelector<HTMLInputElement>("#command-input");
@@ -577,7 +547,7 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
     field?.setSelectionRange(field.value.length, field.value.length);
     return true;
   }
-  if (!hasSubpage && !inInput && !isEditable && /^[1-9]$/.test(event.key) && !hasQuery) {
+  if (!inInput && !isEditable && /^[1-9]$/.test(event.key) && !hasQuery) {
     const roomPills = host.root.querySelectorAll<HTMLButtonElement>(".cc-room-pill[data-room]");
     const targetPill = roomPills[Number(event.key) - 1];
     if (targetPill) {
@@ -588,7 +558,6 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
   }
   if (!inInput && !isEditable && event.key.length === 1 && event.key !== " " && !/^[1-9/]$/.test(event.key)) {
     event.preventDefault();
-    host.isShowingAssistantBar = true;
     host.expandedDeviceId = null;
     updateQuery(host, host.panelSearch.query + event.key);
     const field = host.root.querySelector<HTMLInputElement>("#command-input");

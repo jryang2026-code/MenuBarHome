@@ -22,14 +22,15 @@ afterEach(async () => {
 });
 
 describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion Drawers", () => {
-  it("renders a single unified .cc-popover.cc-rim.is-unified-popover in classic and preserves dual-island in fluent", () => {
+  it("always renders a single unified .cc-popover.cc-rim.is-unified-popover even when legacy settings store panelTheme:'fluent'", () => {
     localStorage.setItem(
       "menumijia.windows.settings.v2",
-      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, panelTheme: "classic" }),
+      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, panelTheme: "fluent" }),
     );
     app = new MenuMijiaWindowsApp(element("#app"));
 
     const popover = element("#app > .cc-popover");
+    assert.equal(element("#app").hasAttribute("data-panel-theme"), false);
     assert.equal(popover.classList.contains("cc-rim"), true);
     assert.equal(popover.classList.contains("is-unified-popover"), true);
     assert.equal(document.querySelectorAll(".cc-popover").length, 1);
@@ -45,15 +46,6 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     assert.ok(popover.querySelector(":scope > .cc-room-bar"));
     assert.ok(popover.querySelector(":scope > .cc-scroll-area .cc-devices-grid"));
     assert.ok(popover.querySelector(":scope > .cc-footer #btn-settings"));
-
-    app.settings.panelTheme = "fluent";
-    app.render();
-
-    const fluentPopover = element("#app > .cc-popover");
-    assert.equal(fluentPopover.classList.contains("is-unified-popover"), false);
-    assert.ok(fluentPopover.querySelector(".win-island--top"));
-    assert.ok(fluentPopover.querySelector(".win-island--bottom"));
-    assert.ok(fluentPopover.querySelector(".win-slider-deck"));
   });
 
   it("renders 4 Bento footprints (small, half without split-pill, hero 2x2, full 4x1 with inline sliders) in classic", () => {
@@ -234,10 +226,10 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     assert.equal(app.expandedDeviceId, null);
   });
 
-  it("preserves live #cc-camera-live-img DOM node across live fluent <-> classic theme switches and cycles all 5 sizes on resize handle tap", async () => {
+  it("preserves live #cc-camera-live-img DOM node across re-renders and cycles all 5 sizes on resize handle tap", async () => {
     localStorage.setItem(
       "menumijia.windows.settings.v2",
-      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, panelTheme: "fluent" }),
+      JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }),
     );
     app = new MenuMijiaWindowsApp(element("#app"));
 
@@ -249,18 +241,11 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     const imgBefore = element<HTMLImageElement>("#cc-camera-live-img");
     app.cameraLive.liveCameraImgEl = imgBefore;
 
-    app.settings.panelTheme = "classic";
     app.render();
-    const imgInClassic = element<HTMLImageElement>("#cc-camera-live-img");
-    assert.equal(imgInClassic, imgBefore);
-
-    app.settings.panelTheme = "fluent";
-    app.render();
-    const imgBackInFluent = element<HTMLImageElement>("#cc-camera-live-img");
-    assert.equal(imgBackInFluent, imgBefore);
+    const imgAfter = element<HTMLImageElement>("#cc-camera-live-img");
+    assert.equal(imgAfter, imgBefore);
 
     app.cameraLive.activeLiveCameraId = null;
-    app.settings.panelTheme = "classic";
     app.isEditingLayout = true;
     const sizeKey = scopedKey(app.pageKey, "light.living_ceiling");
     app.layout.tileSizes[sizeKey] = "small";
@@ -274,19 +259,20 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     }
   });
 
-  it("bounds and scrolls .cc-classic-upper-stack and overrides compact sensor span in Classic mode", () => {
+  it("bounds and scrolls .cc-classic-upper-stack, overrides compact sensor span, and omits data-panel-theme rules", () => {
     const css = readFileSync(new URL("../src/ui/styles.css", import.meta.url), "utf8");
+    assert.doesNotMatch(css, /data-panel-theme/);
     assert.match(
       css,
-      /#app\[data-panel-theme="classic"\]\s+\.cc-classic-upper-stack\s*\{[^}]*max-height:\s*min\(220px,\s*35%\);[^}]*overflow-y:\s*auto;/s,
+      /\.cc-classic-upper-stack\s*\{[^}]*max-height:\s*min\(220px,\s*35%\);[^}]*overflow-y:\s*auto;/s,
     );
     assert.match(
       css,
-      /#app\[data-panel-theme="classic"\]\s+\.cc-devices-grid\.is-flow\s*>\s*\.cc-sensor\.is-compact\.is-size-half:not\(\.is-expanded\):not\(\.is-span-row\)\s*\{[^}]*grid-column:\s*span 6\s*!important;/s,
+      /\.cc-devices-grid\.is-flow\s*>\s*\.cc-sensor\.is-compact\.is-size-half:not\(\.is-expanded\):not\(\.is-span-row\)\s*\{[^}]*grid-column:\s*span 6\s*!important;/s,
     );
     assert.doesNotMatch(
       css,
-      /#app\[data-panel-theme="classic"\]\s+\.cc-room-bar\s*\{[^}]*flex:\s*1/s,
+      /\.cc-room-bar\s*\{[^}]*flex:\s*1/s,
     );
   });
 });

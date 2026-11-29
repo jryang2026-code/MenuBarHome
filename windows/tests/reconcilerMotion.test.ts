@@ -12,7 +12,7 @@ beforeEach(() => {
   dom = mountTestWindow();
   localStorage.setItem(
     "menumijia.windows.settings.v2",
-    JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true, panelTheme: "fluent" }),
+    JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }),
   );
 });
 
@@ -22,15 +22,15 @@ afterEach(async () => {
   await closeTestWindow(dom);
 });
 
-describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
+describe("Keyed DOM Reconciler & Motion Pipeline", () => {
   it("preserves tile and toggle button node identity and updates SVG icons in place across renders", async () => {
     app = new MenuMijiaWindowsApp(element("#app"));
     const tileBefore = element<HTMLElement>('[data-tile-id="light.study_desk"]');
     const toggleBtnBefore = element<HTMLButtonElement>('[data-toggle-device="light.study_desk"]');
-    const appearanceBtnBefore = element<HTMLButtonElement>("#btn-toggle-appearance");
-    const appearanceSvgBefore = appearanceBtnBefore.querySelector("svg");
-    assert.ok(appearanceSvgBefore);
-    const svgMarkupBefore = appearanceSvgBefore.innerHTML;
+    const gridBtnBefore = element<HTMLButtonElement>("#btn-toggle-grid");
+    const gridSvgBefore = gridBtnBefore.querySelector("svg");
+    assert.ok(gridSvgBefore);
+    const svgMarkupBefore = gridSvgBefore.innerHTML;
 
     toggleBtnBefore.click();
     await setImmediate();
@@ -41,14 +41,14 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
     assert.ok(toggleBtnAfter === toggleBtnBefore);
     assert.equal(toggleBtnAfter.getAttribute("aria-pressed"), "false");
 
-    appearanceBtnBefore.click();
+    gridBtnBefore.click();
     await setImmediate();
 
-    const appearanceBtnAfter = element<HTMLButtonElement>("#btn-toggle-appearance");
-    const appearanceSvgAfter = appearanceBtnAfter.querySelector("svg");
-    assert.ok(appearanceBtnAfter === appearanceBtnBefore);
-    assert.ok(appearanceSvgAfter === appearanceSvgBefore);
-    assert.notEqual(appearanceSvgAfter?.innerHTML, svgMarkupBefore);
+    const gridBtnAfter = element<HTMLButtonElement>("#btn-toggle-grid");
+    const gridSvgAfter = gridBtnAfter.querySelector("svg");
+    assert.ok(gridBtnAfter === gridBtnBefore);
+    assert.ok(gridSvgAfter === gridSvgBefore);
+    assert.notEqual(gridSvgAfter?.innerHTML, svgMarkupBefore);
   });
 
   it("aborts previous render listeners via RenderEventScope so surviving controls fire once per click", async () => {
@@ -66,22 +66,11 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
     toggleBtn.click();
     await setImmediate();
     assert.equal(commandCount, 1);
-
-    commandCount = 0;
-    app.bindDeckEvents();
-    app.render();
-    const deckSlider = element<HTMLInputElement>(".win-slider-deck input[data-deck-brightness]");
-    deckSlider.value = "55";
-    deckSlider.dispatchEvent(new window.Event("change", { bubbles: true }));
-    await setImmediate();
-    assert.equal(commandCount, 1);
   });
 
   it("patches drag-to-dim preview in place without replacing .cc-popover children or detaching tiles", () => {
     app = new MenuMijiaWindowsApp(element("#app"));
     const popover = element<HTMLElement>(".cc-popover");
-    const topIsland = element<HTMLElement>(".win-island--top");
-    const bottomIsland = element<HTMLElement>(".win-island--bottom");
     const tile = element<HTMLElement>('[data-tile-id="light.living_ceiling"]');
 
     let detached = false;
@@ -103,12 +92,10 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
 
     assert.equal(detached, false);
     assert.ok(element(".cc-popover") === popover);
-    assert.ok(element(".win-island--top") === topIsland);
-    assert.ok(element(".win-island--bottom") === bottomIsland);
     assert.ok(element('[data-tile-id="light.living_ceiling"]') === tile);
     assert.equal(tile.classList.contains("is-dimming"), true);
     assert.match(
-      tile.querySelector(".win-split-pill .cc-tile-fill")?.getAttribute("style") ?? "",
+      tile.querySelector(".cc-tile-fill")?.getAttribute("style") ?? "",
       /width:42%/,
     );
     assert.equal(tile.querySelector(".cc-tile-status")?.textContent, "42%");
@@ -136,30 +123,6 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
     };
 
     try {
-      element<HTMLButtonElement>('[data-expand-device="light.living_ceiling"]').click();
-      await setImmediate();
-      assert.ok(document.querySelector(".cc-tile.is-subpage"));
-
-      element<HTMLButtonElement>('.cc-tile.is-subpage [data-expand-device="light.living_ceiling"]').click();
-      await setImmediate();
-
-      const subpageGhost = document.querySelector<HTMLElement>("[data-exit-ghost]");
-      assert.ok(subpageGhost);
-      assert.equal(subpageGhost.hasAttribute("inert"), true);
-      assert.equal(subpageGhost.getAttribute("aria-hidden"), "true");
-      assert.equal(subpageGhost.hasAttribute("id"), false);
-      assert.equal(subpageGhost.hasAttribute("data-tile-id"), false);
-      assert.equal(subpageGhost.querySelector("[id]"), null);
-      assert.equal(subpageGhost.querySelector("[data-tile-id]"), null);
-      assert.equal(subpageGhost.classList.contains("is-subpage-ghost"), true);
-      assert.equal(subpageGhost.classList.contains("is-subpage"), false);
-
-      while (resolvers.length > 0) {
-        resolvers.shift()?.();
-      }
-      await setImmediate();
-      assert.equal(document.querySelectorAll("[data-exit-ghost]").length, 0);
-
       element<HTMLButtonElement>("#btn-settings").click();
       await setImmediate();
       assert.ok(document.querySelector(".cc-settings-sheet"));
@@ -169,6 +132,10 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
 
       const sheetGhost = document.querySelector<HTMLElement>("[data-exit-ghost]");
       assert.ok(sheetGhost);
+      assert.equal(sheetGhost.hasAttribute("inert"), true);
+      assert.equal(sheetGhost.getAttribute("aria-hidden"), "true");
+      assert.equal(sheetGhost.hasAttribute("id"), false);
+      assert.equal(sheetGhost.querySelector("[id]"), null);
       assert.equal(sheetGhost.classList.contains("cc-settings-sheet-ghost"), true);
       assert.equal(sheetGhost.classList.contains("cc-settings-sheet"), false);
 
@@ -188,7 +155,7 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
     }
   });
 
-  it("restores focus to opener trigger when closing Settings sheet and L2 device subpage, and exits layout edit mode from Top Island chip", async () => {
+  it("restores focus to opener trigger when closing Settings sheet and inline device drawer, and exits layout edit mode", async () => {
     app = new MenuMijiaWindowsApp(element("#app"));
 
     const settingsBtn = element<HTMLButtonElement>("#btn-settings");
@@ -208,7 +175,7 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
     await setImmediate();
     assert.equal(app.expandedDeviceId, "light.living_ceiling");
 
-    element<HTMLButtonElement>('.cc-tile.is-subpage [data-expand-device="light.living_ceiling"]').click();
+    element<HTMLButtonElement>('[data-expand-device="light.living_ceiling"]').click();
     await setImmediate();
     assert.equal(app.expandedDeviceId, null);
     assert.ok(
@@ -217,9 +184,8 @@ describe("Keyed DOM Reconciler & Fluent Motion Pipeline", () => {
 
     app.isEditingLayout = true;
     app.render();
-    const doneChip = element<HTMLButtonElement>('.cc-header-controls [data-done-editing="true"]');
-    assert.ok(document.querySelector("#btn-done-editing"));
-    doneChip.click();
+    const doneBtn = element<HTMLButtonElement>("#btn-done-editing");
+    doneBtn.click();
     await setImmediate();
     assert.equal(app.isEditingLayout, false);
   });

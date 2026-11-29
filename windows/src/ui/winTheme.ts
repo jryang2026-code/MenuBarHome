@@ -1,5 +1,3 @@
-import type { PanelTheme } from "./panelTheme.js";
-
 export interface WinAccentPalette {
   readonly accent: string;
   readonly accentHover: string;
@@ -65,7 +63,6 @@ export function applyWinThemeToDom(
   docEl: HTMLElement | null,
   snapshot: WinThemeSnapshot | null,
   opts: {
-    readonly panelTheme: PanelTheme;
     readonly effectiveAppearance: "light" | "dark";
     readonly isStandaloneSettingsWindow: boolean;
   },
@@ -102,8 +99,7 @@ export function applyWinThemeToDom(
   if (docEl) {
     delete docEl.dataset.nativeBackdrop;
   }
-  // Never apply native DWM Acrylic to the Fluent two-island flyout.
-  if (opts.panelTheme === "classic" && supportsBackdrop) {
+  if (supportsBackdrop) {
     root.dataset.nativeBackdrop = "acrylic";
   } else {
     delete root.dataset.nativeBackdrop;
