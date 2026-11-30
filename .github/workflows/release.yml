@@ -104,6 +104,10 @@ jobs:
           # clone would stamp every release with build 1.
           fetch-depth: 0
 
+      # scripts/release.sh runs check.sh --lint-only; install rg before any signing step.
+      - name: Install ripgrep
+        run: bash scripts/install_ripgrep.sh
+
       # macos-26-intel ships Xcode 26.6 (17F113).
       - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
