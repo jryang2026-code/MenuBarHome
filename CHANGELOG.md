@@ -14,6 +14,7 @@
 - **摄像机实时画面变更**（[#605](https://github.com/jryang2026-code/MenuBarHome/pull/605)，[#608](https://github.com/jryang2026-code/MenuBarHome/pull/608)）：
   - **米家云端摄像机**：不再提供实时画面播放（已移除 `go2rtc` / `ffmpeg` 捆绑与米家 P2P 桥接）。卡片保留电源开关（**开启与关闭均需二次确认**，且不参与「全关」）、夜视模式与移动侦测控制，点击卡片直接切换电源。
   - **Home Assistant 摄像机**：继续提供实时画面——macOS 保留置顶实况小窗（HLS 回环中继与 MJPEG / 抓拍兜底），Windows 保留面板内实时画面模态框并改由纯 Rust 本地回环代理提供 MJPEG 流与抓拍兜底（支持自定义流地址、90° 旋转与 HA 多机位切换），彻底告别 `go2rtc` 与 `ffmpeg`；双源融合时具备实时画面的 HA 摄像机优先，不会被无画面的米家摄像机覆盖；双端门铃提示音与系统通知保持可用。
+  - **Windows 自定义流地址（已知问题 [#623](https://github.com/jryang2026-code/MenuBarHome/issues/623)）**：不再支持 `.m3u8` 与内置 go2rtc 地址。若 1.4.x 为某台 Home Assistant 摄像机保存过这类地址，升级后画面可能打不开，在该摄像机画面的「配置流地址」中清空即可恢复。
 
 ### 新功能
 
