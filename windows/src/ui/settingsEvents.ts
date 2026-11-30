@@ -284,7 +284,7 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
     text: tr3(
       "已退出所有账号并清除全部密钥",
       "已登出所有帳號並清除全部金鑰",
-      "Signed out of all accounts and revoked all API keys",
+      "Signed out of all accounts and cleared all saved credentials",
     ),
     source: tr3("安全清理", "安全清理", "Security"),
   };

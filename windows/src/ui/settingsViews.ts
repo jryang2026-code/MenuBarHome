@@ -1044,9 +1044,9 @@ function renderAboutPanel(ctx: SettingsViewContext): string {
             )}</label>
             <p class="cc-field-hint" style="margin: 2px 0 0 0;">${ctx.escapeHtml(
               tr3(
-                "退出米家，清除 HA 与本机集成密钥，回到示例家庭",
-                "登出米家，清除 HA 與本機整合金鑰，回到範例家庭",
-                "Signs out of Xiaomi and clears HA and local-integration keys, then returns to the demo home",
+                "退出所有米家账号，清除 HA 地址与密钥及双源缓存，回到示例家庭",
+                "登出所有米家帳號，清除 HA 位址與金鑰及雙源快取，回到範例家庭",
+                "Signs out of all Xiaomi accounts, clears the HA URL, token, and dual-source cache, and returns to the demo home",
               ),
             )}</p>
           </div>
@@ -1063,9 +1063,9 @@ function renderAboutPanel(ctx: SettingsViewContext): string {
         >
           <span style="font-size: 12px;">${ctx.escapeHtml(
             tr3(
-              "确认退出并清除本机保存的所有账号会话、HA 密钥与本地桥接密钥？此操作不可撤销。",
-              "確認登出並清除本機儲存的所有帳號工作階段、HA 金鑰與本機橋接金鑰？此操作無法復原。",
-              "Sign out and permanently delete all saved Xiaomi sessions, HA tokens, and local bridge tokens?",
+              "确认退出并清除本机保存的所有米家账号会话、HA 连接与密钥，以及双源与诊断缓存？此操作不可撤销。",
+              "確認登出並清除本機儲存的所有米家帳號工作階段、HA 連線與金鑰，以及雙源與診斷快取？此操作無法復原。",
+              "Sign out and permanently delete all saved Xiaomi sessions, the HA URL and token, and dual-source/diagnostics caches? This cannot be undone.",
             ),
           )}</span>
           <div style="display: flex; gap: 6px; margin-left: auto;">

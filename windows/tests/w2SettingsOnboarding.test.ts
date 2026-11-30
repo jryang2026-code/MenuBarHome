@@ -289,6 +289,46 @@ describe("Wave 2 · A16 Safety Guards (Unsaved Draft, Advanced Facets, Revoke Al
     assert.equal(app.replyBanner?.isError ?? false, false);
   });
 
+  it("describes the actual Xiaomi, HA, and dual-source/diagnostics scope in revoke-all copy across all languages", async () => {
+    const app = startDemoApp();
+    await click("#btn-settings");
+    await click('[data-settings-tab="about"]');
+    try {
+      for (const [lang, expectedHint, expectedConfirm, forbidden] of [
+        [
+          "zh-Hans",
+          "退出所有米家账号，清除 HA 地址与密钥及双源缓存，回到示例家庭",
+          "确认退出并清除本机保存的所有米家账号会话、HA 连接与密钥，以及双源与诊断缓存？此操作不可撤销。",
+          /本机集成密钥|本地桥接密钥/,
+        ],
+        [
+          "zh-Hant",
+          "登出所有米家帳號，清除 HA 位址與金鑰及雙源快取，回到範例家庭",
+          "確認登出並清除本機儲存的所有米家帳號工作階段、HA 連線與金鑰，以及雙源與診斷快取？此操作無法復原。",
+          /本機整合金鑰|本機橋接金鑰/,
+        ],
+        [
+          "en",
+          "Signs out of all Xiaomi accounts, clears the HA URL, token, and dual-source cache, and returns to the demo home",
+          "Sign out and permanently delete all saved Xiaomi sessions, the HA URL and token, and dual-source/diagnostics caches? This cannot be undone.",
+          /local-integration|local bridge/i,
+        ],
+      ] as const) {
+        setLanguage(lang);
+        app.settings.interfaceLanguage = lang;
+        app.render();
+        const signOutSection = element('[data-settings-anchor="signOut"]');
+        const hintText = signOutSection.querySelector(".cc-field-hint")?.textContent?.trim() ?? "";
+        const confirmText = element("#settings-revoke-all-confirm span").textContent?.trim() ?? "";
+        assert.equal(hintText, expectedHint);
+        assert.equal(confirmText, expectedConfirm);
+        assert.doesNotMatch(`${hintText}\n${confirmText}`, forbidden);
+      }
+    } finally {
+      setLanguage("zh-Hans");
+    }
+  });
+
   it("surfaces error banner and keeps pending vault deletion guard when OS credential vault refuses deletion", async () => {
     let failDelete = true;
     const retainedVaultSession = serializeMiSession({
