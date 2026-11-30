@@ -185,7 +185,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>NSHumanReadableCopyright</key>
     <string>Not affiliated with Xiaomi. MenuBarHome is an independent open-source project, not an official Xiaomi or Mijia product. "Xiaomi", "Mijia", "Mi Home", and "米家" are trademarks of Xiaomi Corporation and its affiliates, used only to describe compatibility. No endorsement is implied. Copyright © 2026 jryang1997. MIT License.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>用于局域网自动发现并直连控制米家设备、实时摄像机、Home Assistant 及智能电视。</string>
+    <string>用于局域网自动发现并直连控制米家设备、实时摄像机及 Home Assistant。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_home-assistant._tcp</string>
@@ -203,12 +203,12 @@ PLIST
 
 mkdir -p "$APP_DIR/Contents/Resources/zh-Hans.lproj"
 cat > "$APP_DIR/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'STRINGS_ZH'
-"NSLocalNetworkUsageDescription" = "用于局域网自动发现并直连控制米家设备、实时摄像机、Home Assistant 及智能电视。";
+"NSLocalNetworkUsageDescription" = "用于局域网自动发现并直连控制米家设备、实时摄像机及 Home Assistant。";
 STRINGS_ZH
 
 mkdir -p "$APP_DIR/Contents/Resources/en.lproj"
 cat > "$APP_DIR/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS_EN'
-"NSLocalNetworkUsageDescription" = "Used to discover and control Xiaomi Home devices, live cameras, Home Assistant, and smart TVs directly on your local network.";
+"NSLocalNetworkUsageDescription" = "Used to discover and control Xiaomi Home devices, live cameras, and Home Assistant directly on your local network.";
 STRINGS_EN
 
 if [ -n "$MACOS_CERT_SHA1" ] && [ "$SIGN_IDENTITY" != "-" ]; then
