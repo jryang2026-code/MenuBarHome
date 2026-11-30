@@ -2282,7 +2282,7 @@ function renderTokenBadge(
     noticeHtml: noticeText
       ? `<p class="cc-field-hint" style="margin:4px 0 0;color:${badgeColor};">${esc(noticeText)}</p>`
       : "",
-    needsRescan: isExpired || isLoginRefused426 || isExpiring,
+    needsRescan: isExpired || isLoginRefused426 || isDisconnected || isExpiring,
   };
 }
 

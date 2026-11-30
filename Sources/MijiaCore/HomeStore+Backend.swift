@@ -1950,9 +1950,9 @@ extension HomeStore {
                 ?? (!hasEnabledHASource ? connectionStatus : nil)
             if case .disconnected(let reason)? = miStatus,
                MiCloudError.isLoginRefused426Reason(reason) {
-                if !enabledIDs.isEmpty {
+                if enabledIDs.count == 1 {
                     refused = enabledIDs
-                } else if miSessionMaskedUserId != nil {
+                } else if enabledIDs.isEmpty, miAccounts.isEmpty, miSessionMaskedUserId != nil {
                     refused.insert("_primary")
                 }
             }

@@ -41,8 +41,9 @@ import {
   DUAL_SOURCE_ENABLED_STORAGE_KEY,
   DualSourceCoordinator,
 } from "../src/core/dualSourceProvider.js";
+import { writeMiAccountSelectionMutation } from "../src/core/miAccountControl.js";
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
-import { renderConnectionsAndDiagSection } from "../src/ui/connectionsAndDiagView.js";
+import { renderConnectionsAndDiagSection, setMiAccountEnabledOnHost } from "../src/ui/connectionsAndDiagView.js";
 import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
 
 const SSECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
@@ -460,7 +461,10 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
     );
     assert.ok(client429.readCooldownMs >= 120_000);
 
+    const accA = makeMiAccount(SESSION_A);
+    const accB = makeMiAccount(SESSION_B);
     for (const code of [400, 404, 500]) {
+      localStorage.clear();
       const transportErr: HttpTransport = async () => ({ status: code, headers: {}, body: "" });
       const root = document.querySelector<HTMLElement>("#app")!;
       const errApp = createTestApp(root, { transport: transportErr });
@@ -470,14 +474,63 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
 
       const status = resolveConnectionStatus(errApp);
       assert.notEqual(status.action?.kind, "qr", `HTTP ${code} must not offer qr action`);
+      assert.doesNotMatch(status.text, /HTTP 426/, `HTTP ${code} must not show 426 footer copy`);
       assert.equal(errApp.emptyPanelDiagnosis(), "syncFailed", `HTTP ${code} stays syncFailed`);
-      const settingsHtml = renderConnectionsAndDiagSection({
-        settings: errApp.settings,
-        devices: errApp.devices,
-        host: errApp,
-      });
-      assert.ok(!settingsHtml.includes("data-mi-account-rescan="), `HTTP ${code} must not show rescan button`);
       errApp.dispose();
+
+      // Settings row keeps main's rescan button for any disconnected enabled account, absent for healthy ones,
+      // while never showing 426 copy or reauthRequired status for 400/404/500.
+      const multiTransport: HttpTransport = async (req) => {
+        const cookie = req.headers?.["Cookie"] ?? "";
+        if (cookie.includes(`userId=${SESSION_A.userId}`)) {
+          return { status: code, headers: {}, body: "" };
+        }
+        const path = apiPath(req.url);
+        if (path.includes("homeroom/")) {
+          return encryptedOk(req, { homelist: [{ id: "h2", name: "海外家", roomlist: [{ id: "r2", name: "卧室", dids: ["456"] }] }] });
+        }
+        if (path.includes("device_list")) {
+          return encryptedOk(req, { list: [{ did: "456", name: "卧室灯", model: "yeelink.light.ceiling22", isOnline: true }] });
+        }
+        if (path.includes("miotspec/prop/get")) {
+          return encryptedOk(req, [{ did: "456", siid: 2, piid: 1, code: 0, value: true }]);
+        }
+        return encryptedOk(req, []);
+      };
+      const multiApp = createTestApp(root, { transport: multiTransport });
+      multiApp.settings.connectionMode = "xiaomiCloud";
+      multiApp.settings.miSession = { ...SESSION_A };
+      multiApp.miAccountsOverride = [accA, accB];
+      await refreshDevices(multiApp, true);
+
+      const multiStatus = resolveConnectionStatus(multiApp);
+      assert.notEqual(multiStatus.action?.kind, "qr", `multi HTTP ${code} must not offer qr action`);
+      assert.doesNotMatch(multiStatus.text, /HTTP 426/, `multi HTTP ${code} must not show 426 footer copy`);
+      const settingsHtml = renderConnectionsAndDiagSection({
+        settings: multiApp.settings,
+        devices: multiApp.devices,
+        host: multiApp,
+      });
+      const hostDiv = document.createElement("div");
+      hostDiv.innerHTML = settingsHtml;
+      const cardA = hostDiv.querySelector(`[data-mi-account-card="${accA.id}"]`);
+      const cardB = hostDiv.querySelector(`[data-mi-account-card="${accB.id}"]`);
+      assert.ok(
+        cardA?.querySelector(`[data-mi-account-rescan="${accA.id}"]`),
+        `HTTP ${code} on enabled account must show rescan button`,
+      );
+      assert.equal(
+        cardA?.querySelector("[data-mi-account-status]")?.getAttribute("data-mi-account-status"),
+        "disconnected",
+        `HTTP ${code} must stay disconnected, not reauthRequired`,
+      );
+      assert.equal(
+        cardB?.querySelector(`[data-mi-account-rescan="${accB.id}"]`),
+        null,
+        `healthy account must not show rescan button alongside HTTP ${code}`,
+      );
+      assert.doesNotMatch(settingsHtml, /HTTP 426|reauthRequired/, `HTTP ${code} must not emit 426 copy or reauthRequired`);
+      multiApp.dispose();
     }
   });
 
@@ -625,5 +678,152 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
     assert.equal(status.sources.find((s) => s.id === "ha")?.badge, "online");
     assert.equal(status.sources.find((s) => s.id === "mi")?.badge, "reauth");
     assert.equal(app.miSessionExpired, false);
+  });
+
+  it("dual-source catch preserves prior multiAccountState and checks enabled accounts before syncing 426", async () => {
+    const accA = makeMiAccount(SESSION_A);
+    const root = document.querySelector<HTMLElement>("#app")!;
+    localStorage.setItem(DUAL_SOURCE_ENABLED_STORAGE_KEY, "1");
+    app = createTestApp(root, {
+      transport: async () => ({ status: 426, headers: {}, body: "" }),
+    });
+    app.settings.connectionMode = "xiaomiCloud";
+    app.settings.haBaseURL = "http://192.168.1.50:8123";
+    app.settings.haToken = "synthetic-ha-token";
+    app.settings.miSession = { ...SESSION_A };
+    app.settings.dualSourceEnabled = true;
+    app.dualSourceEnabledOverride = true;
+    app.miAccountsOverride = [accA];
+    app.haInvokeOverride = (async () => {
+      throw new Error("HA offline");
+    }) as typeof app.haInvokeOverride;
+
+    const priorMultiState: NonNullable<typeof app.multiAccountState> = {
+      accounts: [accA],
+      children: {},
+      merged: {
+        home: {
+          rooms: [],
+          devices: [],
+          environmentReadings: [],
+          scenes: [{ id: "scene-1", name: "晚安", entityId: "scene.goodnight", accountId: accA.id }],
+        },
+        homes: [],
+        lightGroupOwners: new Map(),
+        deviceOwners: { "123": [accA.id] },
+        specsByModel: {},
+        rawDevicesByAccount: {},
+        allDevicesByAccount: {},
+        allRoomsByAccount: {},
+        staleDeviceIds: new Set(),
+        accountStatuses: { [accA.id]: { kind: "connected" } },
+        accountTokenStatuses: { [accA.id]: { kind: "valid" } },
+        aggregateStatus: { kind: "connected" },
+        resetSelectedHome: false,
+      },
+    };
+    app.multiAccountState = priorMultiState;
+
+    await refreshDevices(app, true);
+
+    assert.equal(app.multiAccountState, priorMultiState, "catch must not overwrite multiAccountState");
+    assert.equal(app.miLoginRefusedAccountIds.has(accA.id), true, "catch syncs 426 flag when enabled accounts match");
+
+    // If the enabled account set changed before catch runs, do not sync stale 426 flags.
+    app.miLoginRefusedAccountIds.clear();
+    const coordinator = new DualSourceCoordinator();
+    coordinator.refreshParallel = async (options) => {
+      await options.fetchMi().catch(() => {});
+      writeMiAccountSelectionMutation({
+        mutate: (prev) => ({ ...prev, disabledAccountIds: [accA.id] }),
+      });
+      throw new Error("Both Home Assistant and Xiaomi Cloud failed");
+    };
+    app.dualSourceCoordinator = coordinator;
+    await refreshDevices(app, true);
+
+    assert.equal(app.multiAccountState, priorMultiState, "catch still preserves multiAccountState");
+    assert.equal(app.miLoginRefusedAccountIds.has(accA.id), false, "catch skips 426 sync when enabled accounts changed");
+  });
+
+  it("disabling a 426 account while a sibling account is healthy clears 426 from footer before next refresh", async () => {
+    const accA = makeMiAccount(SESSION_A);
+    const accB = makeMiAccount(SESSION_B);
+    const transport: HttpTransport = async (req) => {
+      const cookie = req.headers?.["Cookie"] ?? "";
+      if (cookie.includes(`userId=${SESSION_A.userId}`)) {
+        return { status: 426, headers: {}, body: "" };
+      }
+      const path = apiPath(req.url);
+      if (path.includes("homeroom/")) {
+        return encryptedOk(req, { homelist: [{ id: "h2", name: "海外家", roomlist: [{ id: "r2", name: "卧室", dids: ["456"] }] }] });
+      }
+      if (path.includes("device_list")) {
+        return encryptedOk(req, { list: [{ did: "456", name: "卧室灯", model: "yeelink.light.ceiling22", isOnline: true }] });
+      }
+      if (path.includes("miotspec/prop/get")) {
+        return encryptedOk(req, [{ did: "456", siid: 2, piid: 1, code: 0, value: true }]);
+      }
+      return encryptedOk(req, []);
+    };
+
+    const root = document.querySelector<HTMLElement>("#app")!;
+    app = createTestApp(root, { transport });
+    app.settings.connectionMode = "xiaomiCloud";
+    app.settings.miSession = { ...SESSION_A };
+    app.miAccountsOverride = [accA, accB];
+
+    await refreshDevices(app, true);
+    const beforeDisable = resolveConnectionStatus(app);
+    assert.equal(beforeDisable.tone, "degraded");
+    assert.equal(beforeDisable.action?.kind, "qr");
+    assert.match(beforeDisable.text, /HTTP 426/);
+
+    // Disable A without triggering a subsequent refresh; in-memory 426 set still contains accA.id.
+    const outcome = await setMiAccountEnabledOnHost(app, accA.id, false);
+    assert.equal(outcome.status, "applied");
+    assert.equal(app.miLoginRefusedAccountIds.has(accA.id), true);
+
+    const afterDisable = resolveConnectionStatus(app);
+    assert.equal(afterDisable.tone, "online");
+    assert.equal(afterDisable.action, null);
+    assert.doesNotMatch(afterDisable.text, /HTTP 426/);
+
+    // Even with a stale merged status and stale dual-source cloud 426 status, disabling A leaves no 426 in footer.
+    const staleMerged = app.multiAccountState!.merged!;
+    app.multiAccountState = {
+      ...app.multiAccountState!,
+      merged: {
+        ...staleMerged,
+        accountStatuses: {
+          [accA.id]: { kind: "disconnected", reason: "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录" },
+          [accB.id]: { kind: "connected" },
+        },
+      },
+    };
+    const withStaleMerged = resolveConnectionStatus(app);
+    assert.notEqual(withStaleMerged.action?.kind, "qr");
+    assert.doesNotMatch(withStaleMerged.text, /HTTP 426/);
+
+    localStorage.setItem(DUAL_SOURCE_ENABLED_STORAGE_KEY, "1");
+    app.settings.haBaseURL = "http://192.168.1.50:8123";
+    app.settings.haToken = "synthetic-ha-token";
+    app.settings.dualSourceEnabled = true;
+    app.dualSourceEnabledOverride = true;
+    const coordinator = new DualSourceCoordinator();
+    await coordinator.refreshParallel({
+      fetchHA: async () => ({
+        home: { rooms: [], devices: [], environmentReadings: [], scenes: [] },
+        identities: {},
+      }),
+      fetchMi: async () => {
+        throw new Error("米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录");
+      },
+    });
+    app.dualSourceCoordinator = coordinator;
+    const dualAfterDisable = resolveConnectionStatus(app);
+    assert.notEqual(dualAfterDisable.action?.kind, "qr");
+    assert.doesNotMatch(dualAfterDisable.text, /HTTP 426/);
+    assert.notEqual(dualAfterDisable.sources.find((s) => s.id === "mi")?.badge, "reauth");
   });
 });

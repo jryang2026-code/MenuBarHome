@@ -1,6 +1,6 @@
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import type { LanguagePreference } from "../core/i18n.js";
-import { hasSecondaryMiAccountsInIndex, makeMiAccount, miAccountId } from "../core/miAccountsStore.js";
+import { hasSecondaryMiAccountsInIndex, makeMiAccount } from "../core/miAccountsStore.js";
 import type { ConnectionStatus } from "../core/models.js";
 import { isCloudLoginRefused426Reason, type MiSession } from "../core/miCloudClient.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
@@ -129,29 +129,51 @@ function miExpirySummary(host: MenuMijiaWindowsApp): MiExpirySummary {
 interface MiLoginRefused426Summary {
   readonly configured: number;
   readonly refused: number;
+  readonly expired: number;
+  readonly hasDisabledRefused: boolean;
 }
 
 /**
- * Counts Xiaomi accounts currently reporting a non-destructive HTTP 426 login refusal (#625).
+ * Counts currently enabled Xiaomi accounts reporting a non-destructive HTTP 426 login refusal (#625).
  * Kept strictly separate from `miExpirySummary` so HTTP 426 never marks a stored session expired.
  */
 function miLoginRefused426Summary(host: MenuMijiaWindowsApp): MiLoginRefused426Summary {
   const entries = miSessionEntries(host);
+  const known = entries.map((entry) => {
+    const account = makeMiAccount(entry.session);
+    return entry.id ? { ...account, id: entry.id } : account;
+  });
+  const enabled = resolveEnabledMiAccountsForHost(host, known);
+  const enabledIds = new Set(enabled.map((acc) => acc.id));
   const dualStatuses = host.dualSourceCoordinator?.getLastMerged()?.accountStatuses;
   const accountStatuses =
     dualStatuses && Object.keys(dualStatuses).length > 0
       ? dualStatuses
       : host.multiAccountState?.merged?.accountStatuses ?? {};
-  let refused = 0;
-  for (const entry of entries) {
-    const id = entry.id || miAccountId(entry.session);
+  const tokenStatuses = host.multiAccountState?.merged?.accountTokenStatuses ?? {};
+  const isAccount426 = (id: string): boolean => {
     const status = accountStatuses[id];
-    const statusIs426 = status?.kind === "disconnected" && isCloudLoginRefused426Reason(status.reason);
-    if (host.miLoginRefusedAccountIds.has(id) || statusIs426) {
+    return (
+      host.miLoginRefusedAccountIds.has(id) ||
+      (status?.kind === "disconnected" && isCloudLoginRefused426Reason(status.reason))
+    );
+  };
+  let refused = 0;
+  let expired = 0;
+  for (const acc of enabled) {
+    if (isAccount426(acc.id)) {
       refused += 1;
+    } else if (
+      tokenStatuses[acc.id]?.kind === "expired" ||
+      miSessionExpiryState(acc.session).kind === "expired"
+    ) {
+      expired += 1;
     }
   }
-  return { configured: entries.length, refused };
+  const hasDisabledRefused =
+    known.some((acc) => !enabledIds.has(acc.id) && isAccount426(acc.id)) ||
+    Array.from(host.miLoginRefusedAccountIds).some((id) => !enabledIds.has(id));
+  return { configured: enabled.length, refused, expired, hasDisabledRefused };
 }
 
 const IS_ACTIVE_MI = (host: MenuMijiaWindowsApp): boolean => host.settings.connectionMode !== "homeAssistant";
@@ -233,11 +255,15 @@ function miSourcePresentation(host: MenuMijiaWindowsApp, dual: boolean, statuses
   const cloud = dual ? statuses?.xiaomiCloud ?? null : null;
   if (cloud?.kind === "connecting") return { badge: "connecting", text: tr(host, "正在连接…", "正在連線…", "Connecting…") };
   const refused426 = miLoginRefused426Summary(host);
-  const cloudIs426 = cloud?.kind === "disconnected" && isCloudLoginRefused426Reason(cloud.reason);
-  if (
-    cloudIs426 ||
-    (refused426.refused > 0 && refused426.configured > 0 && refused426.refused + expiry.expired >= refused426.configured)
-  ) {
+  const allEnabledRefused426 =
+    refused426.refused > 0 &&
+    refused426.configured > 0 &&
+    refused426.refused + refused426.expired >= refused426.configured;
+  const cloudIs426 =
+    cloud?.kind === "disconnected" &&
+    isCloudLoginRefused426Reason(cloud.reason) &&
+    (allEnabledRefused426 || (refused426.refused === 0 && !refused426.hasDisabledRefused));
+  if (cloudIs426 || allEnabledRefused426) {
     return {
       badge: "reauth",
       text: tr(

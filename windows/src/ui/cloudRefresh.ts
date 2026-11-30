@@ -1625,6 +1625,13 @@ async function refreshDualSourceDevices(
   const currentDualAccounts = () =>
     host.miAccountsOverride ?? (store.getAccounts().length > 0 ? store.getAccounts() : accounts);
   const currentHaActive = () => isHostHaEnabled(host) && getHostHaLifecyclePhase(host) === "enabled";
+  const enabledMiAccountsMatchStart = (): boolean => {
+    const latestIds = new Set(resolveEnabledMiAccountsForHost(host, currentDualAccounts()).map((a) => a.id));
+    return (
+      enabledAccounts.length === latestIds.size &&
+      enabledAccounts.every((a) => latestIds.has(a.id))
+    );
+  };
 
   const syncRun = host.sourceEpoch.claimSyncRun();
   const previousPresentation = cloudPresentationFingerprint(host);
@@ -1655,18 +1662,13 @@ async function refreshDualSourceDevices(
     const outcome = await coordinator.refreshParallel({
       knownPreferenceIds: knownPreferenceIdsForHost(host),
       languagePreference: host.settings.interfaceLanguage,
-      shouldCommit: () => {
-        const latestIds = new Set(resolveEnabledMiAccountsForHost(host, currentDualAccounts()).map((a) => a.id));
-        return (
-          isHostAttachedToActiveWindow(host) &&
-          isDualSourceEnabled(host) &&
-          stateToken.isCurrent("home") &&
-          syncRun.isCurrent() &&
-          currentHaActive() === haEnabledAtStart &&
-          enabledAccounts.length === latestIds.size &&
-          enabledAccounts.every((a) => latestIds.has(a.id))
-        );
-      },
+      shouldCommit: () =>
+        isHostAttachedToActiveWindow(host) &&
+        isDualSourceEnabled(host) &&
+        stateToken.isCurrent("home") &&
+        syncRun.isCurrent() &&
+        currentHaActive() === haEnabledAtStart &&
+        enabledMiAccountsMatchStart(),
       fetchHA: haEnabledAtStart
         ? async (): Promise<DualSourceInputSnapshot> => {
             const { pollCapturedEpoch } = host.sourceEpoch.capture();
@@ -1765,7 +1767,6 @@ async function refreshDualSourceDevices(
       },
     });
 
-    const latestEnabledIds = new Set(resolveEnabledMiAccountsForHost(host, currentDualAccounts()).map((a) => a.id));
     if (
       outcome.aborted ||
       !isHostAttachedToActiveWindow(host) ||
@@ -1773,8 +1774,7 @@ async function refreshDualSourceDevices(
       !stateToken.isCurrent("home") ||
       !syncRun.isCurrent() ||
       currentHaActive() !== haEnabledAtStart ||
-      enabledAccounts.length !== latestEnabledIds.size ||
-      !enabledAccounts.every((a) => latestEnabledIds.has(a.id))
+      !enabledMiAccountsMatchStart()
     ) {
       return;
     }
@@ -1837,8 +1837,7 @@ async function refreshDualSourceDevices(
     }
     failed = true;
     const failedMiState = dualMiRef.state;
-    if (failedMiState) {
-      host.multiAccountState = failedMiState;
+    if (failedMiState && isDualSourceEnabled(host) && enabledMiAccountsMatchStart()) {
       syncMultiAccountLoginRefused426(host, enabledAccounts, failedMiState.children);
     }
     const msg = error instanceof Error ? error.message : String(error);

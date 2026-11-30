@@ -94,7 +94,7 @@ struct MiCloudHTTP426UITests {
         }
     }
 
-    @Test("Empty-panel diagnosis and Settings connection row offer re-login on 426 but not on 404/500")
+    @Test("Empty-panel diagnosis and presentMiReauth handle HTTP 426 without marking session expired")
     func emptyPanelDiagnosisAndSettingsRow() {
         let message426 = MiCloudError.http(426).localizedDescription
 
@@ -121,14 +121,6 @@ struct MiCloudHTTP426UITests {
             #expect(copy426.action == .reauth)
         }
 
-        // Settings connection row: 426 needs rescan; 400/404/500 and healthy do not.
-        #expect(MiAccountSection.accountNeedsRescan(isEnabled: true, expiryState: .valid, disconnectReason: message426))
-        #expect(!MiAccountSection.accountNeedsRescan(isEnabled: false, expiryState: .valid, disconnectReason: message426))
-        #expect(!MiAccountSection.accountNeedsRescan(isEnabled: true, expiryState: .valid, disconnectReason: MiCloudError.http(404).localizedDescription))
-        #expect(!MiAccountSection.accountNeedsRescan(isEnabled: true, expiryState: .valid, disconnectReason: MiCloudError.http(500).localizedDescription))
-        #expect(!MiAccountSection.accountNeedsRescan(isEnabled: true, expiryState: .valid, disconnectReason: nil))
-        #expect(MiAccountSection.accountNeedsRescan(isEnabled: true, expiryState: .expired, disconnectReason: nil))
-
         // presentMiReauth selects the 426-refused account's region without marking any session expired.
         let store = makeStore(accounts: [Self.accountB, Self.accountA])
         store.miCloudRegion = .sg
@@ -143,5 +135,14 @@ struct MiCloudHTTP426UITests {
         #expect(store.isShowingMiReauth)
         #expect(store.miCloudRegion == Self.accountA.region)
         #expect(!store.miSessionShowsExpired)
+
+        // With multiple enabled accounts and no per-account statuses yet, the source row still shows the 426 text.
+        let aggregateMulti = makeStore(accounts: [Self.accountA, Self.accountB])
+        aggregateMulti.connectionStatus = .disconnected(message426)
+        aggregateMulti.sourceStatuses = [.xiaomiCloud: .disconnected(message426)]
+        aggregateMulti.miAccountStatuses = [:]
+        #expect(aggregateMulti.miLoginRefusedAccountIDs.isEmpty)
+        let aggregateStatus = PanelConnectionStatusPresentation.resolve(store: aggregateMulti)
+        #expect(aggregateStatus.sources.first { $0.id == "mi" }?.statusText.contains("HTTP 426") == true)
     }
 }

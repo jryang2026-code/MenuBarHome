@@ -661,4 +661,38 @@ struct MiCloudHTTP426Tests {
         #expect(writeCallsB.value == 0)
         await provider.shutdown()
     }
+
+    @Test("Aggregate HTTP 426 without per-account statuses does not flag multiple enabled accounts")
+    @MainActor
+    func aggregate426FallbackRequiresSingleEnabledAccount() {
+        let message426 = MiCloudError.http(426).localizedDescription
+
+        let multi = HomeStore(provider: MockHomeProvider(), defaults: InMemoryUserDefaults())
+        multi.homeBackend = .xiaomiCloud
+        multi.miAccounts = [Self.accountA, Self.accountB]
+        multi.miSessionMaskedUserId = Self.accountA.maskedUserId
+        multi.miAccountStatuses = [:]
+        multi.connectionStatus = .disconnected(message426)
+        multi.sourceStatuses = [.xiaomiCloud: .disconnected(message426)]
+        #expect(multi.miLoginRefusedAccountIDs.isEmpty)
+        #expect(!multi.miSessionShowsLoginRefused426)
+
+        let single = HomeStore(provider: MockHomeProvider(), defaults: InMemoryUserDefaults())
+        single.homeBackend = .xiaomiCloud
+        single.miAccounts = [Self.accountA]
+        single.miSessionMaskedUserId = Self.accountA.maskedUserId
+        single.miAccountStatuses = [:]
+        single.connectionStatus = .disconnected(message426)
+        single.sourceStatuses = [.xiaomiCloud: .disconnected(message426)]
+        #expect(single.miLoginRefusedAccountIDs == [Self.accountA.id])
+
+        let primaryOnly = HomeStore(provider: MockHomeProvider(), defaults: InMemoryUserDefaults())
+        primaryOnly.homeBackend = .xiaomiCloud
+        primaryOnly.miAccounts = []
+        primaryOnly.miSessionMaskedUserId = Self.accountA.maskedUserId
+        primaryOnly.miAccountStatuses = [:]
+        primaryOnly.connectionStatus = .disconnected(message426)
+        primaryOnly.sourceStatuses = [.xiaomiCloud: .disconnected(message426)]
+        #expect(primaryOnly.miLoginRefusedAccountIDs == ["_primary"])
+    }
 }
