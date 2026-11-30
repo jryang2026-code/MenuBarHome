@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 
 import {
   type AppLanguage,
+  allOffResultText,
   catalogEntry,
   catalogKeys,
   languageFromTag,
@@ -42,6 +43,92 @@ function withLanguage<T>(language: AppLanguage, body: () => T): T {
   }
 }
 
+function stripTsComments(source: string): string {
+  let out = "";
+  let i = 0;
+  const templateBraceDepths: number[] = [];
+  let inTemplateText = false;
+  while (i < source.length) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (inTemplateText) {
+      if (ch === "\\" && next !== undefined) {
+        out += ch + next;
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        out += ch;
+        i += 1;
+        inTemplateText = false;
+        continue;
+      }
+      if (ch === "$" && next === "{") {
+        out += "${";
+        i += 2;
+        templateBraceDepths.push(1);
+        inTemplateText = false;
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < source.length) {
+        const c = source[i]!;
+        out += c;
+        i += 1;
+        if (c === "\\" && i < source.length) {
+          out += source[i]!;
+          i += 1;
+          continue;
+        }
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      out += ch;
+      i += 1;
+      inTemplateText = true;
+      continue;
+    }
+    if (templateBraceDepths.length > 0) {
+      if (ch === "{") {
+        templateBraceDepths[templateBraceDepths.length - 1]! += 1;
+      } else if (ch === "}") {
+        templateBraceDepths[templateBraceDepths.length - 1]! -= 1;
+        if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
+          templateBraceDepths.pop();
+          out += ch;
+          i += 1;
+          inTemplateText = true;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 describe("text catalog (#52)", () => {
   it("every t() key used by the UI exists in the catalog", () => {
     const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
@@ -50,11 +137,11 @@ describe("text catalog (#52)", () => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) out.push(...walk(full));
-        else if (entry.isFile() && entry.name.endsWith(".ts") && entry.name !== "i18n.ts") out.push(full);
+        else if (entry.isFile() && entry.name.endsWith(".ts")) out.push(full);
       }
       return out;
     };
-    const sources = walk(srcRoot).map((path) => readFileSync(path, "utf8"));
+    const sources = walk(srcRoot).map((path) => stripTsComments(readFileSync(path, "utf8")));
     const used = new Set<string>();
     for (const source of sources) {
       for (const match of source.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) {
@@ -64,6 +151,21 @@ describe("text catalog (#52)", () => {
     assert.ok(used.size > 100, `expected many call sites, saw ${used.size}`);
     const missing = [...used].filter((key) => catalogEntry(key) === undefined);
     assert.deepEqual(missing, [], `catalog is missing: ${missing.join(" | ")}`);
+  });
+
+  it("localizes allOffResultText in English and Traditional Chinese with and without skipped devices", () => {
+    withLanguage("en", () => {
+      assert.equal(allOffResultText(3, 0), "Switched off 3 devices");
+      assert.equal(allOffResultText(3, 2), "Switched off 3 devices. Skipped 2 other devices.");
+    });
+    withLanguage("zh-Hant", () => {
+      assert.equal(allOffResultText(3, 0), "已關閉 3 台開啓中的裝置");
+      assert.equal(allOffResultText(3, 2), "已關閉 3 台開啓中的裝置，另有 2 台已跳過");
+    });
+    withLanguage("zh-Hans", () => {
+      assert.equal(allOffResultText(3, 0), "已关闭 3 台开启中的设备");
+      assert.equal(allOffResultText(3, 2), "已关闭 3 台开启中的设备，另有 2 台已跳过");
+    });
   });
 
   it("every catalog entry carries a non-empty English translation", () => {
