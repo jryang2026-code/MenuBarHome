@@ -44,6 +44,11 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      # Use the same lint engine as ci.yml: scripts/check.sh's grep fallback is coarser
+      # than the rg branch and false-positives on closures inside return tuples.
+      - name: Install ripgrep
+        run: bash scripts/install_ripgrep.sh
+
       - name: Verify tag, VERSION, commit, and Windows version metadata
         id: check
         env:
