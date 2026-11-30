@@ -1014,7 +1014,7 @@ public actor MiAccountsProvider: HomeProvider {
                 }
             } catch let cloudErr as MiCloudError {
                 if case .http(let status) = cloudErr {
-                    guard !nonIdempotent || (400..<500).contains(status) else {
+                    guard status != 426, !nonIdempotent || (400..<500).contains(status) else {
                         throw cloudErr
                     }
                     if (lastFallbackError as? MiCloudError) != .sessionExpired {

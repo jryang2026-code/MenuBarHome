@@ -128,6 +128,16 @@ public struct MiAccountSection: View {
         autoStartsQRLogin && (homeBackend == .xiaomiCloud || miSessionShowsExpired)
     }
 
+    static func accountNeedsRescan(
+        isEnabled: Bool, expiryState: MiSessionExpiryState, disconnectReason: String?
+    ) -> Bool {
+        guard isEnabled else { return false }
+        if expiryState != .valid { return true }
+        guard let reason = disconnectReason, !reason.isEmpty else { return false }
+        return MiCloudError.isLoginRefused426Reason(reason)
+            || reason == MiCloudError.sessionExpired.localizedDescription
+    }
+
     static func regionDisclosureTitle(for region: MiCloudRegion) -> String {
         L10n.format(
             "云端服务器地区（%@）",
@@ -240,7 +250,7 @@ public struct MiAccountSection: View {
             guard Self.shouldAutoStartQRLogin(
                 autoStartsQRLogin: autoStartsQRLogin,
                 homeBackend: store.homeBackend,
-                miSessionShowsExpired: store.miSessionShowsExpired
+                miSessionShowsExpired: store.miSessionShowsExpired || store.miSessionShowsLoginRefused426
             ), case .idle = phase else { return }
             startQRLogin()
         }
@@ -261,7 +271,8 @@ public struct MiAccountSection: View {
             startQRLogin()
         }
         .onChange(of: store.homeBackend) { _, backend in
-            if autoStartsQRLogin, backend != .xiaomiCloud {
+            if autoStartsQRLogin, backend != .xiaomiCloud,
+               !store.miSessionShowsExpired, !store.miSessionShowsLoginRefused426 {
                 cancelLogin()
             }
         }
@@ -365,16 +376,22 @@ public struct MiAccountSection: View {
         let disconnectReason: String? = {
             guard isEnabled else { return nil }
             if let account, case .disconnected(let reason) = store.miAccountStatuses[account.id], !reason.isEmpty { return reason }
-            if case .disconnected(let reason) = store.connectionStatus, !reason.isEmpty { return reason }
+            if case .disconnected(let reason) = store.sourceStatuses[.xiaomiCloud], !reason.isEmpty { return reason }
+            if !store.hasEnabledHASource, case .disconnected(let reason) = store.connectionStatus, !reason.isEmpty { return reason }
             return expiryState == .expired ? MiCloudError.sessionExpired.localizedDescription : nil
         }()
-        let needsRescan = isEnabled && (disconnectReason != nil || expiryState != .valid)
+        let needsRescan = Self.accountNeedsRescan(
+            isEnabled: isEnabled,
+            expiryState: expiryState,
+            disconnectReason: disconnectReason
+        )
+        let hasIssue = isEnabled && (disconnectReason != nil || expiryState != .valid)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: !isEnabled ? "pause.circle.fill" : (needsRescan ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.checkmark"))
+                Image(systemName: !isEnabled ? "pause.circle.fill" : (hasIssue ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.checkmark"))
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(!isEnabled ? DesignTokens.secondaryText : (needsRescan ? .orange : .green))
+                    .foregroundStyle(!isEnabled ? DesignTokens.secondaryText : (hasIssue ? .orange : .green))
                 Text(L10n.tr("已登录米家账号：\(maskedUserId)", "Signed in to Xiaomi Home: \(maskedUserId)"))
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                 Spacer()
@@ -432,12 +449,17 @@ public struct MiAccountSection: View {
                     if case .disconnected(let reason) = store.miAccountStatuses[account.id], !reason.isEmpty { return reason }
                     return expiryState == .expired ? MiCloudError.sessionExpired.localizedDescription : nil
                 }()
-                let needsRescan = isEnabled && (disconnectReason != nil || expiryState != .valid)
+                let needsRescan = Self.accountNeedsRescan(
+                    isEnabled: isEnabled,
+                    expiryState: expiryState,
+                    disconnectReason: disconnectReason
+                )
+                let hasIssue = isEnabled && (disconnectReason != nil || expiryState != .valid)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Image(systemName: !isEnabled ? "pause.circle.fill" : (needsRescan ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.checkmark"))
+                        Image(systemName: !isEnabled ? "pause.circle.fill" : (hasIssue ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.checkmark"))
                             .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                            .foregroundStyle(!isEnabled ? DesignTokens.secondaryText : (needsRescan ? .orange : .green))
+                            .foregroundStyle(!isEnabled ? DesignTokens.secondaryText : (hasIssue ? .orange : .green))
                         Text(account.displayName)
                             .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                         Spacer()

@@ -1933,11 +1933,62 @@ extension HomeStore {
         return expiresAt
     }
 
+    /// Enabled Xiaomi accounts whose latest reported status is a non-destructive HTTP 426 refusal.
+    /// Derived purely from live provider state; never persisted and cleared on the first 200 read (#625).
+    public var miLoginRefusedAccountIDs: Set<String> {
+        guard usesMiSessionLifecycle else { return [] }
+        let enabledIDs = Set(enabledMiAccounts.map(\.id))
+        var refused: Set<String> = []
+        for id in enabledIDs {
+            if case .disconnected(let reason) = miAccountStatuses[id],
+               MiCloudError.isLoginRefused426Reason(reason) {
+                refused.insert(id)
+            }
+        }
+        if refused.isEmpty, miAccountStatuses.isEmpty {
+            let miStatus: ConnectionStatus? = sourceStatuses[.xiaomiCloud]
+                ?? (!hasEnabledHASource ? connectionStatus : nil)
+            if case .disconnected(let reason)? = miStatus,
+               MiCloudError.isLoginRefused426Reason(reason) {
+                if !enabledIDs.isEmpty {
+                    refused = enabledIDs
+                } else if miSessionMaskedUserId != nil {
+                    refused.insert("_primary")
+                }
+            }
+        }
+        return refused
+    }
+
+    /// True when any enabled Xiaomi account is currently getting HTTP 426 on cloud reads.
+    /// Strictly separate from `miSessionShowsExpired` / `miSessionBlocksControl` so HTTP 426 never
+    /// persists a rejection, blocks controls, or auto-opens QR (#625).
+    public var miSessionShowsLoginRefused426: Bool {
+        !miLoginRefusedAccountIDs.isEmpty
+    }
+
+    /// True when every enabled Xiaomi account is currently getting HTTP 426 (or expired).
+    public var allEnabledMiAccountsLoginRefused426: Bool {
+        guard usesMiSessionLifecycle, !miLoginRefusedAccountIDs.isEmpty else { return false }
+        let enabled = enabledMiAccounts
+        guard !enabled.isEmpty else { return true }
+        let now = Date()
+        return enabled.allSatisfy { account in
+            miLoginRefusedAccountIDs.contains(account.id)
+                || account.session.expiryState(at: now) == .expired
+        }
+    }
+
     public func presentMiReauth() {
         guard usesMiSessionLifecycle,
               miSessionMaskedUserId != nil || !enabledMiAccounts.isEmpty else { return }
+        let now = Date()
+        let refusedIDs = miLoginRefusedAccountIDs
         let targetExpiry = effectiveMiSessionExpiresAt
-        if let target = enabledMiAccounts.first(where: { $0.session.expiresAt == targetExpiry }) ?? enabledMiAccounts.first {
+        if let target = enabledMiAccounts.first(where: { $0.session.expiryState(at: now) == .expired })
+            ?? enabledMiAccounts.first(where: { refusedIDs.contains($0.id) })
+            ?? enabledMiAccounts.first(where: { $0.session.expiresAt == targetExpiry })
+            ?? enabledMiAccounts.first {
             miCloudRegion = target.region
         }
         isShowingMiReauth = true
@@ -2003,6 +2054,7 @@ extension HomeStore {
             }
             return connectedBackends.contains(.xiaomiCloud) ? .connected : .connecting
         }()
+        let refusedIDs = miLoginRefusedAccountIDs
         return PanelHealthResolver.resolve(PanelHealthInput(
             isDemo: homeBackend == .demo,
             hasHASource: hasEnabledHASource,
@@ -2024,7 +2076,12 @@ extension HomeStore {
             connectionStatus: connectionStatus,
             localNetworkBlocks: effectiveLocalNetworkBlocks,
             allConfiguredSourcesTurnedOff: allConfiguredSourcesTurnedOff,
-            identityMigrationDiagnostic: identityMigrationDiagnostic
+            identityMigrationDiagnostic: identityMigrationDiagnostic,
+            miSessionShowsLoginRefused426: !refusedIDs.isEmpty,
+            allMiAccountsLoginRefused426: allEnabledMiAccountsLoginRefused426,
+            anotherMiAccountHealthy: enabledMiAccounts.contains { account in
+                account.session.expiryState(at: now) != .expired && !refusedIDs.contains(account.id)
+            }
         ))
     }
 }
@@ -2069,6 +2126,12 @@ struct PanelHealthInput: Equatable, Sendable {
     /// Non-nil when persisted capability selection or Keychain credentials failed to read at launch.
     /// Surfaces a retryable blocked state instead of claiming "nothing connected".
     var identityMigrationDiagnostic: String? = nil
+    /// Non-destructive HTTP 426 login refusal on any enabled Xiaomi account (#625).
+    var miSessionShowsLoginRefused426: Bool = false
+    /// Every enabled Xiaomi account is currently getting HTTP 426 (or expired).
+    var allMiAccountsLoginRefused426: Bool = false
+    /// At least one enabled Xiaomi account is neither expired nor currently getting HTTP 426.
+    var anotherMiAccountHealthy: Bool = false
 }
 
 /// Priority is the thing the user must deal with first.
@@ -2147,6 +2210,27 @@ enum PanelHealthResolver {
                 "有米家账号已过期，其他账号仍保持登录",
                 "A Xiaomi Home account expired. Another account is still signed in."
             ))
+        }
+        if input.miSessionShowsLoginRefused426 {
+            if input.hasHASource,
+               case .connected = input.connectionStatus, case .connected = input.haStatus {
+                return .degraded(reason: L10n.tr(
+                    "米家云拒绝了当前登录 (HTTP 426)，Home Assistant 仍可用",
+                    "Xiaomi cloud refused the current sign-in (HTTP 426); Home Assistant still works"
+                ))
+            }
+            if input.anotherMiAccountHealthy {
+                return .degraded(reason: L10n.tr(
+                    "有米家账号被拒绝登录 (HTTP 426)，请重新扫码登录",
+                    "A Xiaomi account sign-in was refused (HTTP 426); please scan again"
+                ))
+            }
+            if !input.hasHASource && input.allMiAccountsLoginRefused426 {
+                return .blocked(
+                    reason: MiCloudError.http(426).localizedDescription,
+                    action: .presentMiReauth
+                )
+            }
         }
         if input.deviceValuesAreStale, case .connected = input.connectionStatus {
             return .degraded(reason: L10n.tr("设备状态可能过期", "Device states may be out of date"))

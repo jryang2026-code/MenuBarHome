@@ -22,6 +22,7 @@ final class MiCloudRateLimiter: @unchecked Sendable {
         var readNotBefore: TimeInterval = 0
         var generation: UInt64 = 0
         var consecutiveLimits = 0
+        var isInHTTP426State = false
     }
 
     private let lock = NSLock()
@@ -90,6 +91,28 @@ final class MiCloudRateLimiter: @unchecked Sendable {
     func readCooldown(account: String) -> TimeInterval {
         lock.withLock {
             max(0, (accounts[account]?.readNotBefore ?? 0) - uptime())
+        }
+    }
+
+    /// Marks the account as experiencing HTTP 426. Returns `true` only on the transition into 426,
+    /// so callers emit one diagnostic line per outage rather than per endpoint or poll (#625).
+    func enterHTTP426(account: String) -> Bool {
+        lock.withLock {
+            let now = uptime()
+            var state = accounts[account] ?? AccountState(lastRefill: now)
+            let transitioned = !state.isInHTTP426State
+            state.isInHTTP426State = true
+            accounts[account] = state
+            return transitioned
+        }
+    }
+
+    /// Resets the HTTP 426 transition latch after a successful response so a later outage logs once.
+    func clearHTTP426(account: String) {
+        lock.withLock {
+            guard var state = accounts[account], state.isInHTTP426State else { return }
+            state.isInHTTP426State = false
+            accounts[account] = state
         }
     }
 

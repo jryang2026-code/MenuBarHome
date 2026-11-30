@@ -145,7 +145,7 @@ public final class HomeStore {
 
         let miStatus = sourceStatuses[.xiaomiCloud] ?? connectionStatus
         let lastSyncOutcome: EmptyPanelSyncOutcome
-        if miSessionShowsExpired {
+        if miSessionShowsExpired || miSessionShowsLoginRefused426 {
             lastSyncOutcome = .authFailed
         } else if case .disconnected = miStatus {
             lastSyncOutcome = .failed

@@ -2,7 +2,7 @@ import { nativeCanonicalRegistry } from "../core/canonicalDeviceRegistry.js";
 import { miSceneRows, refreshMiScenes, type MiSceneSnapshot } from "../core/miCloud/scenes.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { t } from "../core/i18n.js";
-import { MiCloudClient, MiCloudError, MiotSynthesizer, normalizeMiCloudRegion, type MiDeviceRecord, type MiRoom, type MiSession, type MiotDeviceSpec } from "../core/miCloudClient.js";
+import { MiCloudClient, MiCloudError, MiotSynthesizer, isCloudLoginRefused426Error, isCloudLoginRefused426Reason, normalizeMiCloudRegion, type MiDeviceRecord, type MiRoom, type MiSession, type MiotDeviceSpec } from "../core/miCloudClient.js";
 import { discoverMiHome } from "../core/miCloud/discovery.js";
 import { HomeAssistantClient, homeAssistantIdentity, type HAInvoke } from "../core/homeAssistant.js";
 import { adoptPairedDevicePreferences, applyOrder, homeOptions, scopedKey, spans, tr3 } from "./panelPrefs.js";
@@ -269,6 +269,34 @@ function completePendingHaRevalidation(
   return clearDisabledConnectionSnapshots({ completedHaScopes: new Set([scope]) });
 }
 
+function snapshotLoginRefusedKey(ids: ReadonlySet<string>): string {
+  return ids.size === 0 ? "" : Array.from(ids).sort().join("|");
+}
+
+function syncMultiAccountLoginRefused426(
+  host: MenuMijiaWindowsApp,
+  enabledAccounts: readonly MiAccount[],
+  children: Readonly<Record<string, AccountChildSnapshot>>,
+): void {
+  const enabledIdSet = new Set(enabledAccounts.map((acc) => acc.id));
+  for (const acc of enabledAccounts) {
+    const child = children[acc.id];
+    if (
+      child?.status.kind === "disconnected" &&
+      (isCloudLoginRefused426Error(child.error) || isCloudLoginRefused426Reason(child.status.reason))
+    ) {
+      host.miLoginRefusedAccountIds.add(acc.id);
+    } else if (child) {
+      host.miLoginRefusedAccountIds.delete(acc.id);
+    }
+  }
+  for (const existingId of Array.from(host.miLoginRefusedAccountIds)) {
+    if (!enabledIdSet.has(existingId)) {
+      host.miLoginRefusedAccountIds.delete(existingId);
+    }
+  }
+}
+
 export function foldGrouped(host: MenuMijiaWindowsApp, devices: readonly SmartDevice[]): SmartDevice[] {
     return host.settings.hideGroupedLights
       ? foldGroupedLights(devices, host.groupOwnerByMemberDid)
@@ -352,6 +380,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
     const previousPresentation = cloudPresentationFingerprint(host);
     const previousStructure = cloudPanelStructureFingerprint(host);
     const staleBefore = host.cloudValuesStale;
+    const refusedBefore = snapshotLoginRefusedKey(host.miLoginRefusedAccountIds);
     const accountId = miAccountId(session);
     const stateToken = host.sourceEpoch.capture();
     const selectedHomeAtStart = host.settings.selectedHomeId;
@@ -515,6 +544,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
       }
       // The setter clears only this session's own rejection key, so other accounts' records survive.
       host.miSessionExpired = false;
+      host.miLoginRefusedAccountIds.delete(accountId);
       host.lastMiCloudSyncFailed = false;
       host.markCloudValuesFresh();
       if (sceneSnapshot) {
@@ -605,8 +635,14 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
           // A refused Xiaomi serviceToken cannot refresh itself: no retry here, and silent polls
           // stay off until a new scan changes the fingerprint (#6).
           host.miSessionExpired = true;
+          host.miLoginRefusedAccountIds.delete(accountId);
           persistMiSessionExpired(session, true);
           clearCachedXiaomiTopology(host);
+        } else if (isCloudLoginRefused426Error(err)) {
+          // Non-destructive (#625): never delete/reject the session or stop polling; first 200 clears it.
+          host.miLoginRefusedAccountIds.add(accountId);
+        } else {
+          host.miLoginRefusedAccountIds.delete(accountId);
         }
         if (!silent) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -624,9 +660,10 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
         if (isHostAttachedToActiveWindow(host)) {
           const staleChanged = staleBefore !== host.cloudValuesStale;
           const expiredChanged = expiredBefore !== host.miSessionExpired;
+          const refusedChanged = refusedBefore !== snapshotLoginRefusedKey(host.miLoginRefusedAccountIds);
           if (!silent) {
             host.render();
-          } else if (staleChanged || expiredChanged) {
+          } else if (staleChanged || expiredChanged || refusedChanged) {
             host.queueBackgroundRender();
           } else if (presentationChanged) {
             if (
@@ -1270,6 +1307,7 @@ async function refreshMultiAccountXiaomiDevices(
   const previousStructure = cloudPanelStructureFingerprint(host);
   const staleBefore = host.cloudValuesStale;
   const expiredBefore = host.miSessionExpired;
+  const refusedBefore = snapshotLoginRefusedKey(host.miLoginRefusedAccountIds);
   let presentationChanged = false;
   host.isSyncingCloud = true;
   host.lastCloudRefreshAt = Date.now();
@@ -1352,6 +1390,7 @@ async function refreshMultiAccountXiaomiDevices(
 
     const allExpired = enabledAccounts.every((acc) => merged.accountTokenStatuses[acc.id]?.kind === "expired");
     host.miSessionExpired = allExpired;
+    syncMultiAccountLoginRefused426(host, enabledAccounts, children);
     if (merged.aggregateStatus.kind === "disconnected") {
       host.lastMiCloudSyncFailed = true;
       host.markCloudValuesStale();
@@ -1408,9 +1447,10 @@ async function refreshMultiAccountXiaomiDevices(
       if (isHostAttachedToActiveWindow(host)) {
         const staleChanged = staleBefore !== host.cloudValuesStale;
         const expiredChanged = expiredBefore !== host.miSessionExpired;
+        const refusedChanged = refusedBefore !== snapshotLoginRefusedKey(host.miLoginRefusedAccountIds);
         if (!silent) {
           host.render();
-        } else if (staleChanged || expiredChanged) {
+        } else if (staleChanged || expiredChanged || refusedChanged) {
           host.queueBackgroundRender();
         } else if (presentationChanged) {
           if (cloudPanelStructureFingerprint(host) !== previousStructure || !patchCloudPresentation(host)) {
@@ -1589,8 +1629,10 @@ async function refreshDualSourceDevices(
   const syncRun = host.sourceEpoch.claimSyncRun();
   const previousPresentation = cloudPresentationFingerprint(host);
   const previousStructure = cloudPanelStructureFingerprint(host);
+  const refusedBefore = snapshotLoginRefusedKey(host.miLoginRefusedAccountIds);
   let presentationChanged = false;
   let failed = false;
+  const dualMiRef: { state: typeof host.multiAccountState } = { state: null };
   host.isSyncingCloud = true;
   host.lastCloudRefreshAt = Date.now();
 
@@ -1609,7 +1651,6 @@ async function refreshDualSourceDevices(
     const prevMiState = host.multiAccountState;
     const haInvoke = host.haInvokeOverride ?? undefined;
     let haRawSnapshot: unknown = null;
-    let nextMultiAccountState: typeof host.multiAccountState = null;
 
     const outcome = await coordinator.refreshParallel({
       knownPreferenceIds: knownPreferenceIdsForHost(host),
@@ -1696,7 +1737,7 @@ async function refreshDualSourceDevices(
             host.render();
           },
         });
-        nextMultiAccountState = { accounts, merged, children };
+        dualMiRef.state = { accounts, merged, children };
         if (merged.aggregateStatus.kind === "disconnected") {
           if (Object.values(children).some(child => child.tokenStatus.kind === "expired")) {
             throw new MiCloudError("sessionExpired", merged.aggregateStatus.reason);
@@ -1737,8 +1778,12 @@ async function refreshDualSourceDevices(
     ) {
       return;
     }
-    if (nextMultiAccountState) {
-      host.multiAccountState = nextMultiAccountState;
+    const committedMiState = dualMiRef.state;
+    if (committedMiState) {
+      host.multiAccountState = committedMiState;
+      syncMultiAccountLoginRefused426(host, enabledAccounts, committedMiState.children);
+    } else if (enabledAccounts.length === 0) {
+      host.miLoginRefusedAccountIds.clear();
     }
 
     if (haEnabledAtStart && outcome.haError) {
@@ -1768,9 +1813,9 @@ async function refreshDualSourceDevices(
     if (haEnabledAtStart && !outcome.haError) {
       completePendingHaRevalidation(host, endpoint, token, accounts);
     }
-    if (nextMultiAccountState) {
+    if (committedMiState) {
       const freshAccountIds = enabledAccounts
-        .filter((acc) => nextMultiAccountState?.children[acc.id]?.status.kind === "connected")
+        .filter((acc) => committedMiState.children[acc.id]?.status.kind === "connected")
         .map((acc) => acc.id);
       completePendingMiRevalidation(host, freshAccountIds, accounts);
     }
@@ -1791,6 +1836,11 @@ async function refreshDualSourceDevices(
       return;
     }
     failed = true;
+    const failedMiState = dualMiRef.state;
+    if (failedMiState) {
+      host.multiAccountState = failedMiState;
+      syncMultiAccountLoginRefused426(host, enabledAccounts, failedMiState.children);
+    }
     const msg = error instanceof Error ? error.message : String(error);
     if (haEnabledAtStart) host.haConnectionError = msg;
     host.lastMiCloudSyncFailed = true;
@@ -1816,10 +1866,12 @@ async function refreshDualSourceDevices(
       host.isSyncingCloud = false;
       host.isSwitchingHome = false;
       if (isHostAttachedToActiveWindow(host)) {
+        const refusedChanged = refusedBefore !== snapshotLoginRefusedKey(host.miLoginRefusedAccountIds);
         if (!silent) {
           host.render();
         } else if (
           failed ||
+          refusedChanged ||
           (presentationChanged &&
             (cloudPanelStructureFingerprint(host) !== previousStructure || !patchCloudPresentation(host)))
         ) {

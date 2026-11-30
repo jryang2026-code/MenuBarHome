@@ -1,5 +1,5 @@
 import { isHaBlockedRequestError } from "./haTransportGate.js";
-import type { LanguagePreference } from "./i18n.js";
+import { t, type LanguagePreference } from "./i18n.js";
 import { controlTargetRejectionMessage, isCapabilityGateError } from "./miAccountControl.js";
 import { isCloudRateLimitError } from "./miCloud/client.js";
 import { MiCloudError } from "./miCloud/session.js";
@@ -16,6 +16,7 @@ type ClassifiedControlFailure =
   | { readonly kind: "deviceOffline"; readonly isCancellation: false }
   | { readonly kind: "rateLimited"; readonly isCancellation: false }
   | { readonly kind: "sessionExpired"; readonly isCancellation: false }
+  | { readonly kind: "loginRefused"; readonly isCancellation: false }
   | { readonly kind: "signedOut"; readonly isCancellation: false }
   | { readonly kind: "tokenRejected"; readonly isCancellation: false }
   | { readonly kind: "deviceRejected"; readonly code: number; readonly isCancellation: false }
@@ -154,6 +155,9 @@ function classifyRawError(error: unknown, shape: ExtractedErrorShape): Classifie
       case "sessionExpired":
         return { kind: "sessionExpired", isCancellation: false };
       case "http":
+        if (error.code === 426) {
+          return { kind: "loginRefused", isCancellation: false };
+        }
         if (typeof error.code === "number") {
           return classifyHttpStatus(error.code, "sessionExpired");
         }
@@ -217,6 +221,9 @@ function classifyRawError(error: unknown, shape: ExtractedErrorShape): Classifie
     msg.includes("米家");
 
   if (shape.status !== null) {
+    if (shape.status === 426 && isMijiaContext) {
+      return { kind: "loginRefused", isCancellation: false };
+    }
     const byStatus = classifyHttpStatus(
       shape.status,
       isMijiaContext ? "sessionExpired" : "tokenRejected",
@@ -226,6 +233,9 @@ function classifyRawError(error: unknown, shape: ExtractedErrorShape): Classifie
 
   const embeddedStatus = parseHttpStatusFromMessage(msg);
   if (embeddedStatus !== null) {
+    if (embeddedStatus === 426 && isMijiaContext) {
+      return { kind: "loginRefused", isCancellation: false };
+    }
     const byEmbedded = classifyHttpStatus(
       embeddedStatus,
       isMijiaContext ? "sessionExpired" : "tokenRejected",
@@ -387,6 +397,7 @@ export function classifyControlFailure(
   if (
     direct &&
     (direct.kind === "sessionExpired" ||
+      direct.kind === "loginRefused" ||
       direct.kind === "signedOut" ||
       direct.kind === "tokenRejected" ||
       direct.kind === "rateLimited")
@@ -491,6 +502,8 @@ function formatControlFailureReason(
         "登录已过期，请前往设置重新连接",
         "sign-in has expired, reconnect in Settings",
       );
+    case "loginRefused":
+      return t("米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录");
     case "signedOut":
       return trText(
         "未登录米家，请前往设置重新连接",

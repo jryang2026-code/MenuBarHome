@@ -16,9 +16,30 @@ enum EmptyPanelDiagnosisPresenter {
         let action: EmptyPanelSuggestedAction
     }
 
-    static func copy(for reason: EmptyPanelReason, region: MiCloudRegion) -> Copy {
+    static func copy(
+        for reason: EmptyPanelReason,
+        region: MiCloudRegion,
+        loginRefused426: Bool = false
+    ) -> Copy {
         switch reason {
         case .sessionReauthRequired:
+            if loginRefused426 {
+                return Copy(
+                    iconName: "qrcode",
+                    isWarning: true,
+                    title: L10n.tr(
+                        "米家云拒绝了当前登录 (HTTP 426)",
+                        "Xiaomi cloud refused the current sign-in (HTTP 426)"
+                    ),
+                    detail: L10n.tr(
+                        "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录。如果只是临时网关异常，稍后同步成功会自动恢复。",
+                        "Xiaomi cloud refused the current sign-in (HTTP 426); please scan again. If this was a temporary gateway issue, it will recover automatically on the next successful sync."
+                    ),
+                    actionTitle: L10n.tr("重新扫码登录", "Sign In Again"),
+                    showsResyncButton: true,
+                    action: reason.suggestedAction
+                )
+            }
             return Copy(
                 iconName: "qrcode",
                 isWarning: true,

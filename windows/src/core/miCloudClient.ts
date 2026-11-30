@@ -15,7 +15,14 @@ export type {
   MiCloudRegionOption,
 } from "./miCloud/session.js";
 export { MiAccountLogin } from "./miCloud/accountLogin.js";
-export { miotDid, propKeyString, MiCloudClient } from "./miCloud/client.js";
+export {
+  miotDid,
+  propKeyString,
+  MiCloudClient,
+  isCloudLoginRefused426Error,
+  isCloudLoginRefused426Reason,
+  formatHTTP426DiagnosticLog,
+} from "./miCloud/client.js";
 export type {
   MiDeviceRecord,
   MiRoom,

@@ -37,6 +37,8 @@ function retryAfterMs(raw: string | undefined, nowMs: number): number {
 
 export class MiCloudRateLimiter {
   private readonly budgets = new Map<string, AccountBudget>();
+  /** In-memory per-account latch for once-per-transition HTTP 426 diagnostic logging (#625). */
+  private readonly http426Accounts = new Set<string>();
 
   constructor(
     private readonly clock = () => performance.timeOrigin + performance.now(),
@@ -137,9 +139,25 @@ export class MiCloudRateLimiter {
     return Math.max(0, (this.load(account)?.readNotBeforeMs ?? 0) - this.clock());
   }
 
+  /**
+   * Marks the account as experiencing HTTP 426. Returns `true` only on the transition into 426 so
+   * callers emit one diagnostic line per outage rather than once per endpoint or poll (#625).
+   */
+  enterHTTP426(account: string): boolean {
+    if (this.http426Accounts.has(account)) return false;
+    this.http426Accounts.add(account);
+    return true;
+  }
+
+  /** Resets the HTTP 426 transition latch after a successful response so a later outage logs once. */
+  clearHTTP426(account: string): void {
+    this.http426Accounts.delete(account);
+  }
+
   async clear(account?: string): Promise<void> {
     if (account === undefined) {
       this.budgets.clear();
+      this.http426Accounts.clear();
       if (this.locks) {
         let keys: string[];
         try {
@@ -152,6 +170,7 @@ export class MiCloudRateLimiter {
       return;
     }
     this.budgets.delete(account);
+    this.http426Accounts.delete(account);
     await this.locks?.request(STORAGE_PREFIX + account, () => {
       try {
         localStorage.removeItem(STORAGE_PREFIX + account);

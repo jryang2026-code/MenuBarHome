@@ -7,6 +7,9 @@ enum ControlFailure: Sendable {
     case rateLimited
     /// The Xiaomi Home session lapsed; scanning the QR code again fixes it.
     case sessionExpired
+    /// Xiaomi Cloud returned HTTP 426 for the current sign-in; scanning again may restore access
+    /// without destructively rejecting the stored session (#625).
+    case loginRefused
     /// No Xiaomi Home account is signed in at all.
     case signedOut
     /// Home Assistant refused the long-lived access token; it has to be replaced in Settings.
@@ -43,7 +46,7 @@ enum ControlFailure: Sendable {
     private static func classify(_ error: Error, isDeviceOnline: Bool) -> ControlFailure? {
         let failure = classify(error)
         switch failure {
-        case .some(.sessionExpired), .some(.signedOut), .some(.tokenRejected), .some(.rateLimited),
+        case .some(.sessionExpired), .some(.loginRefused), .some(.signedOut), .some(.tokenRejected), .some(.rateLimited),
              .some(.coverNeedsConfirmation), .some(.facetNeedsConfirmation):
             return failure
         default:
@@ -76,6 +79,8 @@ enum ControlFailure: Sendable {
                 return .signedOut
             case .sessionExpired:
                 return .sessionExpired
+            case .http(426):
+                return .loginRefused
             case .http(let status):
                 return failure(forHTTPStatus: status, authFailure: .sessionExpired)
             case .api:
@@ -126,6 +131,8 @@ enum ControlFailure: Sendable {
             reason = L10n.tr("请求太频繁，稍后再试", "too many requests, try again shortly")
         case .sessionExpired:
             reason = L10n.tr("登录已过期，请在设置里重新登录", "sign-in expired, sign in again in Settings")
+        case .loginRefused:
+            reason = MiCloudError.http(426).localizedDescription
         case .signedOut:
             reason = L10n.tr("未登录米家，请在设置里登录", "not signed in to Xiaomi Home, sign in from Settings")
         case .tokenRejected:

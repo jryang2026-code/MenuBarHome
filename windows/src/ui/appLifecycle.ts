@@ -429,6 +429,7 @@ export function signOutXiaomiAccount(host: MenuMijiaWindowsApp): void {
     }
     const clearMultiPromise = clearHostSessionAndDualSourceState(host, { revokeAll: false });
     host.miSessionExpired = false;
+    host.miLoginRefusedAccountIds.clear();
     host.cloudValuesStale = false;
     host.lastMiCloudSyncFailed = false;
     host.unresolvedRoomDids.clear();

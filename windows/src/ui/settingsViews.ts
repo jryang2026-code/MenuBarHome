@@ -11,9 +11,11 @@ import type { GitHubRelease } from "../core/updateChecker.js";
 import type { QRLoginTicket } from "../core/miCloudClient.js";
 import {
   MI_CLOUD_REGIONS,
+  isCloudLoginRefused426Reason,
   maskedMiUserId,
   normalizeMiCloudRegion,
 } from "../core/miCloudClient.js";
+import { miAccountId } from "../core/miAccountsStore.js";
 import { deviceCanTogglePower, joinsAllOff, type HomeScene, type SmartDevice } from "../core/models.js";
 import {
   APPEARANCES,
@@ -895,6 +897,15 @@ function renderMiSessionNoteAndSignOut(ctx: SettingsViewContext): string {
     expiryHint = `<div class="cc-qr-status" data-mi-settings-expiry>${ctx.escapeHtml(t("米家登录将在 {date} 到期", { date: dateText }))}</div>`;
   } else if (expiry.kind === "expired") {
     expiryHint = `<div class="cc-qr-status" data-mi-settings-expiry>${ctx.escapeHtml(t("米家登录已过期 · 点此扫码"))}</div>`;
+  } else {
+    const primaryId = miAccountId(ctx.settings.miSession);
+    const childStatus = ctx.connDiagHost?.multiAccountState?.children[primaryId]?.status;
+    const is426 =
+      Boolean(ctx.connDiagHost?.miLoginRefusedAccountIds?.has(primaryId)) ||
+      (childStatus?.kind === "disconnected" && isCloudLoginRefused426Reason(childStatus.reason));
+    if (is426) {
+      expiryHint = `<div class="cc-qr-status" data-mi-settings-login-refused-426>${ctx.escapeHtml(t("米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录"))}</div>`;
+    }
   }
   return `${expiryHint}<button type="button" class="cc-btn-secondary is-full" id="btn-signout-mi" ${ctx.isPollingQR ? "disabled" : ""}>${ctx.escapeHtml(t("退出米家登录"))}</button>`;
 }

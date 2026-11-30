@@ -1,8 +1,8 @@
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import type { LanguagePreference } from "../core/i18n.js";
-import { hasSecondaryMiAccountsInIndex, makeMiAccount } from "../core/miAccountsStore.js";
+import { hasSecondaryMiAccountsInIndex, makeMiAccount, miAccountId } from "../core/miAccountsStore.js";
 import type { ConnectionStatus } from "../core/models.js";
-import type { MiSession } from "../core/miCloudClient.js";
+import { isCloudLoginRefused426Reason, type MiSession } from "../core/miCloudClient.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { tr3 } from "../core/safetyAndHealth.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
@@ -126,6 +126,34 @@ function miExpirySummary(host: MenuMijiaWindowsApp): MiExpirySummary {
   return { configured: entries.length, expired };
 }
 
+interface MiLoginRefused426Summary {
+  readonly configured: number;
+  readonly refused: number;
+}
+
+/**
+ * Counts Xiaomi accounts currently reporting a non-destructive HTTP 426 login refusal (#625).
+ * Kept strictly separate from `miExpirySummary` so HTTP 426 never marks a stored session expired.
+ */
+function miLoginRefused426Summary(host: MenuMijiaWindowsApp): MiLoginRefused426Summary {
+  const entries = miSessionEntries(host);
+  const dualStatuses = host.dualSourceCoordinator?.getLastMerged()?.accountStatuses;
+  const accountStatuses =
+    dualStatuses && Object.keys(dualStatuses).length > 0
+      ? dualStatuses
+      : host.multiAccountState?.merged?.accountStatuses ?? {};
+  let refused = 0;
+  for (const entry of entries) {
+    const id = entry.id || miAccountId(entry.session);
+    const status = accountStatuses[id];
+    const statusIs426 = status?.kind === "disconnected" && isCloudLoginRefused426Reason(status.reason);
+    if (host.miLoginRefusedAccountIds.has(id) || statusIs426) {
+      refused += 1;
+    }
+  }
+  return { configured: entries.length, refused };
+}
+
 const IS_ACTIVE_MI = (host: MenuMijiaWindowsApp): boolean => host.settings.connectionMode !== "homeAssistant";
 const IS_ACTIVE_HA = (host: MenuMijiaWindowsApp): boolean => host.settings.connectionMode === "homeAssistant";
 function platformName(host: MenuMijiaWindowsApp): string {
@@ -204,6 +232,33 @@ function miSourcePresentation(host: MenuMijiaWindowsApp, dual: boolean, statuses
   if (host.isSyncingCloud) return { badge: "connecting", text: tr(host, "正在连接…", "正在連線…", "Connecting…") };
   const cloud = dual ? statuses?.xiaomiCloud ?? null : null;
   if (cloud?.kind === "connecting") return { badge: "connecting", text: tr(host, "正在连接…", "正在連線…", "Connecting…") };
+  const refused426 = miLoginRefused426Summary(host);
+  const cloudIs426 = cloud?.kind === "disconnected" && isCloudLoginRefused426Reason(cloud.reason);
+  if (
+    cloudIs426 ||
+    (refused426.refused > 0 && refused426.configured > 0 && refused426.refused + expiry.expired >= refused426.configured)
+  ) {
+    return {
+      badge: "reauth",
+      text: tr(
+        host,
+        "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录",
+        "米家雲拒絕了目前登入 (HTTP 426)，請重新掃碼登入",
+        "Xiaomi cloud refused the current sign-in (HTTP 426); please scan again",
+      ),
+    };
+  }
+  if (refused426.refused > 0) {
+    return {
+      badge: "degraded",
+      text: tr(
+        host,
+        "有米家账号被拒绝登录 (HTTP 426)，请重新扫码登录",
+        "有米家帳號遭拒絕登入 (HTTP 426)，請重新掃碼登入",
+        "A Xiaomi account sign-in was refused (HTTP 426); please scan again",
+      ),
+    };
+  }
   if (cloud?.kind === "disconnected") return { badge: "offline", text: unavailableText(host, tr(host, "米家", "米家", "Xiaomi Home")) };
   if (host.cloudValuesStale) return { badge: "degraded", text: tr(host, "暂不可用 · 设备状态可能过期", "暫時不可用 · 裝置狀態可能過期", "Unavailable · device states may be stale") };
   const total = miAccountStatuses(host).length;
@@ -320,21 +375,24 @@ export function resolveConnectionStatus(host: MenuMijiaWindowsApp): ConnectionSt
   const haPlaintextText = tr(host, "Home Assistant 未连接（已拒绝明文 http）", "Home Assistant 未連線（已拒絕明文 http）", "Home Assistant not connected (plaintext http declined)");
   const haMessage = haErrorMessage(host);
   const haPlaintextDeclined = haMessage.includes("Home Assistant endpoint has not been approved") || haMessage.includes("未授权的网络来源");
+  const miIs426 = miView !== null && isCloudLoginRefused426Reason(miView.text);
   /** Every badge owns one recovery entry point, so a partial outage never offers a dead-end retry. */
   const recoveryFor = (id: "mi" | "ha", badge: ConnectionBadge): ConnectionStatusAction | null => {
     if (badge === "connecting") return null;
     if (badge === "unconfigured") return actions.settings;
-    if (id === "mi") return badge === "reauth" ? actions.qr : actions.retry;
+    if (id === "mi") return badge === "reauth" || miIs426 ? actions.qr : actions.retry;
     // A dead credential or a declined plaintext endpoint is fixed in Settings, not by retrying.
     return badge === "reauth" || haPlaintextDeclined ? actions.settings : actions.retry;
   };
   const miDownText = miView === null
     ? unavailableText(host, tr(host, "米家", "米家", "Xiaomi Home"))
     : miView.badge === "reauth"
-      ? miExpiredText
-      : miView.badge === "unconfigured"
+      ? (miIs426 ? miView.text : miExpiredText)
+      : miIs426
         ? miView.text
-        : host.cloudValuesStale ? unavailableText(host, tr(host, "米家", "米家", "Xiaomi Home")) : miView.text;
+        : miView.badge === "unconfigured"
+          ? miView.text
+          : host.cloudValuesStale ? unavailableText(host, tr(host, "米家", "米家", "Xiaomi Home")) : miView.text;
   const haDownText = haView === null
     ? unavailableText(host, "Home Assistant")
     : haView.badge === "reauth"
@@ -410,9 +468,9 @@ export function resolveConnectionStatus(host: MenuMijiaWindowsApp): ConnectionSt
   }
   if (miView) {
     if (miView.badge === "unconfigured") return present("unconfigured", SF_ICONS.wifiSlash, miView.text, actions.settings);
-    if (miView.badge === "reauth") return present("offline", SF_ICONS.qrcode, miExpiredText, actions.qr);
+    if (miView.badge === "reauth") return present("offline", SF_ICONS.qrcode, miIs426 ? miView.text : miExpiredText, actions.qr);
     if (miView.badge === "offline") return present("offline", SF_ICONS.wifiSlash, miDownText, actions.retry);
-    if (miView.badge === "degraded") return present("degraded", SF_ICONS.wifi, miDownText, actions.retry);
+    if (miView.badge === "degraded") return present("degraded", SF_ICONS.wifi, miDownText, miIs426 ? actions.qr : actions.retry);
     if (miView.badge === "connecting") {
       return present("syncing", SF_ICONS.arrowClockwise, tr(host, "正在连接{platform}…", "正在連線{platform}…", "Connecting to {platform}…", { platform: platformName(host) }), null);
     }

@@ -244,6 +244,7 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   host.settings.cachedXiaomiDevices = [];
   host.settings.selectedHomeId = null;
   (host as { miSessionExpired?: boolean }).miSessionExpired = false;
+  (host as { miLoginRefusedAccountIds?: Set<string> }).miLoginRefusedAccountIds?.clear();
   clearPersistedMiSessionExpired();
   clearCachedXiaomiTopology(host);
   host.cloudValuesStale = false;

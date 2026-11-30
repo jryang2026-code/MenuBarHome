@@ -145,12 +145,26 @@ public enum MiCloudError: LocalizedError, Equatable, Sendable {
         switch self {
         case .notLoggedIn: return L10n.tr("请在设置中扫码登录米家账号", "Scan QR code in Settings to sign in to Xiaomi Home")
         case .sessionExpired: return L10n.tr("米家登录已过期，请重新扫码", "Xiaomi Home session expired; please scan again")
+        case .http(426):
+            return L10n.tr(
+                "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录",
+                "Xiaomi cloud refused the current sign-in (HTTP 426); please scan again"
+            )
         case .http(429): return L10n.tr("米家云提示请求太频繁，已放慢刷新，稍后自动重试", "Xiaomi Cloud is rate limiting; refreshing less often and retrying later")
         case .http(let code): return L10n.tr("米家云服务 HTTP \(code)", "Xiaomi Cloud HTTP \(code)")
         case .api(let code, let message), .deviceError(let code, let message):
             return L10n.tr("米家云指令失败 (\(code))：\(message)", "Xiaomi Cloud command failed (\(code)): \(message)")
         case .badResponse(let what): return L10n.tr("米家云响应异常：\(what)", "Invalid Xiaomi Cloud response: \(what)")
         }
+    }
+
+    public static func isLoginRefused426(_ error: Error) -> Bool {
+        (error as? MiCloudError) == .http(426)
+    }
+
+    /// Matches the localized `MiCloudError.http(426)` reason text in all supported languages.
+    public static func isLoginRefused426Reason(_ reason: String) -> Bool {
+        reason.contains("HTTP 426")
     }
 }
 
@@ -240,6 +254,7 @@ public actor MiCloudClient: MiCloudAPI {
     private let userAgent: String
     private let rateLimiter: MiCloudRateLimiter
     private let rateLimitAccount: String
+    private let onHTTP426TransitionLog: (@Sendable (String) -> Void)?
     @TaskLocal static var isBackgroundWrite = false
     public static let propChunkSize = 100
     private static let emptyHistoryCooldown: TimeInterval = 300
@@ -265,12 +280,18 @@ public actor MiCloudClient: MiCloudAPI {
         self.init(session: session, transport: transport, rateLimiter: MiCloudRateLimiter())
     }
 
-    init(session: MiSession, transport: any MiHTTPTransport, rateLimiter: MiCloudRateLimiter) {
+    init(
+        session: MiSession,
+        transport: any MiHTTPTransport,
+        rateLimiter: MiCloudRateLimiter,
+        onHTTP426TransitionLog: (@Sendable (String) -> Void)? = nil
+    ) {
         self.session = session
         self.transport = transport
         self.userAgent = Self.makeUserAgent()
         self.rateLimiter = rateLimiter
         self.rateLimitAccount = session.historyScopeIdentifier
+        self.onHTTP426TransitionLog = onHTTP426TransitionLog
     }
 
     static func makeUserAgent() -> String {
@@ -347,13 +368,22 @@ public actor MiCloudClient: MiCloudAPI {
         }
         do {
             let result = try Self.decodeResponse(body, statusCode: http.statusCode, signedNonce: signed)
+            rateLimiter.clearHTTP426(account: rateLimitAccount)
             if !userWrite { rateLimiter.recordReadSuccess(account: rateLimitAccount, generation: generation) }
             return result
         } catch let error as MiCloudError {
             if Self.isRateLimitError(error) {
                 rateLimiter.recordLimit(account: rateLimitAccount, retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
             }
-            logger.error("\(path, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            if error == .http(426) {
+                if rateLimiter.enterHTTP426(account: rateLimitAccount) {
+                    let line = Self.formatHTTP426DiagnosticLog(statusCode: http.statusCode, body: body)
+                    logger.notice("\(line, privacy: .public)")
+                    onHTTP426TransitionLog?(line)
+                }
+            } else {
+                logger.error("\(path, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            }
             throw error
         }
     }
@@ -371,8 +401,24 @@ public actor MiCloudClient: MiCloudAPI {
         ].map { "\($0.0)=\($0.1)" }.joined(separator: "; ")
     }
 
+    /// Formats the one-line transition log emitted when an account enters HTTP 426 (#625).
+    /// Records ONLY the status code plus either the numeric JSON `code` field (when the body is a
+    /// JSON object with a numeric `code`) or the body byte length — never body/message text,
+    /// cookies, tokens, user ids, or request fields.
+    static func formatHTTP426DiagnosticLog(statusCode: Int, body: Data) -> String {
+        if let decoded = try? JSONDecoder().decode(JSONValue.self, from: body),
+           case .object(let dict) = decoded,
+           case .number(let rawCode)? = dict["code"],
+           rawCode.isFinite {
+            let formattedCode = Int64(exactly: rawCode).map(String.init) ?? String(rawCode)
+            return "Mi cloud HTTP \(statusCode) (code=\(formattedCode))"
+        }
+        return "Mi cloud HTTP \(statusCode) (bytes=\(body.count))"
+    }
+
     static func decodeResponse(_ body: Data, statusCode: Int, signedNonce: String) throws -> JSONValue {
         if statusCode == 401 || statusCode == 403 { throw MiCloudError.sessionExpired }
+        if statusCode == 426 { throw MiCloudError.http(426) }
         if statusCode == 429 { throw MiCloudError.http(429) }
         // Errors come back as plain JSON; successes are base64(RC4(json)). A plain object is never a
         // success payload, so it must carry an explicit verdict: either an integer `code`, or a

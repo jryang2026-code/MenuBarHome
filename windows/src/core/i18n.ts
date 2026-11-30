@@ -568,6 +568,18 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
   "米家云解密后非 JSON": ["米家云解密后非 JSON", "Decrypted Mi Cloud payload was not JSON"],
   "米家云指令失败 ({code})：{message}": ["米家云指令失败 ({code})：{message}", "Mi Cloud command failed ({code}): {message}"],
   "米家云服务 HTTP {status}": ["米家云服务 HTTP {status}", "Mi Cloud service returned HTTP {status}"],
+  "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录": [
+    "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录",
+    "Xiaomi cloud refused the current sign-in (HTTP 426); please scan again",
+  ],
+  "米家云拒绝了当前登录 (HTTP 426)": [
+    "米家云拒绝了当前登录 (HTTP 426)",
+    "Xiaomi cloud refused the current sign-in (HTTP 426)",
+  ],
+  "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录。如果只是临时网关异常，稍后同步成功会自动恢复。": [
+    "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录。如果只是临时网关异常，稍后同步成功会自动恢复。",
+    "Xiaomi cloud refused the current sign-in (HTTP 426); please scan again. If this was a temporary gateway issue, it will recover automatically on the next successful sync.",
+  ],
   "米家登录已过期，请重新扫码": ["米家登录已过期，请重新扫码", "The Mi Home session expired; scan again"],
   "智能设备": ["智能设备", "Smart Device"],
   "米家登录已过期 · 点此扫码": ["米家登录已过期 · 点此扫码", "Xiaomi Home session expired · Tap to scan"],

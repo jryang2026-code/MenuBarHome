@@ -131,6 +131,29 @@ export function isCloudRateLimitError(err: unknown): boolean {
     (err.code === 429 || err.code === -429 || (err.kind === "api" && looksRateLimited(err.message)));
 }
 
+export function isCloudLoginRefused426Error(err: unknown): boolean {
+  return err instanceof MiCloudError && err.kind === "http" && err.code === 426;
+}
+
+export function isCloudLoginRefused426Reason(reason: string | null | undefined): boolean {
+  return typeof reason === "string" && reason.includes("HTTP 426");
+}
+
+/**
+ * Formats the one-line transition diagnostic emitted when an account enters HTTP 426 (#625).
+ * Records ONLY the HTTP status plus either the numeric JSON `code` field (if the body is a JSON
+ * object with a finite numeric `code`) or the UTF-8 byte length — never body/message text,
+ * cookies, tokens, user ids, or request fields.
+ */
+export function formatHTTP426DiagnosticLog(statusCode: number, body: string): string {
+  const plain = parseJsonObject(body);
+  if (plain && typeof plain["code"] === "number" && Number.isFinite(plain["code"])) {
+    return `Mi cloud HTTP ${statusCode} (code=${plain["code"]})`;
+  }
+  const byteLength = new TextEncoder().encode(body).byteLength;
+  return `Mi cloud HTTP ${statusCode} (bytes=${byteLength})`;
+}
+
 export interface MiotPropKey {
   readonly did: string;
   readonly siid: number;
@@ -173,6 +196,7 @@ export class MiCloudClient {
     session: MiSession,
     transport: HttpTransport,
     private readonly rateLimiter: MiCloudRateLimiter = miCloudRateLimiter,
+    private readonly logHTTP426Transition: (line: string) => void = (line) => console.warn(line),
   ) {
     this.session = session;
     this.transport = transport;
@@ -245,12 +269,16 @@ export class MiCloudClient {
 
     try {
       const result = MiCloudClient.decodeResponse(resp.body, resp.status, signed);
+      this.rateLimiter.clearHTTP426(this.rateLimitAccount);
       if (!write) await this.rateLimiter.recordReadSuccess(this.rateLimitAccount, permit.generation);
       return result;
     } catch (error) {
       if (isCloudRateLimitError(error)) {
         const retryAfter = Object.entries(resp.headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1];
         await this.rateLimiter.recordLimit(this.rateLimitAccount, retryAfter);
+      }
+      if (isCloudLoginRefused426Error(error) && this.rateLimiter.enterHTTP426(this.rateLimitAccount)) {
+        this.logHTTP426Transition(formatHTTP426DiagnosticLog(resp.status, resp.body));
       }
       throw error;
     }
@@ -259,6 +287,9 @@ export class MiCloudClient {
   static decodeResponse(body: string, statusCode: number, signedNonce: string): unknown {
     if (statusCode === 401 || statusCode === 403) {
       throw new MiCloudError("sessionExpired", t("米家登录已过期，请重新扫码"));
+    }
+    if (statusCode === 426) {
+      throw new MiCloudError("http", t("米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录"), 426);
     }
     if (statusCode === 429) {
       throw new MiCloudError("http", t("米家云服务 HTTP {status}", { status: statusCode }), statusCode);

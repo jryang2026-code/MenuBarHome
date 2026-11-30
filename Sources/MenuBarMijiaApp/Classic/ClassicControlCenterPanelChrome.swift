@@ -751,7 +751,11 @@ extension ClassicControlCenterPanel {
 
     var emptyStateView: some View {
         let diagnosisCopy = store.emptyPanelDiagnosis.map {
-            EmptyPanelDiagnosisPresenter.copy(for: $0, region: store.miCloudRegion)
+            EmptyPanelDiagnosisPresenter.copy(
+                for: $0,
+                region: store.miCloudRegion,
+                loginRefused426: store.miSessionShowsLoginRefused426 && !store.miSessionShowsExpired
+            )
         }
         return VStack(spacing: 8) {
             if !store.isSwitchingMiHome {

@@ -199,6 +199,15 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
                         sources: sources
                     )
                 }
+                if store.miSessionShowsLoginRefused426 && !store.miSessionShowsExpired {
+                    return PanelConnectionStatusPresentation(
+                        badge: .degraded,
+                        text: MiCloudError.http(426).localizedDescription,
+                        inlineActionTitle: L10n.tr("重新扫码", "Re-scan"),
+                        inlineAction: .presentMiReauth,
+                        sources: sources
+                    )
+                }
                 return PanelConnectionStatusPresentation(
                     badge: .degraded,
                     text: L10n.tr("米家暂不可用，部分设备暂无数据", "Xiaomi Home unavailable; some devices have no data"),
@@ -265,6 +274,15 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
                     sources: sources
                 )
             }
+            if store.miSessionShowsLoginRefused426 && !store.miSessionShowsExpired {
+                return PanelConnectionStatusPresentation(
+                    badge: .reauthRequired,
+                    text: MiCloudError.http(426).localizedDescription,
+                    inlineActionTitle: L10n.tr("重新扫码", "Re-scan"),
+                    inlineAction: .presentMiReauth,
+                    sources: sources
+                )
+            }
             return PanelConnectionStatusPresentation(
                 badge: .disconnected,
                 text: L10n.tr("米家暂不可用，部分设备暂无数据", "Xiaomi Home unavailable; some devices have no data"),
@@ -304,7 +322,14 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
         }
 
         if case .degraded(let reason) = store.panelHealth {
-            return PanelConnectionStatusPresentation(badge: .degraded, text: reason, sources: sources)
+            let needsMiReauth = store.miSessionShowsLoginRefused426
+            return PanelConnectionStatusPresentation(
+                badge: .degraded,
+                text: reason,
+                inlineActionTitle: needsMiReauth ? L10n.tr("重新扫码", "Re-scan") : nil,
+                inlineAction: needsMiReauth ? .presentMiReauth : nil,
+                sources: sources
+            )
         }
 
         return PanelConnectionStatusPresentation(
@@ -335,6 +360,13 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
             ?? (store.connectedBackends.contains(.xiaomiCloud) || !store.hasEnabledHASource ? store.connectionStatus : .connecting)
         switch status {
         case .connected:
+            if store.miSessionShowsLoginRefused426 {
+                return PanelConnectionSourceItem(
+                    id: "mi", name: name,
+                    statusText: L10n.tr("部分账号被拒绝登录 (HTTP 426)", "Account sign-in refused (HTTP 426)"),
+                    isOnline: true, badge: .degraded
+                )
+            }
             if store.effectiveLocalNetworkBlocks.contains(.xiaomiLAN) {
                 return PanelConnectionSourceItem(
                     id: "mi", name: name,
@@ -347,8 +379,15 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
             return PanelConnectionSourceItem(id: "mi", name: name, statusText: L10n.tr("正在连接…", "Connecting…"), isOnline: false, badge: .connecting)
         case .disconnected(let reason):
             let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isLoginRefused426 = MiCloudError.isLoginRefused426Reason(trimmed)
             let detail = trimmed.isEmpty ? L10n.tr("暂不可用", "Unavailable") : trimmed
-            return PanelConnectionSourceItem(id: "mi", name: name, statusText: detail, isOnline: false, badge: .disconnected)
+            return PanelConnectionSourceItem(
+                id: "mi",
+                name: name,
+                statusText: detail,
+                isOnline: false,
+                badge: isLoginRefused426 ? .reauthRequired : .disconnected
+            )
         }
     }
 
@@ -513,7 +552,7 @@ struct PanelConnectionDetailPopover: View {
                     Button(L10n.tr("重试连接", "Retry Connection")) { store.refreshNow() }
                         .buttonStyle(ClassicPillActionButtonStyle())
                 }
-                if store.miSessionShowsExpired {
+                if store.miSessionShowsExpired || store.miSessionShowsLoginRefused426 {
                     Button(L10n.tr("重新扫码", "Re-scan")) {
                         onClose()
                         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.presentMiReauth() }

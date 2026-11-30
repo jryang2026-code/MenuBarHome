@@ -119,7 +119,7 @@ import { getHostApplyCommand, getUnsupportedLightEffects, markCloudValuesFresh, 
 import { getSpeakerDrawerItemState } from "./detailDrawers.js";
 import { disposeTvMediaEvents } from "./tvMediaDrawer.js";
 import { activeRoomOptions } from "./roomOrderEditor.js";
-import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices } from "./cloudRefresh.js";
+import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveEnabledMiAccountsForHost } from "./cloudRefresh.js";
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
 import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin } from "../core/miAccountControl.js";
 import { subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
@@ -411,6 +411,16 @@ export class MenuMijiaWindowsApp {
     } else {
       clearPersistedMiSessionExpired();
     }
+  }
+  /** In-memory account ids currently getting HTTP 426 on Xiaomi Cloud reads; never persisted and cleared on 200 (#625). */
+  public readonly miLoginRefusedAccountIds = new Set<string>();
+  public hasActiveMiLoginRefused426(): boolean {
+    if (this.settings.connectionMode === "demo" || this.miLoginRefusedAccountIds.size === 0) return false;
+    const enabledIds = new Set(resolveEnabledMiAccountsForHost(this).map((acc) => acc.id));
+    for (const id of this.miLoginRefusedAccountIds) {
+      if (enabledIds.has(id)) return true;
+    }
+    return false;
   }
   /** True after a hold already ran All Off, so a later pointerup on the rebuilt button does not replace the result with the short-press hint. */
   private allOffHoldConsumed = false;
@@ -1600,6 +1610,7 @@ export class MenuMijiaWindowsApp {
       queueMiAccountReenableFromLogin(scannedAccountId);
       this.settings.miSession = cleanScanned;
       this.miSessionExpired = false;
+      this.miLoginRefusedAccountIds.delete(scannedAccountId);
       this.settings.miCloudRegion = normalizeMiCloudRegion(session.region);
       const regionSwitched = this.settings.miCloudRegion !== requestedRegion;
       const regionLabel = miCloudRegionLabel(this.settings.miCloudRegion);
@@ -1936,7 +1947,8 @@ export class MenuMijiaWindowsApp {
         ? "expired"
         : "active";
 
-    const lastSyncOutcome: EmptyPanelSyncOutcome = this.miSessionExpired
+    const hasLoginRefused426 = this.hasActiveMiLoginRefused426();
+    const lastSyncOutcome: EmptyPanelSyncOutcome = this.miSessionExpired || hasLoginRefused426
       ? "authFailed"
       : this.isSyncingCloud
         ? "pending"
@@ -1979,11 +1991,19 @@ export class MenuMijiaWindowsApp {
 
     switch (reason) {
       case "sessionReauthRequired":
-        title = t("米家登录状态已失效");
-        subtitle = t("升级或改名迁移后旧会话可能已失效，重新扫码登录即可恢复设备列表。");
-        actionId = "btn-empty-reauth";
-        actionLabel = t("重新扫码登录");
-        showsResync = false;
+        if (this.hasActiveMiLoginRefused426() && !this.miSessionExpired) {
+          title = t("米家云拒绝了当前登录 (HTTP 426)");
+          subtitle = t("米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录。如果只是临时网关异常，稍后同步成功会自动恢复。");
+          actionId = "btn-empty-reauth";
+          actionLabel = t("重新扫码登录");
+          showsResync = true;
+        } else {
+          title = t("米家登录状态已失效");
+          subtitle = t("升级或改名迁移后旧会话可能已失效，重新扫码登录即可恢复设备列表。");
+          actionId = "btn-empty-reauth";
+          actionLabel = t("重新扫码登录");
+          showsResync = false;
+        }
         break;
       case "syncFailed":
         title = t("同步米家设备失败");

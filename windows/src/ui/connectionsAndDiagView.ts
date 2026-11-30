@@ -40,7 +40,7 @@ import {
   type ConnectionRemovalRecord,
   type ConnectionRemovalVaultPort,
 } from "../core/connectionRemoval.js";
-import { MI_CLOUD_REGIONS, MiAccountLogin, maskedMiUserId, miCloudRegionLabel, normalizeMiCloudRegion, type HttpTransport, type MiSession, type MiotSpecResolver, type QRLoginTicket } from "../core/miCloudClient.js";
+import { MI_CLOUD_REGIONS, MiAccountLogin, isCloudLoginRefused426Reason, maskedMiUserId, miCloudRegionLabel, normalizeMiCloudRegion, type HttpTransport, type MiSession, type MiotSpecResolver, type QRLoginTicket } from "../core/miCloudClient.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { CredentialVault, sessionWithoutPassToken } from "../core/secureStore.js";
@@ -154,6 +154,7 @@ export interface ConnectionsAndDiagHost extends SourceSwitchHost {
   readonly transport?: HttpTransport;
   readonly specResolver?: MiotSpecResolver;
   miSessionExpired?: boolean;
+  miLoginRefusedAccountIds?: Set<string>;
   homeTitle?: string;
   isHomeMenuOpen?: boolean;
   ctxMenu?: unknown;
@@ -344,6 +345,7 @@ export async function addOrUpdateMiAccountOnHost(
     host.settings.miCloudRegion = normalizeMiCloudRegion(primary.region);
   }
   host.miSessionExpired = false;
+  host.miLoginRefusedAccountIds?.delete(miAccountId(cleanSession));
   if (host.settings.connectionMode === "demo") {
     host.settings.connectionMode = "xiaomiCloud";
     host.devices = [];
@@ -1619,6 +1621,7 @@ export function finishAllMiAccountsSignedOutOnHost(
   }
   host.settings.cachedXiaomiDevices = [];
   host.miSessionExpired = false;
+  host.miLoginRefusedAccountIds?.clear();
   host.cloudValuesStale = false;
   clearCachedXiaomiTopology(host);
   clearAccountRateLimitBackoff();
@@ -2241,27 +2244,45 @@ function renderTokenBadge(
   lang: AppLanguage,
   esc: (v: string) => string,
 ): { badgeHtml: string; noticeHtml: string; needsRescan: boolean } {
-  const isExpired = status.kind === "expired" || Boolean(disconnectReason);
-  const isExpiring = !isExpired && status.kind === "expiringSoon";
+  const isExpired = status.kind === "expired";
+  const isLoginRefused426 = !isExpired && isCloudLoginRefused426Reason(disconnectReason);
+  const isDisconnected = !isExpired && !isLoginRefused426 && Boolean(disconnectReason);
+  const isExpiring = !isExpired && !isLoginRefused426 && status.kind === "expiringSoon";
   const badgeText = isExpired
     ? tr3("已失效", "已失效", "Expired", lang)
-    : isExpiring
-      ? tr3("即将过期", "即將到期", "Expiring Soon", lang)
-      : tr3("状态正常", "狀態正常", "Active", lang);
-  const badgeColor = isExpired ? "#e74c3c" : isExpiring ? "#e67e22" : "#2ecc71";
+    : isLoginRefused426
+      ? tr3("需重新扫码", "需重新掃碼", "Re-scan Needed", lang)
+      : isDisconnected
+        ? tr3("暂不可用", "暫時不可用", "Unavailable", lang)
+        : isExpiring
+          ? tr3("即将过期", "即將到期", "Expiring Soon", lang)
+          : tr3("状态正常", "狀態正常", "Active", lang);
+  const badgeColor = isExpired
+    ? "#e74c3c"
+    : isLoginRefused426 || isDisconnected || isExpiring
+      ? "#e67e22"
+      : "#2ecc71";
   const badgeBg = isExpired
     ? "rgba(231,76,60,0.16)"
-    : isExpiring
+    : isLoginRefused426 || isDisconnected || isExpiring
       ? "rgba(230,126,34,0.16)"
       : "rgba(46,204,113,0.16)";
   const noticeText = disconnectReason ?? formatAccountTokenNotice(acc, status, lang);
-  const statusKind = isExpired ? "expired" : isExpiring ? "expiringSoon" : "valid";
+  const statusKind = isExpired
+    ? "expired"
+    : isLoginRefused426
+      ? "reauthRequired"
+      : isDisconnected
+        ? "disconnected"
+        : isExpiring
+          ? "expiringSoon"
+          : "valid";
   return {
     badgeHtml: `<span class="cc-inline-pill" data-mi-account-status="${esc(statusKind)}" style="font-size:11px;padding:2px 7px;color:${badgeColor};background:${badgeBg};border:1px solid ${badgeColor}33;">${esc(badgeText)}</span>`,
     noticeHtml: noticeText
       ? `<p class="cc-field-hint" style="margin:4px 0 0;color:${badgeColor};">${esc(noticeText)}</p>`
       : "",
-    needsRescan: isExpired || isExpiring,
+    needsRescan: isExpired || isLoginRefused426 || isExpiring,
   };
 }
 
@@ -2341,14 +2362,24 @@ export function renderConnectionsAndDiagSection(
                 ? { kind: "expired", source: "rejected" }
                 : rawStatus;
             const childSnap = multiState?.children[acc.id];
+            const loginRefused426 =
+              Boolean(host?.miLoginRefusedAccountIds?.has(acc.id)) ||
+              (childSnap?.status.kind === "disconnected" && isCloudLoginRefused426Reason(childSnap.status.reason));
             const disconnectReason =
               !isEnabled
                 ? null
                 : childSnap?.status.kind === "disconnected" && childSnap.status.reason
                   ? childSnap.status.reason
-                  : effectiveStatus.kind === "expired" && miSessionExpiryState(acc.session).kind !== "expired"
-                    ? tr3("米家登录已失效，请重新扫码", "米家登入已失效，請重新掃碼", "Xiaomi session expired; please rescan", lang)
-                    : null;
+                  : loginRefused426
+                    ? tr3(
+                        "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录",
+                        "米家雲拒絕了目前登入 (HTTP 426)，請重新掃碼登入",
+                        "Xiaomi cloud refused the current sign-in (HTTP 426); please scan again",
+                        lang,
+                      )
+                    : effectiveStatus.kind === "expired" && miSessionExpiryState(acc.session).kind !== "expired"
+                      ? tr3("米家登录已失效，请重新扫码", "米家登入已失效，請重新掃碼", "Xiaomi session expired; please rescan", lang)
+                      : null;
             const { badgeHtml: activeBadgeHtml, noticeHtml, needsRescan } = renderTokenBadge(
               acc,
               effectiveStatus,
