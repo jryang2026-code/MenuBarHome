@@ -524,10 +524,16 @@ struct DualSourceIntegrationTests {
             dualSource: (homeAssistant: haMock, xiaomiCloud: miMock),
             defaults: InMemoryUserDefaults()
         )
+        let debounceGate = SleepGate()
+        defer {
+            while debounceGate.waiting > 0 {
+                debounceGate.release()
+            }
+        }
         defer { store.stop() }
-        store.controlDebounceInterval = .milliseconds(120)
+        store.controlDebounceSleep = { _ in await debounceGate.sleep() }
 
-        await waitUntil {
+        try await awaitState {
             store.connectedBackends == Set([.homeAssistant, .xiaomiCloud])
                 && store.devices.count == 1
         }
@@ -537,18 +543,32 @@ struct DualSourceIntegrationTests {
         await haMock.setShouldFail(true)
         store.setLightBrightness(canonical, percent: 45)
         let debouncedTask = try #require(store.debounceTasks["\(canonical).brightness"])
+        try await awaitState { debounceGate.waiting == 1 }
+        #expect(await haMock.executeStarted == 0)
+        #expect(await haMock.executedCommands.isEmpty)
+
         await haMock.sendStatus(.disconnected("HA down"))
-        await waitUntil {
+        try await awaitState {
             if case .disconnected = store.sourceStatuses[.homeAssistant] ?? .connecting { return true }
             return false
         }
         await (store.provider as? DualSourceHomeProvider)?.expireFallbackGraceForTesting()
-        await waitUntil {
+        try await awaitState {
             store.deviceBackend(for: canonical) == .xiaomiCloud
         }
-        await debouncedTask.value
+
         #expect(debouncedTask.isCancelled)
         #expect(store.debounceTasks.isEmpty)
+        #expect(store.debouncedWrites.isEmpty)
+        if !debouncedTask.isCancelled {
+            // Unblock the parked debounce wait if production stops cancelling on handoff, so
+            // awaiting `debouncedTask.value` fails promptly instead of hanging the suite.
+            debounceGate.release()
+        }
+        await debouncedTask.value
+        #expect(debounceGate.waiting == 0)
+        #expect(await haMock.executeStarted == 0)
+        #expect(await haMock.executedCommands.isEmpty)
         guard case .light(let spec) = store.devices.first?.kind else {
             Issue.record("expected light device")
             return
