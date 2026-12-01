@@ -1,4 +1,3 @@
-import SwiftUI
 import AppKit
 import CoreSpotlight
 import MijiaCore
@@ -6,46 +5,72 @@ import os
 
 @main
 @MainActor
-struct MenuBarMijiaApp: App {
-    /// Receives `menumijia://` links while the app is running and on cold launch (#57).
-    @NSApplicationDelegateAdaptor(MenuBarMijiaAppDelegate.self) private var appDelegate
-
-    init() {
-        // Creating the store reads the Keychain; explain the post-upgrade prompt before macOS shows it (#16).
-        KeychainUpgradeNotice.presentIfNeeded()
-        let sharedStore = HomeStore.shared
-        sharedStore.manualControlConfirmationHandler = ManualControlConfirmationPresenter.present
-        sharedStore.launchAtLoginSystem = SystemLaunchAtLogin()
-        LaunchAtLoginCoordinator.live(store: sharedStore).refresh()
-        KeychainUpgradeNotice.recordIfLoaded()
-        // The menu-bar item, its label, tooltip, long press and panel all live in the AppKit
-        // controller now (#56), so there is no `MenuBarExtra` scene left to host.
-        HotkeyAndNotificationManager.shared.start(with: sharedStore)
-        SystemActivityMonitor.shared.start(with: sharedStore)
-        CameraLivePanelController.shared.install(with: sharedStore)
-        Task.detached(priority: .utility) {
-            await UpgradeCleanup150.run(environment: UpgradeCleanup150.Environment(
-                clearSpotlight: {
-                    guard Bundle.main.bundleURL.pathExtension == "app" else { return true }
-                    do {
-                        try await CSSearchableIndex.default().deleteAllSearchableItems()
-                        return true
-                    } catch {
-                        Logger(subsystem: "com.jryang1997.MenuBarMijia", category: "UpgradeCleanup150")
-                            .notice("1.5.0 Spotlight cleanup failed: \(error.localizedDescription, privacy: .public)")
-                        return false
-                    }
-                }
-            ))
+enum MenuBarMijiaApp {
+    static func main() {
+        let app = NSApplication.shared
+        // Match Info.plist `LSUIElement = true` even when launched unbundled (`swift run`).
+        app.setActivationPolicy(.accessory)
+        let delegate = MenuBarMijiaAppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) {
+            app.run()
         }
     }
 
-    var body: some Scene {
-        // ⌘, and the app menu's Settings… item still come from the SwiftUI `Settings` scene; the
-        // window survives switching to the browser to copy a token (#42).
-        Settings {
-            SettingsWindowView(store: HomeStore.shared)
+    /// Standard AppKit menu bar so ⌘, (Settings), ⌘W (Close), ⌘Q (Quit), and ⌘C/V/X/A/Z text
+    /// editing shortcuts work across Settings and panel text fields without a SwiftUI `App` scene.
+    static func makeMainMenu(
+        settingsTarget: AnyObject = SettingsWindowOpener.shared,
+        settingsAction: Selector = #selector(SettingsWindowOpener.openSettingsFromMenu(_:))
+    ) -> NSMenu {
+        func menuItem(
+            _ title: String,
+            action: Selector?,
+            key: String = "",
+            modifiers: NSEvent.ModifierFlags = .command,
+            target: AnyObject? = nil
+        ) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
+            item.target = target
+            return item
         }
+        func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+            let root = NSMenuItem()
+            let menu = NSMenu(title: title)
+            items.forEach(menu.addItem)
+            root.submenu = menu
+            return root
+        }
+
+        let mainMenu = NSMenu()
+        mainMenu.addItem(submenu("MenuBarHome", [
+            menuItem(L10n.tr("设置…", "Settings…"), action: settingsAction, key: ",", target: settingsTarget),
+            .separator(),
+            menuItem(L10n.tr("隐藏 MenuBarHome", "Hide MenuBarHome"), action: #selector(NSApplication.hide(_:)), key: "h"),
+            menuItem(L10n.tr("隐藏其他", "Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option]),
+            menuItem(L10n.tr("全部显示", "Show All"), action: #selector(NSApplication.unhideAllApplications(_:))),
+            .separator(),
+            menuItem(L10n.tr("退出 MenuBarHome", "Quit MenuBarHome"), action: #selector(NSApplication.terminate(_:)), key: "q"),
+        ]))
+        mainMenu.addItem(submenu(L10n.tr("文件", "File"), [
+            menuItem(L10n.tr("关闭窗口", "Close Window"), action: #selector(NSWindow.performClose(_:)), key: "w"),
+        ]))
+        mainMenu.addItem(submenu(L10n.tr("编辑", "Edit"), [
+            menuItem(L10n.tr("撤销", "Undo"), action: Selector(("undo:")), key: "z"),
+            menuItem(L10n.tr("重做", "Redo"), action: Selector(("redo:")), key: "Z", modifiers: [.command, .shift]),
+            .separator(),
+            menuItem(L10n.tr("剪切", "Cut"), action: #selector(NSText.cut(_:)), key: "x"),
+            menuItem(L10n.tr("拷贝", "Copy"), action: #selector(NSText.copy(_:)), key: "c"),
+            menuItem(L10n.tr("粘贴", "Paste"), action: #selector(NSText.paste(_:)), key: "v"),
+            menuItem(L10n.tr("删除", "Delete"), action: #selector(NSText.delete(_:))),
+            menuItem(L10n.tr("全选", "Select All"), action: #selector(NSText.selectAll(_:)), key: "a"),
+        ]))
+        mainMenu.addItem(submenu(L10n.tr("窗口", "Window"), [
+            menuItem(L10n.tr("最小化", "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), key: "m"),
+            menuItem(L10n.tr("缩放", "Zoom"), action: #selector(NSWindow.performZoom(_:))),
+        ]))
+        return mainMenu
     }
 }
 
@@ -115,11 +140,56 @@ enum ManualControlConfirmationPresenter {
 
 /// `application(_:open:)` is the reliable entry point for custom schemes on a menu-bar app: no panel
 /// exists when a link launches the app, so `.onOpenURL` alone would miss cold-start links.
-/// `ObservableObject` is required by `NSApplicationDelegateAdaptor`; the type publishes nothing.
 @MainActor
-final class MenuBarMijiaAppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+final class MenuBarMijiaAppDelegate: NSObject, NSApplicationDelegate {
+    private var didBootstrap = false
+
+    func bootstrapIfNeeded() {
+        guard !didBootstrap else { return }
+        didBootstrap = true
+        // Creating the store reads the Keychain; explain the post-upgrade prompt before macOS shows it (#16).
+        KeychainUpgradeNotice.presentIfNeeded()
+        let sharedStore = HomeStore.shared
+        sharedStore.manualControlConfirmationHandler = ManualControlConfirmationPresenter.present
+        sharedStore.launchAtLoginSystem = SystemLaunchAtLogin()
+        LaunchAtLoginCoordinator.live(store: sharedStore).refresh()
+        KeychainUpgradeNotice.recordIfLoaded()
+        let mainMenu = MenuBarMijiaApp.makeMainMenu()
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = mainMenu.items.last?.submenu
+        // The menu-bar item, its label, tooltip, long press and panel all live in the AppKit
+        // controller now (#56), so there is no `MenuBarExtra` scene left to host.
+        HotkeyAndNotificationManager.shared.start(with: sharedStore)
+        SystemActivityMonitor.shared.start(with: sharedStore)
+        CameraLivePanelController.shared.install(with: sharedStore)
+        Task.detached(priority: .utility) {
+            await UpgradeCleanup150.run(environment: UpgradeCleanup150.Environment(
+                clearSpotlight: {
+                    guard Bundle.main.bundleURL.pathExtension == "app" else { return true }
+                    do {
+                        try await CSSearchableIndex.default().deleteAllSearchableItems()
+                        return true
+                    } catch {
+                        Logger(subsystem: "com.jryang1997.MenuBarMijia", category: "UpgradeCleanup150")
+                            .notice("1.5.0 Spotlight cleanup failed: \(error.localizedDescription, privacy: .public)")
+                        return false
+                    }
+                }
+            ))
+        }
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        bootstrapIfNeeded()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
+        bootstrapIfNeeded()
         URLCommandHandler.shared.enqueue(urls)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

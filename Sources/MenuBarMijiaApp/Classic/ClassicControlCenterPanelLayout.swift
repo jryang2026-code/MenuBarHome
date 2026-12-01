@@ -223,23 +223,15 @@ extension ClassicControlCenterPanel {
         }
     }
 
-    /// "All": 常用 + habit-frequent first, then remaining online devices ranked
-    /// by habit & active state. Offline/unpowered devices sink into the bottom drawer outside edit mode.
-    var pageSections: [PageSection] {
-        let order = currentOrder
-        let habitOrder = prioritySnapshot?.habitOrder ?? store.userHabitMemory.usageOrder()
-        let activeState: (SmartDevice) -> Bool = { device in
-            prioritySnapshot?.activeByDeviceId[device.id] ?? store.presentsAsActive(device)
-        }
-        func prioritized(_ devices: [SmartDevice]) -> [SmartDevice] {
-            PanelDeviceOrganizer.prioritizePool(
-                devices,
-                habitOrder: habitOrder,
-                customOrder: order,
-                isActive: activeState
-            )
-        }
+    struct PartitionedPageSections {
+        let sections: [PageSection]
+        let offlineDevices: [SmartDevice]
+    }
 
+    /// Computes both the prioritized online sections and the offline partition in a single
+    /// `PanelDeviceOrganizer.partition` pass so `classicDeviceLayoutState` never re-partitions.
+    func buildPartitionedPageSections() -> PartitionedPageSections {
+        let order = currentOrder
         if isEditingLayout {
             var editSections: [PageSection] = []
             let editPool: [SmartDevice]
@@ -257,7 +249,20 @@ extension ClassicControlCenterPanel {
                 orderFn: { DeviceLayoutPrefs.apply(order: order, to: $0) },
                 into: &editSections
             )
-            return editSections
+            return PartitionedPageSections(sections: editSections, offlineDevices: [])
+        }
+
+        let habitOrder = prioritySnapshot?.habitOrder ?? store.userHabitMemory.usageOrder()
+        let activeState: (SmartDevice) -> Bool = { device in
+            prioritySnapshot?.activeByDeviceId[device.id] ?? store.presentsAsActive(device)
+        }
+        func prioritized(_ devices: [SmartDevice]) -> [SmartDevice] {
+            PanelDeviceOrganizer.prioritizePool(
+                devices,
+                habitOrder: habitOrder,
+                customOrder: order,
+                isActive: activeState
+            )
         }
 
         let partition = PanelDeviceOrganizer.partition(store.visibleDevices, customOrder: order)
@@ -291,21 +296,25 @@ extension ClassicControlCenterPanel {
         }
 
         appendClassicRestSections(from: pool, orderFn: prioritized, into: &sections)
-        return sections
+        return PartitionedPageSections(sections: sections, offlineDevices: partition.offline)
     }
 
-    var classicDeviceLayoutState: ClassicDeviceLayoutState {
-        let rawSections = pageSections
+    /// "All": 常用 + habit-frequent first, then remaining online devices ranked
+    /// by habit & active state. Offline/unpowered devices sink into the bottom drawer outside edit mode.
+    var pageSections: [PageSection] {
+        buildPartitionedPageSections().sections
+    }
+
+    func buildClassicDeviceLayoutState(from built: PartitionedPageSections) -> ClassicDeviceLayoutState {
         if isEditingLayout {
             return ClassicDeviceLayoutState(
-                sections: rawSections,
+                sections: built.sections,
                 showsLongTailControl: false,
                 hiddenOnlineCount: 0,
                 offlineDevices: []
             )
         }
-        let partition = PanelDeviceOrganizer.partition(store.visibleDevices, customOrder: currentOrder)
-        let allOrderedOnline = rawSections.flatMap(\.devices)
+        let allOrderedOnline = built.sections.flatMap(\.devices)
         let keepIds = Set([store.focusedDeviceId, store.expandedDeviceId].compactMap { $0 })
         let slice = PanelDeviceOrganizer.overviewSlice(
             orderedOnline: allOrderedOnline,
@@ -316,7 +325,7 @@ extension ClassicControlCenterPanel {
             slotSize: { tileSize($0).overviewSlotSize }
         )
         let visibleSet = Set(slice.visible.map(\.id))
-        let slicedSections: [PageSection] = rawSections.compactMap { section in
+        let slicedSections: [PageSection] = built.sections.compactMap { section in
             let visibleDevices = section.devices.filter { visibleSet.contains($0.id) }
             guard !visibleDevices.isEmpty else { return nil }
             return PageSection(
@@ -329,8 +338,12 @@ extension ClassicControlCenterPanel {
             sections: slicedSections,
             showsLongTailControl: slice.showsLongTailControl,
             hiddenOnlineCount: slice.hiddenCount,
-            offlineDevices: partition.offline
+            offlineDevices: built.offlineDevices
         )
+    }
+
+    var classicDeviceLayoutState: ClassicDeviceLayoutState {
+        buildClassicDeviceLayoutState(from: buildPartitionedPageSections())
     }
 
     private func appendClassicRestSections(

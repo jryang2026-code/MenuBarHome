@@ -1,6 +1,55 @@
 import SwiftUI
 import AppKit
 import MijiaCore
+import os
+
+/// Small bounded thread-safe cache keyed on the raw JSON string stored in `UserDefaults` /
+/// `@AppStorage`, eliminating repeated `JSONDecoder` allocations during SwiftUI `body` passes
+/// and search keystrokes while invalidating automatically whenever the raw string changes.
+final class RawJSONDecodeCache<Value: Sendable>: Sendable {
+    private struct State: Sendable {
+        var entries: [String: Value] = [:]
+        var order: [String] = []
+        var decodeCount: Int = 0
+    }
+
+    private let capacity: Int
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+
+    init(capacity: Int = 8) {
+        self.capacity = max(1, capacity)
+    }
+
+    func value(for raw: String, decode: (String) -> Value) -> Value {
+        if let cached = lock.withLock({ $0.entries[raw] }) {
+            return cached
+        }
+        let decoded = decode(raw)
+        lock.withLock { state in
+            if state.entries[raw] != nil { return }
+            if state.order.count >= capacity, let evicted = state.order.first {
+                state.order.removeFirst()
+                state.entries.removeValue(forKey: evicted)
+            }
+            state.entries[raw] = decoded
+            state.order.append(raw)
+            state.decodeCount &+= 1
+        }
+        return decoded
+    }
+
+    var decodeCount: Int {
+        lock.withLock { $0.decodeCount }
+    }
+
+    func reset() {
+        lock.withLock { state in
+            state.entries.removeAll(keepingCapacity: false)
+            state.order.removeAll(keepingCapacity: false)
+            state.decodeCount = 0
+        }
+    }
+}
 
 /// Per-device card size picked from the card's context menu.
 public enum TileSize: String, CaseIterable, Identifiable, Sendable {
@@ -44,11 +93,16 @@ public enum TileSize: String, CaseIterable, Identifiable, Sendable {
 /// Stores `[deviceId: TileSize]` as JSON under one defaults key so views can observe it with `@AppStorage`.
 public enum DeviceLayoutPrefs {
     public static let storageKey = ViewPreferenceKeys.tileSizes
+    static let sizeCache = RawJSONDecodeCache<[String: TileSize]>()
+    static let orderCache = RawJSONDecodeCache<[String]>()
 
     public static func decode(_ raw: String) -> [String: TileSize] {
-        guard let data = raw.data(using: .utf8),
-              let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
-        return dict.compactMapValues(TileSize.init(rawValue:))
+        guard !raw.isEmpty, raw != "{}" else { return [:] }
+        return sizeCache.value(for: raw) { raw in
+            guard let data = raw.data(using: .utf8),
+                  let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+            return dict.compactMapValues(TileSize.init(rawValue:))
+        }
     }
 
     public static func encode(_ sizes: [String: TileSize]) -> String {
@@ -87,9 +141,12 @@ extension DeviceLayoutPrefs {
     public static let orderKey = ViewPreferenceKeys.customOrder
 
     public static func decodeOrder(_ raw: String) -> [String] {
-        guard let data = raw.data(using: .utf8),
-              let ids = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return ids
+        guard !raw.isEmpty, raw != "[]" else { return [] }
+        return orderCache.value(for: raw) { raw in
+            guard let data = raw.data(using: .utf8),
+                  let ids = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+            return ids
+        }
     }
 
     public static func encodeOrder(_ ids: [String]) -> String {
@@ -140,9 +197,14 @@ public enum DeviceAliasPrefs {
     /// `[deviceId: display name]`; local to this app, the Mi Home name is untouched.
     public static let aliasesKey = ViewPreferenceKeys.deviceAliases
     public static let collapsedSectionsKey = "device_groups_collapsed"
+    static let mapCache = RawJSONDecodeCache<[String: String]>()
+    static let setCache = RawJSONDecodeCache<Set<String>>()
 
     public static func map(_ raw: String) -> [String: String] {
-        (try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))) ?? [:]
+        guard !raw.isEmpty, raw != "{}" else { return [:] }
+        return mapCache.value(for: raw) { raw in
+            (try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))) ?? [:]
+        }
     }
 
     public static func encode(_ map: [String: String]) -> String {
@@ -150,7 +212,10 @@ public enum DeviceAliasPrefs {
     }
 
     public static func set(_ raw: String) -> Set<String> {
-        Set((try? JSONDecoder().decode([String].self, from: Data(raw.utf8))) ?? [])
+        guard !raw.isEmpty, raw != "[]" else { return [] }
+        return setCache.value(for: raw) { raw in
+            Set((try? JSONDecoder().decode([String].self, from: Data(raw.utf8))) ?? [])
+        }
     }
 
     public static func encode(_ set: Set<String>) -> String {
@@ -168,9 +233,14 @@ public enum DeviceAliasPrefs {
 public enum RoomPrefs {
     public static let aliasesKey = "room_aliases"
     public static let orderKey = "room_custom_order"
+    static let aliasesCache = RawJSONDecodeCache<[String: String]>()
+    static let orderCache = RawJSONDecodeCache<[String]>()
 
     public static func decodeAliases(_ raw: String) -> [String: String] {
-        (try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))) ?? [:]
+        guard !raw.isEmpty, raw != "{}" else { return [:] }
+        return aliasesCache.value(for: raw) { raw in
+            (try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))) ?? [:]
+        }
     }
 
     public static func encodeAliases(_ aliases: [String: String]) -> String {
@@ -179,7 +249,10 @@ public enum RoomPrefs {
     }
 
     public static func decodeOrder(_ raw: String) -> [String] {
-        (try? JSONDecoder().decode([String].self, from: Data(raw.utf8))) ?? []
+        guard !raw.isEmpty, raw != "[]" else { return [] }
+        return orderCache.value(for: raw) { raw in
+            (try? JSONDecoder().decode([String].self, from: Data(raw.utf8))) ?? []
+        }
     }
 
     public static func encodeOrder(_ ids: [String]) -> String {

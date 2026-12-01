@@ -187,10 +187,12 @@ struct PanelLayersAndWarmUnloadTests {
 
         var now: TimeInterval = 100
         var scheduled: [(deadline: TimeInterval, delay: TimeInterval, work: DispatchWorkItem)] = []
+        var reclaimCalls = 0
         controller.statusItemUptime = { now }
         controller.warmUnloadScheduler = { delay, work in
             scheduled.append((now + delay, delay, work))
         }
+        controller.reclaimMemory = { reclaimCalls += 1 }
         controller.install(with: store)
         defer { controller.uninstall() }
 
@@ -231,6 +233,7 @@ struct PanelLayersAndWarmUnloadTests {
         #expect(panel.contentView == nil, "hosting tree is released after 45 s hidden")
         #expect(controller.hostedPanelTheme == nil)
         #expect(controller.isWarmUnloadPending == false)
+        #expect(reclaimCalls == 1, "45 s warm unload triggers malloc_zone_pressure_relief")
 
         // Next show recreates the hosting tree and preserves #474 text-input activation & focus.
         var activations = 0
@@ -257,9 +260,11 @@ struct PanelLayersAndWarmUnloadTests {
         let controller = MenuBarPanelController(userDefaults: defaults)
         controller.presentsActively = false
         var scheduled: [DispatchWorkItem] = []
+        var reclaimCalls = 0
         controller.warmUnloadScheduler = { _, work in
             scheduled.append(work)
         }
+        controller.reclaimMemory = { reclaimCalls += 1 }
         controller.install(with: store)
         defer { controller.uninstall() }
 
@@ -285,6 +290,7 @@ struct PanelLayersAndWarmUnloadTests {
         #expect(controller.hostedPanelTheme == nil)
         #expect(controller.isWarmUnloadPending == false)
         #expect(scheduled.last?.isCancelled == true)
+        #expect(reclaimCalls == 1)
 
         // Re-show, hide again, and verify .critical also unloads immediately.
         controller.showPanel()
@@ -293,6 +299,7 @@ struct PanelLayersAndWarmUnloadTests {
         controller.handleMemoryPressure(eventMask: .critical)
         #expect(panel.contentView == nil)
         #expect(controller.hostedPanelTheme == nil)
+        #expect(reclaimCalls == 2)
     }
 }
 }

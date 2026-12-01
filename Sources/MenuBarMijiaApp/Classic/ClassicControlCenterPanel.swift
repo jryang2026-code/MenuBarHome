@@ -39,8 +39,6 @@ public struct ClassicControlCenterPanel: View {
     /// its pills span a pinned 全部 and a clipped ScrollView, where one lens would be cut off mid-flight.
     @Namespace var filterLens
     @Environment(\.effectiveReduceTransparency) var reduceTransparency
-    /// Opens the ⌘, Settings window; the popover no longer hosts the long form (#42).
-    @Environment(\.openSettings) var openSettings
     /// Flips with the menu-bar window so the room strip re-centers on every open.
     @State var isPresented = false
     /// Re-centers the active room pill when the user taps an already-selected pill after scrolling.
@@ -264,7 +262,6 @@ public struct ClassicControlCenterPanel: View {
     }
 
     private func handlePanelAppear() {
-        SettingsWindowOpener.shared.open = { openSettings() }
         syncMenuBarWindowSize()
         prioritySnapshot = .capture(from: store)
         isPresented = true
@@ -442,22 +439,24 @@ public struct ClassicControlCenterPanel: View {
 
     func revealClassicDeviceIfNeeded(_ deviceId: String?) {
         guard let deviceId, !isEditingLayout else { return }
-        let partition = PanelDeviceOrganizer.partition(store.visibleDevices, customOrder: currentOrder)
-        if partition.offline.contains(where: { $0.id == deviceId }), !isOfflineDrawerExpanded {
+        let built = buildPartitionedPageSections()
+        if built.offlineDevices.contains(where: { $0.id == deviceId }), !isOfflineDrawerExpanded {
             withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { isOfflineDrawerExpanded = true }
             return
         }
-        if partition.online.contains(where: { $0.id == deviceId }), !isLongTailExpanded {
+        let orderedOnline = built.sections.flatMap(\.devices)
+        if orderedOnline.contains(where: { $0.id == deviceId }), !isLongTailExpanded {
             let unkeptSlice = PanelDeviceOrganizer.overviewSlice(
-                orderedOnline: pageSections.flatMap(\.devices),
+                orderedOnline: orderedOnline,
                 listCut: store.listCut,
                 isExpanded: isLongTailExpanded,
                 keepingVisibleIds: [],
                 pinnedIds: store.favoriteDeviceIds,
                 slotSize: { tileSize($0).overviewSlotSize }
             )
+            let layoutState = buildClassicDeviceLayoutState(from: built)
             let isInCurrentOverview = unkeptSlice.visible.contains(where: { $0.id == deviceId })
-                && classicDeviceLayoutState.sections.flatMap(\.devices).contains(where: { $0.id == deviceId })
+                && layoutState.sections.flatMap(\.devices).contains(where: { $0.id == deviceId })
             if !isInCurrentOverview {
                 withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { isLongTailExpanded = true }
             }
@@ -525,8 +524,10 @@ public struct ClassicControlCenterPanel: View {
     private var deviceGrid: some View {
         Group {
             ScrollViewReader { scrollProxy in
-                let layoutState = classicDeviceLayoutState
-                let quickIndex = classicQuickIndexOrder(layoutState)
+                let isSearching = search.isSearching
+                let activeSearchResults = isSearching ? searchResults : []
+                let layoutState = isSearching ? nil : classicDeviceLayoutState
+                let quickIndex = classicQuickIndexOrder(layoutState: layoutState, searchResults: activeSearchResults)
                 let quickIndexMap = quickIndex.badges
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -534,11 +535,11 @@ public struct ClassicControlCenterPanel: View {
                             scrollPreface
                         }
                         VStack(alignment: .leading, spacing: ClassicDesign.Space.m) {
-                            if search.isSearching {
-                                searchResultsList(results: searchResults)
+                            if isSearching {
+                                searchResultsList(results: activeSearchResults)
                             } else if store.visibleDevices.isEmpty {
                                 emptyStateView
-                            } else {
+                            } else if let layoutState {
                                 ForEach(layoutState.sections) { section in
                                     if section.title != nil {
                                         groupHeader(section)
@@ -633,8 +634,11 @@ public struct ClassicControlCenterPanel: View {
         }
     }
 
-    private func classicQuickIndexOrder(_ layoutState: ClassicDeviceLayoutState) -> PanelQuickIndexOrder {
-        if search.isSearching {
+    private func classicQuickIndexOrder(
+        layoutState: ClassicDeviceLayoutState?,
+        searchResults: [SmartDevice]
+    ) -> PanelQuickIndexOrder {
+        guard let layoutState else {
             return PanelQuickIndexOrder(deviceIds: searchResults.map(\.id))
         }
         var ids = layoutState.sections
