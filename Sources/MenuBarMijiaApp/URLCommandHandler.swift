@@ -12,26 +12,46 @@ import MijiaCore
 final class URLCommandHandler {
     static let shared = URLCommandHandler()
 
+    private struct DeviceTarget {
+        let id: String
+        let name: String
+        let roomName: String
+        let isMomentaryButton: Bool
+        let isActiveOn: Bool
+
+        init(_ device: SmartDevice) {
+            self.id = device.id
+            self.name = device.name
+            self.roomName = device.roomName
+            self.isMomentaryButton = device.isMomentaryButton
+            self.isActiveOn = device.isActiveOn
+        }
+    }
+
+    private enum DeviceAction {
+        case toggle
+        case power(Bool)
+        case brightness(Int)
+        case colorTemp(Int)
+        case temperature(Double)
+        case fan(Int?, String?)
+        case coverPosition(Int)
+        case volume(Int)
+        case mute(Bool)
+        case mediaPlayPause
+        case focus
+    }
+
     private enum Resolved {
-        case toggle(SmartDevice)
+        case device(DeviceTarget, DeviceAction)
         case scene(HomeScene)
         case builtInScene(BuiltInURLScene)
-        case power(SmartDevice, Bool)
-        case brightness(SmartDevice, Int)
-        case colorTemp(SmartDevice, Int)
-        case temperature(SmartDevice, Double)
-        case fan(SmartDevice, Int?, String?)
-        case coverPosition(SmartDevice, Int)
-        case volume(SmartDevice, Int)
-        case mute(SmartDevice, Bool)
-        case mediaPlayPause(SmartDevice)
-        case focus(SmartDevice)
         case focusRoom(RoomArea)
 
         /// Navigation-only commands run without the external-link confirmation sheet.
         var controlsDevice: Bool {
             switch self {
-            case .focus, .focusRoom: return false
+            case .device(_, .focus), .focusRoom: return false
             default: return true
             }
         }
@@ -172,7 +192,7 @@ final class URLCommandHandler {
             }) else {
                 return nil
             }
-            return .toggle(device)
+            return .device(DeviceTarget(device), .toggle)
         case .scene(let name):
             if name.lowercased().hasPrefix("quick:"),
                let builtIn = BuiltInURLScene.resolve(name) {
@@ -189,27 +209,25 @@ final class URLCommandHandler {
             }
             return nil
         case .power(let deviceId, let isOn):
-            guard let device = Self.device(deviceId, in: store) else { return nil }
-            return .power(device, isOn)
+            return Self.device(deviceId, in: store).map { .device(DeviceTarget($0), .power(isOn)) }
         case .brightness(let deviceId, let percent):
-            guard let device = Self.device(deviceId, in: store) else { return nil }
-            return .brightness(device, percent)
+            return Self.device(deviceId, in: store).map { .device(DeviceTarget($0), .brightness(percent)) }
         case .colorTemp(let deviceId, let kelvin):
-            guard let device = Self.device(deviceId, in: store) else { return nil }
-            return .colorTemp(device, kelvin)
+            return Self.device(deviceId, in: store).map { .device(DeviceTarget($0), .colorTemp(kelvin)) }
         case .temperature(let deviceId, let celsius):
-            guard let device = Self.device(deviceId, in: store) else { return nil }
-            return .temperature(device, celsius)
+            return Self.device(deviceId, in: store).map { .device(DeviceTarget($0), .temperature(celsius)) }
         case .fan(let deviceId, let percent, let preset):
-            guard let device = Self.device(deviceId, in: store) else { return nil }
-            return .fan(device, percent, preset)
-        case .coverPosition(let id, let pct): return Self.device(id, in: store).map { .coverPosition($0, pct) }
-        case .volume(let id, let pct): return Self.device(id, in: store).map { .volume($0, pct) }
-        case .mute(let id, let muted): return Self.device(id, in: store).map { .mute($0, muted) }
-        case .mediaPlayPause(let id): return Self.device(id, in: store).map { .mediaPlayPause($0) }
+            return Self.device(deviceId, in: store).map { .device(DeviceTarget($0), .fan(percent, preset)) }
+        case .coverPosition(let id, let pct):
+            return Self.device(id, in: store).map { .device(DeviceTarget($0), .coverPosition(pct)) }
+        case .volume(let id, let pct):
+            return Self.device(id, in: store).map { .device(DeviceTarget($0), .volume(pct)) }
+        case .mute(let id, let muted):
+            return Self.device(id, in: store).map { .device(DeviceTarget($0), .mute(muted)) }
+        case .mediaPlayPause(let id):
+            return Self.device(id, in: store).map { .device(DeviceTarget($0), .mediaPlayPause) }
         case .focus(let deviceId):
-            guard let device = Self.device(deviceId, in: store) else { return nil }
-            return .focus(device)
+            return Self.device(deviceId, in: store).map { .device(DeviceTarget($0), .focus) }
         case .focusRoom(let roomId):
             guard let room = store.rooms.first(where: { $0.id == roomId }) else { return nil }
             return .focusRoom(room)
@@ -224,11 +242,8 @@ final class URLCommandHandler {
 
     private func resolvedCapabilityRejectionMessage(for resolved: Resolved, store: HomeStore) -> String? {
         switch resolved {
-        case .toggle(let device), .power(let device, _), .brightness(let device, _),
-             .colorTemp(let device, _), .temperature(let device, _), .fan(let device, _, _),
-             .coverPosition(let device, _), .volume(let device, _), .mute(let device, _),
-             .mediaPlayPause(let device), .focus(let device):
-            return store.capabilityControlRejectionMessage(forDeviceId: device.id)
+        case .device(let target, _):
+            return store.capabilityControlRejectionMessage(forDeviceId: target.id)
         case .focusRoom:
             // Navigating to a room writes nothing, so the capability gate has nothing to refuse.
             return nil
@@ -260,7 +275,20 @@ final class URLCommandHandler {
 
     private func description(for resolved: Resolved) -> String {
         switch resolved {
-        case .toggle(let device):
+        case .device(let target, let action):
+            return description(for: target, action: action)
+        case .scene(let scene):
+            return L10n.format("触发场景「%@」", "Run scene \"%@\"", scene.name)
+        case .builtInScene(let builtIn):
+            return L10n.format("执行快捷动作「%@」", "Run quick action \"%@\"", builtIn.displayTitle)
+        case .focusRoom(let room):
+            return L10n.format("打开「%@」房间", "Open room \"%@\"", L10n.displayRoomName(room.name))
+        }
+    }
+
+    private func description(for device: DeviceTarget, action: DeviceAction) -> String {
+        switch action {
+        case .toggle:
             let verb: String
             if device.isMomentaryButton {
                 verb = L10n.tr("触发", "Trigger")
@@ -277,15 +305,11 @@ final class URLCommandHandler {
                 device.name,
                 room
             )
-        case .scene(let scene):
-            return L10n.format("触发场景「%@」", "Run scene \"%@\"", scene.name)
-        case .builtInScene(let builtIn):
-            return L10n.format("执行快捷动作「%@」", "Run quick action \"%@\"", builtIn.displayTitle)
-        case .power(let device, let isOn):
+        case .power(let isOn):
             let room = L10n.displayRoomName(device.roomName)
             let verb = isOn ? L10n.tr("打开", "Turn on") : L10n.tr("关闭", "Turn off")
             return L10n.format("%@「%@」（%@）", "%@ \"%@\" (%@)", verb, device.name, room)
-        case .brightness(let device, let percent):
+        case .brightness(let percent):
             let room = L10n.displayRoomName(device.roomName)
             if percent == 0 {
                 return L10n.format("关闭「%@」（%@）", "Turn off \"%@\" (%@)", device.name, room)
@@ -294,15 +318,15 @@ final class URLCommandHandler {
                 "把\(device.name)亮度调到 \(percent)%（\(room)）",
                 "Set \(device.name) brightness to \(percent)% (\(room))"
             )
-        case .colorTemp(let device, let kelvin):
+        case .colorTemp(let kelvin):
             return L10n.tr(
                 "把\(device.name)色温调到 \(kelvin)K",
                 "Set \(device.name) colour temperature to \(kelvin)K"
             )
-        case .temperature(let device, let celsius):
+        case .temperature(let celsius):
             let text = IntentReply.formatTemperature(celsius)
             return L10n.tr("把\(device.name)温度调到 \(text)°C", "Set \(device.name) to \(text) °C")
-        case .fan(let device, let percent, let preset):
+        case .fan(let percent, let preset):
             if let percent {
                 return L10n.tr(
                     "把\(device.name)风速调到 \(percent)%",
@@ -313,18 +337,16 @@ final class URLCommandHandler {
                 "把\(device.name)风速切换到「\(preset ?? "")」",
                 "Set \(device.name) fan mode to \"\(preset ?? "")\""
             )
-        case .coverPosition(let device, let percent):
+        case .coverPosition(let percent):
             return L10n.tr("把\(device.name)位置调到 \(percent)%", "Set \(device.name) position to \(percent)%")
-        case .volume(let device, let percent):
+        case .volume(let percent):
             return L10n.tr("把\(device.name)音量调到 \(percent)%", "Set \(device.name) volume to \(percent)%")
-        case .mute(let device, let isMuted):
+        case .mute(let isMuted):
             return isMuted ? L10n.format("将「%@」静音", "Mute \"%@\"", device.name) : L10n.format("取消「%@」静音", "Unmute \"%@\"", device.name)
-        case .mediaPlayPause(let device):
+        case .mediaPlayPause:
             return L10n.format("切换「%@」播放/暂停", "Toggle play/pause on \"%@\"", device.name)
-        case .focus(let device):
+        case .focus:
             return L10n.format("打开「%@」详情", "Open \"%@\" details", device.name)
-        case .focusRoom(let room):
-            return L10n.format("打开「%@」房间", "Open room \"%@\"", L10n.displayRoomName(room.name))
         }
     }
 
@@ -354,9 +376,55 @@ final class URLCommandHandler {
         store: HomeStore
     ) async {
         switch resolved {
-        case .toggle(let snapshot):
-            guard let device = store.devices.first(where: { $0.id == snapshot.id }) else {
-                let message = store.capabilityControlRejectionMessage(forDeviceId: snapshot.id)
+        case .device(let target, let action):
+            await executeDeviceAction(action, target: target, didConfirm: didConfirm, store: store)
+        case .scene(let snapshot):
+            if let rejection = store.capabilitySceneControlRejectionMessage(forSceneIdOrName: snapshot.id) {
+                finish(rejection, isError: true, store: store)
+                return
+            }
+            guard let scene = store.visibleScenes.first(where: { $0.id == snapshot.id }) else {
+                let message = L10n.tr("场景已不在列表中", "The scene is no longer available")
+                finish(message, isError: true, store: store)
+                return
+            }
+            let succeeded = await store.triggerScene(scene).value
+            let message = succeeded
+                ? L10n.format("已触发场景：%@", "Activated scene: %@", scene.name)
+                : L10n.format("场景「%@」执行失败", "Scene \"%@\" failed", scene.name)
+            // `triggerScene` already reports success/failure through the store toast; only mirror it
+            // to the notification banner so an external trigger is visible.
+            HotkeyAndNotificationManager.shared.deliverExternalActionNotification(
+                title: L10n.tr("MenuBarHome 外部链接", "MenuBarHome external link"),
+                body: message
+            )
+        case .builtInScene(let builtIn):
+            let outcome = await store.executeBuiltInURLScene(builtIn)
+            finish(outcome.message, isError: outcome.isError, store: store)
+        case .focusRoom(let room):
+            if store.isControlBlockedByScreenLock {
+                finish(store.screenLockBlockedMessage, isError: true, store: store)
+                return
+            }
+            _ = store.selectRoom(room.id)
+            finish(
+                L10n.format("已切换到「%@」", "Showing \"%@\"", L10n.displayRoomName(room.name)),
+                store: store
+            )
+            openMenuBarWindowIfNeeded()
+        }
+    }
+
+    private func executeDeviceAction(
+        _ action: DeviceAction,
+        target: DeviceTarget,
+        didConfirm: Bool,
+        store: HomeStore
+    ) async {
+        switch action {
+        case .toggle:
+            guard let device = store.devices.first(where: { $0.id == target.id }) else {
+                let message = store.capabilityControlRejectionMessage(forDeviceId: target.id)
                     ?? L10n.tr("设备已不在面板中", "The device is no longer available")
                 finish(message, isError: true, store: store)
                 return
@@ -373,7 +441,7 @@ final class URLCommandHandler {
             // When the user explicitly approved "Turn off X" or "Turn on X" on the confirmation
             // sheet and a poll already flipped the device into that state while the sheet was open,
             // calling `togglePrimary` would reverse the action the user just confirmed.
-            if didConfirm, !isMomentary, device.isActiveOn != snapshot.isActiveOn {
+            if didConfirm, !isMomentary, device.isActiveOn != target.isActiveOn {
                 finish(
                     device.isActiveOn
                         ? L10n.format("%@ 已经开启", "%@ is already on", device.name)
@@ -428,73 +496,39 @@ final class URLCommandHandler {
                     : L10n.format("已关闭 %@", "Turned off %@", device.name),
                 store: store
             )
-        case .scene(let snapshot):
-            if let rejection = store.capabilitySceneControlRejectionMessage(forSceneIdOrName: snapshot.id) {
-                finish(rejection, isError: true, store: store)
-                return
-            }
-            guard let scene = store.visibleScenes.first(where: { $0.id == snapshot.id }) else {
-                let message = L10n.tr("场景已不在列表中", "The scene is no longer available")
-                finish(message, isError: true, store: store)
-                return
-            }
-            let succeeded = await store.triggerScene(scene).value
-            let message = succeeded
-                ? L10n.format("已触发场景：%@", "Activated scene: %@", scene.name)
-                : L10n.format("场景「%@」执行失败", "Scene \"%@\" failed", scene.name)
-            // `triggerScene` already reports success/failure through the store toast; only mirror it
-            // to the notification banner so an external trigger is visible.
-            HotkeyAndNotificationManager.shared.deliverExternalActionNotification(
-                title: L10n.tr("MenuBarHome 外部链接", "MenuBarHome external link"),
-                body: message
-            )
-        case .builtInScene(let builtIn):
-            let outcome = await store.executeBuiltInURLScene(builtIn)
+        case .power(let isOn):
+            let outcome = await store.executeURLPower(deviceId: target.id, isOn: isOn)
             finish(outcome.message, isError: outcome.isError, store: store)
-        case .power(let device, let isOn):
-            let outcome = await store.executeURLPower(deviceId: device.id, isOn: isOn)
+        case .brightness(let percent):
+            let outcome = await store.executeURLBrightness(deviceId: target.id, percent: percent)
             finish(outcome.message, isError: outcome.isError, store: store)
-        case .brightness(let device, let percent):
-            let outcome = await store.executeURLBrightness(deviceId: device.id, percent: percent)
+        case .colorTemp(let kelvin):
+            let outcome = await store.executeURLColorTemp(deviceId: target.id, kelvin: kelvin)
             finish(outcome.message, isError: outcome.isError, store: store)
-        case .colorTemp(let device, let kelvin):
-            let outcome = await store.executeURLColorTemp(deviceId: device.id, kelvin: kelvin)
+        case .temperature(let celsius):
+            let outcome = await store.executeURLTemperature(deviceId: target.id, celsius: celsius)
             finish(outcome.message, isError: outcome.isError, store: store)
-        case .temperature(let device, let celsius):
-            let outcome = await store.executeURLTemperature(deviceId: device.id, celsius: celsius)
+        case .fan(let percent, let preset):
+            let outcome = await store.executeURLFan(deviceId: target.id, percent: percent, preset: preset)
             finish(outcome.message, isError: outcome.isError, store: store)
-        case .fan(let device, let percent, let preset):
-            let outcome = await store.executeURLFan(deviceId: device.id, percent: percent, preset: preset)
+        case .coverPosition(let percent):
+            let outcome = await store.executeURLCoverPosition(deviceId: target.id, percent: percent)
             finish(outcome.message, isError: outcome.isError, store: store)
-        case .coverPosition(let d, let p):
-            let o = await store.executeURLCoverPosition(deviceId: d.id, percent: p)
-            finish(o.message, isError: o.isError, store: store)
-        case .volume(let d, let p):
-            let o = await store.executeURLVolume(deviceId: d.id, percent: p)
-            finish(o.message, isError: o.isError, store: store)
-        case .mute(let d, let m):
-            let o = await store.executeURLMute(deviceId: d.id, isMuted: m)
-            finish(o.message, isError: o.isError, store: store)
-        case .mediaPlayPause(let d):
-            let o = await store.executeURLMediaPlayPause(deviceId: d.id)
-            finish(o.message, isError: o.isError, store: store)
-        case .focus(let device):
-            let outcome = store.focusURLDevice(deviceId: device.id)
+        case .volume(let percent):
+            let outcome = await store.executeURLVolume(deviceId: target.id, percent: percent)
+            finish(outcome.message, isError: outcome.isError, store: store)
+        case .mute(let isMuted):
+            let outcome = await store.executeURLMute(deviceId: target.id, isMuted: isMuted)
+            finish(outcome.message, isError: outcome.isError, store: store)
+        case .mediaPlayPause:
+            let outcome = await store.executeURLMediaPlayPause(deviceId: target.id)
+            finish(outcome.message, isError: outcome.isError, store: store)
+        case .focus:
+            let outcome = store.focusURLDevice(deviceId: target.id)
             finish(outcome.message, isError: outcome.isError, store: store)
             if !outcome.isError {
                 openMenuBarWindowIfNeeded()
             }
-        case .focusRoom(let room):
-            if store.isControlBlockedByScreenLock {
-                finish(store.screenLockBlockedMessage, isError: true, store: store)
-                return
-            }
-            _ = store.selectRoom(room.id)
-            finish(
-                L10n.format("已切换到「%@」", "Showing \"%@\"", L10n.displayRoomName(room.name)),
-                store: store
-            )
-            openMenuBarWindowIfNeeded()
         }
     }
 
