@@ -99,6 +99,34 @@ struct PanelControlGestureTests {
         #expect(!repeated)
     }
 
+    @Test("CoverDetailDrawer slider ignores relative steps when position is nil and allows them once known or drafted")
+    func coverDetailDrawerSliderRelativeStepGuardsUnknownPosition() {
+        let unknownAllows = CoverDetailDrawer.allowsSliderRelativeStep(positionPercent: nil, draft: nil)
+        #expect(!unknownAllows)
+        #expect(ClassicLiquidGlassSlider.relativeStepValue(
+            from: 0, by: 1, in: 0...100, step: 1, allowsRelativeStep: unknownAllows
+        ) == nil)
+        #expect(ClassicLiquidGlassSlider.relativeStepValue(
+            from: 0, by: -1, in: 0...100, step: 1, allowsRelativeStep: unknownAllows
+        ) == nil)
+
+        let knownAllows = CoverDetailDrawer.allowsSliderRelativeStep(positionPercent: 40, draft: nil)
+        #expect(knownAllows)
+        #expect(ClassicLiquidGlassSlider.relativeStepValue(
+            from: 40, by: 1, in: 0...100, step: 1, allowsRelativeStep: knownAllows
+        ) == 41)
+        #expect(ClassicLiquidGlassSlider.relativeStepValue(
+            from: 40, by: -1, in: 0...100, step: 1, allowsRelativeStep: knownAllows
+        ) == 39)
+
+        // Once the user picks an explicit draft position on a nil-position cover, stepping from that draft works.
+        let draftedAllows = CoverDetailDrawer.allowsSliderRelativeStep(positionPercent: nil, draft: 60)
+        #expect(draftedAllows)
+        #expect(ClassicLiquidGlassSlider.relativeStepValue(
+            from: 60, by: 1, in: 0...100, step: 1, allowsRelativeStep: draftedAllows
+        ) == 61)
+    }
+
     private func makeStore() async throws -> (HomeStore, MockHomeProvider, SmartDevice) {
         let socket = Self.device(.plug(PlugSpec(switchEntityId: "switch.socket", isOn: false, powerWritable: true)))
         let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [socket], scenes: []))

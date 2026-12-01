@@ -73,7 +73,7 @@ extension HomeStore {
         case .tv(let s) where s.volumeWritable:
             setSpeakerVolume(dev.id, percent: max(0, min(100, s.volumePercent + delta * 10)))
         case .cover(let s) where s.positionWritable:
-            let current = s.positionPercent ?? 0
+            guard let current = s.positionPercent else { return }
             setCoverPosition(dev.id, percent: max(0, min(100, current + delta * 10)))
         default:
             if delta < 0 {

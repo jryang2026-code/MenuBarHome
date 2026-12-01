@@ -456,4 +456,161 @@ struct CoverDeviceTests {
         #expect(store.expandedDeviceId == "ha_dual#cover.drape")
         #expect(await mock.executedCommands.isEmpty)
     }
+
+    @Test("Cover relative step does nothing when position is nil while known-position step, absolute controls, and light brightness stay unchanged", .timeLimit(.minutes(1)))
+    @MainActor
+    func coverRelativeStepGuardsUnknownPosition() async throws {
+        let unknownCover = SmartDevice(
+            id: "curtain_unknown",
+            name: "未知位置窗帘",
+            roomId: "living",
+            roomName: "客厅",
+            model: "lumi.curtain.hagl04",
+            isOnline: true,
+            kind: .cover(CoverSpec(
+                entityId: "cover.curtain_unknown",
+                subtype: .curtain,
+                positionPercent: nil,
+                positionWritable: true,
+                openDescription: "Open",
+                closeDescription: "Close",
+                pauseDescription: "Pause"
+            ))
+        )
+        let knownCover = SmartDevice(
+            id: "curtain_known",
+            name: "已知位置窗帘",
+            roomId: "living",
+            roomName: "客厅",
+            model: "lumi.curtain.hagl04",
+            isOnline: true,
+            kind: .cover(CoverSpec(
+                entityId: "cover.curtain_known",
+                subtype: .curtain,
+                positionPercent: 40,
+                positionWritable: true,
+                openDescription: "Open",
+                closeDescription: "Close",
+                pauseDescription: "Pause"
+            ))
+        )
+        let unknownBrightnessLight = SmartDevice(
+            id: "light_unknown_brightness",
+            name: "客厅灯",
+            roomId: "living",
+            roomName: "客厅",
+            model: "yeelink.light.lamp4",
+            isOnline: true,
+            kind: .light(LightSpec(
+                entityId: "light.living",
+                isOn: true,
+                brightnessPercent: nil,
+                brightnessWritable: true
+            ))
+        )
+
+        let recorder = CoverStepRecordingProvider(snapshot: SynthesizedHome(
+            devices: [unknownCover, knownCover, unknownBrightnessLight]
+        ))
+        let store = HomeStore(provider: recorder, defaults: InMemoryUserDefaults())
+        store.controlDebounceInterval = .zero
+        try await store.waitForTestSnapshot()
+
+        // 1. Cover with nil position: relative step (+1 / -1) must do nothing and send no command.
+        store.focusedDeviceId = unknownCover.id
+        store.expandedDeviceId = unknownCover.id
+        store.adjustFocusedDevice(delta: 1)
+        #expect(store.debouncedWrites.isEmpty, "positive relative step on nil cover position must not schedule a write")
+        if case .cover(let afterPlus) = store.devices.first(where: { $0.id == unknownCover.id })?.kind {
+            #expect(afterPlus.positionPercent == nil)
+        } else {
+            Issue.record("Expected unknown cover device")
+        }
+        store.adjustFocusedDevice(delta: -1)
+        #expect(store.debouncedWrites.isEmpty, "negative relative step on nil cover position must not schedule a write")
+        #expect(store.expandedDeviceId == unknownCover.id)
+        if case .cover(let spec) = store.devices.first(where: { $0.id == unknownCover.id })?.kind {
+            #expect(spec.positionPercent == nil)
+        } else {
+            Issue.record("Expected unknown cover device")
+        }
+        #expect(await recorder.executedCommands.isEmpty)
+
+        // 2. Absolute position set and open/close motor commands still work on the nil-position cover.
+        store.setCoverMotor(unknownCover.id, description: "Open")
+        await recorder.waitForCommandCount(1)
+        store.setCoverMotor(unknownCover.id, description: "Close")
+        await recorder.waitForCommandCount(2)
+        store.setCoverPosition(unknownCover.id, percent: 65)
+        await recorder.waitForCommandCount(3)
+        #expect(await recorder.executedCommands == [
+            .setSelectOption(entityId: "cover.curtain_unknown", option: "Open"),
+            .setSelectOption(entityId: "cover.curtain_unknown", option: "Close"),
+            .setNumberValue(entityId: "cover.curtain_unknown", value: 65),
+        ])
+
+        // 3. Cover with known position: relative step behaves identically to before.
+        store.focusedDeviceId = knownCover.id
+        store.expandedDeviceId = knownCover.id
+        store.adjustFocusedDevice(delta: 1)
+        await recorder.waitForCommandCount(4)
+        store.adjustFocusedDevice(delta: -1)
+        await recorder.waitForCommandCount(5)
+        #expect(await recorder.executedCommands.suffix(2) == [
+            .setNumberValue(entityId: "cover.curtain_known", value: 50),
+            .setNumberValue(entityId: "cover.curtain_known", value: 40),
+        ])
+
+        // 4. Light brightness behaviour with nil brightnessPercent stays untouched (isOn ? 80 : 0).
+        store.focusedDeviceId = unknownBrightnessLight.id
+        store.expandedDeviceId = unknownBrightnessLight.id
+        store.adjustFocusedDevice(delta: 1)
+        await recorder.waitForCommandCount(6)
+        #expect(await recorder.executedCommands.last == .setLightBrightness(entityId: "light.living", percent: 90))
+    }
+}
+
+private actor CoverStepRecordingProvider: HomeProvider {
+    private let snapshot: SynthesizedHome
+    private(set) var executedCommands: [DeviceCommand] = []
+    private var waiters: [(target: Int, cont: CheckedContinuation<Void, Never>)] = []
+
+    init(snapshot: SynthesizedHome) {
+        self.snapshot = snapshot
+    }
+
+    nonisolated func events() -> AsyncStream<HomeProviderEvent> {
+        let home = snapshot
+        return AsyncStream { continuation in
+            continuation.yield(.statusChanged(.connected))
+            continuation.yield(.snapshotUpdated(home))
+        }
+    }
+
+    func execute(_ command: DeviceCommand) async throws {
+        executedCommands.append(command)
+        let count = executedCommands.count
+        var remaining: [(target: Int, cont: CheckedContinuation<Void, Never>)] = []
+        for entry in waiters {
+            if count >= entry.target {
+                entry.cont.resume()
+            } else {
+                remaining.append(entry)
+            }
+        }
+        waiters = remaining
+    }
+
+    func refreshNow() async {}
+
+    func waitForCommandCount(_ target: Int) async {
+        if executedCommands.count >= target { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if executedCommands.count >= target {
+                cont.resume()
+            } else {
+                waiters.append((target, cont))
+            }
+        }
+    }
 }
