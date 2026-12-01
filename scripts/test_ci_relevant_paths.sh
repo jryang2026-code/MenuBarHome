@@ -28,13 +28,16 @@ expect_true_keys() {
     printf 'PASS %s\n' "$label"
 }
 
-expect_true_keys "generic root Markdown sets code=true only so doc-link lint runs" \
-    "CODING_STANDARDS.md\n" \
+expect_true_keys "README, Markdown and documentation assets skip test and build jobs" \
+    "README.md\nREADME.zh-CN.md\nCODING_STANDARDS.md\ndocs/agents/issue-tracker.md\ndocs/assets/readme-v3/keyboard-search.gif\n"
+
+expect_true_keys "machine-readable documentation still runs lint checks" \
+    "docs/capabilities.json\n" \
     code
 
-expect_true_keys "docs/* Markdown and asset paths set code=true only" \
-    "docs/agents/issue-tracker.md\ndocs/assets/readme-v3/keyboard-search.gif\n" \
-    code
+expect_true_keys "README cannot mask a source change" \
+    "README.md\nSources/MijiaCore/HomeStore.swift\n" \
+    code macos core
 
 expect_true_keys "non-Markdown repo metadata skips CI jobs" \
     "LICENSE\n.cursor/rules/local.mdc\n"

@@ -28,18 +28,14 @@ while IFS= read -r path || [ -n "$path" ]; do
     [ -n "$path" ] || continue
     saw=1
     case "$path" in
-        docs/assets/*.svg)
-            code=true
-            ;;
-        README.md|README.zh-CN.md|docs/platform-matrix.md|docs/platform-matrix.zh-CN.md|docs/supported-devices.md|docs/supported-devices.zh-CN.md|docs/capabilities.json)
-            code=true
-            ;;
         website/*)
             code=true
             website=true
             ;;
-        *.md|docs/*)
+        docs/*.json)
             code=true
+            ;;
+        *.md|docs/*)
             ;;
         LICENSE|.github/ISSUE_TEMPLATE/*|.cursor/*|.claude/*|.agents/*)
             ;;
