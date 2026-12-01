@@ -72,8 +72,18 @@ unsafe extern "system" fn on_power_broadcast(
         return 0;
     };
     match kind {
-        PBT_APMSUSPEND => emit_to_panel(&context.app, SYSTEM_SLEEP_SCRIPT),
+        PBT_APMSUSPEND => {
+            context
+                .app
+                .state::<crate::home_assistant::HaConnections>()
+                .set_system_sleeping(true);
+            emit_to_panel(&context.app, SYSTEM_SLEEP_SCRIPT);
+        }
         PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+            context
+                .app
+                .state::<crate::home_assistant::HaConnections>()
+                .set_system_sleeping(false);
             crate::network_monitor::notify_system_resume(&context.app);
             emit_to_panel(&context.app, SYSTEM_WAKE_SCRIPT);
         }
@@ -81,7 +91,12 @@ unsafe extern "system" fn on_power_broadcast(
             let broadcast = unsafe { &*(setting as *const POWERBROADCAST_SETTING) };
             if broadcast.DataLength >= 1 && is_console_display_state(&broadcast.PowerSetting) {
                 // 0 = off, 1 = on, 2 = dimmed; a dimmed display is still awake.
-                let script = if broadcast.Data[0] == 0 {
+                let asleep = broadcast.Data[0] == 0;
+                context
+                    .app
+                    .state::<crate::home_assistant::HaConnections>()
+                    .set_display_off(asleep);
+                let script = if asleep {
                     DISPLAY_OFF_SCRIPT
                 } else {
                     DISPLAY_ON_SCRIPT

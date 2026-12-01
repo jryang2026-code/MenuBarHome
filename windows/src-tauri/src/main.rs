@@ -308,11 +308,11 @@ fn main() {
             start_ha_camera_proxy,
             stop_ha_camera_proxy,
             win_theme::win_theme_state,
-            webview_lifecycle::panel_ready,
-            webview_lifecycle::settings_keepalive
+            webview_lifecycle::panel_ready
         ])
         .setup(move |app| {
             sweep_stale_update_installers();
+            app.state::<HaConnections>().attach_app_handle(app.handle().clone());
             let initial_theme = win_theme::init_win_theme(app.handle().clone());
             let _ = install_power_notifications(app.handle().clone());
             let _ = network_monitor::install_network_monitor(app.handle().clone());

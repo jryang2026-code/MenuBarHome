@@ -1,14 +1,16 @@
 mod socket;
 
-use futures_util::future::{select, Either};
+use futures_util::future::{select, try_join4, Either};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::{pending, Future};
 use std::pin::pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, oneshot, watch, OwnedRwLockReadGuard, RwLock};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -34,12 +36,160 @@ pub struct HaServiceCall {
     data: serde_json::Map<String, Value>,
 }
 
+pub(crate) const HA_STATE_CHANGED_EVENT: &str = "menumijia:ha-state-changed";
 const STALE: &str = "Home Assistant connection is disabled or has changed";
 const CANCELLED: &str = "Home Assistant request cancelled";
 const STILL_DRAINING: &str = "Home Assistant connection still draining";
+const SUSPENDED: &str = "Home Assistant connection suspended during sleep";
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
 const CONNECT_TOTAL_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_PER_ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
+const REGISTRY_CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_QUEUED_STATE_EVENTS: usize = 128;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct HaStateChangedEvent {
+    pub(crate) entity_id: String,
+    pub(crate) new_state: Value,
+    pub(crate) old_state: Value,
+    pub(crate) generation: u64,
+}
+
+#[derive(Debug, PartialEq)]
+enum HaWsEvent { StateChanged(HaStateChangedEvent), RegistryUpdated }
+
+fn parse_ha_ws_event(packet: &Value, generation: u64) -> Option<HaWsEvent> {
+    if packet.get("type")?.as_str()? != "event" { return None; }
+    let event = packet.get("event")?;
+    match event.get("event_type")?.as_str()? {
+        "state_changed" => {
+            let data = event.get("data")?.as_object()?;
+            let new_state = data.get("new_state").cloned().unwrap_or(Value::Null);
+            let old_state = data.get("old_state").cloned().unwrap_or(Value::Null);
+            let entity_id = data.get("entity_id").and_then(Value::as_str)
+                .or_else(|| new_state.get("entity_id").and_then(Value::as_str))
+                .or_else(|| old_state.get("entity_id").and_then(Value::as_str))?
+                .to_owned();
+            (!entity_id.is_empty()).then_some(HaWsEvent::StateChanged(HaStateChangedEvent {
+                entity_id, new_state, old_state, generation,
+            }))
+        }
+        "area_registry_updated" | "device_registry_updated" | "entity_registry_updated" => {
+            Some(HaWsEvent::RegistryUpdated)
+        }
+        _ => None,
+    }
+}
+
+fn build_state_changed_dispatch_script(event: &HaStateChangedEvent) -> Option<String> {
+    let safe_json = serde_json::to_string(event).ok()?
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    Some(format!(
+        "window.dispatchEvent(new CustomEvent('{HA_STATE_CHANGED_EVENT}', {{ detail: {safe_json} }}))"
+    ))
+}
+
+fn emit_state_changed_to_webview(app: &AppHandle, event: &HaStateChangedEvent) {
+    if let (Some(script), Some(window)) =
+        (build_state_changed_dispatch_script(event), app.get_webview_window("main"))
+    {
+        let _ = window.eval(&script);
+    }
+}
+
+#[derive(Default)]
+struct PowerSuspendState { system_sleeping: bool, display_off: bool }
+
+impl PowerSuspendState {
+    fn is_suspended(&self) -> bool { self.system_sleeping || self.display_off }
+}
+
+struct CachedRegistries {
+    session_id: u64,
+    invalidation_seq: u64,
+    fetched_at: Instant,
+    areas: Value,
+    devices: Value,
+    entities: Value,
+}
+
+#[derive(Default)]
+struct RegistryCache {
+    active_session_id: u64,
+    invalidation_seq: u64,
+    cached: Option<CachedRegistries>,
+}
+
+enum RegistryLookup {
+    Hit { areas: Value, devices: Value, entities: Value },
+    Miss { invalidation_seq: u64 },
+}
+
+impl RegistryCache {
+    fn begin_session(&mut self, session_id: u64) {
+        self.active_session_id = session_id;
+        self.cached = None;
+    }
+
+    fn end_session(&mut self, session_id: u64) {
+        if self.active_session_id == session_id {
+            self.active_session_id = 0;
+            self.cached = None;
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.invalidation_seq = self.invalidation_seq.wrapping_add(1);
+        self.cached = None;
+    }
+
+    fn lookup(&self, now: Instant, ttl: Duration) -> RegistryLookup {
+        if let Some(entry) = self.cached.as_ref().filter(|e| {
+            self.active_session_id != 0
+                && e.session_id == self.active_session_id
+                && e.invalidation_seq == self.invalidation_seq
+                && now.saturating_duration_since(e.fetched_at) < ttl
+        }) {
+            return RegistryLookup::Hit {
+                areas: entry.areas.clone(),
+                devices: entry.devices.clone(),
+                entities: entry.entities.clone(),
+            };
+        }
+        RegistryLookup::Miss { invalidation_seq: self.invalidation_seq }
+    }
+
+    fn store(&mut self, session_id: u64, inv_seq: u64, fetched_at: Instant, areas: Value, devices: Value, entities: Value) {
+        if session_id != 0 && self.active_session_id == session_id && self.invalidation_seq == inv_seq {
+            self.cached = Some(CachedRegistries {
+                session_id, invalidation_seq: inv_seq, fetched_at, areas, devices, entities,
+            });
+        }
+    }
+}
+
+struct SessionGuard { cache: Arc<Mutex<RegistryCache>>, session_id: u64 }
+
+impl SessionGuard {
+    fn enter(cache: Arc<Mutex<RegistryCache>>, session_id: u64) -> Self {
+        if let Ok(mut guard) = cache.lock() { guard.begin_session(session_id); }
+        Self { cache, session_id }
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.cache.lock() { guard.end_session(self.session_id); }
+    }
+}
+
+static NEXT_WS_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_ws_session_id() -> u64 {
+    let id = NEXT_WS_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+    if id == 0 { NEXT_WS_SESSION_ID.fetch_add(1, Ordering::Relaxed).max(1) } else { id }
+}
 
 const MEDIA_ARTWORK_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MEDIA_ARTWORK_CACHE_CAPACITY: usize = 24;
@@ -74,15 +224,22 @@ impl MediaArtworkCache {
 pub(crate) struct HaConnections {
     registration: Mutex<HaRegistration>,
     network_epoch: watch::Sender<u64>,
+    power_state: Mutex<PowerSuspendState>,
+    power_suspended: watch::Sender<bool>,
+    state_events: Mutex<Option<mpsc::Sender<HaStateChangedEvent>>>,
     artwork_cache: Mutex<MediaArtworkCache>,
 }
 
 impl Default for HaConnections {
     fn default() -> Self {
         let (network_epoch, _) = watch::channel(0u64);
+        let (power_suspended, _) = watch::channel(false);
         Self {
             registration: Mutex::default(),
             network_epoch,
+            power_state: Mutex::default(),
+            power_suspended,
+            state_events: Mutex::default(),
             artwork_cache: Mutex::default(),
         }
     }
@@ -100,7 +257,10 @@ struct HaConnection {
     cancel: CancellationToken,
     tasks: Arc<RwLock<()>>,
     websocket: Mutex<Option<HaChannel>>,
+    registry_cache: Arc<Mutex<RegistryCache>>,
     network_epoch: watch::Sender<u64>,
+    power_suspended: watch::Sender<bool>,
+    state_events: Option<mpsc::Sender<HaStateChangedEvent>>,
 }
 
 struct HaTask {
@@ -110,12 +270,52 @@ struct HaTask {
 }
 
 impl HaConnections {
+    /// Installs a bounded non-blocking dispatcher for incremental HA `state_changed` events.
+    pub(crate) fn attach_app_handle(&self, app: AppHandle) {
+        let (tx, mut rx) = mpsc::channel::<HaStateChangedEvent>(MAX_QUEUED_STATE_EVENTS);
+        if let Ok(mut guard) = self.state_events.lock() { *guard = Some(tx); }
+        tauri::async_runtime::spawn(async move {
+            while let Some(event) = rx.recv().await { emit_state_changed_to_webview(&app, &event); }
+        });
+    }
+
+    #[cfg(test)]
+    fn attach_state_event_sender(&self, tx: mpsc::Sender<HaStateChangedEvent>) {
+        if let Ok(mut guard) = self.state_events.lock() { *guard = Some(tx); }
+    }
+
     /// Signals a network topology change or system resume so any active/handshaking
     /// WebSocket drops immediately and reconnect backoff resets to 0.
     pub(crate) fn handle_network_or_resume(&self) {
-        self.network_epoch.send_modify(|epoch| {
-            *epoch = epoch.wrapping_add(1);
-        });
+        self.invalidate_current_registry_cache();
+        self.network_epoch.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+    }
+
+    fn invalidate_current_registry_cache(&self) {
+        if let Some(conn) = self.registration.lock().ok().and_then(|s| s.current.clone()) {
+            if let Ok(mut cache) = conn.registry_cache.lock() { cache.invalidate(); }
+        }
+    }
+
+    pub(crate) fn set_system_sleeping(&self, sleeping: bool) {
+        self.update_power_state(|s| { s.system_sleeping = sleeping; if !sleeping { s.display_off = false; } });
+    }
+
+    pub(crate) fn set_display_off(&self, off: bool) {
+        self.update_power_state(|s| { s.display_off = off; if !off { s.system_sleeping = false; } });
+    }
+
+    fn clear_power_suspend(&self) {
+        self.update_power_state(|s| { s.system_sleeping = false; s.display_off = false; });
+    }
+
+    fn update_power_state(&self, update: impl FnOnce(&mut PowerSuspendState)) {
+        let suspended = match self.power_state.lock() {
+            Ok(mut state) => { update(&mut state); state.is_suspended() }
+            Err(_) => return,
+        };
+        if suspended { self.invalidate_current_registry_cache(); }
+        self.power_suspended.send_if_modified(|cur| if *cur == suspended { false } else { *cur = suspended; true });
     }
 
     async fn configure(&self, scope: Option<String>) -> Result<u64, String> {
@@ -146,6 +346,8 @@ impl HaConnections {
         let mut state = self.registration.lock().map_err(|_| STALE)?;
         if state.generation == generation {
             let network_epoch = self.network_epoch.clone();
+            let power_suspended = self.power_suspended.clone();
+            let state_events = self.state_events.lock().ok().and_then(|g| g.clone());
             state.current = scope.map(|scope| {
                 Arc::new(HaConnection {
                     generation,
@@ -153,7 +355,10 @@ impl HaConnections {
                     cancel: CancellationToken::new(),
                     tasks: Arc::default(),
                     websocket: Mutex::default(),
+                    registry_cache: Arc::default(),
                     network_epoch,
+                    power_suspended,
+                    state_events,
                 })
             });
             if let Ok(mut cache) = self.artwork_cache.lock() { cache.clear(); }
@@ -284,13 +489,26 @@ impl HaTask {
         let worker = self.connection.tasks.clone().try_read_owned().map_err(|_| CANCELLED)?;
         let cancel = self.cancel.clone();
         let network_epoch = self.connection.network_epoch.subscribe();
+        let power_suspended = self.connection.power_suspended.subscribe();
+        let registry_cache = self.connection.registry_cache.clone();
+        let generation = self.connection.generation;
+        let state_events = self.connection.state_events.clone();
         let (sender, receiver) = mpsc::channel(MAX_PENDING);
         let worker_url = url.clone();
         tauri::async_runtime::spawn(async move {
             let _running = worker;
             let _ = select(
                 pin!(cancel.cancelled()),
-                pin!(run_websocket(&worker_url, receiver, network_epoch)),
+                pin!(run_websocket_with_config(
+                    &worker_url,
+                    receiver,
+                    network_epoch,
+                    power_suspended,
+                    registry_cache,
+                    generation,
+                    state_events,
+                    WebSocketTimings::default(),
+                )),
             )
             .await;
         });
@@ -489,7 +707,12 @@ struct HaChannel {
     sender: mpsc::Sender<HaRequest>,
 }
 
-type Reply = oneshot::Sender<Result<Value, String>>;
+struct HaReply {
+    value: Value,
+    session_id: u64,
+}
+
+type Reply = oneshot::Sender<Result<HaReply, String>>;
 
 struct HaRequest {
     packet: Value,
@@ -553,29 +776,64 @@ enum ServeOutcome {
     Shutdown,
     Disconnected,
     NetworkReset,
+    Suspended,
 }
 
-async fn run_websocket(
+async fn wait_for_suspend(rx: &mut watch::Receiver<bool>) -> bool {
+    if *rx.borrow_and_update() {
+        return true;
+    }
+    loop {
+        if rx.changed().await.is_err() {
+            return false;
+        }
+        if *rx.borrow_and_update() {
+            return true;
+        }
+    }
+}
+
+#[cfg(test)]
+async fn run_websocket_with_timings(
     url: &str,
     requests: mpsc::Receiver<HaRequest>,
     network_epoch: watch::Receiver<u64>,
+    timings: WebSocketTimings,
 ) {
-    run_websocket_with_timings(url, requests, network_epoch, WebSocketTimings::default()).await;
+    let (_power_tx, power_rx) = watch::channel(false);
+    run_websocket_with_config(
+        url,
+        requests,
+        network_epoch,
+        power_rx,
+        Arc::default(),
+        0,
+        None,
+        timings,
+    )
+    .await;
 }
 
-async fn run_websocket_with_timings(
+#[allow(clippy::too_many_arguments)]
+async fn run_websocket_with_config(
     url: &str,
     mut requests: mpsc::Receiver<HaRequest>,
     mut network_epoch: watch::Receiver<u64>,
+    mut power_suspended: watch::Receiver<bool>,
+    registry_cache: Arc<Mutex<RegistryCache>>,
+    generation: u64,
+    state_events: Option<mpsc::Sender<HaStateChangedEvent>>,
     timings: WebSocketTimings,
 ) {
     let mut backoff = ReconnectBackoff::new(std::time::Instant::now());
     let mut seen_epoch = *network_epoch.borrow_and_update();
+    let _ = *power_suspended.borrow_and_update();
     let mut last_bypass: Option<std::time::Instant> = None;
 
     enum IdleWake {
         Request(HaRequest),
         NetworkChanged,
+        PowerChanged,
         Shutdown,
     }
 
@@ -583,11 +841,14 @@ async fn run_websocket_with_timings(
         let wake = {
             let next_req = pin!(requests.recv());
             let net_chg = pin!(network_epoch.changed());
-            match select(next_req, net_chg).await {
+            let pwr_chg = pin!(power_suspended.changed());
+            match select(next_req, select(net_chg, pwr_chg)).await {
                 Either::Left((Some(req), _)) => IdleWake::Request(req),
                 Either::Left((None, _)) => IdleWake::Shutdown,
-                Either::Right((Ok(()), _)) => IdleWake::NetworkChanged,
-                Either::Right((Err(_), _)) => IdleWake::Shutdown,
+                Either::Right((Either::Left((Ok(()), _)), _)) => IdleWake::NetworkChanged,
+                Either::Right((Either::Left((Err(_), _)), _)) => IdleWake::Shutdown,
+                Either::Right((Either::Right((Ok(()), _)), _)) => IdleWake::PowerChanged,
+                Either::Right((Either::Right((Err(_), _)), _)) => IdleWake::Shutdown,
             }
         };
         let first = match wake {
@@ -597,10 +858,20 @@ async fn run_websocket_with_timings(
                 backoff.reset(std::time::Instant::now());
                 continue;
             }
+            IdleWake::PowerChanged => {
+                if !*power_suspended.borrow_and_update() {
+                    backoff.reset(std::time::Instant::now());
+                }
+                continue;
+            }
             IdleWake::Shutdown => return,
         };
 
         if first.reply.is_closed() {
+            continue;
+        }
+        if *power_suspended.borrow_and_update() {
+            let _ = first.reply.send(Err(SUSPENDED.into()));
             continue;
         }
         if *network_epoch.borrow() != seen_epoch {
@@ -621,20 +892,39 @@ async fn run_websocket_with_timings(
             continue;
         }
         if decision == ReconnectDecision::Wait && !remaining.is_zero() {
+            enum BackoffWake {
+                Ready,
+                NetworkChanged,
+                Suspended,
+                Shutdown,
+            }
             let wake_at = Instant::from_std(backoff.ready_at());
-            let woken_by_network = match select(
+            let backoff_wake = match select(
                 pin!(tokio::time::sleep_until(wake_at)),
-                pin!(network_epoch.changed()),
+                select(
+                    pin!(network_epoch.changed()),
+                    pin!(wait_for_suspend(&mut power_suspended)),
+                ),
             )
             .await
             {
-                Either::Left(_) => false,
-                Either::Right((Ok(()), _)) => true,
-                Either::Right((Err(_), _)) => return,
+                Either::Left(_) => BackoffWake::Ready,
+                Either::Right((Either::Left((Ok(()), _)), _)) => BackoffWake::NetworkChanged,
+                Either::Right((Either::Left((Err(_), _)), _)) => BackoffWake::Shutdown,
+                Either::Right((Either::Right((true, _)), _)) => BackoffWake::Suspended,
+                Either::Right((Either::Right((false, _)), _)) => BackoffWake::Shutdown,
             };
-            if woken_by_network {
-                seen_epoch = *network_epoch.borrow_and_update();
-                backoff.reset(std::time::Instant::now());
+            match backoff_wake {
+                BackoffWake::Ready => {}
+                BackoffWake::NetworkChanged => {
+                    seen_epoch = *network_epoch.borrow_and_update();
+                    backoff.reset(std::time::Instant::now());
+                }
+                BackoffWake::Suspended => {
+                    let _ = first.reply.send(Err(SUSPENDED.into()));
+                    continue;
+                }
+                BackoffWake::Shutdown => return,
             }
         }
         if first.reply.is_closed() {
@@ -648,16 +938,20 @@ async fn run_websocket_with_timings(
         enum DialOutcome {
             Result(Result<Socket, String>),
             NetworkReset,
+            Suspended,
             Shutdown,
         }
 
         let dial_outcome = {
             let auth = pin!(authenticated(url, &first.token));
             let net_chg = pin!(network_epoch.changed());
-            match select(auth, net_chg).await {
+            let pwr_susp = pin!(wait_for_suspend(&mut power_suspended));
+            match select(auth, select(net_chg, pwr_susp)).await {
                 Either::Left((result, _)) => DialOutcome::Result(result),
-                Either::Right((Ok(()), _)) => DialOutcome::NetworkReset,
-                Either::Right((Err(_), _)) => DialOutcome::Shutdown,
+                Either::Right((Either::Left((Ok(()), _)), _)) => DialOutcome::NetworkReset,
+                Either::Right((Either::Left((Err(_), _)), _)) => DialOutcome::Shutdown,
+                Either::Right((Either::Right((true, _)), _)) => DialOutcome::Suspended,
+                Either::Right((Either::Right((false, _)), _)) => DialOutcome::Shutdown,
             }
         };
 
@@ -668,6 +962,10 @@ async fn run_websocket_with_timings(
                 backoff.reset(std::time::Instant::now());
                 let _ = first.reply.send(Err(NETWORK_CHANGED.into()));
             }
+            DialOutcome::Suspended => {
+                backoff.reset(std::time::Instant::now());
+                let _ = first.reply.send(Err(SUSPENDED.into()));
+            }
             DialOutcome::Result(Ok(socket)) => {
                 match serve_websocket(
                     socket,
@@ -676,12 +974,16 @@ async fn run_websocket_with_timings(
                     &mut backoff,
                     &mut network_epoch,
                     &mut seen_epoch,
+                    &mut power_suspended,
+                    &registry_cache,
+                    generation,
+                    state_events.as_ref(),
                     timings,
                 )
                 .await
                 {
                     ServeOutcome::Shutdown => return,
-                    ServeOutcome::NetworkReset => {
+                    ServeOutcome::NetworkReset | ServeOutcome::Suspended => {
                         backoff.reset(std::time::Instant::now());
                     }
                     ServeOutcome::Disconnected => {
@@ -741,11 +1043,19 @@ enum TimerAction {
 
 enum SocketEvent {
     NetworkChanged(bool),
+    PowerSuspended(bool),
     Timer(TimerAction),
     Request(Option<HaRequest>),
     Message(Result<Message, String>),
 }
 
+fn fail_outstanding(outstanding: BTreeMap<u64, InFlight>, failure: &str) {
+    for (_, sent) in outstanding {
+        let _ = sent.reply.send(Err(failure.to_string()));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn serve_websocket(
     mut socket: Socket,
     first: HaRequest,
@@ -753,8 +1063,14 @@ async fn serve_websocket(
     backoff: &mut ReconnectBackoff,
     network_epoch: &mut watch::Receiver<u64>,
     seen_epoch: &mut u64,
+    power_suspended: &mut watch::Receiver<bool>,
+    registry_cache: &Arc<Mutex<RegistryCache>>,
+    generation: u64,
+    state_events: Option<&mpsc::Sender<HaStateChangedEvent>>,
     timings: WebSocketTimings,
 ) -> ServeOutcome {
+    let session_id = next_ws_session_id();
+    let _session_guard = SessionGuard::enter(registry_cache.clone(), session_id);
     let mut outstanding = BTreeMap::new();
     let mut id = 1u64;
     let mut last_activity = Instant::now();
@@ -766,6 +1082,33 @@ async fn serve_websocket(
         }
         Ok(None) => {}
         Err(_) => return ServeOutcome::Disconnected,
+    }
+    if state_events.is_some() {
+        for event_type in [
+            "state_changed",
+            "area_registry_updated",
+            "device_registry_updated",
+            "entity_registry_updated",
+        ] {
+            id += 1;
+            let packet = json!({
+                "id": id,
+                "type": "subscribe_events",
+                "event_type": event_type,
+            });
+            let deadline = Instant::now() + REQUEST_TIMEOUT;
+            match tokio::time::timeout_at(deadline, send_packet(&mut socket, packet)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    fail_outstanding(outstanding, &error);
+                    return ServeOutcome::Disconnected;
+                }
+                Err(_) => {
+                    fail_outstanding(outstanding, REQUEST_TIMED_OUT);
+                    return ServeOutcome::Disconnected;
+                }
+            }
+        }
     }
     let (failure, outcome) = loop {
         let req_deadline = outstanding.first_key_value().map(|(_, sent)| sent.deadline);
@@ -789,14 +1132,19 @@ async fn serve_websocket(
         };
         let event = {
             let network = pin!(network_epoch.changed());
+            let power = pin!(wait_for_suspend(power_suspended));
             let timer = pin!(tokio::time::sleep_until(timer_at));
             let outgoing = pin!(outgoing);
             let incoming = pin!(socket.read());
-            let control = select(network, timer);
+            let lifecycle = select(network, power);
+            let control = select(lifecycle, timer);
             let io = select(outgoing, incoming);
             match select(control, io).await {
-                Either::Left((Either::Left((changed, _)), _)) => {
+                Either::Left((Either::Left((Either::Left((changed, _)), _)), _)) => {
                     SocketEvent::NetworkChanged(changed.is_ok())
+                }
+                Either::Left((Either::Left((Either::Right((suspended, _)), _)), _)) => {
+                    SocketEvent::PowerSuspended(suspended)
                 }
                 Either::Left((Either::Right(_), _)) => SocketEvent::Timer(timer_action),
                 Either::Right((Either::Left((request, _)), _)) => SocketEvent::Request(request),
@@ -809,6 +1157,12 @@ async fn serve_websocket(
                 break (NETWORK_CHANGED.to_string(), ServeOutcome::NetworkReset);
             }
             SocketEvent::NetworkChanged(false) => {
+                break (CANCELLED.to_string(), ServeOutcome::Shutdown);
+            }
+            SocketEvent::PowerSuspended(true) => {
+                break (SUSPENDED.to_string(), ServeOutcome::Suspended);
+            }
+            SocketEvent::PowerSuspended(false) => {
                 break (CANCELLED.to_string(), ServeOutcome::Shutdown);
             }
             SocketEvent::Timer(TimerAction::RequestTimedOut) => {
@@ -856,11 +1210,25 @@ async fn serve_websocket(
                     }
                     continue;
                 }
-                // Subscription events can be routed here without consuming command replies.
-                if let Some((id, result)) = command_result(packet) {
-                    if let Some(sent) = outstanding.remove(&id) {
+                if let Some(ws_event) = parse_ha_ws_event(&packet, generation) {
+                    match ws_event {
+                        HaWsEvent::StateChanged(state_event) => {
+                            if let Some(tx) = state_events {
+                                let _ = tx.try_send(state_event);
+                            }
+                        }
+                        HaWsEvent::RegistryUpdated => {
+                            if let Ok(mut cache) = registry_cache.lock() {
+                                cache.invalidate();
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if let Some((reply_id, result)) = command_result(packet) {
+                    if let Some(sent) = outstanding.remove(&reply_id) {
                         backoff.reset(std::time::Instant::now());
-                        let _ = sent.reply.send(result);
+                        let _ = sent.reply.send(result.map(|value| HaReply { value, session_id }));
                     }
                 }
             }
@@ -872,20 +1240,18 @@ async fn serve_websocket(
         }
     };
     // Commands already written may have taken effect. Fail their callers without replaying them.
-    for (_, sent) in outstanding {
-        let _ = sent.reply.send(Err(failure.clone()));
-    }
+    fail_outstanding(outstanding, &failure);
     outcome
 }
 
 impl HaTask {
-    async fn request(
+    async fn request_with_session(
         &self,
         sender: &mpsc::Sender<HaRequest>,
         token: &str,
         packet: Value,
         user_initiated: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<HaReply, String> {
         let (reply, response) = oneshot::channel();
         let request = async {
             sender.send(HaRequest {
@@ -902,19 +1268,46 @@ impl HaTask {
             .map_err(|_| REQUEST_TIMED_OUT)?
     }
 
-    async fn snapshot(
+    async fn request(
         &self,
-        url: String,
+        sender: &mpsc::Sender<HaRequest>,
         token: &str,
+        packet: Value,
         user_initiated: bool,
-    ) -> Result<HaSnapshot, String> {
+    ) -> Result<Value, String> {
+        self.request_with_session(sender, token, packet, user_initiated)
+            .await
+            .map(|reply| reply.value)
+    }
+
+    async fn snapshot(&self, url: String, token: &str, user_initiated: bool) -> Result<HaSnapshot, String> {
         let sender = self.websocket(url, token)?;
-        Ok(HaSnapshot {
-            areas: self.request(&sender, token, json!({"type":"config/area_registry/list"}), user_initiated).await?,
-            devices: self.request(&sender, token, json!({"type":"config/device_registry/list"}), false).await?,
-            entities: self.request(&sender, token, json!({"type":"config/entity_registry/list"}), false).await?,
-            states: self.request(&sender, token, json!({"type":"get_states"}), false).await?,
-        })
+        let lookup = self.connection.registry_cache.lock()
+            .map(|c| c.lookup(Instant::now(), REGISTRY_CACHE_TTL))
+            .unwrap_or(RegistryLookup::Miss { invalidation_seq: 0 });
+        match lookup {
+            RegistryLookup::Hit { areas, devices, entities } => Ok(HaSnapshot {
+                areas, devices, entities,
+                states: self.request(&sender, token, json!({"type": "get_states"}), user_initiated).await?,
+            }),
+            RegistryLookup::Miss { invalidation_seq } => {
+                let (areas, devices, entities, states) = try_join4(
+                    self.request_with_session(&sender, token, json!({"type": "config/area_registry/list"}), user_initiated),
+                    self.request_with_session(&sender, token, json!({"type": "config/device_registry/list"}), false),
+                    self.request_with_session(&sender, token, json!({"type": "config/entity_registry/list"}), false),
+                    self.request_with_session(&sender, token, json!({"type": "get_states"}), false),
+                ).await?;
+                if areas.session_id == devices.session_id && devices.session_id == entities.session_id {
+                    if let Ok(mut cache) = self.connection.registry_cache.lock() {
+                        cache.store(
+                            areas.session_id, invalidation_seq, Instant::now(),
+                            areas.value.clone(), devices.value.clone(), entities.value.clone(),
+                        );
+                    }
+                }
+                Ok(HaSnapshot { areas: areas.value, devices: devices.value, entities: entities.value, states: states.value })
+            }
+        }
     }
 
     async fn execute(
@@ -1061,8 +1454,12 @@ pub(crate) async fn ha_snapshot(
     token: String,
     user_initiated: Option<bool>,
 ) -> Result<HaSnapshot, String> {
+    let user_initiated = user_initiated.unwrap_or_default();
+    if user_initiated {
+        connections.clear_power_suspend();
+    }
     let task = connections.acquire(&base_url, generation)?;
-    task.snapshot(endpoint(&base_url, &token)?, &token, user_initiated.unwrap_or_default()).await
+    task.snapshot(endpoint(&base_url, &token)?, &token, user_initiated).await
 }
 
 #[tauri::command]
@@ -1074,9 +1471,13 @@ pub(crate) async fn ha_execute(
     command: HaServiceCall,
     user_initiated: Option<bool>,
 ) -> Result<(), String> {
+    let user_initiated = user_initiated.unwrap_or_default();
+    if user_initiated {
+        connections.clear_power_suspend();
+    }
     let task = connections.acquire(&base_url, generation)?;
     validate_call(&command)?;
-    task.execute(endpoint(&base_url, &token)?, &token, command, user_initiated.unwrap_or_default()).await
+    task.execute(endpoint(&base_url, &token)?, &token, command, user_initiated).await
 }
 
 #[cfg(test)]
@@ -1520,7 +1921,26 @@ mod tests {
                     send_fixture(&mut socket, "auth_ok");
                     assert!(socket.read().unwrap().is_text()); // Snapshot's first request.
                     waiting.send(()).unwrap();
-                    assert!(socket.read().is_err());
+                    let mut disconnected = false;
+                    for _ in 0..4 {
+                        match socket.read() {
+                            Ok(msg) => assert!(msg.is_text()),
+                            Err(err) => {
+                                let timed_out = matches!(
+                                    &err,
+                                    tungstenite::Error::Io(io_err)
+                                        if matches!(
+                                            io_err.kind(),
+                                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                                        )
+                                );
+                                assert!(!timed_out, "expected cancelled websocket to close: {err:?}");
+                                disconnected = true;
+                                break;
+                            }
+                        }
+                    }
+                    assert!(disconnected, "expected cancelled websocket to close");
                 } else {
                     // Leave the WebSocket upgrade pending after receiving its HTTP headers.
                     let mut byte = [0];
@@ -1654,27 +2074,26 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let mut first = fixture_socket(&listener, TOKEN);
             send_fixture(&mut first, "auth_ok");
-            let one = fixture_request(&mut first);
-            let two = fixture_request(&mut first);
-            let (call, area) = if one["type"] == "call_service" { (one, two) } else { (two, one) };
-            assert_eq!(call["target"]["entity_id"], "light.study");
-            assert_eq!(area["type"], "config/area_registry/list");
-            assert_ne!(call["id"], area["id"]);
-            let (one, one_result, two, two_result) = if call["id"].as_u64() < area["id"].as_u64() {
-                (call, Value::Null, area, fixture["areas"].clone())
-            } else {
-                (area, fixture["areas"].clone(), call, Value::Null)
-            };
-            fixture_result(&mut first, &two["id"], two_result);
-            fixture_result(&mut first, &one["id"], one_result);
-            for (name, key) in [
-                ("config/device_registry/list", "devices"),
-                ("config/entity_registry/list", "entities"),
-                ("get_states", "states"),
-            ] {
-                let packet = fixture_request(&mut first);
-                assert_eq!(packet["type"], name);
-                fixture_result(&mut first, &packet["id"], fixture[key].clone());
+            let mut batch: Vec<Value> = (0..5).map(|_| fixture_request(&mut first)).collect();
+            let mut seen_ids = std::collections::HashSet::new();
+            for packet in &batch {
+                assert!(seen_ids.insert(packet["id"].as_u64().unwrap()));
+            }
+            // Reply in reverse order to verify out-of-order multiplexing across concurrent RPCs.
+            batch.reverse();
+            for packet in batch {
+                let value = match packet["type"].as_str().unwrap() {
+                    "call_service" => {
+                        assert_eq!(packet["target"]["entity_id"], "light.study");
+                        Value::Null
+                    }
+                    "config/area_registry/list" => fixture["areas"].clone(),
+                    "config/device_registry/list" => fixture["devices"].clone(),
+                    "config/entity_registry/list" => fixture["entities"].clone(),
+                    "get_states" => fixture["states"].clone(),
+                    other => panic!("unexpected packet type: {other}"),
+                };
+                fixture_result(&mut first, &packet["id"], value);
             }
             assert_eq!(fixture_request(&mut first)["target"]["entity_id"], "light.dropped");
             drop(first);
@@ -1873,5 +2292,184 @@ mod tests {
         assert!(validate_call(&remote).is_ok());
         remote.data.insert("device".into(), json!("bad"));
         assert!(validate_call(&remote).is_err());
+    }
+
+    fn reply_snapshot_batch(socket: &mut WebSocket<TcpStream>, count: usize, fixture: &Value) -> Vec<String> {
+        let mut packets: Vec<Value> = (0..count).map(|_| fixture_request(socket)).collect();
+        let types: Vec<String> = packets.iter().map(|p| p["type"].as_str().unwrap().to_string()).collect();
+        packets.reverse();
+        for packet in packets {
+            let value = match packet["type"].as_str().unwrap() {
+                "subscribe_events" => Value::Null,
+                "config/area_registry/list" => fixture["areas"].clone(),
+                "config/device_registry/list" => fixture["devices"].clone(),
+                "config/entity_registry/list" => fixture["entities"].clone(),
+                "get_states" => fixture["states"].clone(),
+                other => panic!("unexpected packet type: {other}"),
+            };
+            fixture_result(socket, &packet["id"], value);
+        }
+        types
+    }
+
+    #[test]
+    fn snapshot_parallelizes_rpcs_caches_registries_and_invalidates_on_event_or_reconnect() {
+        const TOKEN: &str = "fixture-token";
+        let now = Instant::now();
+        let mut unit_cache = RegistryCache::default();
+        unit_cache.begin_session(1);
+        unit_cache.store(1, 0, now, json!([]), json!([]), json!([]));
+        assert!(matches!(unit_cache.lookup(now, REGISTRY_CACHE_TTL), RegistryLookup::Hit { .. }));
+        assert!(matches!(unit_cache.lookup(now + REGISTRY_CACHE_TTL, REGISTRY_CACHE_TTL), RegistryLookup::Miss { .. }));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (base, url) = (format!("http://{address}"), format!("ws://{address}/api/websocket"));
+        let fixture: Value = serde_json::from_str(include_str!("../../../Tests/Fixtures/ha_snapshot.json")).unwrap();
+        let (first_dropped_tx, first_dropped_rx) = tokio::sync::oneshot::channel();
+        let peer = std::thread::spawn(move || {
+            let mut first = fixture_socket(&listener, TOKEN);
+            send_fixture(&mut first, "auth_ok");
+            let initial_types = reply_snapshot_batch(&mut first, 8, &fixture);
+            assert_eq!(initial_types.iter().filter(|t| t.as_str() == "subscribe_events").count(), 4);
+            let cached_req = fixture_request(&mut first);
+            assert_eq!(cached_req["type"], "get_states");
+            first.send(Message::Text(json!({
+                "id": 4, "type": "event", "event": {"event_type": "entity_registry_updated", "data": {}}
+            }).to_string().into())).unwrap();
+            fixture_result(&mut first, &cached_req["id"], fixture["states"].clone());
+            let refreshed = reply_snapshot_batch(&mut first, 4, &fixture);
+            assert!(refreshed.iter().any(|t| t == "config/entity_registry/list"));
+            assert!(first.read().is_err());
+            let _ = first_dropped_tx.send(());
+
+            let mut second = fixture_socket(&listener, TOKEN);
+            send_fixture(&mut second, "auth_ok");
+            let reconnected = reply_snapshot_batch(&mut second, 8, &fixture);
+            assert!(reconnected.iter().any(|t| t == "config/area_registry/list"));
+            let _ = second.read();
+        });
+        tauri::async_runtime::block_on(async {
+            let connections = HaConnections::default();
+            let (event_tx, _event_rx) = mpsc::channel(16);
+            connections.attach_state_event_sender(event_tx);
+            let generation = connections.configure(Some(connection_scope(&base).unwrap())).await.unwrap();
+            let task = connections.acquire(&base, generation).unwrap();
+            for _ in 0..3 {
+                assert_eq!(task.snapshot(url.clone(), TOKEN, false).await.unwrap().states.as_array().unwrap().len(), 6);
+            }
+            connections.handle_network_or_resume();
+            tokio::time::timeout(Duration::from_secs(2), first_dropped_rx).await.unwrap().unwrap();
+            assert_eq!(task.snapshot(url, TOKEN, false).await.unwrap().states.as_array().unwrap().len(), 6);
+            drop(task);
+            connections.configure(None).await.unwrap();
+        });
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn state_changed_events_dispatch_incrementally_without_blocking_rpcs() {
+        const TOKEN: &str = "fixture-token";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (base, url) = (format!("http://{address}"), format!("ws://{address}/api/websocket"));
+        let peer = std::thread::spawn(move || {
+            let mut sock = fixture_socket(&listener, TOKEN);
+            send_fixture(&mut sock, "auth_ok");
+            let first = fixture_request(&mut sock);
+            assert_eq!(first["type"], "call_service");
+            let subs: Vec<String> = (0..4).map(|_| {
+                let sub = fixture_request(&mut sock);
+                assert_eq!(sub["type"], "subscribe_events");
+                fixture_result(&mut sock, &sub["id"], Value::Null);
+                sub["event_type"].as_str().unwrap().to_string()
+            }).collect();
+            assert!(subs.iter().any(|t| t == "state_changed"));
+            for ev in [
+                json!({"id": 2, "type": "event", "event": {"event_type": "state_changed", "data": {
+                    "entity_id": "light.study",
+                    "old_state": {"entity_id": "light.study", "state": "off", "attributes": {}},
+                    "new_state": {"entity_id": "light.study", "state": "on", "attributes": {"friendly_name": "Line\u{2028}Sep"}}
+                }}}),
+                json!({"id": 2, "type": "event", "event": {"event_type": "state_changed", "data": {
+                    "old_state": {"entity_id": "sensor.temp", "state": "22", "attributes": {}},
+                    "new_state": null
+                }}}),
+            ] {
+                sock.send(Message::Text(ev.to_string().into())).unwrap();
+            }
+            fixture_result(&mut sock, &first["id"], Value::Null);
+            let _ = sock.read();
+        });
+        tauri::async_runtime::block_on(async {
+            let connections = HaConnections::default();
+            let (event_tx, mut event_rx) = mpsc::channel(8);
+            connections.attach_state_event_sender(event_tx);
+            let generation = connections.configure(Some(connection_scope(&base).unwrap())).await.unwrap();
+            let task = connections.acquire(&base, generation).unwrap();
+            task.execute(url, TOKEN, HaServiceCall {
+                domain: "light".into(), service: "turn_on".into(), entity_id: "light.study".into(), data: Default::default(),
+            }, false).await.unwrap();
+
+            let ev1 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await.unwrap().unwrap();
+            assert_eq!((ev1.entity_id.as_str(), ev1.new_state["state"].as_str(), ev1.old_state["state"].as_str(), ev1.generation), ("light.study", Some("on"), Some("off"), generation));
+            let script = build_state_changed_dispatch_script(&ev1).unwrap();
+            assert!(script.contains(HA_STATE_CHANGED_EVENT) && !script.contains('\u{2028}'));
+
+            let ev2 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await.unwrap().unwrap();
+            assert_eq!(ev2.entity_id, "sensor.temp");
+            assert!(ev2.new_state.is_null() && ev2.old_state["entity_id"] == "sensor.temp");
+            drop(task);
+            connections.configure(None).await.unwrap();
+        });
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn sleep_and_display_off_suspend_websocket_and_resume_cleanly() {
+        const TOKEN: &str = "fixture-token";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (base, url) = (format!("http://{address}"), format!("ws://{address}/api/websocket"));
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+        let (sleep_dropped_tx, sleep_dropped_rx) = tokio::sync::oneshot::channel();
+        let peer = std::thread::spawn(move || {
+            for signal in [Some(dropped_tx), Some(sleep_dropped_tx), None] {
+                let mut sock = fixture_socket(&listener, TOKEN);
+                send_fixture(&mut sock, "auth_ok");
+                let req = fixture_request(&mut sock);
+                fixture_result(&mut sock, &req["id"], Value::Null);
+                if let Some(tx) = signal {
+                    assert!(sock.read().is_err());
+                    let _ = tx.send(());
+                } else {
+                    let _ = sock.read();
+                }
+            }
+        });
+        let cmd = |entity: &str| HaServiceCall {
+            domain: "light".into(), service: "turn_off".into(), entity_id: entity.into(), data: Default::default(),
+        };
+        tauri::async_runtime::block_on(async {
+            let connections = HaConnections::default();
+            let generation = connections.configure(Some(connection_scope(&base).unwrap())).await.unwrap();
+            let task = connections.acquire(&base, generation).unwrap();
+            task.execute(url.clone(), TOKEN, cmd("light.before"), false).await.unwrap();
+
+            connections.set_display_off(true);
+            tokio::time::timeout(Duration::from_secs(2), dropped_rx).await.unwrap().unwrap();
+            assert_eq!(task.execute(url.clone(), TOKEN, cmd("light.while_off"), false).await.unwrap_err(), SUSPENDED);
+            connections.set_display_off(false);
+            task.execute(url.clone(), TOKEN, cmd("light.after_display"), false).await.unwrap();
+
+            connections.set_system_sleeping(true);
+            tokio::time::timeout(Duration::from_secs(2), sleep_dropped_rx).await.unwrap().unwrap();
+            assert_eq!(task.execute(url.clone(), TOKEN, cmd("light.while_sleeping"), false).await.unwrap_err(), SUSPENDED);
+            connections.set_system_sleeping(false);
+            task.execute(url, TOKEN, cmd("light.after_wake"), false).await.unwrap();
+            drop(task);
+            connections.configure(None).await.unwrap();
+        });
+        peer.join().unwrap();
     }
 }

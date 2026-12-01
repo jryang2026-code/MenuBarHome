@@ -5,9 +5,8 @@
 //!   and restored to `Normal` immediately on `TrayIconEvent::Enter` or panel present. Keeps JS
 //!   timers, safety alerts, and cloud refresh alive. Never calls `SetProcessWorkingSetSize(-1, -1)`.
 //! * L2 Secondary window `DestroyWhenIdle(60s)` (EcoPaste pattern): closing the settings window
-//!   hides it into `HiddenWarm` for fast reopens; after 60 s idle, emits
-//!   `menumijia:settings-before-destroy` with a 500 ms grace period (vetoable via
-//!   `settings_keepalive`), then calls `window.destroy()` to reclaim the secondary WebView2 process.
+//!   hides it into `HiddenWarm` for fast reopens; after 60 s idle, calls `window.destroy()` to
+//!   reclaim the secondary WebView2 process.
 //! * First-frame `panel-ready` handshake: if the user clicks the tray before the cold-launched
 //!   WebView2 finishes its first render, Rust defers the present (with a 1.5 s safety timeout) and
 //!   shows/uncloaks once `panel_ready` arrives, eliminating blank white frames.
@@ -20,8 +19,6 @@ use tauri::{AppHandle, Manager, PhysicalPosition, WebviewWindow};
 pub(crate) const PANEL_MEMORY_LOW_DELAY_SECS: u64 = 15;
 /// Idle retention window for a closed settings window before destroying its WebView2 process.
 pub(crate) const SETTINGS_IDLE_DESTROY_SECS: u64 = 60;
-/// Grace period after `menumijia:settings-before-destroy` so the frontend can flush or veto.
-pub(crate) const SETTINGS_BEFORE_DESTROY_GRACE_MS: u64 = 500;
 /// Safety deadline for the cold-start `panel-ready` handshake so a broken script never blocks open.
 pub(crate) const PANEL_READY_FALLBACK_MS: u64 = 1_500;
 
@@ -68,9 +65,6 @@ pub(crate) enum SettingsRetainState {
     HiddenWarm {
         generation: u64,
     },
-    DestroyPending {
-        generation: u64,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,38 +88,12 @@ impl SettingsIdleLifecycle {
         self.generation
     }
 
-    pub(crate) fn begin_destroy_grace(&mut self, generation: u64, is_visible: bool) -> bool {
+    pub(crate) fn should_destroy(&mut self, generation: u64, is_visible: bool) -> bool {
         if is_visible {
             return false;
         }
         match self.state {
             SettingsRetainState::HiddenWarm { generation: g } if g == generation => {
-                self.state = SettingsRetainState::DestroyPending { generation };
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Resets a pending idle destroy back into `HiddenWarm` with a fresh generation.
-    pub(crate) fn keepalive(&mut self, expected_generation: Option<u64>) -> Option<u64> {
-        match self.state {
-            SettingsRetainState::HiddenWarm { generation: g }
-            | SettingsRetainState::DestroyPending { generation: g }
-                if expected_generation.is_none_or(|exp| exp == g) =>
-            {
-                Some(self.mark_hidden())
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn confirm_destroy(&mut self, generation: u64, is_visible: bool) -> bool {
-        if is_visible {
-            return false;
-        }
-        match self.state {
-            SettingsRetainState::DestroyPending { generation: g } if g == generation => {
                 self.state = SettingsRetainState::Destroyed;
                 true
             }
@@ -251,8 +219,8 @@ pub(crate) fn schedule_panel_low_memory(app: &AppHandle) {
     drop(state);
 
     let app_clone = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(PANEL_MEMORY_LOW_DELAY_SECS));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(PANEL_MEMORY_LOW_DELAY_SECS)).await;
         let app_for_main = app_clone.clone();
         let _ = app_clone.run_on_main_thread(move || {
             let Some(window) = app_for_main.get_webview_window("main") else {
@@ -309,46 +277,22 @@ pub(crate) fn settings_mark_destroyed() {
 }
 
 fn spawn_settings_idle_timer(app: AppHandle, generation: u64) {
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(SETTINGS_IDLE_DESTROY_SECS));
-        let app_for_grace = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(SETTINGS_IDLE_DESTROY_SECS)).await;
+        let app_final = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let Some(window) = app_for_grace.get_webview_window("settings") else {
+            let Some(window) = app_final.get_webview_window("settings") else {
                 settings_mark_destroyed();
                 return;
             };
             let is_visible = window.is_visible().unwrap_or(false);
-            let entered_grace = SETTINGS_IDLE_STATE
+            let should_destroy = SETTINGS_IDLE_STATE
                 .lock()
-                .map(|mut state| state.begin_destroy_grace(generation, is_visible))
+                .map(|mut state| state.should_destroy(generation, is_visible))
                 .unwrap_or(false);
-            if !entered_grace {
-                return;
+            if should_destroy {
+                let _ = window.destroy();
             }
-            let script = format!(
-                "window.dispatchEvent(new CustomEvent('menumijia:settings-before-destroy', {{ detail: {{ generation: {generation} }} }}))"
-            );
-            let _ = window.eval(&script);
-
-            let app_for_destroy = app_for_grace.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(SETTINGS_BEFORE_DESTROY_GRACE_MS));
-                let app_final = app_for_destroy.clone();
-                let _ = app_for_destroy.run_on_main_thread(move || {
-                    let Some(window) = app_final.get_webview_window("settings") else {
-                        settings_mark_destroyed();
-                        return;
-                    };
-                    let is_visible = window.is_visible().unwrap_or(false);
-                    let should_destroy = SETTINGS_IDLE_STATE
-                        .lock()
-                        .map(|mut state| state.confirm_destroy(generation, is_visible))
-                        .unwrap_or(false);
-                    if should_destroy {
-                        let _ = window.destroy();
-                    }
-                });
-            });
         });
     });
 }
@@ -366,22 +310,6 @@ pub(crate) fn hide_settings_window_idle(app: &AppHandle, window: &WebviewWindow)
     Ok(())
 }
 
-/// Extends a hidden settings window's idle retention window (e.g. if the frontend vetoes
-/// `menumijia:settings-before-destroy`).
-#[tauri::command]
-pub(crate) fn settings_keepalive(app: AppHandle, generation: Option<u64>) -> bool {
-    let next_gen = SETTINGS_IDLE_STATE
-        .lock()
-        .ok()
-        .and_then(|mut state| state.keepalive(generation));
-    if let Some(new_gen) = next_gen {
-        spawn_settings_idle_timer(app, new_gen);
-        true
-    } else {
-        false
-    }
-}
-
 pub(crate) fn gate_or_present_panel(
     app: &AppHandle,
     payload: PendingPanelPresent,
@@ -397,8 +325,8 @@ pub(crate) fn gate_or_present_panel(
         } => {
             if start_fallback_timer {
                 let app_clone = app.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(PANEL_READY_FALLBACK_MS));
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(PANEL_READY_FALLBACK_MS)).await;
                     let pending = PANEL_READY_GATE
                         .lock()
                         .ok()
@@ -466,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_idle_lifecycle_handles_reopen_keepalive_and_destroy_grace() {
+    fn settings_idle_lifecycle_handles_reopen_and_idle_destroy() {
         let mut life = SettingsIdleLifecycle::default();
         life.mark_open();
         assert_eq!(life.state(), SettingsRetainState::Open);
@@ -476,25 +404,15 @@ mod tests {
 
         // Reopening within 60 s invalidates g1.
         life.mark_open();
-        assert!(!life.begin_destroy_grace(g1, false));
+        assert!(!life.should_destroy(g1, false));
 
-        // Hide again -> idle timer enters DestroyPending -> keepalive vetoes -> old gen cannot destroy.
+        // Hide again -> visible window blocks destroy; hidden current generation destroys once.
         let g2 = life.mark_hidden();
-        assert!(life.begin_destroy_grace(g2, false));
-        assert_eq!(
-            life.state(),
-            SettingsRetainState::DestroyPending { generation: g2 }
-        );
-        let g3 = life.keepalive(Some(g2)).expect("keepalive refreshes hidden timer");
-        assert_ne!(g3, g2);
-        assert!(!life.confirm_destroy(g2, false));
-
-        // Visible window blocks both grace and destroy.
-        assert!(!life.begin_destroy_grace(g3, true));
-        assert!(life.begin_destroy_grace(g3, false));
-        assert!(!life.confirm_destroy(g3, true));
-        assert!(life.confirm_destroy(g3, false));
+        assert!(!life.should_destroy(g1, false));
+        assert!(!life.should_destroy(g2, true));
+        assert!(life.should_destroy(g2, false));
         assert_eq!(life.state(), SettingsRetainState::Destroyed);
+        assert!(!life.should_destroy(g2, false));
     }
 
     #[test]

@@ -655,8 +655,8 @@ fn request_hide_panel_on_main_thread_with_focus(app: &AppHandle, return_focus: b
         return;
     }
     let app_clone = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(230));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(230)).await;
         complete_hide_panel(&app_clone, seq);
     });
 }
@@ -1090,7 +1090,7 @@ pub(crate) fn schedule_drag_settle(app: AppHandle) {
     if MOVE_SNAP_SCHEDULED.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         loop {
             let now = now_epoch_ms();
             let quiet_until = MOVE_SNAP_DEADLINE_MS.load(Ordering::SeqCst);
@@ -1103,7 +1103,7 @@ pub(crate) fn schedule_drag_settle(app: AppHandle) {
             if now >= quiet_until {
                 MOVE_SNAP_DEADLINE_MS.store(now + DRAG_SETTLE_MS, Ordering::SeqCst);
             }
-            std::thread::sleep(Duration::from_millis(60));
+            tokio::time::sleep(Duration::from_millis(60)).await;
         }
         let moved = USER_MOVES_SEEN.swap(false, Ordering::SeqCst);
         USER_DRAG_ACTIVE.store(false, Ordering::SeqCst);
@@ -1111,9 +1111,12 @@ pub(crate) fn schedule_drag_settle(app: AppHandle) {
         if !moved {
             return;
         }
-        if let Some(window) = app.get_webview_window("main") {
-            snap_panel_to_work_area(&window);
-        }
+        let app_for_main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = app_for_main.get_webview_window("main") {
+                snap_panel_to_work_area(&window);
+            }
+        });
     });
 }
 
