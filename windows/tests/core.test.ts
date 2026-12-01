@@ -2541,6 +2541,11 @@ it("manual controls stay direct when they end a hazard (#143, #274)", () => {
   assert.equal(confirm(plug, { kind: "power", isOn: false }), false);
   assert.equal(confirm(heater, { kind: "power", isOn: true }), true);
   assert.equal(confirm(heater, { kind: "hvacMode", mode: "off" }), false);
+  assert.equal(confirm(heater, { kind: "hvacMode", mode: "OFF" }), false);
+  assert.equal(confirm(heater, { kind: "hvacMode", mode: "Off" }), false);
+  assert.equal(confirm(heater, { kind: "hvacMode", mode: "Heat" }), true);
+  assert.equal(confirm(heater, { kind: "hvacMode", mode: "Idle" }), true);
+  assert.equal(confirm(heater, { kind: "hvacMode", mode: "Standby" }), true);
 });
 
 it("manual controls do not exempt covers from the off shortcut; unknown targets are low risk (#143)", () => {

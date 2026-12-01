@@ -330,7 +330,7 @@ export const ModelActionPolicy = {
 /** Manual controls that end a hazard instead of starting one (power off, heat off). */
 function deescalatesHazard(operation: IntentOperation): boolean {
   if (operation.kind === "power") return !operation.isOn;
-  if (operation.kind === "hvacMode") return operation.mode === "off";
+  if (operation.kind === "hvacMode") return operation.mode.toLowerCase() === "off";
   return false;
 }
 
