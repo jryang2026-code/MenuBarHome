@@ -105,18 +105,19 @@ export function matchFanSpeed(raw: string, options: readonly string[]): string |
     const optLower = opt.toLowerCase();
     return !FAN_NON_LEVEL_HINTS.some((h) => optLower.includes(h));
   });
-  if (levels.length === 0) return null;
+  // A compound mode ("Auto Low") still answers when no plain level or mode does.
+  const compound = options.find((opt) => hints.some((h) => opt.toLowerCase().includes(h))) ?? null;
   switch (level) {
     case "low":
-      return levels[0] ?? null;
+      return levels[0] ?? compound;
     case "high":
-      return levels[levels.length - 1] ?? null;
+      return levels[levels.length - 1] ?? compound;
     case "medium":
-      return levels[Math.floor(levels.length / 2)] ?? null;
+      return levels[Math.floor(levels.length / 2)] ?? compound;
     case "auto":
     case "sleep":
     case "favorite":
-      return null;
+      return compound;
   }
 }
 

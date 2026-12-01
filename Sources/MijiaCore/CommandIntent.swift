@@ -607,12 +607,13 @@ public enum FanSpeedMatcher {
             return exclusive
         }
         let levels = options.filter { opt in !nonLevelHints.contains { opt.lowercased().contains($0) } }
-        guard !levels.isEmpty else { return nil }
+        // A compound mode ("Auto Low") still answers when no plain level or mode does.
+        let compound = options.first(where: { opt in hints.contains { opt.lowercased().contains($0) } })
         switch level {
-        case .low: return levels.first
-        case .high: return levels.last
-        case .medium: return levels[levels.count / 2]
-        case .auto, .sleep, .favorite: return nil
+        case .low: return levels.first ?? compound
+        case .high: return levels.last ?? compound
+        case .medium: return levels.isEmpty ? compound : levels[levels.count / 2]
+        case .auto, .sleep, .favorite: return compound
         }
     }
 }

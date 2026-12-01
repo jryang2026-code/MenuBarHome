@@ -2989,6 +2989,10 @@
     { "raw": "normal", "options": ["Low", "Medium", "High"], "expected": null },
     { "raw": "med", "options": ["Low", "Medium", "High"], "expected": null },
     { "raw": "高", "options": ["Auto", "Level1", "Level2", "Level3"], "expected": "Level3" },
+    { "raw": "自动", "options": ["Auto Low", "Low", "High"], "expected": "Auto Low" },
+    { "raw": "睡眠", "options": ["Sleep (Low)", "Low", "High"], "expected": "Sleep (Low)" },
+    { "raw": "低", "options": ["Sleep Low", "Sleep High"], "expected": "Sleep Low" },
+    { "raw": "低", "options": ["Auto Low", "Low Speed"], "expected": "Low Speed" },
     { "raw": "中", "options": ["Auto", "Level1", "Level2", "Level3", "Level4"], "expected": "Level3" }
   ]
 }
