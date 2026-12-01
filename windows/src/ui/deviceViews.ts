@@ -443,9 +443,11 @@ function renderPrimaryDrawer(
     }
     if (k.kind === "speaker") {
       const id = escapeHtml(dev.id);
+      const disabledAttr = dev.isOnline ? "" : ' disabled aria-disabled="true"';
       const mediaSection = speakerDrawerHasMedia(k) ? renderSpeakerMediaSection(dev, k, escapeHtml) : "";
+      const hasQuickActions = Boolean(k.playMusicButtonId || k.stopAlarmButtonId);
       const commandBar = renderSpeakerCommandBar(dev, k, escapeHtml, speakerDrawerState);
-      if (!k.volumeWritable && !k.muteSwitchEntityId && !k.sleepModeEntityId && !commandBar && !mediaSection) return "";
+      if (!k.volumeWritable && !k.muteSwitchEntityId && !k.sleepModeEntityId && !hasQuickActions && !commandBar && !mediaSection) return "";
       return `
         <div class="cc-tile-drawer">
           ${mediaSection}
@@ -463,6 +465,10 @@ function renderPrimaryDrawer(
             ${k.sleepModeEntityId ? `<button class="cc-seg-pill ${k.isSleepMode ? "is-active" : ""}" data-speakersleep="${id}" aria-pressed="${k.isSleepMode}">
               ${k.isSleepMode ? t("睡眠模式：开") : t("睡眠模式：关")}
             </button>` : ""}
+          </div>` : ""}
+          ${hasQuickActions ? `<div class="cc-segmented-pills" data-speaker-actions="${id}">
+            ${k.playMusicButtonId ? `<button type="button" class="cc-seg-pill" data-speakerplaymusic="${id}"${disabledAttr}>${escapeHtml(t("放歌"))}</button>` : ""}
+            ${k.stopAlarmButtonId ? `<button type="button" class="cc-seg-pill" data-speakerstopalarm="${id}"${disabledAttr}>${escapeHtml(t("停闹钟"))}</button>` : ""}
           </div>` : ""}
           ${commandBar ? `<div class="cc-speaker-command-wrap" data-speaker-command-wrap="${id}" style="display:flex;flex-direction:column;gap:6px;">${commandBar}</div>` : ""}
         </div>

@@ -87,6 +87,7 @@ export function isCapabilityGateError(error: unknown): error is CapabilityGateEr
 const ENTITY_FIELDS = [
   "entityId", "switchEntityId", "childLockEntityId", "motionDetectionEntityId", "modeEntityId", "fridgeTargetEntityId",
   "freezerTargetEntityId", "mediaEntityId", "muteSwitchEntityId", "sleepModeEntityId", "ttsActionId", "directiveActionId",
+  "playMusicButtonId", "stopAlarmButtonId",
   "turnOnButtonId", "powerOnActionId", "powerOffActionId", "powerEntityId", "temperatureEntityId",
 ] as const;
 

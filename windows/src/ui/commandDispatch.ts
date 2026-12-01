@@ -1480,6 +1480,8 @@ function kindOwnsEntity(kind: DeviceKind, entityId: string): boolean {
         kind.sleepModeEntityId,
         kind.ttsActionId,
         kind.directiveActionId,
+        kind.playMusicButtonId,
+        kind.stopAlarmButtonId,
       ].includes(entityId);
     case "tv":
       return [

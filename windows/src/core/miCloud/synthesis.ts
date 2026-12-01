@@ -1558,6 +1558,8 @@ export const MiotSynthesizer = {
         volumeWritable: exposesWrite(volume?.prop.access),
         ttsActionId: speakerActions.ttsActionId,
         directiveActionId: speakerActions.directiveActionId,
+        playMusicButtonId: speakerActions.playMusicButtonId,
+        stopAlarmButtonId: speakerActions.stopAlarmButtonId,
         ...readOnlyFlags({ volumePresent: rawVolume !== null }),
       };
     }

@@ -571,7 +571,8 @@ export const DeviceDeduplicator = {
         if (spec.availableModes.length > 0) score += 1; if (spec.battery !== null) score += 1; return score; }
       case "speaker": { let score = 0;
         if (spec.mediaEntityId !== "") score += 1; if (spec.ttsActionId) score += 2;
-        if (spec.directiveActionId) score += 2; if (spec.muteSwitchEntityId !== null) score += 1;
+        if (spec.directiveActionId) score += 2; if (spec.playMusicButtonId) score += 1;
+        if (spec.stopAlarmButtonId) score += 1; if (spec.muteSwitchEntityId !== null) score += 1;
         if (spec.sleepModeEntityId !== null) score += 1; return score; }
       case "tv": { let score = 0;
         if (spec.turnOnButtonId !== null || Boolean(spec.powerOnActionId)) score += 1;
