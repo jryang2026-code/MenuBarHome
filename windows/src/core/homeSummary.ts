@@ -96,7 +96,7 @@ export function computeHomeSummary(options: {
   const lightDeviceIds: string[] = [];
   let hasNativeLight = false;
   for (const device of devices) {
-    if (!device.isOnline) continue;
+    if (!device.isOnline || device.telemetryStale) continue;
     if (device.kind.kind === "light" && device.kind.isOn) {
       lightDeviceIds.push(device.id);
       hasNativeLight = true;
@@ -123,7 +123,7 @@ export function computeHomeSummary(options: {
   const doorDeviceIds: string[] = [];
   let hasCover = false;
   for (const device of devices) {
-    if (!device.isOnline) continue;
+    if (!device.isOnline || device.telemetryStale) continue;
     let isOpen = false;
     if (device.kind.kind === "cover" && (device.kind.positionPercent ?? 0) > 0) {
       isOpen = true;
@@ -153,7 +153,7 @@ export function computeHomeSummary(options: {
   const sensorTemps: Array<{ id: string; value: number }> = [];
   const fallbackTemps: Array<{ id: string; value: number; tag: DeviceKind["kind"] }> = [];
   for (const device of devices) {
-    if (!device.isOnline) continue;
+    if (!device.isOnline || device.telemetryStale) continue;
     if (device.kind.kind === "sensor" && typeof device.kind.temperature === "number" && Number.isFinite(device.kind.temperature)) {
       sensorTemps.push({ id: device.id, value: device.kind.temperature });
     } else if (

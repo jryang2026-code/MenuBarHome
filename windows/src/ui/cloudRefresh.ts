@@ -1526,6 +1526,7 @@ export function getHostDualSourceCoordinator(host: MenuMijiaWindowsApp): DualSou
       onRecompute: (merged) => {
         if (!isHostAttachedToActiveWindow(host) || !isDualSourceEnabled(host)) return;
         applyDualSourceMergeToHost(host, merged);
+        if (merged.activeBackends.size === 0 && merged.home.devices.length > 0) host.markCloudValuesStale();
         host.render();
       },
     });
@@ -1636,6 +1637,7 @@ async function refreshDualSourceDevices(
   const syncRun = host.sourceEpoch.claimSyncRun();
   const previousPresentation = cloudPresentationFingerprint(host);
   const previousStructure = cloudPanelStructureFingerprint(host);
+  const staleBefore = host.cloudValuesStale;
   const refusedBefore = snapshotLoginRefusedKey(host.miLoginRefusedAccountIds);
   let presentationChanged = false;
   let failed = false;
@@ -1661,6 +1663,7 @@ async function refreshDualSourceDevices(
 
     const outcome = await coordinator.refreshParallel({
       knownPreferenceIds: knownPreferenceIdsForHost(host),
+      enabledMiAccountIds: new Set(enabledAccounts.map((a) => a.id)),
       languagePreference: host.settings.interfaceLanguage,
       shouldCommit: () =>
         isHostAttachedToActiveWindow(host) &&
@@ -1801,15 +1804,17 @@ async function refreshDualSourceDevices(
       });
     }
 
+    const anySourceSynced = (haEnabledAtStart && !outcome.haError) || (enabledAccounts.length > 0 && !outcome.miError);
     host.isSwitchingHome = false;
     host.haConnectionError = haEnabledAtStart ? outcome.haError : null;
     host.lastMiCloudSyncFailed = Boolean(outcome.miError);
-    host.markCloudValuesFresh();
     applyDualSourceMergeToHost(host, outcome.merged);
+    if (anySourceSynced) host.markCloudValuesFresh();
+    else host.markCloudValuesStale();
     if (haEnabledAtStart && haRawSnapshot && typeof haRawSnapshot === "object") {
       void ingestHostHASnapshotForDoorbell(host, haRawSnapshot as HASnapshotLike);
     }
-    markLiveSnapshotReady(host);
+    if (anySourceSynced) markLiveSnapshotReady(host);
     if (haEnabledAtStart && !outcome.haError) {
       completePendingHaRevalidation(host, endpoint, token, accounts);
     }
@@ -1822,14 +1827,16 @@ async function refreshDualSourceDevices(
     presentationChanged = cloudPresentationFingerprint(host) !== previousPresentation;
     if (presentationChanged) host.saveSettings();
     if (!silent) {
-      host.replyBanner = {
-        text: tr3(
-          `双源并行已融合 ${outcome.merged.home.devices.length} 台设备`,
-          `雙源並行已融合 ${outcome.merged.home.devices.length} 台裝置`,
-          `Merged ${outcome.merged.home.devices.length} device(s) from Home Assistant + Xiaomi Cloud`,
-        ),
-        source: tr3("HA + 米家双源", "HA + 米家雙源", "HA + Xiaomi Dual Source"),
-      };
+      host.replyBanner = anySourceSynced
+        ? {
+            text: tr3(
+              `双源并行已融合 ${outcome.merged.home.devices.length} 台设备`,
+              `雙源並行已融合 ${outcome.merged.home.devices.length} 台裝置`,
+              `Merged ${outcome.merged.home.devices.length} device(s) from Home Assistant + Xiaomi Cloud`,
+            ),
+            source: tr3("HA + 米家双源", "HA + 米家雙源", "HA + Xiaomi Dual Source"),
+          }
+        : { text: tr3(`双源同步失败：${outcome.haError ?? outcome.miError ?? ""}`, `雙源同步失敗：${outcome.haError ?? outcome.miError ?? ""}`, `Dual-source sync failed: ${outcome.haError ?? outcome.miError ?? ""}`), source: t("连接异常"), isError: true };
     }
   } catch (error) {
     if (isHaBlockedRequestError(error) || !isHostAttachedToActiveWindow(host) || !stateToken.isCurrent("home") || !syncRun.isCurrent()) {
@@ -1843,6 +1850,9 @@ async function refreshDualSourceDevices(
     const msg = error instanceof Error ? error.message : String(error);
     if (haEnabledAtStart) host.haConnectionError = msg;
     host.lastMiCloudSyncFailed = true;
+    const retained = isDualSourceEnabled(host) && enabledMiAccountsMatchStart() && currentHaActive() === haEnabledAtStart && host.dualSourceCoordinator?.getLastMiSnapshot() != null
+      ? host.dualSourceCoordinator.getLastMerged() : null;
+    if (retained) applyDualSourceMergeToHost(host, retained);
     host.markCloudValuesStale();
     if (!silent) {
       host.replyBanner = {
@@ -1870,6 +1880,7 @@ async function refreshDualSourceDevices(
           host.render();
         } else if (
           failed ||
+          staleBefore !== host.cloudValuesStale ||
           refusedChanged ||
           (presentationChanged &&
             (cloudPanelStructureFingerprint(host) !== previousStructure || !patchCloudPresentation(host)))

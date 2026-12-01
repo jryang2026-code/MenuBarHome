@@ -858,6 +858,7 @@ export function allOffTargets(
 ): SmartDevice[] {
   return visible.filter(
     (d) =>
+      !d.telemetryStale &&
       d.kind.kind !== "cover" &&
       d.kind.kind !== "camera" &&
       isDeviceActiveOn(d) &&
@@ -900,7 +901,7 @@ export function isDeviceActiveOn(device: SmartDevice): boolean {
 
 /** GLOSSARY ActiveDevice: an open cover is not switched on, so it stays out of counts and summaries. */
 export function isActiveDevice(device: SmartDevice): boolean {
-  return device.kind.kind !== "cover" && isDeviceActiveOn(device);
+  return !device.telemetryStale && device.kind.kind !== "cover" && isDeviceActiveOn(device);
 }
 
 /**

@@ -493,13 +493,13 @@ function reconcilePairedHALightGroups(haCandidates: Candidate[], miCandidates: r
   }
 
   for (const [haIdx, miIdx] of pairing.miIndexForHA) { const groupMi = miCandidates[miIdx]?.device;
-    const haCandidate = haCandidates[haIdx]; if (!groupMi || !haCandidate || !groupMi.id.startsWith("group.")) continue;
+    const haCandidate = haCandidates[haIdx]; if (!groupMi || groupMi.telemetryStale || !haCandidate || !groupMi.id.startsWith("group.")) continue;
     const memberMiIds = memberMiIdsByGroup.get(groupMi.id); if (!memberMiIds || memberMiIds.length === 0) continue; 
     const haLightMembers: Array<{ isOnline: boolean; isOn: boolean }> = [];
     const miLightMembers: Array<{ isOnline: boolean; isOn: boolean }> = [];
     for (const memberMiId of memberMiIds) { const miMemberIdx = miIndexById.get(memberMiId);
       if (miMemberIdx === undefined) continue; const miMember = miCandidates[miMemberIdx]!.device;
-      if (miMember.kind.kind === "light") {
+      if (!miMember.telemetryStale && miMember.kind.kind === "light") {
         miLightMembers.push({ isOnline: miMember.isOnline, isOn: miMember.kind.isOn });
       }
       const haMemberIdx = haIndexForMi.get(miMemberIdx);
@@ -581,6 +581,7 @@ export const DeviceDeduplicator = {
   }, 
   merge(options: { readonly homeAssistant?: DualSourceInputSnapshot | null;
     readonly xiaomiCloud?: DualSourceInputSnapshot | null;
+    readonly miConnected?: boolean;
     readonly canonical?: CanonicalDeviceRegistry;
     readonly registryNowMs?: number;
     readonly rooms?: RoomIdentityRegistry;
@@ -588,7 +589,8 @@ export const DeviceDeduplicator = {
     readonly pinnedBackends?: Readonly<Record<string, HomeBackend>>;
     readonly languagePreference?: LanguagePreference;
   }): DeviceMergeResult { const haInput = options.homeAssistant ?? null;
-    const miInput = options.xiaomiCloud ?? null; const knownPrefIds = options.knownPreferenceIds ?? new Set<string>();
+    const miInput = options.xiaomiCloud ?? null; const miConnected = options.miConnected ?? true;
+    const knownPrefIds = options.knownPreferenceIds ?? new Set<string>();
     const pinnedBackends = options.pinnedBackends ?? {}; const toCandidates = (input: DualSourceInputSnapshot | null,
       backend: HomeBackend): Candidate[] => { if (!input) return [];
       const statuses = backend === "xiaomiCloud" && input.accountStatuses ? Object.values(input.accountStatuses) : [];
@@ -601,7 +603,7 @@ export const DeviceDeduplicator = {
         const accountStatus = backend === "xiaomiCloud" && dev.accountId && input.accountStatuses
           ? input.accountStatuses[dev.accountId]
           : undefined;
-        const accountDisconnected = allAccountsDisconnected || accountStatus?.kind === "disconnected" || dev.telemetryStale === true;
+        const accountDisconnected = (backend === "xiaomiCloud" && !miConnected) || allAccountsDisconnected || accountStatus?.kind === "disconnected" || dev.telemetryStale === true;
         const effectiveDev = accountDisconnected ? { ...dev, isOnline: false, telemetryStale: true } : dev;
         return {
           backend,
@@ -655,11 +657,12 @@ export const DeviceDeduplicator = {
       if (haLive !== miLive) { return haLive ? ha : mi; } const haScore = this.capabilityScore(haDev);
       const miScore = this.capabilityScore(miDev); if (haScore !== miScore) { return haScore > miScore ? ha : mi; }
       return ha; }; 
-    const isAlreadyShownByMiTracks = (haIdentity: DeviceSourceIdentity): boolean => {
-      if (miCandidates.filter((mi) => mi.identity !== null && sharesDID(haIdentity, mi.identity)).length >= 2) {
+    const isAlreadyShownByMiTracks = (haIdentity: DeviceSourceIdentity, requireFreshOnline: boolean): boolean => {
+      const eligible = requireFreshOnline ? miCandidates.filter((mi) => mi.device.isOnline && !mi.device.telemetryStale) : miCandidates;
+      if (eligible.filter((mi) => mi.identity !== null && sharesDID(haIdentity, mi.identity)).length >= 2) {
         return true;
       }
-      const curtainTracks = miCandidates.filter((mi) => mi.identity !== null &&
+      const curtainTracks = eligible.filter((mi) => mi.identity !== null &&
           sharesMAC(haIdentity, mi.identity) &&
           mi.device.kind.kind === "cover" &&
           mi.device.kind.subtype === "curtain");
@@ -704,7 +707,7 @@ export const DeviceDeduplicator = {
           fallbackKeys,
           defaultPairedCanonical,
         });
-      } else { if (ha.identity && isAlreadyShownByMiTracks(ha.identity)) { continue;
+      } else { if (ha.identity && isAlreadyShownByMiTracks(ha.identity, ha.device.isOnline && !ha.device.telemetryStale)) { continue;
         }
         draftCards.push({
           winner: ha,
@@ -889,7 +892,7 @@ export const DeviceDeduplicator = {
         const regDisplay = updatedRooms.displayNames[roomKey]; if (regDisplay) roomName = regDisplay; } 
       const pinnedSourceOffline = otherDev !== null
           ? !otherDev.isOnline
-          : (pinned === "homeAssistant" && !haInput) || (pinned === "xiaomiCloud" && !miInput);
+          : (pinned === "homeAssistant" && !haInput) || (pinned === "xiaomiCloud" && (!miInput || !miConnected));
       const fallbackActive = Boolean(
         pinned && pinned !== card.winner.backend && winnerDev.isOnline && pinnedSourceOffline);
       const fallbackLabel = fallbackActive
@@ -965,7 +968,7 @@ export const DeviceDeduplicator = {
       for (let i = 0; i < mergedDevices.length; i += 1) { const dev = mergedDevices[i]!;
         const members = membersByGroup.get(dev.id); if (!members || dev.kind.kind !== "light") continue;
         const states = members
-          .filter((m) => m.kind.kind === "light")
+          .filter((m) => !m.telemetryStale && m.kind.kind === "light")
           .map((m) => ({
             isOnline: m.isOnline,
             isOn: m.kind.kind === "light" ? m.kind.isOn : false,
@@ -1002,7 +1005,7 @@ export const DeviceDeduplicator = {
         return r ? [r] : []; }); const scenes: HomeScene[] = [...(haInput?.home.scenes ?? []), ...(miInput?.home.scenes ?? [])];
     const sourceSnapshots = [
       ["homeAssistant", haInput],
-      ["xiaomiCloud", miInput],
+      ["xiaomiCloud", miConnected ? miInput : null],
     ] as const;
     const activeBackends = new Set<HomeBackend>(
       sourceSnapshots.flatMap(([backend, snapshot]) => snapshot ? [backend] : []),
@@ -1094,6 +1097,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
   public readonly pinStorage: DeviceSourcePinStorage;
   private lastHA: DualSourceInputSnapshot | null = null;
   private lastMi: DualSourceInputSnapshot | null = null;
+  private miGraceExpired = false;
   private lastKnownPrefIds: ReadonlySet<string> = new Set();
   private lastMerged: DeviceMergeResult | null = null;
   private mutationEpoch = 0;
@@ -1138,6 +1142,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
     if (markMissing) this.markRegistryOrphaned();
     this.lastHA = null;
     this.lastMi = null;
+    this.miGraceExpired = false;
     delete this.dropDeadlines.homeAssistant;
     delete this.dropDeadlines.xiaomiCloud;
     this.scheduleFallbackRecheck(null);
@@ -1154,6 +1159,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
   async refreshParallel(options: { readonly fetchHA: () => Promise<DualSourceInputSnapshot | null>;
     readonly fetchMi: () => Promise<DualSourceInputSnapshot | null>;
     readonly knownPreferenceIds?: ReadonlySet<string>;
+    readonly enabledMiAccountIds?: ReadonlySet<string>;
     readonly languagePreference?: LanguagePreference;
     readonly shouldCommit?: () => boolean;
   }): Promise<DualSourceRefreshOutcome> {
@@ -1214,6 +1220,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
       if (miSettled.value === null) {
         delete this.dropDeadlines.xiaomiCloud;
         this.lastMi = null;
+        this.miGraceExpired = false;
         this.sourceStatuses.xiaomiCloud = {
           kind: "disconnected",
           reason: tr3("米家已停用", "米家已停用", "Xiaomi Home is turned off", undefined, options.languagePreference),
@@ -1226,15 +1233,16 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
             (s): s is Extract<ConnectionStatus, { readonly kind: "disconnected" }> => s.kind === "disconnected",
           );
           miError = firstDisc?.reason ?? "Xiaomi Cloud disconnected";
-          this.lastMi = this.keepWithinGrace(
-            "xiaomiCloud", this.lastMi, now, statuses.some(s => s.kind === "disconnected" && isAuthenticationFailure(s.reason)),
-          );
+          const authFailed = statuses.some((s) => s.kind === "disconnected" && isAuthenticationFailure(s.reason));
+          if (!authFailed) this.pruneDisallowedXiaomiAccounts(options.enabledMiAccountIds ?? new Set(Object.keys(miSettled.value.accountStatuses ?? {})));
+          this.lastMi = this.keepWithinGrace("xiaomiCloud", this.lastMi, now, authFailed);
           this.sourceStatuses.xiaomiCloud = {
             kind: "disconnected",
             reason: miError,
           };
         } else {
           delete this.dropDeadlines.xiaomiCloud;
+          this.miGraceExpired = false;
           this.lastMi = miSettled.value;
           this.sourceStatuses.xiaomiCloud = { kind: "connected" };
         }
@@ -1243,7 +1251,9 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
         miSettled.reason instanceof Error
           ? miSettled.reason.message
           : String(miSettled.reason);
-      this.lastMi = this.keepWithinGrace("xiaomiCloud", this.lastMi, now, isAuthenticationFailure(miSettled.reason));
+      const authFailed = isAuthenticationFailure(miSettled.reason);
+      if (!authFailed && options.enabledMiAccountIds) this.pruneDisallowedXiaomiAccounts(options.enabledMiAccountIds);
+      this.lastMi = this.keepWithinGrace("xiaomiCloud", this.lastMi, now, authFailed);
       this.sourceStatuses.xiaomiCloud = {
         kind: "disconnected",
         reason: miError,
@@ -1252,7 +1262,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
 
     if (now !== null || Object.keys(this.dropDeadlines).length === 0) this.scheduleFallbackRecheck(now, options.languagePreference);
 
-    if (!this.lastHA && !this.lastMi) {
+    if (!this.lastHA && (!this.lastMi || this.miGraceExpired)) {
       if (haWasTurnedOff && miWasTurnedOff) {
         const emptyMerged = this.mergeCurrent(options.languagePreference);
         return {
@@ -1262,7 +1272,8 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
           miError: null,
         };
       }
-      this.markRegistryOrphaned();
+      if (this.lastMi) this.mergeCurrent(options.languagePreference);
+      else { this.markRegistryOrphaned(); this.lastMerged = null; }
       throw new Error(haError ?? miError ?? "Both Home Assistant and Xiaomi Cloud failed");
     }
 
@@ -1284,7 +1295,8 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
     now: number | null,
     immediate: boolean,
   ): DualSourceInputSnapshot | null {
-    if (snapshot && !immediate && now !== null) {
+    const alreadyExpired = backend === "xiaomiCloud" && this.miGraceExpired;
+    if (snapshot && !immediate && !alreadyExpired && now !== null) {
       const deadline = this.dropDeadlines[backend] ?? now + SOURCE_FALLBACK_GRACE_MS;
       if (now < deadline) {
         this.dropDeadlines[backend] = deadline;
@@ -1292,6 +1304,10 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
       }
     }
     delete this.dropDeadlines[backend];
+    if (backend === "xiaomiCloud") {
+      if (snapshot && !immediate) { this.miGraceExpired = true; return snapshot; }
+      this.miGraceExpired = false;
+    }
     return null;
   }
 
@@ -1311,7 +1327,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
         if (expires === undefined || (awake !== null && awake < expires)) continue;
         delete this.dropDeadlines[backend];
         if (backend === "homeAssistant") this.lastHA = null;
-        else this.lastMi = null;
+        else if (this.lastMi) this.miGraceExpired = true;
         changed = true;
       }
       this.scheduleFallbackRecheck(awake, languagePreference);
@@ -1346,10 +1362,14 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
     return this.mergeCurrent(languagePreference);
   }
 
+  private clearMiCache(): void {
+    this.lastMi = null; this.miGraceExpired = false; delete this.dropDeadlines.xiaomiCloud;
+    if (Object.keys(this.dropDeadlines).length === 0) this.scheduleFallbackRecheck(null);
+  }
+
   removeXiaomiSource(): void {
     this.mutationEpoch += 1;
-    this.lastMi = null;
-    delete this.dropDeadlines.xiaomiCloud;
+    this.clearMiCache();
     if (this.lastHA) {
       this.mergeCurrent();
     } else {
@@ -1365,8 +1385,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
    */
   invalidateXiaomiForHomeSwitch(): void {
     this.mutationEpoch += 1;
-    this.lastMi = null;
-    delete this.dropDeadlines.xiaomiCloud;
+    this.clearMiCache();
     this.sourceStatuses.xiaomiCloud = { kind: "connecting" };
   }
 
@@ -1409,144 +1428,29 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
         ? tr3("米家连接已断开", "米家連線已中斷", "Xiaomi Home is disconnected", undefined, languagePreference)
         : tr3("米家已停用", "米家已停用", "Xiaomi Home is turned off", undefined, languagePreference);
     if (!this.lastMi) {
-      if (
-        this.sourceStatuses.xiaomiCloud.kind === "connecting" ||
-        options.remainingEnabledCount === 0
-      ) {
-        this.sourceStatuses.xiaomiCloud = {
-          kind: "disconnected",
-          reason: defaultEmptyMiReason,
-        };
+      if (options.remainingEnabledCount === 0) this.clearMiCache();
+      if (this.sourceStatuses.xiaomiCloud.kind === "connecting" || options.remainingEnabledCount === 0) {
+        this.sourceStatuses.xiaomiCloud = { kind: "disconnected", reason: defaultEmptyMiReason };
       }
       return null;
     }
 
-    const isSurviving = (id: string): boolean => Boolean(options.survivingDevices?.has(id));
-    const removedDeviceIds = new Set<string>();
-    const isRemovedMiDevice = (id: string, devAccountId?: string): boolean => {
-      if (isSurviving(id)) return false;
-      return devAccountId === accountId || removedDeviceIds.has(id) || MiAccountScope.isOwned(id, accountId);
-    };
-
-    for (const dev of this.lastMi.home.devices) {
-      const scoped = dev as AccountScopedSmartDevice;
-      if (!isSurviving(scoped.id) && (scoped.accountId === accountId || MiAccountScope.isOwned(scoped.id, accountId))) {
-        removedDeviceIds.add(scoped.id);
-      }
-    }
-    for (const route of Object.values(this.lastMerged?.routes ?? {})) {
-      if (
-        route.backend === "xiaomiCloud" &&
-        (route.sourceDevice.accountId === accountId || MiAccountScope.isOwned(route.sourceDeviceId, accountId))
-      ) {
-        if (!isSurviving(route.sourceDeviceId)) removedDeviceIds.add(route.sourceDeviceId);
-        if (!isSurviving(route.sourceDevice.id)) removedDeviceIds.add(route.sourceDevice.id);
-      }
-      if (
-        route.alternateBackend === "xiaomiCloud" &&
-        route.alternateDevice &&
-        !isSurviving(route.alternateDevice.id) &&
-        (route.alternateDevice.accountId === accountId ||
-          MiAccountScope.isOwned(route.alternateDevice.id, accountId))
-      ) {
-        removedDeviceIds.add(route.alternateDevice.id);
-      }
-    }
-
-    const nextDevices = this.lastMi.home.devices
-      .filter((dev) => {
-        const scoped = dev as AccountScopedSmartDevice;
-        return !isRemovedMiDevice(scoped.id, scoped.accountId);
-      })
-      .map((dev) => options.survivingDevices?.get(dev.id) ?? dev);
-    const nextRooms = this.lastMi.home.rooms.filter((room) => !MiAccountScope.isOwned(room.id, accountId));
-    const survivingReadingById = options.survivingReadings
-      ? new Map(options.survivingReadings.map((r) => [r.id, r] as const))
-      : null;
-    const nextReadings = this.lastMi.home.environmentReadings
-      .filter((reading) => !isRemovedMiDevice(reading.id))
-      .map((reading) => survivingReadingById?.get(reading.id) ?? reading);
-    const nextScenes = this.lastMi.home.scenes.filter(
-      (scene) =>
-        scene.accountId !== accountId &&
-        !MiAccountScope.isOwned(scene.id, accountId) &&
-        !MiAccountScope.isOwned(scene.entityId, accountId),
-    );
-    let nextDeviceFacets: Record<string, readonly FacetControl[]> | undefined;
-    if (this.lastMi.home.deviceFacets || options.survivingDeviceFacets) {
-      nextDeviceFacets = {};
-      for (const [id, controls] of Object.entries(this.lastMi.home.deviceFacets ?? {})) {
-        if (isRemovedMiDevice(id)) continue;
-        if (isSurviving(id) && options.survivingDeviceFacets) {
-          const updated = options.survivingDeviceFacets[id];
-          if (updated && updated.length > 0) nextDeviceFacets[id] = updated;
-        } else {
-          nextDeviceFacets[id] = controls;
-        }
-      }
-    }
-    let nextIdentities: Record<string, DeviceSourceIdentity> | undefined;
-    if (this.lastMi.identities) {
-      nextIdentities = {};
-      for (const [id, identity] of Object.entries(this.lastMi.identities)) {
-        if (!isRemovedMiDevice(id)) nextIdentities[id] = identity;
-      }
-    }
-    let nextLightGroupOwners: Map<string, string> | undefined;
-    if (this.lastMi.lightGroupOwners) {
-      nextLightGroupOwners = new Map<string, string>();
-      const entries =
-        this.lastMi.lightGroupOwners instanceof Map
-          ? this.lastMi.lightGroupOwners.entries()
-          : Object.entries(this.lastMi.lightGroupOwners);
-      for (const [member, group] of entries) {
-        if (!isRemovedMiDevice(member) && !isRemovedMiDevice(group)) {
-          nextLightGroupOwners.set(member, group);
-        }
-      }
-    }
-    const nextHomes = this.lastMi.homes?.filter(
-      (home) => home.accountId !== accountId && !MiAccountScope.isOwned(home.id, accountId),
-    );
     const hadAccountStatuses = this.lastMi.accountStatuses !== undefined;
-    let nextAccountStatuses: Record<string, ConnectionStatus> | undefined;
-    if (this.lastMi.accountStatuses) {
-      nextAccountStatuses = {};
-      for (const [id, status] of Object.entries(this.lastMi.accountStatuses)) {
-        if (id !== accountId) nextAccountStatuses[id] = status;
-      }
-    }
-
-    const remainingStatuses = Object.values(nextAccountStatuses ?? {});
+    const stripped = this.stripAccountFromMiSnapshot(this.lastMi, accountId, options);
+    const remainingStatuses = Object.values(stripped.accountStatuses ?? {});
     const noRemainingAccounts =
       options.remainingEnabledCount !== undefined
         ? options.remainingEnabledCount <= 0
         : (!hadAccountStatuses || remainingStatuses.length === 0) &&
-          nextDevices.length === 0 &&
-          (nextHomes?.length ?? 0) === 0;
+          stripped.home.devices.length === 0 &&
+          (stripped.homes?.length ?? 0) === 0;
 
     if (noRemainingAccounts) {
-      this.lastMi = null;
-      this.sourceStatuses.xiaomiCloud = {
-        kind: "disconnected",
-        reason: defaultEmptyMiReason,
-      };
+      this.clearMiCache();
+      this.sourceStatuses.xiaomiCloud = { kind: "disconnected", reason: defaultEmptyMiReason };
     } else {
-      this.lastMi = {
-        ...this.lastMi,
-        home: {
-          rooms: nextRooms,
-          devices: nextDevices,
-          environmentReadings: nextReadings,
-          scenes: nextScenes,
-          ...(nextDeviceFacets !== undefined ? { deviceFacets: nextDeviceFacets } : {}),
-        },
-        ...(nextIdentities !== undefined ? { identities: nextIdentities } : {}),
-        ...(nextLightGroupOwners !== undefined ? { lightGroupOwners: nextLightGroupOwners } : {}),
-        ...(nextHomes !== undefined ? { homes: nextHomes } : {}),
-        ...(nextAccountStatuses !== undefined ? { accountStatuses: nextAccountStatuses } : {}),
-      };
-      if (remainingStatuses.length > 0) {
+      this.lastMi = stripped;
+      if (remainingStatuses.length > 0 && !this.miGraceExpired && this.dropDeadlines.xiaomiCloud === undefined) {
         if (remainingStatuses.some((s) => s.kind === "connected")) {
           this.sourceStatuses.xiaomiCloud = { kind: "connected" };
         } else if (remainingStatuses.some((s) => s.kind === "connecting")) {
@@ -1571,6 +1475,131 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
       return null;
     }
     return this.mergeCurrent(languagePreference);
+  }
+
+  private stripAccountFromMiSnapshot(
+    snapshot: DualSourceInputSnapshot, accountId: string,
+    options: { readonly survivingDevices?: ReadonlyMap<string, AccountScopedSmartDevice>; readonly survivingDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>; readonly survivingReadings?: readonly EnvironmentReading[] } = {},
+  ): DualSourceInputSnapshot {
+    const isSurviving = (id: string): boolean => Boolean(options.survivingDevices?.has(id));
+    const removedDeviceIds = new Set<string>();
+    const isRemovedMiDevice = (id: string, devAccountId?: string): boolean => {
+      if (isSurviving(id)) return false;
+      return devAccountId === accountId || removedDeviceIds.has(id) || MiAccountScope.isOwned(id, accountId);
+    };
+
+    for (const dev of snapshot.home.devices) {
+      const scoped = dev as AccountScopedSmartDevice;
+      if (!isSurviving(scoped.id) && (scoped.accountId === accountId || MiAccountScope.isOwned(scoped.id, accountId))) {
+        removedDeviceIds.add(scoped.id);
+      }
+    }
+    for (const route of Object.values(this.lastMerged?.routes ?? {})) {
+      if (
+        route.backend === "xiaomiCloud" &&
+        (route.sourceDevice.accountId === accountId || MiAccountScope.isOwned(route.sourceDeviceId, accountId))
+      ) {
+        if (!isSurviving(route.sourceDeviceId)) removedDeviceIds.add(route.sourceDeviceId);
+        if (!isSurviving(route.sourceDevice.id)) removedDeviceIds.add(route.sourceDevice.id);
+      }
+      if (
+        route.alternateBackend === "xiaomiCloud" &&
+        route.alternateDevice &&
+        !isSurviving(route.alternateDevice.id) &&
+        (route.alternateDevice.accountId === accountId ||
+          MiAccountScope.isOwned(route.alternateDevice.id, accountId))
+      ) {
+        removedDeviceIds.add(route.alternateDevice.id);
+      }
+    }
+
+    const nextDevices = snapshot.home.devices
+      .filter((dev) => {
+        const scoped = dev as AccountScopedSmartDevice;
+        return !isRemovedMiDevice(scoped.id, scoped.accountId);
+      })
+      .map((dev) => options.survivingDevices?.get(dev.id) ?? dev);
+    const nextRooms = snapshot.home.rooms.filter((room) => !MiAccountScope.isOwned(room.id, accountId));
+    const survivingReadingById = options.survivingReadings
+      ? new Map(options.survivingReadings.map((r) => [r.id, r] as const))
+      : null;
+    const nextReadings = snapshot.home.environmentReadings
+      .filter((reading) => !isRemovedMiDevice(reading.id))
+      .map((reading) => survivingReadingById?.get(reading.id) ?? reading);
+    const nextScenes = snapshot.home.scenes.filter(
+      (scene) =>
+        scene.accountId !== accountId &&
+        !MiAccountScope.isOwned(scene.id, accountId) &&
+        !MiAccountScope.isOwned(scene.entityId, accountId),
+    );
+    let nextDeviceFacets: Record<string, readonly FacetControl[]> | undefined;
+    if (snapshot.home.deviceFacets || options.survivingDeviceFacets) {
+      nextDeviceFacets = {};
+      for (const [id, controls] of Object.entries(snapshot.home.deviceFacets ?? {})) {
+        if (isRemovedMiDevice(id)) continue;
+        if (isSurviving(id) && options.survivingDeviceFacets) {
+          const updated = options.survivingDeviceFacets[id];
+          if (updated && updated.length > 0) nextDeviceFacets[id] = updated;
+        } else {
+          nextDeviceFacets[id] = controls;
+        }
+      }
+    }
+    let nextIdentities: Record<string, DeviceSourceIdentity> | undefined;
+    if (snapshot.identities) {
+      nextIdentities = {};
+      for (const [id, identity] of Object.entries(snapshot.identities)) {
+        if (!isRemovedMiDevice(id)) nextIdentities[id] = identity;
+      }
+    }
+    let nextLightGroupOwners: Map<string, string> | undefined;
+    if (snapshot.lightGroupOwners) {
+      nextLightGroupOwners = new Map<string, string>();
+      const entries =
+        snapshot.lightGroupOwners instanceof Map
+          ? snapshot.lightGroupOwners.entries()
+          : Object.entries(snapshot.lightGroupOwners);
+      for (const [member, group] of entries) {
+        if (!isRemovedMiDevice(member) && !isRemovedMiDevice(group)) {
+          nextLightGroupOwners.set(member, group);
+        }
+      }
+    }
+    const nextHomes = snapshot.homes?.filter(
+      (home) => home.accountId !== accountId && !MiAccountScope.isOwned(home.id, accountId),
+    );
+    let nextAccountStatuses: Record<string, ConnectionStatus> | undefined;
+    if (snapshot.accountStatuses) {
+      nextAccountStatuses = {};
+      for (const [id, status] of Object.entries(snapshot.accountStatuses)) {
+        if (id !== accountId) nextAccountStatuses[id] = status;
+      }
+    }
+    return {
+      ...snapshot,
+      home: {
+        rooms: nextRooms,
+        devices: nextDevices,
+        environmentReadings: nextReadings,
+        scenes: nextScenes,
+        ...(nextDeviceFacets !== undefined ? { deviceFacets: nextDeviceFacets } : {}),
+      },
+      ...(nextIdentities !== undefined ? { identities: nextIdentities } : {}),
+      ...(nextLightGroupOwners !== undefined ? { lightGroupOwners: nextLightGroupOwners } : {}),
+      ...(nextHomes !== undefined ? { homes: nextHomes } : {}),
+      ...(nextAccountStatuses !== undefined ? { accountStatuses: nextAccountStatuses } : {}),
+    };
+  }
+
+  private pruneDisallowedXiaomiAccounts(allowed: ReadonlySet<string>): void {
+    if (!this.lastMi) return;
+    const present = new Set<string>(Object.keys(this.lastMi.accountStatuses ?? {}));
+    for (const d of this.lastMi.home.devices) { const id = (d as AccountScopedSmartDevice).accountId ?? MiAccountScope.owner(d.id); if (id) present.add(id); }
+    for (const s of this.lastMi.home.scenes) { const id = s.accountId ?? MiAccountScope.owner(s.id) ?? MiAccountScope.owner(s.entityId); if (id) present.add(id); }
+    for (const h of this.lastMi.homes ?? []) { const id = h.accountId ?? MiAccountScope.owner(h.id); if (id) present.add(id); }
+    for (const r of this.lastMi.home.rooms) { const id = MiAccountScope.owner(r.id); if (id) present.add(id); }
+    if (allowed.size === 0 || (present.size > 0 && ![...present].some((id) => allowed.has(id)))) { this.clearMiCache(); return; }
+    for (const id of present) if (!allowed.has(id) && this.lastMi) this.lastMi = this.stripAccountFromMiSnapshot(this.lastMi, id);
   }
 
   private loadRegistry(): Promise<void> {
@@ -1621,11 +1650,15 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
   async execute(command: DeviceCommand, executors: { readonly executeHA: (command: DeviceCommand) => Promise<void>;
     readonly executeMi: (command: DeviceCommand) => Promise<void>;
   }): Promise<HomeBackend> { const backend = commandTargetBackend(command);
-    if (backend === "xiaomiCloud") { await executors.executeMi(command); } else { await executors.executeHA(command); }
+    if (backend === "xiaomiCloud") {
+      if (command.kind === "activateScene" && this.miGraceExpired) throw new Error("Xiaomi scene unavailable");
+      await executors.executeMi(command);
+    } else { await executors.executeHA(command); }
     return backend; } private mergeCurrent(languagePreference?: LanguagePreference): DeviceMergeResult {
     const merged = DeviceDeduplicator.merge({
       homeAssistant: this.lastHA,
       xiaomiCloud: this.lastMi,
+      miConnected: !this.miGraceExpired,
       canonical: this.canonical,
       rooms: this.rooms,
       knownPreferenceIds: this.lastKnownPrefIds,

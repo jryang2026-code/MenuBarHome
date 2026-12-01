@@ -37,6 +37,7 @@ import type { SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { refreshDevices } from "../src/ui/cloudRefresh.js";
+import { applyCommand, homeProviderFor } from "../src/ui/commandDispatch.js";
 import {
   DUAL_SOURCE_ENABLED_STORAGE_KEY,
   DualSourceCoordinator,
@@ -825,5 +826,212 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
     assert.notEqual(dualAfterDisable.action?.kind, "qr");
     assert.doesNotMatch(dualAfterDisable.text, /HTTP 426/);
     assert.notEqual(dualAfterDisable.sources.find((s) => s.id === "mi")?.badge, "reauth");
+  });
+
+  it("dual-source retains Mi-only devices offline/stale past 15s 426 grace, blocks retained writes & Mi scenes, keeps dual-failure stale, and recovers on 200 (#627)", async () => {
+    const accA = makeMiAccount(SESSION_A);
+    let miMode: 200 | 426 = 200;
+    let haFailing = false;
+    let miWriteCalls = 0;
+    let awake = 1_000;
+
+    const transport: HttpTransport = async (req) => {
+      const path = apiPath(req.url);
+      if (path.includes("prop/set") || path.includes("scene/run") || path.includes("action")) {
+        miWriteCalls += 1;
+      }
+      if (miMode === 426) {
+        return { status: 426, headers: {}, body: JSON.stringify({ code: 426, message: "refused" }) };
+      }
+      if (path.includes("homeroom/")) {
+        return encryptedOk(req, {
+          homelist: [{ id: "h1", name: "测试家", roomlist: [{ id: "r1", name: "书房", dids: ["111111", "222222"] }] }],
+        });
+      }
+      if (path.includes("device_list")) {
+        return encryptedOk(req, {
+          list: [
+            { did: "111111", name: "融合灯", model: "yeelink.light.ceiling22", isOnline: true },
+            { did: "222222", name: "米家独占灯", model: "yeelink.light.ceiling22", isOnline: true },
+          ],
+        });
+      }
+      if (path.includes("miotspec/prop/get")) {
+        return encryptedOk(req, [
+          { did: "111111", siid: 2, piid: 1, code: 0, value: true },
+          { did: "222222", siid: 2, piid: 1, code: 0, value: true },
+        ]);
+      }
+      if (path.includes("scene")) {
+        return encryptedOk(req, {
+          manual_scene_info_list: [{ scene_id: "sc1", scene_name: "晚安模式" }],
+        });
+      }
+      return encryptedOk(req, []);
+    };
+
+    const haSnapshot = {
+      areas: [{ area_id: "area_study", name: "书房" }],
+      devices: [{ id: "ha-paired-dev", name: "融合灯", area_id: "area_study", identifiers: [["xiaomi_miot", "111111"]] }],
+      entities: [{ entity_id: "light.paired_lamp", device_id: "ha-paired-dev", unique_id: "111111" }],
+      states: [{ entity_id: "light.paired_lamp", state: "on", attributes: { friendly_name: "融合灯" } }],
+    };
+
+    localStorage.setItem(DUAL_SOURCE_ENABLED_STORAGE_KEY, "1");
+    const root = document.querySelector<HTMLElement>("#app")!;
+    app = createTestApp(root, { transport });
+    app.settings.connectionMode = "xiaomiCloud";
+    app.settings.haBaseURL = "http://192.168.1.50:8123";
+    app.settings.haToken = "synthetic-ha-token";
+    app.settings.miSession = { ...SESSION_A };
+    app.settings.dualSourceEnabled = true;
+    app.dualSourceEnabledOverride = true;
+    app.miAccountsOverride = [accA];
+    app.haInvokeOverride = (async (cmd: string) => {
+      if (cmd === "ha_snapshot") {
+        if (haFailing) throw new Error("HA unreachable");
+        return structuredClone(haSnapshot);
+      }
+      return null;
+    }) as typeof app.haInvokeOverride;
+    app.dualSourceCoordinator = new DualSourceCoordinator(undefined, { awakeTimeMs: () => awake });
+
+    // Initial healthy dual-source sync
+    await refreshDevices(app, true);
+    assert.equal(app.devices.length, 2);
+    assert.equal(app.cloudValuesStale, false);
+    const miOnlyBefore = app.devices.find((d) => d.name === "米家独占灯");
+    const pairedBefore = app.devices.find((d) => d.name === "融合灯");
+    assert.equal(miOnlyBefore?.isOnline, true);
+    assert.equal(pairedBefore?.isOnline, true);
+    const miScene = app.scenes.find((s) => s.miScene?.id === "sc1");
+    assert.ok(miScene, "Mi scene loaded during healthy sync");
+    app.dualSourceCoordinator.pinStorage.pin(pairedBefore!.id, "xiaomiCloud");
+
+    // 426 outage past 15s grace while HA stays healthy
+    miMode = 426;
+    await refreshDevices(app, true);
+    awake += 15_000;
+    await refreshDevices(app, true);
+
+    const pairedAfter = app.devices.find((d) => d.id === pairedBefore!.id);
+    const miOnlyAfter = app.devices.find((d) => d.id === miOnlyBefore!.id);
+    assert.equal(pairedAfter?.sourceBackend, "homeAssistant", "paired device falls back to HA");
+    assert.equal(pairedAfter?.isOnline, true);
+    assert.ok(miOnlyAfter, "Mi-only device stays retained on panel");
+    assert.equal(miOnlyAfter.isOnline, false);
+    assert.equal(miOnlyAfter.telemetryStale, true);
+    assert.equal(app.allOffTargets.some((d) => d.id === miOnlyAfter.id), false, "retained stale device excluded from allOff");
+    assert.equal(app.scenes.some((s) => s.id === miScene.id), true, "Mi scene stays visible without sudden panel disappearance");
+
+    // Retained Mi-only device write is rejected by offline guard (0 HTTP writes)
+    const writeOk = await applyCommand(app, { kind: "setLightPower", entityId: "miot:222222:2", isOn: false });
+    assert.equal(writeOk, false);
+    assert.equal(miWriteCalls, 0);
+
+    // Mi scene execution is rejected while Mi backend is disconnected (both applyCommand and provider)
+    const sceneOk = await applyCommand(app, { kind: "activateScene", entityId: miScene.entityId });
+    assert.equal(sceneOk, false);
+    assert.equal(miWriteCalls, 0);
+    await assert.rejects(
+      () => homeProviderFor(app!).execute({ kind: "activateScene", entityId: miScene.entityId }),
+      /unavailable/,
+    );
+    assert.equal(miWriteCalls, 0);
+
+    // Now HA also fails: both within HA grace and after HA grace expires (empty HA + expired Mi), cloudValuesStale MUST stay true
+    haFailing = true;
+    await refreshDevices(app, true);
+    assert.equal(app.cloudValuesStale, true, "dual failure during grace must mark stale");
+    awake += 15_000;
+    await refreshDevices(app, true);
+    assert.equal(app.cloudValuesStale, true, "empty HA + expired Mi must keep cloudValuesStale true");
+    assert.equal(app.devices.some((d) => d.id === miOnlyBefore!.id && !d.isOnline && d.telemetryStale), true);
+
+    // Recovery: Mi 200 + HA healthy restores online state and clears stale
+    haFailing = false;
+    miMode = 200;
+    awake += 1_000;
+    await refreshDevices(app, true);
+    assert.equal(app.cloudValuesStale, false);
+    const miOnlyRecovered = app.devices.find((d) => d.id === miOnlyBefore!.id);
+    assert.equal(miOnlyRecovered?.isOnline, true);
+    assert.notEqual(miOnlyRecovered?.telemetryStale, true);
+  });
+
+  it("dual-source partial account disable during miGraceExpired leaves zero devices or scenes from the disabled account (#627)", async () => {
+    const accA = makeMiAccount(SESSION_A);
+    const accB = makeMiAccount(SESSION_B);
+    let miMode: 200 | 426 = 200;
+    let awake = 1_000;
+
+    const transport: HttpTransport = async (req) => {
+      if (miMode === 426) return { status: 426, headers: {}, body: "" };
+      const cookie = req.headers?.["Cookie"] ?? "";
+      const isA = cookie.includes(`userId=${SESSION_A.userId}`);
+      const did = isA ? "333333" : "444444";
+      const path = apiPath(req.url);
+      if (path.includes("homeroom/")) {
+        return encryptedOk(req, {
+          homelist: [{ id: isA ? "ha1" : "hb1", name: isA ? "家A" : "家B", roomlist: [{ id: isA ? "ra1" : "rb1", name: isA ? "书房" : "卧室", dids: [did] }] }],
+        });
+      }
+      if (path.includes("device_list")) {
+        return encryptedOk(req, {
+          list: [{ did, name: isA ? "账号A灯" : "账号B灯", model: "yeelink.light.ceiling22", isOnline: true }],
+        });
+      }
+      if (path.includes("miotspec/prop/get")) {
+        return encryptedOk(req, [{ did, siid: 2, piid: 1, code: 0, value: true }]);
+      }
+      if (path.includes("scene")) {
+        return encryptedOk(req, {
+          manual_scene_info_list: [{ scene_id: isA ? "sa1" : "sb1", scene_name: isA ? "A场景" : "B场景" }],
+        });
+      }
+      return encryptedOk(req, []);
+    };
+
+    localStorage.setItem(DUAL_SOURCE_ENABLED_STORAGE_KEY, "1");
+    const root = document.querySelector<HTMLElement>("#app")!;
+    app = createTestApp(root, { transport });
+    app.settings.connectionMode = "xiaomiCloud";
+    app.settings.haBaseURL = "http://192.168.1.50:8123";
+    app.settings.haToken = "synthetic-ha-token";
+    app.settings.miSession = { ...SESSION_A };
+    app.settings.dualSourceEnabled = true;
+    app.dualSourceEnabledOverride = true;
+    app.miAccountsOverride = [accA, accB];
+    app.haInvokeOverride = (async () => ({ areas: [], devices: [], entities: [], states: [] })) as typeof app.haInvokeOverride;
+    app.dualSourceCoordinator = new DualSourceCoordinator(undefined, { awakeTimeMs: () => awake });
+
+    await refreshDevices(app, true);
+    assert.equal(app.devices.length, 2);
+    assert.equal(app.scenes.length, 2);
+
+    // Both accounts fail with 426 past 15s grace -> miGraceExpired
+    miMode = 426;
+    await refreshDevices(app, true);
+    awake += 15_000;
+    await refreshDevices(app, true);
+    assert.equal(app.devices.length, 2);
+    assert.ok(app.devices.every((d) => !d.isOnline && d.telemetryStale));
+
+    // Disable accA while in miGraceExpired
+    const outcome = await setMiAccountEnabledOnHost(app, accA.id, false);
+    assert.equal(outcome.status, "applied");
+    assert.equal(app.devices.some((d) => d.accountId === accA.id || d.name === "账号A灯"), false);
+    assert.equal(app.scenes.some((s) => s.accountId === accA.id || s.name === "A场景"), false);
+    assert.equal(app.dualSourceCoordinator.getLastMiSnapshot()?.home.devices.some((d) => d.accountId === accA.id), false);
+    assert.equal(app.dualSourceCoordinator.getLastMiSnapshot()?.home.scenes.some((s) => s.accountId === accA.id), false);
+    assert.equal(app.devices.find((d) => d.name === "账号B灯")?.isOnline, false);
+    assert.equal(app.devices.find((d) => d.name === "账号B灯")?.telemetryStale, true);
+
+    // Another failing 426 poll never resurrects accA
+    awake += 5_000;
+    await refreshDevices(app, true);
+    assert.equal(app.devices.some((d) => d.accountId === accA.id || d.name === "账号A灯"), false);
+    assert.equal(app.scenes.some((s) => s.accountId === accA.id || s.name === "A场景"), false);
+    assert.equal(app.devices.find((d) => d.name === "账号B灯")?.isOnline, false);
   });
 });
