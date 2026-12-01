@@ -28,6 +28,7 @@
 | `Sources/MenuBarMijiaApp/CameraLivePanelController.swift` | MBH-11，然后 MBH-14 |
 | `Sources/MijiaCore/HAPlaintextConsent.swift` | MBH-11。MBH-10 不要改这个文件 |
 | `windows/src-tauri/src/network.rs` | 只做 MBH-10 的 NAT64。不要改回环策略 |
+| `windows/src/core/assistant/intent.ts` | MBH-04，然后 MBH-16 |
 
 其余包的文件不重叠，可以并行。
 
@@ -75,18 +76,18 @@ Windows 的 `modelFallbackKey` 和 `nameFallbackKey` 使用同一形状。
 
 米家候选带有家庭 id。Home Assistant 候选没有米家家庭 id 时，不能把「当前选中的米家家庭」盖到所有 Home Assistant 设备上。那样会把这个 bug 重新做出来。
 
-可用的判定是，选中了具体米家家庭，并且这台 Home Assistant 设备不能用 DID 或 MAC 证明它属于这个家庭时，它不参加房间型号兜底。它继续作为自己的卡片出现。同一次合并里，能用硬件标识对上的设备照常配对。
+账号里有两个或更多米家家庭，并且选中了其中一个时，Home Assistant 候选只有在自己携带的家庭成员关系等于这个选中家庭时，才参加房间型号兜底。成员关系来自这台 Home Assistant 设备自己的记录，不能从「当前选中了哪个家庭」推出来。没有这份成员关系时，它不参加兜底，继续作为自己的卡片出现。DID 或 MAC 相同的硬件配对不需要这份成员关系。
 
-没有选中具体家庭时，不要启用这条例外。
+账号里只有一个米家家庭时，不要启用这条例外。没有选中具体家庭时，也不要启用。
 
 ### 测试
 
 在 `Tests/MijiaCoreTests/DualSourceMergeTests.swift` 增加用例。
 
-1. 两个米家家庭，房间名、型号、种类相同。Home Assistant 只有家庭 A 的那台，没有共享 DID 或 MAC。选中家庭 B。合并结果是两张卡。对家庭 B 那张卡的控制不会发到 Home Assistant 那台。
-2. 选中家庭 A。房间型号兜底仍然把 Home Assistant 和家庭 A 的米家设备配成一张卡。
+1. 两个米家家庭，房间名、型号、种类相同。Home Assistant 只有家庭 A 的那台，没有共享 DID 或 MAC，也没有可核对的家庭成员关系。选中家庭 A 或家庭 B，合并结果都是两张卡。对米家那张卡的控制不会发到 Home Assistant 那台。
+2. 同一组两个家庭。Home Assistant 候选自己携带家庭 A 的成员关系，这份关系不从当前选项推出来。选中家庭 A 时，房间型号兜底把两边配成一张卡。选中家庭 B 时，仍然是两张卡。
 3. 两台设备 DID 相同，房间名不同，选中的是另一个家庭。硬件配对仍然成功。
-4. 只有一个家庭，同房间同型号两边各一台。兜底仍然配对。
+4. 只有一个家庭，同房间同型号两边各一台，Home Assistant 没有家庭成员关系。兜底仍然配对。
 
 Windows 用同一组输入做对应测试。找现有的双源合并测试文件加用例，不要另起一套键格式。
 
@@ -312,7 +313,7 @@ ADR-0008 写明 Windows 与 macOS 使用同一套胜出顺序。以 `DeviceDedup
 对照后必须收成一致的差异如下。
 
 - 电视和 `speaker` 都有音量时，写入 `speaker`。Windows 现在会写电视服务。
-- 地址服务没有 `motor-control` 时，macOS 拒绝。Windows 不要改去写 `mode`。
+- 地址服务上有 `motor-control`，但请求的选项对不上这份列表时，macOS 在 `MiotCommandMapper.swift` 的 `.setSelectOption` 里拒绝，不会继续写 `mode`。Windows 现在会落到 `mode` 或 `fan-level`。只在这种对不上的情况下拒绝。地址服务没有 `motor-control` 时，macOS 会写本服务的 `mode`，再写电器服务的 `mode`，最后写 `night-shot`。这条回落保持不变，不要因为缺少 `motor-control` 就拒绝。Windows 的 `setSelectOption` 不要在这条链里插入 `fan-level`。
 - 地址服务没有目标温度属性时，`setNumberValue` 拒绝。不要写到另一条电器服务。
 - 无参数 `pressButton` 落在灯的 `toggle` 上时拒绝。不要执行这个 `toggle`。
 - 风速属性不在地址服务上时，优先 `fan-control` 的 `fan-level`。不要写到洗衣机。
@@ -485,11 +486,11 @@ Windows 摄像机代理已经用校验过的地址钉扎上游。macOS 这条路
 
 ### 做法
 
-在锁内、在修改槽位之前，重新 `storage.read()`。解码成功后用这份新表应用 `updates`，再 `persist`。
+让 `setAll` 在已经加载、并且没有待迁移遗留账号时，使用 `loadLatestItemsForWriteUnlocked` 拿到的表，再应用 `updates` 并 `persist`。不要自己在 `storage.read()` 返回 `.notFound` 时从空表写入。
 
-读结果是 `.unavailable`，或者解码失败时，把状态设为不可用并返回失败。不要用内存旧表写回。
+合并保险箱还不存在时，仍由 `loadIfNeeded` 调用 `adoptLegacyItems`，把 1.1.0 的分账号项迁进来。任一遗留项读不出时不写，也不删除那些旧项。`partialLegacyReadRetriesLater` 必须继续通过。
 
-读结果是 `.notFound` 时，从空表应用更新。这和现有首次写入一致。
+`.notFound` 只有在这次进程已经完成遗留迁移、当前状态是已加载、并且没有待迁移遗留账号时，才表示合并项不存在。这个分支已经在 `loadLatestItemsForWriteUnlocked` 里。读结果是 `.unavailable`，或者解码失败时，把状态设为不可用并返回失败。不要用内存旧表写回。
 
 ### 测试
 
@@ -584,7 +585,7 @@ MJPEG 的 `handleFrame` 闭包把图像写进 `self.snapshotImage`，没有再�
 
 `Sources/MijiaCore/CommandIntent.swift` 的 `FanSpeedMatcher.match`。
 
-Windows 若有对应匹配器，用同一规则改。用 `grep` 找 `Medium-High` 或 `optionHints`。没有对应实现就不要新做一套。
+Windows 的同一套逻辑在 `windows/src/core/assistant/intent.ts` 的 `matchFanSpeed`。这个文件先由 MBH-04 改空调命令。MBH-16 等 MBH-04 合并后再改，或由同一个代理接着做。macOS 的 `CommandIntent.swift` 只有这个包要改，可以先做。
 
 ### 做法
 
@@ -682,10 +683,12 @@ Windows 若有对应匹配器，用同一规则改。用 `grep` 找 `Medium-High
 
 ## 建议的领取顺序
 
-可以同时开始的包是 MBH-02、MBH-03、MBH-04、MBH-05、MBH-08、MBH-09、MBH-10、MBH-11、MBH-12、MBH-13、MBH-15、MBH-16、MBH-17、MBH-18、MBH-19。
+可以同时开始的包是 MBH-02、MBH-03、MBH-04、MBH-05、MBH-08、MBH-09、MBH-10、MBH-11、MBH-12、MBH-13、MBH-15、MBH-17、MBH-18、MBH-19。MBH-16 的 macOS 文件也可以同时开始。
 
 MBH-01 单独先做。MBH-06 和 MBH-07 等它，或由同一代理按这个顺序做。
 
 MBH-14 等 MBH-11，或由做摄像机钉扎的同一代理接着做。两边都改 `CameraLivePanelController.swift`。
+
+MBH-16 对 `windows/src/core/assistant/intent.ts` 的修改等 MBH-04，或由同一个代理接着做。
 
 MBH-10、MBH-11、MBH-12 都碰传输或凭据边界，文件不重叠，可以并行。不要把 NAT64、回环和 DNS 钉扎收成一个 PR。
