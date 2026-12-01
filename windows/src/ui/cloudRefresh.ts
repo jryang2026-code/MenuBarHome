@@ -67,6 +67,7 @@ import {
   getHaScopeLifecyclePhase,
   isHaBlockedRequestError,
   isHaScopeDisabledInStorage,
+  isUnrecognizedHaBaseUrl,
   type HaConnectionLifecyclePhase,
 } from "../core/haTransportGate.js";
 import type { LoadedSettings, PersistedSettings } from "./appTypes.js";
@@ -127,6 +128,7 @@ export const isHostMiSessionEnabled = (host: MiSelectionHost, session: MiSession
   Boolean(session && isMiSessionEnabledInState(session, resolveHostMiSelectionState(host, [makeMiAccount(session)])));
 
 export function isHostHaEnabled(host: MiSelectionHost): boolean {
+  if (isUnrecognizedHaBaseUrl(host.settings.haBaseURL ?? null)) return false;
   const scope = haConnectionScope(host.settings.haBaseURL ?? null, host.settings.haToken ?? null);
   if (!scope) return true;
   return isHaScopeEnabledInState(scope, resolveHostMiSelectionState(host));
@@ -152,6 +154,7 @@ export function settingsHaCacheIfEnabled<
   settings: HaCacheReadSettings<TCache>,
   options?: { readonly requireIdentityMatch?: boolean },
 ): NonNullable<TCache> | null {
+  if (isUnrecognizedHaBaseUrl(settings.haBaseURL ?? null)) return null;
   const cache = settings.cachedHAHome ?? null;
   const identityBaseUrl = cache?.identity ? (cache.identity.split("|", 1)[0] ?? null) : null;
   const scope =

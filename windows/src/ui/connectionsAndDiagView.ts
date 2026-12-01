@@ -25,6 +25,7 @@ import {
   isHaNativeCancelReady,
   isHaScopeDisabledInStorage,
   isHaScopeStopTimedOut,
+  isUnrecognizedHaBaseUrl,
   requestHaScopeEnableAfterDrain,
   waitForHaScopeDrained,
 } from "../core/haTransportGate.js";
@@ -421,6 +422,18 @@ function formatCorruptRecoveryBlockedMessage(lang: AppLanguage): string {
   );
 }
 
+export function formatUnrecognizedHaAddressMessage(
+  language?: AppLanguage | LanguagePreference,
+): string {
+  const lang = activeLanguage(language);
+  return tr3(
+    "无法识别当前 Home Assistant 地址，请在设置中修正（不要包含查询参数 ?、片段 # 或用户名密码）。",
+    "無法辨識目前 Home Assistant 位址，請在設定中修正（不要包含查詢參數 ?、片段 # 或使用者名稱密碼）。",
+    "The Home Assistant address could not be recognized. Correct it in Settings (remove any query, fragment, or user:password).",
+    lang,
+  );
+}
+
 function failReenable(host: ConnectionsAndDiagHost, msg: string, onError: (msg: string) => void): SetMiAccountEnabledOutcome {
   onError(msg);
   host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", activeLanguage(host.settings.interfaceLanguage)), isError: true };
@@ -775,6 +788,18 @@ export async function setHaConnectionEnabledOnHost(
   const session = getHostConnDiagSession(host);
   const haScope = haConnectionScope(host.settings.haBaseURL, host.settings.haToken);
   if (!haScope) {
+    if (host.settings.haBaseURL.trim() !== "") {
+      const lang = activeLanguage(host.settings.interfaceLanguage);
+      const msg = formatUnrecognizedHaAddressMessage(lang);
+      session.haDisableError = msg;
+      host.replyBanner = {
+        text: msg,
+        source: tr3("连接管理", "連線管理", "Connections", lang),
+        isError: true,
+      };
+      host.render();
+      return { status: "blocked" };
+    }
     session.haDisableError = null;
     host.render();
     return { status: "applied" };
@@ -2118,13 +2143,15 @@ export function buildDiagnosticsSummaryForHost(host: ConnectionsAndDiagHost): st
     if (dualActive || mode === "homeAssistant") {
       const haEnabled = isHostHaEnabled(host);
       if (haEnabled && host.haConnectionError) addError(host.haConnectionError);
-      const state = !hasHAConfigured
-        ? tr3("未配置", "未設定", "not configured", lang)
-        : !haEnabled
-          ? tr3("已停用", "已停用", "disabled", lang)
-          : host.haConnectionError
-            ? tr3("异常", "異常", "error", lang)
-            : tr3("已连接", "已連線", "connected", lang);
+      const state = isUnrecognizedHaBaseUrl(host.settings.haBaseURL)
+        ? tr3("地址无法识别", "位址無法辨識", "address unrecognized", lang)
+        : !hasHAConfigured
+          ? tr3("未配置", "未設定", "not configured", lang)
+          : !haEnabled
+            ? tr3("已停用", "已停用", "disabled", lang)
+            : host.haConnectionError
+              ? tr3("异常", "異常", "error", lang)
+              : tr3("已连接", "已連線", "connected", lang);
       connections.push({ type: "Home Assistant", state });
     }
   }
@@ -2562,25 +2589,37 @@ function renderHaDisconnectRowHtml(
   const hasHAConfigured = homeAssistantIdentity(ctx.settings.haBaseURL, ctx.settings.haToken) !== null;
   const dualChecked = host ? isDualSourceEnabled(host) : Boolean(ctx.settings.dualSourceEnabled);
   const currentHaScope = haConnectionScope(ctx.settings.haBaseURL, ctx.settings.haToken);
+  const haAddressUnrecognized = isUnrecognizedHaBaseUrl(ctx.settings.haBaseURL);
   const haPhase = host ? getHostHaLifecyclePhase(host) : getHaScopeLifecyclePhase(currentHaScope);
-  const haEnabled = host ? isHostHaEnabled(host) : !isHaScopeDisabledInStorage(currentHaScope);
+  const haEnabled = host ? isHostHaEnabled(host) : !haAddressUnrecognized && !isHaScopeDisabledInStorage(currentHaScope);
   const haDisableErr = session?.haDisableError ?? null;
   const haDisableUiEnabled = isHostHaDisableUiEnabled(host);
   const haCheckboxBusy = haPhase === "stopping" || haPhase === "stop_timeout";
-  const showHaStatusRow = hasHAConfigured && (haDisableUiEnabled || !haEnabled || haPhase !== "enabled");
+  const showHaStatusRow = (hasHAConfigured || haAddressUnrecognized) && (haDisableUiEnabled || !haEnabled || haPhase !== "enabled");
   const haStatusBadgeHtml = showHaStatusRow
-    ? haPhase === "stop_timeout"
-      ? `<span class="cc-inline-pill" data-ha-connection-status="stop_timeout" style="font-size:11px;padding:2px 7px;color:#e67e22;background:rgba(230,126,34,0.16);border:1px solid rgba(230,126,34,0.36);">${esc(tr3("还在停止 · 重试", "還在停止 · 重試", "Still stopping · Retry", lang))}</span>`
-      : haPhase === "stopping"
-        ? `<span class="cc-inline-pill" data-ha-connection-status="stopping" style="font-size:11px;padding:2px 7px;color:#e67e22;background:rgba(230,126,34,0.14);border:1px solid rgba(230,126,34,0.32);">${esc(tr3("正在停止", "正在停止", "Stopping", lang))}</span>`
-        : !haEnabled || haPhase === "disabled"
-          ? `<span class="cc-inline-pill" data-ha-connection-status="disabled" style="font-size:11px;padding:2px 7px;color:#8a8f98;background:rgba(128,128,128,0.16);border:1px solid rgba(128,128,128,0.28);">${esc(tr3("已停用", "已停用", "Turned Off", lang))}</span>`
-          : `<span class="cc-inline-pill" data-ha-connection-status="enabled" style="font-size:11px;padding:2px 7px;color:#2ecc71;background:rgba(46,204,113,0.12);border:1px solid rgba(46,204,113,0.28);">${esc(tr3("状态正常", "狀態正常", "Active", lang))}</span>`
+    ? haAddressUnrecognized
+      ? `<span class="cc-inline-pill" data-ha-connection-status="invalid_address" style="font-size:11px;padding:2px 7px;color:#e74c3c;background:rgba(231,76,60,0.14);border:1px solid rgba(231,76,60,0.32);">${esc(tr3("地址无法识别", "位址無法辨識", "Address unrecognized", lang))}</span>`
+      : haPhase === "stop_timeout"
+        ? `<span class="cc-inline-pill" data-ha-connection-status="stop_timeout" style="font-size:11px;padding:2px 7px;color:#e67e22;background:rgba(230,126,34,0.16);border:1px solid rgba(230,126,34,0.36);">${esc(tr3("还在停止 · 重试", "還在停止 · 重試", "Still stopping · Retry", lang))}</span>`
+        : haPhase === "stopping"
+          ? `<span class="cc-inline-pill" data-ha-connection-status="stopping" style="font-size:11px;padding:2px 7px;color:#e67e22;background:rgba(230,126,34,0.14);border:1px solid rgba(230,126,34,0.32);">${esc(tr3("正在停止", "正在停止", "Stopping", lang))}</span>`
+          : !haEnabled || haPhase === "disabled"
+            ? `<span class="cc-inline-pill" data-ha-connection-status="disabled" style="font-size:11px;padding:2px 7px;color:#8a8f98;background:rgba(128,128,128,0.16);border:1px solid rgba(128,128,128,0.28);">${esc(tr3("已停用", "已停用", "Turned Off", lang))}</span>`
+            : `<span class="cc-inline-pill" data-ha-connection-status="enabled" style="font-size:11px;padding:2px 7px;color:#2ecc71;background:rgba(46,204,113,0.12);border:1px solid rgba(46,204,113,0.28);">${esc(tr3("状态正常", "狀態正常", "Active", lang))}</span>`
     : "";
   const haDisableErrHtml = haDisableErr
     ? `<p class="cc-field-hint" data-ha-disable-error style="margin:6px 0 0;width:100%;color:#e74c3c;">${esc(haDisableErr)}</p>`
     : "";
-  const haDisconnectHint = hasHAToken
+  const haDisconnectHint = haAddressUnrecognized
+    ? haDisableErr
+      ? ""
+      : tr3(
+          "当前地址格式无法识别，请在上方修正后保存，或断开连接。",
+          "目前位址格式無法辨識，請在上方修正後儲存，或中斷連線。",
+          "Address format not recognized; correct it above and save, or disconnect.",
+          lang,
+        )
+    : hasHAToken
     ? haPhase === "stop_timeout"
       ? tr3(
           "Home Assistant 还在停止：上一轮请求长时间未返回，可点击「还在停止 · 重试」完成停用或直接重新启用。",

@@ -32,6 +32,8 @@ import {
 } from "../src/ui/activityStackView.js";
 import { controlFailureUserMessage } from "../src/core/controlFailure.js";
 import {
+  CAPABILITY_SELECTION_STORAGE_KEY,
+  DISABLED_CONNECTIONS_STORAGE_KEY,
   HaBlockedRequestError,
   abandonHungHaScopeInFlight,
   acquireHaTransportLease,
@@ -50,6 +52,8 @@ import {
   setHaStopDrainTimeoutMsForTests,
   waitForHaScopeDrained,
 } from "../src/core/haTransportGate.js";
+import { fetchHASnapshotWithIdentities } from "../src/core/dualSourceProvider.js";
+import { normalizeHaEndpoint } from "../src/ui/haEndpoint.js";
 import { HomeAssistantClient, homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import { HomeAssistantProvider } from "../src/core/homeProvider.js";
 import { setLanguage } from "../src/core/i18n.js";
@@ -1303,5 +1307,288 @@ describe("P2b-W Home Assistant disable, draining lifecycle & unified host write 
       }) ?? "";
     assert.match(offlineBanner, /Home Assistant.*已停用/);
     assert.doesNotMatch(offlineBanner, /离线|turned off/i);
+  });
+
+  it("blocks unrecognized non-empty HA addresses across gate, transport lease, status UI, and tri-language errors without writing storage (MBH-12)", async () => {
+    const unrecognizedUrls = [
+      "http://192.168.1.10:8123/?token=1",
+      "http://u:p@host:8123",
+      "http://192.168.1.10:8123/#dashboard",
+    ] as const;
+
+    const origFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("unexpected fetch for unrecognized HA URL");
+    }) as typeof fetch;
+
+    try {
+      for (const badUrl of unrecognizedUrls) {
+        resetHaTransportGateForTests();
+        localStorage.clear();
+        const h = makeHarness();
+        const { app } = h;
+        const secretToken = "ha-secret-token-never-send";
+        app.settings.connectionMode = "homeAssistant";
+        app.settings.haBaseURL = badUrl;
+        app.settings.haToken = secretToken;
+        app.devices = [];
+        app.scenes = [];
+        app.render();
+
+        const rawDisabledBefore = localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY);
+        const rawLegacyBefore = localStorage.getItem(CAPABILITY_SELECTION_STORAGE_KEY);
+
+        assert.equal(haConnectionScope(badUrl, secretToken), null, badUrl);
+        assert.equal(isHostHaEnabled(app), false, `isHostHaEnabled must be false for ${badUrl}`);
+        assert.equal(
+          acquireHaTransportLease(badUrl, { token: secretToken }),
+          null,
+          `acquireHaTransportLease must return null for ${badUrl}`,
+        );
+
+        await assert.rejects(
+          () => new HomeAssistantClient(badUrl, secretToken, h.invoke).snapshot(),
+          (err: unknown) => isHaBlockedRequestError(err),
+        );
+        await assert.rejects(
+          () =>
+            new HomeAssistantClient(badUrl, secretToken, h.invoke).execute({
+              kind: "setLightPower",
+              entityId: "light.ha_strip",
+              isOn: true,
+            }),
+          (err: unknown) => isHaBlockedRequestError(err),
+        );
+        await assert.rejects(
+          () => fetchHASnapshotWithIdentities(badUrl, secretToken, h.invoke),
+          (err: unknown) => isHaBlockedRequestError(err),
+        );
+        let beforeSendCalled = false;
+        await assert.rejects(
+          () =>
+            new HomeAssistantProvider(new HomeAssistantClient(badUrl, secretToken, h.invoke)).execute(
+              { kind: "setLightPower", entityId: "light.ha_strip", isOn: true },
+              {
+                beforeSend: () => {
+                  beforeSendCalled = true;
+                },
+              },
+            ),
+          (err: unknown) => isHaBlockedRequestError(err),
+        );
+        assert.equal(beforeSendCalled, false, `beforeSend must not run for ${badUrl}`);
+
+        await app.refreshHADevices(false);
+
+        const origSetItem = localStorage.setItem.bind(localStorage);
+        const disabledStorageWrites: string[] = [];
+        localStorage.setItem = (key: string, value: string) => {
+          if (key === DISABLED_CONNECTIONS_STORAGE_KEY || key === CAPABILITY_SELECTION_STORAGE_KEY) {
+            disabledStorageWrites.push(key);
+          }
+          origSetItem(key, value);
+        };
+        try {
+          const readHaDisableError = (): string | null => app.connDiagSession.haDisableError;
+          const disableRes = await setHaConnectionEnabledOnHost(app, false);
+          assert.equal(disableRes.status, "blocked", `disable must be blocked for ${badUrl}`);
+          assert.ok((readHaDisableError() ?? "").length > 0);
+          assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), rawDisabledBefore);
+          assert.equal(localStorage.getItem(CAPABILITY_SELECTION_STORAGE_KEY), rawLegacyBefore);
+
+          app.connDiagSession.haDisableError = null;
+          const enableRes = await setHaConnectionEnabledOnHost(app, true);
+          assert.equal(enableRes.status, "blocked", `enable must be blocked for ${badUrl}`);
+          assert.ok((readHaDisableError() ?? "").length > 0);
+          assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), rawDisabledBefore);
+          assert.equal(localStorage.getItem(CAPABILITY_SELECTION_STORAGE_KEY), rawLegacyBefore);
+          assert.deepEqual(disabledStorageWrites, [], `setHaConnectionEnabledOnHost must not write storage for ${badUrl}`);
+        } finally {
+          localStorage.setItem = origSetItem;
+        }
+
+        assert.equal(h.countCmd("ha_snapshot"), 0, `no ha_snapshot for ${badUrl}`);
+        assert.equal(h.countCmd("ha_execute"), 0, `no ha_execute for ${badUrl}`);
+        assert.equal(
+          h.tauriCalls.some((call) => JSON.stringify(call.args).includes(secretToken)),
+          false,
+          `no invoke call may carry token for ${badUrl}`,
+        );
+        assert.equal(fetchCalls, 0, `no fetch call for ${badUrl}`);
+        app.dispose();
+      }
+
+      // Status pill, Re-enable button, panel empty state, footer status, and tri-language error copy.
+      resetHaTransportGateForTests();
+      localStorage.clear();
+      const h = makeHarness();
+      const { app } = h;
+      app.settings.connectionMode = "homeAssistant";
+      app.settings.haBaseURL = "http://192.168.1.10:8123/?token=1";
+      app.settings.haToken = "ha-secret-ui";
+      app.devices = [];
+      app.scenes = [];
+      app.activeSheet = "none";
+      app.render();
+
+      assert.equal(document.querySelector("#empty-ha-disabled"), null);
+      assert.doesNotMatch(document.querySelector("#empty-ha-invalid-address")?.textContent ?? "", /已停用|turned off/i);
+      assert.ok(document.querySelector("#btn-empty-settings"));
+      const footerStatus = resolveConnectionStatus(app);
+      assert.doesNotMatch(footerStatus.text, /已停用|turned off/i);
+      assert.equal(footerStatus.action?.kind, "settings");
+
+      const langChecks: Array<{
+        readonly pref: "zh-Hans" | "zh-Hant" | "en";
+        readonly pillNot: RegExp;
+        readonly errMatch: RegExp;
+      }> = [
+        { pref: "zh-Hans", pillNot: /已停用/, errMatch: /无法识别.*设置.*查询参数|设置.*无法识别/ },
+        { pref: "zh-Hant", pillNot: /已停用/, errMatch: /無法辨識.*設定.*查詢參數|設定.*無法辨識/ },
+        { pref: "en", pillNot: /Turned Off|turned off/i, errMatch: /could not be recognized.*Settings.*query.*fragment.*user:password/i },
+      ];
+      for (const check of langChecks) {
+        setLanguage(check.pref);
+        app.settings.interfaceLanguage = check.pref;
+        app.connDiagSession.haDisableError = null;
+        app.openSettingsSheet("connection");
+
+        const pill = document.querySelector<HTMLElement>("[data-ha-connection-status]");
+        assert.ok(pill, `status pill should render for ${check.pref}`);
+        assert.notEqual(pill.getAttribute("data-ha-connection-status"), "disabled");
+        assert.doesNotMatch(pill.textContent ?? "", check.pillNot);
+        assert.doesNotMatch(document.querySelector("#conn-diag-ha-disconnect-row")?.textContent ?? "", check.pillNot);
+
+        const reenableBtn = document.querySelector<HTMLButtonElement>("[data-ha-reenable]");
+        assert.ok(reenableBtn, `re-enable button should render for ${check.pref}`);
+        reenableBtn.click();
+        await new Promise((r) => setTimeout(r, 0));
+
+        const errEl = document.querySelector<HTMLElement>("[data-ha-disable-error]");
+        assert.ok(errEl, `pressing Re-enable must show error for ${check.pref}`);
+        assert.match(errEl.textContent ?? "", check.errMatch);
+
+        // Toggling the Connected checkbox must also stay unchecked and show the error.
+        app.connDiagSession.haDisableError = null;
+        app.render();
+        const toggleBox = document.querySelector<HTMLInputElement>("[data-ha-connection-enabled]");
+        assert.ok(toggleBox);
+        assert.equal(toggleBox.checked, false);
+        toggleBox.checked = true;
+        toggleBox.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(document.querySelector<HTMLInputElement>("[data-ha-connection-enabled]")?.checked, false);
+        assert.match(document.querySelector<HTMLElement>("[data-ha-disable-error]")?.textContent ?? "", check.errMatch);
+      }
+      app.dispose();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("keeps empty and valid HA address behavior unchanged while allowing recovery via Settings edit, scheme-less input, onboarding, disconnect, and Mi/dual-source refresh (MBH-12)", async () => {
+    const h = makeHarness();
+    const { app, vaultData } = h;
+
+    // 1. Empty and whitespace-only addresses behave exactly as before.
+    for (const emptyUrl of ["", "   "]) {
+      app.settings.haBaseURL = emptyUrl;
+      app.settings.haToken = "";
+      assert.equal(isHostHaEnabled(app), true);
+      assert.equal((await setHaConnectionEnabledOnHost(app, false)).status, "applied");
+      assert.equal(app.connDiagSession.haDisableError, null);
+      assert.equal((await setHaConnectionEnabledOnHost(app, true)).status, "applied");
+      assert.equal(app.connDiagSession.haDisableError, null);
+      const emptyLease = acquireHaTransportLease(emptyUrl);
+      assert.ok(emptyLease);
+      assert.equal(emptyLease.scope, null);
+      assert.equal(emptyLease.generation, 0);
+      emptyLease.release();
+    }
+
+    // 2. Valid address disable/enable behavior is unchanged.
+    app.settings.connectionMode = "homeAssistant";
+    app.settings.haBaseURL = HA_URL;
+    app.settings.haToken = "ha-tok-valid";
+    assert.equal(isHostHaEnabled(app), true);
+    assert.equal((await setHaConnectionEnabledOnHost(app, false)).status, "applied");
+    assert.equal(isHostHaEnabled(app), false);
+    assert.equal((await setHaConnectionEnabledOnHost(app, true)).status, "applied");
+    assert.equal(isHostHaEnabled(app), true);
+
+    // 3. Unrecognized address -> open Settings -> edit to scheme-less address -> save -> connects immediately without restart.
+    app.settings.haBaseURL = "http://192.168.1.10:8123/?token=1";
+    app.settings.haToken = "ha-tok-recover";
+    app.devices = [];
+    assert.equal(isHostHaEnabled(app), false);
+    assert.equal((await setHaConnectionEnabledOnHost(app, true)).status, "blocked");
+    assert.ok(app.connDiagSession.haDisableError);
+
+    app.openSettingsSheet("connection");
+    const urlInput = document.querySelector<HTMLInputElement>("#settings-ha-url");
+    assert.ok(urlInput);
+    assert.equal(normalizeHaEndpoint("192.168.1.50:8123"), "http://192.168.1.50:8123");
+    urlInput.value = "192.168.1.50:8123";
+    urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>("#btn-save-settings")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(app.settings.haBaseURL, "http://192.168.1.50:8123");
+    assert.equal(isHostHaEnabled(app), true);
+    assert.equal(app.connDiagSession.haDisableError, null);
+    assert.equal(app.devices.some((d) => d.name === "HA灯带"), true);
+
+    // 4. Mi-only & dual-source flag with unrecognized HA address: Mi refresh still runs, 0 HA calls, disconnect works.
+    const snapCountBeforeMi = h.countCmd("ha_snapshot");
+    app.settings.connectionMode = "xiaomiCloud";
+    app.settings.miSession = { ...SESS_A };
+    app.settings.haBaseURL = "http://u:p@host:8123";
+    app.settings.haToken = "ha-tok-disc";
+    app.settings.dualSourceEnabled = true;
+    vaultData.set("ha_token", "ha-tok-disc");
+    app.devices = [];
+
+    assert.equal(isHostHaEnabled(app), false);
+    await app.refreshDevices(false);
+    assert.equal(app.devices.some((d) => d.name === "吸顶主灯"), true);
+    assert.equal(h.countCmd("ha_snapshot"), snapCountBeforeMi);
+
+    await disconnectHomeAssistantOnHost(app);
+    assert.equal(app.settings.haToken, "");
+    assert.equal(app.connDiagSession.haDisableError, null);
+    assert.equal(app.settings.connectionMode, "xiaomiCloud");
+    assert.equal(app.devices.some((d) => d.name === "吸顶主灯"), true);
+
+    // 5. Onboarding connect is not blocked when user types a valid address over a previously unrecognized one.
+    app.settings.connectionMode = "homeAssistant";
+    app.settings.miSession = null;
+    app.settings.dualSourceEnabled = false;
+    app.settings.haBaseURL = "http://192.168.1.10:8123/#frag";
+    app.settings.haToken = "ha-tok-old";
+    app.devices = [];
+    app.activeSheet = "onboarding";
+    app.render();
+
+    const pickHa = document.querySelector<HTMLButtonElement>('[data-onboarding-mode="homeAssistant"]');
+    if (pickHa) {
+      pickHa.click();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const onboardingUrl = document.querySelector<HTMLInputElement>("#onboarding-ha-url");
+    const onboardingTok = document.querySelector<HTMLInputElement>("#onboarding-ha-token");
+    assert.ok(onboardingUrl && onboardingTok);
+    onboardingUrl.value = "192.168.1.60:8123";
+    onboardingUrl.dispatchEvent(new Event("input", { bubbles: true }));
+    onboardingTok.value = "ha-tok-onboarding";
+    onboardingTok.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>("#btn-onboarding-connect-ha")!.click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(app.settings.haBaseURL, "http://192.168.1.60:8123");
+    assert.equal(isHostHaEnabled(app), true);
+    assert.equal(app.devices.some((d) => d.name === "HA灯带"), true);
+    app.dispose();
   });
 });

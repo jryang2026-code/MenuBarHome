@@ -21,7 +21,7 @@ import { type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
 import type { ConnectionMode, PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
 import { demoDevices, demoScenes } from "./demo.js";
 import { clearHostSessionAndDualSourceState, submitServiceEndpoints } from "./appLifecycle.js";
-import { haCacheIfEnabled, isHostHaEnabled } from "./cloudRefresh.js";
+import { haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled } from "./cloudRefresh.js";
 import { haConnectionScope, removeDisconnectedHaFromSelection } from "../core/miAccountControl.js";
 import { clearConnectionRemovals, pendingConnectionRemovalScopes } from "../core/connectionRemoval.js";
 import { clearHaScopeLifecycle } from "../core/haTransportGate.js";
@@ -383,6 +383,7 @@ function commitSettingsSave(host: SettingsEventsHost): void {
   const haUrl = host.root.querySelector<HTMLInputElement>("#settings-ha-url");
   const haToken = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
 
+  const prevHaBaseURL = host.settings.haBaseURL;
   const prevHaScope = haConnectionScope(host.settings.haBaseURL, host.settings.haToken);
 
   // P2c-W: Home Assistant uses one credential slot, so an unfinished removal owns it no matter
@@ -437,14 +438,24 @@ function commitSettingsSave(host: SettingsEventsHost): void {
   if (prevHaScope && (prevHaScope !== nextHaScope || nextHaToken === "")) {
     clearHaScopeLifecycle(prevHaScope);
     removeDisconnectedHaFromSelection(prevHaScope);
-    const maybeConnSession = (host as { connDiagSession?: { haDisableError: unknown } }).connDiagSession;
+  }
+  if (
+    prevHaBaseURL.trim() !== host.settings.haBaseURL.trim() ||
+    prevHaScope !== nextHaScope ||
+    nextHaToken === ""
+  ) {
+    const maybeConnSession = (host as { connDiagSession?: { haDisableError: string | null } }).connDiagSession;
     if (maybeConnSession) {
+      const prevErr = maybeConnSession.haDisableError;
       maybeConnSession.haDisableError = null;
+      if (prevErr && host.replyBanner?.text === prevErr) host.replyBanner = null;
     }
   }
 
   host.saveSettings(true);
-  if (host.settings.connectionMode === "homeAssistant" && isHostHaEnabled(appHost)) {
+  if (isDualSourceEnabled(appHost) && prevHaBaseURL.trim() !== host.settings.haBaseURL.trim() && isHostHaEnabled(appHost)) {
+    void host.refreshDevices(false);
+  } else if (host.settings.connectionMode === "homeAssistant" && isHostHaEnabled(appHost)) {
     void host.refreshHADevices();
   }
   closeSettingsSheetImmediate(host);

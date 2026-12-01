@@ -1,6 +1,6 @@
 import { executeMiScene, miSceneAccount } from "./miCloud/scenes.js";
 import { t } from "./i18n.js";
-import { HaBlockedRequestError, getHaScopeLifecyclePhase, haConnectionScope } from "./haTransportGate.js";
+import { HaBlockedRequestError, getHaScopeLifecyclePhase, haConnectionScope, isUnrecognizedHaBaseUrl } from "./haTransportGate.js";
 import type { HomeAssistantClient } from "./homeAssistant.js";
 import { MiotCommandMapper, miotShortName, propKeyString } from "./miCloudClient.js";
 import type { MiCloudClient, MiotSpecResolver } from "./miCloudClient.js";
@@ -100,13 +100,13 @@ export class HomeAssistantProvider implements HomeProvider {
 
   async execute(command: DeviceCommand, options: ExecuteOptions = {}): Promise<null> {
     const scope = this.client.baseURL ? haConnectionScope(this.client.baseURL) : null;
-    if (scope && getHaScopeLifecyclePhase(scope) !== "enabled") {
-      throw new HaBlockedRequestError(scope);
+    if (isUnrecognizedHaBaseUrl(this.client.baseURL) || (scope && getHaScopeLifecyclePhase(scope) !== "enabled")) {
+      throw new HaBlockedRequestError(scope ?? "ha:");
     }
     await this.ready;
     if (options.beforeSendAsync) await options.beforeSendAsync();
-    if (scope && getHaScopeLifecyclePhase(scope) !== "enabled") {
-      throw new HaBlockedRequestError(scope);
+    if (isUnrecognizedHaBaseUrl(this.client.baseURL) || (scope && getHaScopeLifecyclePhase(scope) !== "enabled")) {
+      throw new HaBlockedRequestError(scope ?? "ha:");
     }
     options.beforeSend?.();
     await this.client.execute(command, options.userInitiated);

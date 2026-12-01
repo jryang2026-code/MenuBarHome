@@ -99,6 +99,15 @@ export function haConnectionScope(haBaseURL?: string | null, _haToken?: string |
   return normalized ? `ha:${normalized}` : null;
 }
 
+/**
+ * True when a non-empty Home Assistant address cannot be normalized into a valid scope.
+ * Empty / whitespace-only addresses return `false` so unconfigured hosts keep existing behavior.
+ */
+export function isUnrecognizedHaBaseUrl(baseURL?: string | null): boolean {
+  const trimmed = (baseURL ?? "").trim();
+  return trimmed !== "" && haConnectionScope(baseURL) === null;
+}
+
 export interface DisabledConnectionsStorageEnvelope {
   readonly migrationComplete: boolean;
   readonly disabledAccountIds: readonly string[];
@@ -670,6 +679,7 @@ export function acquireHaTransportLease(
 ): HaTransportLease | null {
   const scope = haConnectionScope(baseURL);
   if (!scope) {
+    if (baseURL.trim() !== "") return null;
     const fallbackController = new AbortController();
     let released = false;
     return {

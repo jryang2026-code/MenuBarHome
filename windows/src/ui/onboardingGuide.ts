@@ -905,6 +905,14 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
     }
     host.settings.haBaseURL = endpoint;
     host.settings.haToken = token;
+    if (endpoint !== prevHaBaseURL) {
+      const maybeConnSession = (host as { connDiagSession?: { haDisableError: string | null } }).connDiagSession;
+      if (maybeConnSession) {
+        const prevErr = maybeConnSession.haDisableError;
+        maybeConnSession.haDisableError = null;
+        if (prevErr && host.replyBanner?.text === prevErr) host.replyBanner = null;
+      }
+    }
     host.settings.preDemoConnectionMode = null;
     if (shouldEnableDual) {
       if (host.settings.connectionMode === "demo") {

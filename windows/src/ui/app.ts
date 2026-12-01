@@ -99,6 +99,7 @@ import {
 } from "./activityStackView.js";
 import {
   createDefaultHostConnDiagSession,
+  formatUnrecognizedHaAddressMessage,
   isConnectionsAndDiagModalOpen,
   syncHaDisconnectRowOnHost,
   type HostConnDiagSession,
@@ -122,7 +123,7 @@ import { activeRoomOptions } from "./roomOrderEditor.js";
 import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveEnabledMiAccountsForHost } from "./cloudRefresh.js";
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
 import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin } from "../core/miAccountControl.js";
-import { subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
+import { isUnrecognizedHaBaseUrl, subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
 import { executeIntents, executeSingleCommand, getRunningBatch, getUndoActionBatch, unrecordHabits, type ExecuteIntentsOptions } from "./intentExecution.js";
 import { registerUndoActionBatch } from "../core/optimisticLock.js";
 import { tr3 } from "../core/safetyAndHealth.js";
@@ -728,6 +729,11 @@ export class MenuMijiaWindowsApp {
     }
     if (this.settings.haBaseURL.trim() !== "" && this.settings.haBaseURL === prevHaBaseURL && prevHaToken !== "") {
       this.settings.haToken = prevHaToken;
+    }
+    if (prevHaBaseURL.trim() !== this.settings.haBaseURL.trim()) {
+      const prevErr = this.connDiagSession.haDisableError;
+      this.connDiagSession.haDisableError = null;
+      if (prevErr && this.replyBanner?.text === prevErr) this.replyBanner = null;
     }
     this.applyInterfaceLanguage();
     this.applyTemperatureSetting();
@@ -1791,6 +1797,20 @@ export class MenuMijiaWindowsApp {
         : `<div id="panel-search-results" class="cc-empty-state"><div class="cc-empty-title">${t("没有匹配的设备")}</div><div class="cc-empty-subtitle">${t("输入设备名、房间或拼音首字母；整句话按回车执行")}</div></div>`;
     }
     if (this.settings.connectionMode === "homeAssistant" && this.devices.length === 0) {
+      if (isUnrecognizedHaBaseUrl(this.settings.haBaseURL)) {
+        const pref = this.settings.interfaceLanguage === "system" ? undefined : this.settings.interfaceLanguage;
+        const title = tr3("Home Assistant 地址无法识别", "Home Assistant 位址無法辨識", "Home Assistant address unrecognized", undefined, pref);
+        const subtitle = formatUnrecognizedHaAddressMessage(this.settings.interfaceLanguage);
+        return `
+          <div class="cc-empty-state" id="empty-ha-invalid-address">
+            <div class="cc-empty-title">${this.escapeHtml(title)}</div>
+            <div class="cc-empty-subtitle">${this.escapeHtml(subtitle)}</div>
+            <div class="cc-empty-actions">
+              <button class="cc-btn-primary" id="btn-empty-settings">${t("连接设置")}</button>
+            </div>
+          </div>
+        `;
+      }
       if (!isHostHaEnabled(this)) {
         const haPhase = getHostHaLifecyclePhase(this);
         const subtitle =

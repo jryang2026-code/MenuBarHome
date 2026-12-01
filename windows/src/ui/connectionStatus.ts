@@ -1,4 +1,5 @@
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
+import { isUnrecognizedHaBaseUrl } from "../core/haTransportGate.js";
 import type { LanguagePreference } from "../core/i18n.js";
 import { hasSecondaryMiAccountsInIndex, makeMiAccount } from "../core/miAccountsStore.js";
 import type { ConnectionStatus } from "../core/models.js";
@@ -59,8 +60,10 @@ const hasMi = (host: MenuMijiaWindowsApp): boolean =>
   (host.miAccountsOverride?.length ?? 0) > 0 ||
   (getHostMiAccountsState(host)?.accounts.length ?? 0) > 0 ||
   hasSecondaryMiAccountsInIndex();
+const hasUnrecognizedActiveHA = (host: MenuMijiaWindowsApp): boolean =>
+  host.settings.connectionMode === "homeAssistant" && isUnrecognizedHaBaseUrl(host.settings.haBaseURL);
 const hasHA = (host: MenuMijiaWindowsApp): boolean =>
-  homeAssistantIdentity(host.settings.haBaseURL, host.settings.haToken) !== null;
+  homeAssistantIdentity(host.settings.haBaseURL, host.settings.haToken) !== null || hasUnrecognizedActiveHA(host);
 /** One owner for dual-source detection so the footer can never disagree with the merge pipeline. */
 const usesDualSource = (host: MenuMijiaWindowsApp): boolean =>
   host.settings.connectionMode !== "demo" && isDualSourceEnabled(host);
@@ -320,6 +323,12 @@ function haSourcePresentation(host: MenuMijiaWindowsApp, dual: boolean, statuses
   if (haPhase === "stopping") {
     return { badge: "connecting", text: tr(host, "正在停止…", "正在停止…", "Stopping…") };
   }
+  if (isUnrecognizedHaBaseUrl(host.settings.haBaseURL)) {
+    return {
+      badge: "reauth",
+      text: tr(host, "Home Assistant 地址无法识别", "Home Assistant 位址無法辨識", "Home Assistant address unrecognized"),
+    };
+  }
   if (!isHostHaEnabled(host)) {
     return {
       badge: "unconfigured",
@@ -384,8 +393,9 @@ export function resolveConnectionStatus(host: MenuMijiaWindowsApp): ConnectionSt
   const dualStatuses = dual ? host.dualSourceCoordinator?.getSourceStatuses() ?? null : null;
   const miView = hasMi(host) ? miSourcePresentation(host, dual, dualStatuses) : null;
   const haView = hasHA(host) ? haSourcePresentation(host, dual, dualStatuses) : null;
+  const haUnrecognized = isUnrecognizedHaBaseUrl(host.settings.haBaseURL);
   const haPhase = hasHA(host) ? getHostHaLifecyclePhase(host) : "enabled";
-  const haTurnedOff = hasHA(host) && !isHostHaEnabled(host) && haPhase !== "stopping";
+  const haTurnedOff = hasHA(host) && !haUnrecognized && !isHostHaEnabled(host) && haPhase !== "stopping";
   const sources: ConnectionSourceItem[] = [];
   if (miView) sources.push({ id: "mi", name: tr(host, "米家", "米家", "Xiaomi Home"), statusText: miView.text, badge: miView.badge });
   if (haView) sources.push({ id: "ha", name: "Home Assistant", statusText: haView.text, badge: haView.badge });
@@ -421,9 +431,11 @@ export function resolveConnectionStatus(host: MenuMijiaWindowsApp): ConnectionSt
           : host.cloudValuesStale ? unavailableText(host, tr(host, "米家", "米家", "Xiaomi Home")) : miView.text;
   const haDownText = haView === null
     ? unavailableText(host, "Home Assistant")
-    : haView.badge === "reauth"
-      ? haAuthText
-      : haPlaintextDeclined ? haPlaintextText : haView.text;
+    : haUnrecognized
+      ? haView.text
+      : haView.badge === "reauth"
+        ? haAuthText
+        : haPlaintextDeclined ? haPlaintextText : haView.text;
   if (dual) {
     // Each platform stands on its own status; `cloudValuesStale` and `valuesAreStale` never cross over here.
     const miBadge = miView?.badge ?? "online";
