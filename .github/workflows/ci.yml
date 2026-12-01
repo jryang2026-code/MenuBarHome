@@ -360,9 +360,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.macos_build == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: macos-26-intel
-    # A Package.swift change misses the cache key and invalidates the release build plan, so the
-    # whole of MijiaCore recompiles with -O. That cold build needs more than the 30 minutes a warm
-    # cache takes (#404 hit the cap while still compiling MijiaCore).
+    # A cold optimized build can exceed 30 minutes (#404).
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -379,8 +377,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: spm-release-v5-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift') }}
+          # Publish a fresh cache when the optimized binary's inputs change.
+          key: spm-release-v6-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Sources/**', 'scripts/ci_restore_mtimes.sh') }}
           restore-keys: |
+            spm-release-v6-${{ runner.os }}-${{ runner.arch }}-
             spm-release-v5-${{ runner.os }}-${{ runner.arch }}-
       - name: Reset incomplete Swift build cache
         if: steps.swift-release-cache.outcome != 'success'
@@ -392,12 +392,13 @@ jobs:
           ARCHS: native
         run: bash scripts/build_app.sh
       - name: Trim Swift build cache
-        if: success() && github.ref == 'refs/heads/main'
+        id: trim-release-cache
+        if: success() && steps.swift-release-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository)
         run: |
           find .build -type d \( -name ModuleCache -o -name Index.noindex \) -prune -exec rm -rf {} + 2>/dev/null || true
           du -sh .build 2>/dev/null || true
       - name: Save Swift build cache
-        if: success() && github.ref == 'refs/heads/main' && steps.swift-release-cache.outputs.cache-hit != 'true'
+        if: steps.trim-release-cache.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 10
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
