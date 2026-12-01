@@ -50,7 +50,8 @@ import {
   type MiotDeviceSpec,
 } from "../src/core/miCloudClient.js";
 import type { FacetControl, FacetKind } from "../src/core/models.js";
-import { isFallbackSpec } from "../src/core/miCloud/spec.js";
+import { isFallbackSpec, miotShortName } from "../src/core/miCloud/spec.js";
+import { inverseCommands } from "../src/core/commandEffects.js";
 import {
   checkForUpdate,
   compareVersions,
@@ -4822,5 +4823,570 @@ describe("MIoT parameterized actions", () => {
       assert.equal(woAc.kind.step, 0.5);
     }
     assert.equal(woHome.deviceFacets?.["wo-ac"], undefined);
+  });
+});
+
+describe("MiotCommandMapper write target parity with macOS (MBH-08)", () => {
+  function resolvedPropTarget(spec: MiotDeviceSpec, command: DeviceCommand): { service: string; prop: string; value: unknown } {
+    const mapped = MiotCommandMapper.map(command, spec);
+    assert.equal(mapped.kind, "setProps");
+    assert.equal(mapped.writes.length, 1);
+    const write = mapped.writes[0]!;
+    const svc = spec.services.find((s) => s.iid === write.siid);
+    assert.ok(svc, `expected service siid ${write.siid}`);
+    const prop = svc.properties.find((p) => p.iid === write.piid);
+    assert.ok(prop, `expected property piid ${write.piid} on service ${svc.iid}`);
+    return { service: miotShortName(svc.type), prop: miotShortName(prop.type), value: write.value };
+  }
+
+  it("mediaSetVolume prefers companion speaker volume on television/stb, falls back to addressed service, and scopes speaker strictly to addressed service", () => {
+    const tvBothSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:television:0000A010:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:television:0000781B:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:volume:00000019:test:1", format: "uint8", access: ["read", "write"], "value-range": [0, 100, 1] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:speaker:0000781C:test:1",
+          properties: [
+            { iid: 5, type: "urn:miot-spec-v2:property:volume:00000019:test:1", format: "uint8", access: ["read", "write"], "value-range": [0, 100, 1] },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(tvBothSpec, { kind: "mediaSetVolume", entityId: "miot:tv1:2", level: 0.4 }),
+      { service: "speaker", prop: "volume", value: 40 },
+    );
+
+    const stbFallbackSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:stb:0000A011:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:stb:0000781B:test:1",
+          properties: [
+            { iid: 4, type: "urn:miot-spec-v2:property:volume:00000019:test:1", format: "uint8", access: ["read", "write"], "value-range": [0, 100, 1] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:speaker:0000781C:test:1",
+          properties: [
+            { iid: 5, type: "urn:miot-spec-v2:property:volume:00000019:test:1", format: "uint8", access: ["read"], "value-range": [0, 100, 1] },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(stbFallbackSpec, { kind: "mediaSetVolume", entityId: "miot:stb1:2", level: 0.55 }),
+      { service: "stb", prop: "volume", value: 55 },
+    );
+
+    const twoSpeakerSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:speaker:0000A015:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:speaker:0000781C:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:volume:00000019:test:1", format: "uint8", access: ["read", "write"], "value-range": [0, 100, 1] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:speaker:0000781C:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:volume:00000019:test:1", format: "uint8", access: ["read"], "value-range": [0, 100, 1] },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.throws(
+      () => MiotCommandMapper.map({ kind: "mediaSetVolume", entityId: "miot:spk1:3", level: 0.3 }, twoSpeakerSpec),
+      /Unsupported property: volume/,
+    );
+  });
+
+  it("setSelectOption never falls through past writable motor-control, avoids non-humidifier fan-level leakage, and keeps MIoT humidifier fan-level working", () => {
+    const motorAndModeSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:curtain:0000A00C:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:curtain:00007816:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:motor-control:00000038:test:1",
+              format: "uint8",
+              access: ["write"],
+              "value-list": [{ value: 1, description: "Open" }, { value: 2, description: "Close" }],
+            },
+            {
+              iid: 2,
+              type: "urn:miot-spec-v2:property:mode:00000008:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 0, description: "Quiet" }],
+            },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(motorAndModeSpec, { kind: "setSelectOption", entityId: "miot:c1:2", option: "Open" }),
+      { service: "curtain", prop: "motor-control", value: 1 },
+    );
+    assert.throws(
+      () => MiotCommandMapper.map({ kind: "setSelectOption", entityId: "miot:c1:2", option: "Quiet" }, motorAndModeSpec),
+      /Unsupported select option: Quiet/,
+    );
+
+    // Without motor-control: addressed mode -> appliance mode -> night-shot, never shadowed by or leaking into fan-level.
+    const applianceAndFanSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:water-heater:0000A02A:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:water-heater:0000783E:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:test:1", format: "bool", access: ["read", "write"] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:fan-control:00007809:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 1, description: "Auto" }, { value: 2, description: "Turbo" }],
+            },
+          ],
+          actions: [],
+        },
+        {
+          iid: 4,
+          type: "urn:miot-spec-v2:service:boiler:0000783F:test:1",
+          properties: [
+            {
+              iid: 2,
+              type: "urn:miot-spec-v2:property:mode:00000008:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 9, description: "Auto" }],
+            },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(applianceAndFanSpec, { kind: "setSelectOption", entityId: "miot:wh1:2", option: "Auto" }),
+      { service: "boiler", prop: "mode", value: 9 },
+    );
+    assert.throws(
+      () => MiotCommandMapper.map({ kind: "setSelectOption", entityId: "miot:wh1:2", option: "Turbo" }, applianceAndFanSpec),
+      /Unsupported select option: Turbo/,
+    );
+
+    const addressedModeAndNightShotSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:camera:0000A01C:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:camera-control:0000782F:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:mode:00000008:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 1, description: "Home" }],
+            },
+            {
+              iid: 2,
+              type: "urn:miot-spec-v2:property:night-shot:00000057:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 2, description: "AlwaysOn" }],
+            },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:boiler:0000783F:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:mode:00000008:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 8, description: "Home" }],
+            },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(addressedModeAndNightShotSpec, { kind: "setSelectOption", entityId: "miot:cam1:2", option: "Home" }),
+      { service: "camera-control", prop: "mode", value: 1 },
+    );
+    assert.deepEqual(
+      resolvedPropTarget(addressedModeAndNightShotSpec, { kind: "setSelectOption", entityId: "miot:cam1:2", option: "AlwaysOn" }),
+      { service: "camera-control", prop: "night-shot", value: 2 },
+    );
+
+    // Regression: MIoT humidifier cards (zhimi.humidifier.ca4) still resolve addressed humidifier.fan-level.
+    const humSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:humidifier:0000A00E:zhimi-ca4:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:humidifier:00007818:zhimi-ca4:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:zhimi-ca4:1", format: "bool", access: ["read", "write"] },
+            {
+              iid: 5,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:zhimi-ca4:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 0, description: "Auto" }, { value: 1, description: "Silent" }],
+            },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(humSpec, { kind: "setSelectOption", entityId: "miot:hum1:2", option: "Silent" }),
+      { service: "humidifier", prop: "fan-level", value: 1 },
+    );
+  });
+
+  it("setNumberValue writes target-position or target-temperature on the addressed service only, while cover and fridge (plus undo) senders still resolve", () => {
+    const companionTempSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:water-heater:0000A02A:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:water-heater:0000783E:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:test:1", format: "bool", access: ["read", "write"] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:boiler:0000783F:test:1",
+          properties: [
+            { iid: 2, type: "urn:miot-spec-v2:property:target-temperature:00000021:test:1", format: "uint8", access: ["read", "write"], "value-range": [30, 75, 1] },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.throws(
+      () => MiotCommandMapper.map({ kind: "setNumberValue", entityId: "miot:wh1:2", value: 50 }, companionTempSpec),
+      /Unsupported property: target-temperature/,
+    );
+
+    // Regression: cover target-position still resolves on addressed service.
+    const coverSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:curtain:0000A00C:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:curtain:00007816:test:1",
+          properties: [
+            { iid: 7, type: "urn:miot-spec-v2:property:target-position:0000003A:test:1", format: "uint8", access: ["read", "write"], "value-range": [0, 100, 1] },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(coverSpec, { kind: "setNumberValue", entityId: "miot:cur1:2", value: 45 }),
+      { service: "curtain", prop: "target-position", value: 45 },
+    );
+
+    // Regression: fridge and fridge undo target each fridge-chamber directly.
+    const fridgeSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:fridge:0000A00F:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:fridge:00007819:test:1",
+          properties: [],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:fridge-chamber:0000781A:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:target-temperature:00000021:test:1", format: "int8", access: ["read", "write"], "value-range": [2, 8, 1] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 4,
+          type: "urn:miot-spec-v2:service:fridge-chamber:0000781A:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:target-temperature:00000021:test:1", format: "int8", access: ["read", "write"], "value-range": [-24, -15, 1] },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    const fridgeHome = MiotSynthesizer.synthesize(
+      [{ did: "fr1", name: "冰箱", model: "viomi.fridge.test", isOnline: true, specType: fridgeSpec.type }],
+      [],
+      { "viomi.fridge.test": fridgeSpec },
+      new Map([["fr1.3.1", 4], ["fr1.4.1", -18]]),
+    );
+    const fridgeDev = fridgeHome.devices[0]!;
+    assert.equal(fridgeDev.kind.kind, "fridge");
+    if (fridgeDev.kind.kind === "fridge") {
+      assert.ok(fridgeDev.kind.fridgeTargetEntityId);
+      assert.ok(fridgeDev.kind.freezerTargetEntityId);
+      const stepFridge: DeviceCommand = { kind: "setNumberValue", entityId: fridgeDev.kind.fridgeTargetEntityId, value: 5 };
+      assert.deepEqual(resolvedPropTarget(fridgeSpec, stepFridge), {
+        service: "fridge-chamber",
+        prop: "target-temperature",
+        value: 5,
+      });
+      const undoCmds = inverseCommands(fridgeDev, stepFridge);
+      assert.equal(undoCmds.length, 1);
+      assert.deepEqual(resolvedPropTarget(fridgeSpec, undoCmds[0]!), {
+        service: "fridge-chamber",
+        prop: "target-temperature",
+        value: 4,
+      });
+      const stepFreezer: DeviceCommand = { kind: "setNumberValue", entityId: fridgeDev.kind.freezerTargetEntityId, value: -20 };
+      assert.deepEqual(resolvedPropTarget(fridgeSpec, stepFreezer), {
+        service: "fridge-chamber",
+        prop: "target-temperature",
+        value: -20,
+      });
+    }
+  });
+
+  it("setClimateFanMode follows macOS writeListValue order without appliance-first lookup and still resolves hood fan-level rows", () => {
+    const orderSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:air-conditioner:0000A004:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:air-conditioner:0000780F:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:test:1", format: "bool", access: ["read", "write"] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:water-heater:0000783E:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 9, description: "High" }],
+            },
+          ],
+          actions: [],
+        },
+        {
+          iid: 4,
+          type: "urn:miot-spec-v2:service:fan-control:00007809:test:1",
+          properties: [
+            {
+              iid: 2,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 3, description: "High" }],
+            },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    // fan-control must win over an earlier appliance service (water-heater).
+    assert.deepEqual(
+      resolvedPropTarget(orderSpec, { kind: "setClimateFanMode", entityId: "miot:ac1:2", fanMode: "High" }),
+      { service: "fan-control", prop: "fan-level", value: 3 },
+    );
+
+    // Addressed service wins over fan-control, and air-purifier-favorite wins over air-fresh-favorite and other services.
+    const fullOrderSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:air-conditioner:0000A004:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:air-conditioner:0000780F:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 1, description: "LocalOnly" }],
+            },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:water-heater:0000783E:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [
+                { value: 9, description: "LocalOnly" },
+                { value: 10, description: "PurifierFav" },
+                { value: 11, description: "FreshFav" },
+                { value: 12, description: "SpecFallback" },
+              ],
+            },
+          ],
+          actions: [],
+        },
+        {
+          iid: 4,
+          type: "urn:miot-spec-v2:service:air-fresh-favorite:0000780C:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [
+                { value: 20, description: "PurifierFav" },
+                { value: 21, description: "FreshFav" },
+              ],
+            },
+          ],
+          actions: [],
+        },
+        {
+          iid: 5,
+          type: "urn:miot-spec-v2:service:air-purifier-favorite:0000780B:test:1",
+          properties: [
+            {
+              iid: 1,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 30, description: "PurifierFav" }],
+            },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      resolvedPropTarget(fullOrderSpec, { kind: "setClimateFanMode", entityId: "miot:ac1:2", fanMode: "LocalOnly" }),
+      { service: "air-conditioner", prop: "fan-level", value: 1 },
+    );
+    assert.deepEqual(
+      resolvedPropTarget(fullOrderSpec, { kind: "setClimateFanMode", entityId: "miot:ac1:2", fanMode: "PurifierFav" }),
+      { service: "air-purifier-favorite", prop: "fan-level", value: 30 },
+    );
+    assert.deepEqual(
+      resolvedPropTarget(fullOrderSpec, { kind: "setClimateFanMode", entityId: "miot:ac1:2", fanMode: "FreshFav" }),
+      { service: "air-fresh-favorite", prop: "fan-level", value: 21 },
+    );
+    assert.deepEqual(
+      resolvedPropTarget(fullOrderSpec, { kind: "setClimateFanMode", entityId: "miot:ac1:2", fanMode: "SpecFallback" }),
+      { service: "water-heater", prop: "fan-level", value: 12 },
+    );
+
+    // Regression: hood fan-level row (`bindEvents.ts:1720`) uses `dev.kind.fanLevel.entityId`.
+    const hoodSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:hood:0000A01B:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:hood:0000782B:test:1",
+          properties: [
+            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:test:1", format: "bool", access: ["read", "write"] },
+          ],
+          actions: [],
+        },
+        {
+          iid: 3,
+          type: "urn:miot-spec-v2:service:fan-control:00007809:test:1",
+          properties: [
+            {
+              iid: 2,
+              type: "urn:miot-spec-v2:property:fan-level:00000016:test:1",
+              format: "uint8",
+              access: ["read", "write"],
+              "value-list": [{ value: 1, description: "Low" }, { value: 2, description: "High" }],
+            },
+          ],
+          actions: [],
+        },
+      ],
+    })!;
+    const hoodHome = MiotSynthesizer.synthesize(
+      [{ did: "hd1", name: "油烟机", model: "viomi.hood.test", isOnline: true, specType: hoodSpec.type }],
+      [],
+      { "viomi.hood.test": hoodSpec },
+      new Map<string, unknown>([["hd1.2.1", true], ["hd1.3.2", 1]]),
+    );
+    const hoodDev = hoodHome.devices[0]!;
+    assert.equal(hoodDev.kind.kind, "appliance");
+    if (hoodDev.kind.kind === "appliance") {
+      assert.ok(hoodDev.kind.fanLevel);
+      assert.deepEqual(
+        resolvedPropTarget(hoodSpec, {
+          kind: "setClimateFanMode",
+          entityId: hoodDev.kind.fanLevel.entityId,
+          fanMode: "High",
+        }),
+        { service: "fan-control", prop: "fan-level", value: 2 },
+      );
+    }
+
+    // pressButton on a light toggle action stays accepted (used for advanced facet actions).
+    const lightToggleSpec = parseMiotDeviceSpec({
+      type: "urn:miot-spec-v2:device:light:0000A001:test:1",
+      services: [
+        {
+          iid: 2,
+          type: "urn:miot-spec-v2:service:light:00007802:test:1",
+          properties: [],
+          actions: [{ iid: 1, type: "urn:miot-spec-v2:action:toggle:00002811:test:1", in: [] }],
+        },
+      ],
+    })!;
+    assert.deepEqual(
+      MiotCommandMapper.map({ kind: "pressButton", entityId: "miot-action:l1:2:1" }, lightToggleSpec),
+      { kind: "action", call: { did: "l1", siid: 2, aiid: 1, inputs: [] } },
+    );
   });
 });

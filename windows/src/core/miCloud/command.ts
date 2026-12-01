@@ -340,9 +340,7 @@ export const MiotCommandMapper = {
         };
       }
       case "setClimateFanMode": {
-        const found =
-          findApplianceListProp("fan-level", command.fanMode) ??
-          findListProp("fan-level", command.fanMode, true);
+        const found = findListProp("fan-level", command.fanMode, true);
         if (!found) throw new Error(`Unsupported fan mode: ${command.fanMode}`);
         return {
           kind: "setProps",
@@ -507,12 +505,29 @@ export const MiotCommandMapper = {
         throw new Error("Unsupported property: on");
       }
       case "setSelectOption": {
+        const hasWritableMotorControl = service.properties.some(
+          (p) => miotShortName(p.type) === "motor-control" && p.access.includes("write"),
+        );
+        if (hasWritableMotorControl) {
+          const motor = findListProp("motor-control", command.option);
+          if (!motor) throw new Error(`Unsupported select option: ${command.option}`);
+          return {
+            kind: "setProps",
+            writes: [{ did: addr.did, siid: motor.service.iid, piid: motor.prop.iid, value: motor.item.value }],
+          };
+        }
+        // Windows synthesizes MIoT `humidifier` services into `kind: "humidifier"` (unlike macOS,
+        // which maps them via `buildAirPurifier` to `.fan` / `setFanPresetMode`), populating
+        // `availableModes` from the addressed `humidifier` service's `fan-level` when `mode` has
+        // no value list (e.g. `zhimi.humidifier.ca4`). Scope `fan-level` strictly to the addressed
+        // `humidifier` service after macOS's `mode` -> appliance `mode` -> `night-shot` chain.
         const found =
-          findListProp("motor-control", command.option) ??
           findListProp("mode", command.option) ??
-          findListProp("fan-level", command.option, true) ??
           findApplianceListProp("mode", command.option) ??
-          findListProp("night-shot", command.option);
+          findListProp("night-shot", command.option) ??
+          (miotShortName(service.type) === "humidifier"
+            ? findListProp("fan-level", command.option)
+            : null);
         if (!found) throw new Error(`Unsupported select option: ${command.option}`);
         return {
           kind: "setProps",
@@ -533,16 +548,15 @@ export const MiotCommandMapper = {
             writes: [{ did: addr.did, siid: service.iid, piid: targetPosition.iid, value: coerce(targetPosition, raw) }],
           };
         }
-        const found = findApplianceProp("target-temperature");
-        if (!found) throw new Error("Unsupported property: target-temperature");
+        const { prop } = findProp("target-temperature");
         return {
           kind: "setProps",
           writes: [
             {
               did: addr.did,
-              siid: found.service.iid,
-              piid: found.prop.iid,
-              value: coerce(found.prop, command.value),
+              siid: service.iid,
+              piid: prop.iid,
+              value: coerce(prop, command.value),
             },
           ],
         };
@@ -601,20 +615,30 @@ export const MiotCommandMapper = {
         if (!["speaker", "television", "stb"].includes(sShort) || !Number.isFinite(command.level)) {
           throw new Error("Unsupported property: volume");
         }
-        const localVol = service.properties.find(
-          (p) => miotShortName(p.type) === "volume" && p.access.includes("write"),
-        );
-        const speakerSvc = spec.services.find((s) => miotShortName(s.type) === "speaker");
+        // Match macOS `MiotCommandMapper` & `MiotSynthesizer.buildTV`: for television/stb prefer
+        // the companion `speaker` service's writable `volume` over any `volume` on the addressed
+        // service; for a `speaker` service use the addressed service only.
+        const speakerSvc =
+          sShort === "television" || sShort === "stb"
+            ? spec.services.find((s) => miotShortName(s.type) === "speaker")
+            : undefined;
         const companionVol = speakerSvc?.properties.find(
           (p) => miotShortName(p.type) === "volume" && p.access.includes("write"),
         );
-        const volSvc = localVol ? service : companionVol && speakerSvc ? speakerSvc : null;
-        const prop = localVol ?? companionVol;
-        if (!volSvc || !prop) throw new Error("Unsupported property: volume");
-        const raw = rawFromPercent(command.level * 100, prop, "proportional");
+        const localVol = service.properties.find(
+          (p) => miotShortName(p.type) === "volume" && p.access.includes("write"),
+        );
+        const target =
+          companionVol && speakerSvc
+            ? { service: speakerSvc, prop: companionVol }
+            : localVol
+              ? { service, prop: localVol }
+              : null;
+        if (!target) throw new Error("Unsupported property: volume");
+        const raw = rawFromPercent(command.level * 100, target.prop, "proportional");
         return {
           kind: "setProps",
-          writes: [{ did: addr.did, siid: volSvc.iid, piid: prop.iid, value: coerce(prop, raw) }],
+          writes: [{ did: addr.did, siid: target.service.iid, piid: target.prop.iid, value: coerce(target.prop, raw) }],
         };
       }
       case "mediaSelectSource": {
