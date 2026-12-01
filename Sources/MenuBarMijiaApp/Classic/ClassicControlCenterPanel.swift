@@ -717,7 +717,10 @@ public struct ClassicControlCenterPanel: View {
             .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
             .focused($isSearchFieldFocused)
             .onSubmit { submitSearch() }
-            .onChange(of: isSearchFieldFocused) { _, focused in search.isFieldFocused = focused }
+            .onChange(of: isSearchFieldFocused) { _, focused in
+                search.isFieldFocused = focused
+                if focused { search.placeCaretAtEndIfNeeded(in: NSApp.keyWindow?.firstResponder) }
+            }
 
             if !search.query.isEmpty {
                 Text(searchCountLabel)

@@ -494,40 +494,22 @@ public enum IntentCatalog {
         guard device.isOnline else { return "离线" }
         switch device.kind {
         case .light(let s):
-            let effects = s.availableEffects
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-            let effectList = effects.isEmpty ? "" : " 可用模式:\(effects.joined(separator: "/"))"
-            guard s.isOn else { return "关" + effectList }
+            guard s.isOn else { return "关" }
             let bri = s.brightnessPercent.map { " 亮度\($0)%" } ?? ""
             let eff = s.currentEffect
                 .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
                 .flatMap { $0.isEmpty ? nil : " 当前:\($0)" } ?? ""
-            return "开\(bri)\(eff)\(effectList)"
+            return "开\(bri)\(eff)"
         case .climate(let s):
-            let modes = s.availableModes
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "/")
-            let range = "\(IntentReply.formatTemperature(s.minTemp))-\(IntentReply.formatTemperature(s.maxTemp))°C"
             let currentMode = PromptText.cleanField(s.hvacMode, limit: PromptText.optionLimit)
-            let current = (s.isOn && s.hvacMode != "off")
+            return (s.isOn && s.hvacMode != "off")
                 ? "\(currentMode) \(IntentReply.formatTemperature(s.targetTemperature))°C"
                 : "关"
-            let fanModes = s.availableFanModes
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-            let fan = fanModes.isEmpty ? "" : " 可选风速:\(fanModes.joined(separator: "/"))"
-            return "\(current) 可用模式:\(modes) 温度范围:\(range)\(fan)"
         case .fan(let s):
             var out = s.isOn ? "开" : "关"
             if s.isOn, let preset = s.presetMode.map({ PromptText.cleanField($0, limit: PromptText.optionLimit) }), !preset.isEmpty {
                 out += " 风速:\(preset)"
             }
-            let presets = s.availablePresetModes
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-            if !presets.isEmpty { out += " 可选风速:\(presets.joined(separator: "/"))" }
             if s.isOscillating != nil { out += " 摇头:\(s.isOscillating == true ? "开" : "关")" }
             return out
         case .plug(let s): return s.isOn ? "开" : "关"

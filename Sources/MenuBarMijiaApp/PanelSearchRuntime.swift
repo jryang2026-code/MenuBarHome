@@ -28,6 +28,9 @@ final class PanelSearchState {
     var focusRequest = 0
     /// The search field itself is first responder, so AppKit inserts text instead of the monitor.
     var isFieldFocused = false
+    /// The monitor wrote into the query before the field had focus. AppKit selects the whole text when
+    /// the field takes focus, so without moving the caret the next key would replace what was typed.
+    @ObservationIgnored private(set) var needsCaretAtEnd = false
     /// Highlighted result, or `nil` for "the best match".
     private(set) var selectionId: String?
     /// The user moved the highlight, so Return acts on it even when the text reads like a command.
@@ -41,6 +44,19 @@ final class PanelSearchState {
         focusRequest &+= 1
     }
 
+    /// Moves the caret into the field behind text the key monitor just wrote.
+    func focusAfterMonitorEdit() {
+        if !isFieldFocused { needsCaretAtEnd = true }
+        focus()
+    }
+
+    /// Runs when the field takes focus, and again before the next key in case that key arrives first.
+    func placeCaretAtEndIfNeeded(in responder: NSResponder?) {
+        guard needsCaretAtEnd, let editor = responder as? NSTextView, !editor.hasMarkedText() else { return }
+        needsCaretAtEnd = false
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+    }
+
     /// Esc step one: drop the query and leave search mode. The next Esc closes the panel.
     func clear() {
         end()
@@ -51,6 +67,7 @@ final class PanelSearchState {
         selectionId = nil
         isExplicitSelection = false
         isFieldFocused = false
+        needsCaretAtEnd = false
     }
 
     /// Devices in the order the panel draws them, so ties keep the on-screen order.
@@ -147,6 +164,8 @@ enum PanelSearchKeyboard {
         guard !store.showsFullOnboardingGuide else { return false }
         guard let key = key(for: event) else { return false }
 
+        state.placeCaretAtEndIfNeeded(in: NSApp.keyWindow?.firstResponder)
+
         // A text field that is not the search field (assistant bar, layout rename) owns the keyboard.
         if isOtherFieldFocused, !state.isFieldFocused { return false }
 
@@ -168,12 +187,12 @@ enum PanelSearchKeyboard {
 
         case .appendQuery(let text):
             state.query += text
-            state.focus()
+            state.focusAfterMonitorEdit()
             return true
 
         case .deleteBackward:
             if !state.query.isEmpty { state.query.removeLast() }
-            state.focus()
+            state.focusAfterMonitorEdit()
             return true
 
         case .clearQuery:
