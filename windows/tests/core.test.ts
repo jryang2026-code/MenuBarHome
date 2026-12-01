@@ -71,6 +71,7 @@ import {
 } from "../src/core/secureStore.js";
 import {
   allOffTargets,
+  canConfigureAllOff,
   joinsAllOff,
   joinsAllOffByDefault,
   type DeviceCommand,
@@ -3229,6 +3230,279 @@ describe("全关 leaves plugs and vacuums alone unless asked (#23)", () => {
       "only the light enters allOffTargets while cameras are ignored",
     );
     assert.deepEqual(overrides, snapshot, "legacy camera overrides are ignored without mutating/deleting them");
+  });
+
+  it("excludes TV, speaker, fridge, sensor, and generic from 全关 even with override true, plus offline devices and hvacMode=off climates (MBH-05)", () => {
+    const playingTv: SmartDevice = {
+      id: "tv_living",
+      name: "客厅电视",
+      roomId: "living",
+      roomName: "客厅",
+      model: "xiaomi.tv.tv1",
+      isOnline: true,
+      kind: {
+        kind: "tv",
+        mediaEntityId: "miot:tv_living:2",
+        state: "playing",
+        volumePercent: 40,
+        volumeWritable: true,
+        isMuted: false,
+        muteSwitchEntityId: null,
+        currentSource: "HDMI 1",
+        availableSources: ["HDMI 1"],
+        turnOnButtonId: null,
+        powerWritable: true,
+      },
+    };
+    const playingSpeaker: SmartDevice = {
+      id: "spk_living",
+      name: "小爱音箱",
+      roomId: "living",
+      roomName: "客厅",
+      model: "xiaomi.wifispeaker.lx06",
+      isOnline: true,
+      kind: {
+        kind: "speaker",
+        mediaEntityId: "miot:spk_living:2",
+        state: "playing",
+        volumePercent: 50,
+        volumeWritable: true,
+        isMuted: false,
+        muteSwitchEntityId: null,
+        sleepModeEntityId: null,
+        isSleepMode: false,
+      },
+    };
+    const fridge: SmartDevice = {
+      id: "fridge_kitchen",
+      name: "冰箱",
+      roomId: "kitchen",
+      roomName: "厨房",
+      model: "viomi.fridge.u2",
+      isOnline: true,
+      kind: {
+        kind: "fridge",
+        modeEntityId: "miot:fridge_kitchen:2",
+        currentMode: "Smart",
+        availableModes: ["Smart"],
+        fridgeCurrentTemp: 4,
+        fridgeTargetTemp: 4,
+        fridgeTargetEntityId: "miot:fridge_kitchen:3",
+        freezerCurrentTemp: -18,
+        freezerTargetTemp: -18,
+        freezerTargetEntityId: "miot:fridge_kitchen:4",
+      },
+    };
+    const sensor: SmartDevice = {
+      id: "sensor_study",
+      name: "温湿度计",
+      roomId: "study",
+      roomName: "书房",
+      model: "miaomiaoce.sensor_ht.t2",
+      isOnline: true,
+      kind: { kind: "sensor", temperature: 24, humidity: 50, battery: 90 },
+    };
+    const genericDevice: SmartDevice = {
+      id: "generic_1",
+      name: "通用插座设备",
+      roomId: "study",
+      roomName: "书房",
+      model: "test.generic.v1",
+      isOnline: true,
+      kind: {
+        kind: "generic",
+        deviceType: "fish-tank",
+        typeTitle: "鱼缸",
+        isOn: true,
+        powerControl: {
+          id: "2.1",
+          serviceName: "fish-tank",
+          name: "on",
+          title: null,
+          kind: "toggle",
+          unit: null,
+          scale: null,
+          value: true,
+          options: [],
+          range: null,
+          isWritable: true,
+          writesByDefault: true,
+          isHighValue: true,
+          target: { kind: "property", entityId: "miot:generic_1:2", piid: 1 },
+        },
+        readouts: ["开"],
+        isReadOnly: false,
+        symbolName: "power",
+      },
+    };
+    const offlineLamp: SmartDevice = { ...lamp, id: "lamp_offline", name: "离线台灯", isOnline: false };
+    const climateModeOff: SmartDevice = {
+      id: "ac_mode_off",
+      name: "卧室空调",
+      roomId: "bed",
+      roomName: "卧室",
+      model: "xiaomi.aircondition.mt0",
+      isOnline: true,
+      kind: {
+        kind: "climate",
+        entityId: "miot:ac_mode_off:2",
+        isOn: true,
+        hvacMode: "off",
+        availableModes: ["off", "cool", "heat"],
+        targetTemperature: 26,
+        currentTemperature: 25,
+        minTemp: 16,
+        maxTemp: 30,
+        step: 1,
+        fanMode: null,
+        availableFanModes: [],
+      },
+    };
+    const climateCool: SmartDevice = {
+      ...climateModeOff,
+      id: "ac_cool",
+      name: "客厅空调",
+      kind: {
+        kind: "climate",
+        entityId: "miot:ac_cool:2",
+        isOn: true,
+        hvacMode: "cool",
+        availableModes: ["off", "cool", "heat"],
+        targetTemperature: 26,
+        currentTemperature: 25,
+        minTemp: 16,
+        maxTemp: 30,
+        step: 1,
+        fanMode: null,
+        availableFanModes: [],
+      },
+    };
+    const fan: SmartDevice = {
+      id: "fan_1",
+      name: "电风扇",
+      roomId: "living",
+      roomName: "客厅",
+      model: "zhimi.fan.za5",
+      isOnline: true,
+      kind: {
+        kind: "fan",
+        entityId: "miot:fan_1:2",
+        isOn: true,
+        percentage: 50,
+        presetMode: null,
+        availablePresetModes: [],
+        isOscillating: false,
+      },
+    };
+    const vacuum: SmartDevice = {
+      id: "vac_1",
+      name: "扫地机",
+      roomId: "living",
+      roomName: "客厅",
+      model: "roborock.vacuum.a15",
+      isOnline: true,
+      kind: { kind: "vacuum", entityId: "miot:vac_1:2", status: "cleaning", battery: 80, modeEntityId: null, currentMode: null, availableModes: [] },
+    };
+    const humidifier: SmartDevice = {
+      id: "hum_1",
+      name: "加湿器",
+      roomId: "bed",
+      roomName: "卧室",
+      model: "zhimi.humidifier.ca4",
+      isOnline: true,
+      kind: {
+        kind: "humidifier",
+        entityId: "miot:hum_1:2",
+        isOn: true,
+        currentMode: "Auto",
+        availableModes: ["Auto"],
+        modeWritable: true,
+        targetHumidity: 55,
+        minHumidity: 30,
+        maxHumidity: 80,
+        step: 1,
+        humidityWritable: true,
+        currentHumidity: 45,
+        powerWritable: true,
+      },
+    };
+    const appliance: SmartDevice = {
+      id: "heater_app",
+      name: "热水器",
+      roomId: "bath",
+      roomName: "浴室",
+      model: "viomi.waterheater.e1",
+      isOnline: true,
+      kind: {
+        kind: "appliance",
+        entityId: "miot:heater_app:2",
+        isOn: true,
+        powerPresent: true,
+        powerWritable: true,
+        currentMode: null,
+        availableModes: [],
+        modeWritable: false,
+        targetTemperature: 50,
+        currentTemperature: 45,
+        minTemp: 30,
+        maxTemp: 75,
+        step: 1,
+        temperatureWritable: true,
+        statusText: null,
+        faultText: null,
+        remainingMinutes: null,
+        startAction: null,
+        pauseAction: null,
+        stopAction: null,
+        powerEntityId: "miot:heater_app:2",
+        modeEntityId: "miot:heater_app:2",
+        temperatureEntityId: "miot:heater_app:2",
+        light: null,
+        fanLevel: null,
+        currentHumidity: null,
+        symbolName: null,
+        roomReading: false,
+        heats: true,
+      },
+    };
+
+    const neverAllOff = [playingTv, playingSpeaker, fridge, sensor, genericDevice];
+    const overrides: Record<string, boolean> = {
+      ...Object.fromEntries(neverAllOff.map((d) => [d.id, true])),
+      [offlineLamp.id]: true,
+      [climateModeOff.id]: true,
+      [router.id]: true,
+      [vacuum.id]: true,
+      [appliance.id]: true,
+    };
+
+    for (const d of neverAllOff) {
+      assert.equal(canConfigureAllOff(d), false, `${d.id} must not be configurable for 全关`);
+      assert.equal(joinsAllOffByDefault(d), false, `${d.id} must not join 全关 by default`);
+      assert.equal(joinsAllOff(d, overrides), false, `${d.id} must ignore override true`);
+    }
+
+    // isDeviceActiveOn itself is intentionally preserved for other paths; allOffTargets applies the stricter predicate.
+    assert.equal(isDeviceActiveOn(offlineLamp), true);
+    assert.equal(isDeviceActiveOn(climateModeOff), true);
+
+    const targets = allOffTargets(
+      [lamp, offlineLamp, climateModeOff, climateCool, fan, router, vacuum, humidifier, appliance, ...neverAllOff],
+      overrides,
+    );
+    assert.deepEqual(
+      targets.map((d) => d.id),
+      ["lamp", "ac_cool", "fan_1", "router", "vac_1", "hum_1", "heater_app"],
+    );
+
+    // Every included kind still produces a concrete off command on execution.
+    for (const target of targets) {
+      const cmds = IntentValidator.commandsForIntent(
+        { targetId: target.id, operation: { kind: "power", isOn: false } },
+        target,
+      );
+      assert.ok(cmds.length > 0, `expected off command for included kind ${target.kind.kind}`);
+    }
   });
 });
 

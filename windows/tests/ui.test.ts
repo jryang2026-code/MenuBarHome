@@ -3440,7 +3440,7 @@ describe("只显示在线设备 (#158)", () => {
     new MenuMijiaWindowsApp(element("#app"));
   }
 
-  it("stays off by default, hides offline cards and 全关 targets, and survives a restart", async () => {
+  it("stays off by default, hides offline cards while keeping offline devices out of 全关 targets, and survives a restart", async () => {
     startCached();
     const toggle = element("#btn-toggle-hide-offline");
     assert.ok(element("#btn-toggle-grid").nextElementSibling === toggle);
@@ -3450,7 +3450,7 @@ describe("只显示在线设备 (#158)", () => {
     assert.deepEqual(tileIds(), ["online-living"]);
     await click("[data-offline-drawer-toggle]");
     assert.deepEqual(tileIds(), ["offline-living", "offline-study", "online-living"]);
-    assert.match(element("#btn-all-off").textContent ?? "", /全关 3 台/);
+    assert.match(element("#btn-all-off").textContent ?? "", /全关 1 台/);
 
     await click("#btn-toggle-hide-offline");
     const enabled = element("#btn-toggle-hide-offline");

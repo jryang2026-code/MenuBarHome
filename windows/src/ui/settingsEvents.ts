@@ -3,6 +3,7 @@ import { syncSlidingTabIndicators } from "./reconciler.js";
 import { trText } from "../core/quickActions.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import {
+  canConfigureAllOff,
   joinsAllOffByDefault,
   type EnvironmentReading,
   type FacetControl,
@@ -511,7 +512,7 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     box.addEventListener("change", () => {
       const id = box.dataset.alloffDevice ?? "";
       const device = host.devices.find((d) => d.id === id);
-      if (!device || device.kind.kind === "cover" || device.kind.kind === "camera") return;
+      if (!device || !canConfigureAllOff(device)) return;
       if (box.checked === joinsAllOffByDefault(device)) {
         delete host.settings.allOffOverrides[id];
       } else {

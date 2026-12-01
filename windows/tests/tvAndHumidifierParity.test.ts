@@ -125,7 +125,7 @@ describe("Windows TV and humidifier parity (#29)", () => {
     assert.equal(tvFull.kind.powerWritable, true);
     assert.equal(deviceCanTogglePower(tvFull), true);
     assert.equal(isDeviceActiveOn(tvFull), false);
-    assert.equal(joinsAllOffByDefault(tvFull), true);
+    assert.equal(joinsAllOffByDefault(tvFull), false);
     assert.equal(devicePrimaryEntityId(tvFull), "media_player.living_tv");
     assert.deepEqual(
       (home.deviceFacets?.["tv-full"] ?? []).map((f) => f.id),

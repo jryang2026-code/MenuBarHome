@@ -825,29 +825,56 @@ export function hasDetailDrawer(device: SmartDevice, facets: readonly FacetContr
   }
 }
 
+/**
+ * Whether `device` can be configured to participate in 全关, mirroring macOS
+ * `HomeStore.canConfigureAllOff` / `allOffChange` (`HomeStore+Undo.swift`).
+ * TVs, speakers, fridges, sensors, covers, cameras, and generic devices never join 全关.
+ */
+export function canConfigureAllOff(device: SmartDevice): boolean {
+  switch (device.kind.kind) {
+    case "light":
+    case "climate":
+    case "fan":
+    case "plug":
+    case "vacuum":
+    case "humidifier":
+    case "appliance":
+      return deviceCanTogglePower(device);
+    case "tv":
+    case "speaker":
+    case "fridge":
+    case "sensor":
+    case "cover":
+    case "camera":
+    case "generic":
+      return false;
+    default: {
+      const _exhaustive: never = device.kind;
+      return _exhaustive;
+    }
+  }
+}
+
 export function joinsAllOffByDefault(device: SmartDevice): boolean {
-  if (device.kind.kind === "humidifier") {
-    return device.kind.powerWritable;
+  if (!canConfigureAllOff(device)) return false;
+  switch (device.kind.kind) {
+    case "light":
+    case "climate":
+    case "fan":
+    case "humidifier":
+      return true;
+    case "appliance":
+      return device.kind.entityId.startsWith("humidifier.");
+    case "plug":
+    case "vacuum":
+      return false;
+    default:
+      return false;
   }
-  if (device.kind.kind === "tv") {
-    return device.kind.powerWritable !== false;
-  }
-  if (device.kind.kind === "appliance" && device.kind.entityId.startsWith("humidifier.")) {
-    return true;
-  }
-  return (
-    device.kind.kind !== "plug" &&
-    device.kind.kind !== "fridge" &&
-    device.kind.kind !== "vacuum" &&
-    device.kind.kind !== "camera" &&
-    device.kind.kind !== "cover" &&
-    device.kind.kind !== "appliance" &&
-    device.kind.kind !== "generic"
-  );
 }
 
 export function joinsAllOff(device: SmartDevice, overrides: Readonly<Record<string, boolean>>): boolean {
-  if (device.kind.kind === "cover" || device.kind.kind === "camera") return false;
+  if (!canConfigureAllOff(device)) return false;
   return overrides[device.id] ?? joinsAllOffByDefault(device);
 }
 
@@ -859,6 +886,18 @@ export function isRetainedOffline(device: SmartDevice): boolean {
   return device.telemetryStale === true && !device.isOnline;
 }
 
+/**
+ * Whether `device` counts as actively on for 全关, matching macOS `SmartDevice.isActiveOn`
+ * (`Models.swift`): offline devices and climate cards in `"off"` mode are excluded even if `isOn` is true.
+ */
+function isActiveForAllOff(device: SmartDevice): boolean {
+  if (!device.isOnline) return false;
+  if (device.kind.kind === "climate") {
+    return device.kind.isOn && device.kind.hvacMode !== "off";
+  }
+  return isDeviceActiveOn(device);
+}
+
 /** What 全关 turns off: the devices on screen that are on and take part in 全关. */
 export function allOffTargets(
   visible: readonly SmartDevice[],
@@ -866,12 +905,8 @@ export function allOffTargets(
 ): SmartDevice[] {
   return visible.filter(
     (d) =>
-      !isRetainedOffline(d) &&
-      d.kind.kind !== "cover" &&
-      d.kind.kind !== "camera" &&
-      isDeviceActiveOn(d) &&
-      joinsAllOff(d, overrides) &&
-      deviceCanTogglePower(d),
+      isActiveForAllOff(d) &&
+      joinsAllOff(d, overrides),
   );
 }
 

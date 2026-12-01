@@ -16,7 +16,7 @@ import {
   normalizeMiCloudRegion,
 } from "../core/miCloudClient.js";
 import { miAccountId } from "../core/miAccountsStore.js";
-import { deviceCanTogglePower, joinsAllOff, type HomeScene, type SmartDevice } from "../core/models.js";
+import { canConfigureAllOff, joinsAllOff, type HomeScene, type SmartDevice } from "../core/models.js";
 import {
   APPEARANCES,
   DEFAULT_GLOBAL_SHORTCUT,
@@ -912,9 +912,7 @@ function renderMiSessionNoteAndSignOut(ctx: SettingsViewContext): string {
 
 /** 安全与提醒: lock-screen blocking, external URL control, high-risk writes, energy, safety alerts, and All Off scope. */
 function renderSafetyPanel(ctx: SettingsViewContext): string {
-  const allOffCandidates = ctx.devices.filter(
-    (d) => d.kind.kind !== "sensor" && d.kind.kind !== "fridge" && d.kind.kind !== "cover" && d.kind.kind !== "camera",
-  );
+  const allOffCandidates = ctx.devices.filter((d) => canConfigureAllOff(d));
   return `
     <div class="cc-settings-group-card">
       <div class="cc-field">
@@ -978,7 +976,7 @@ function renderSafetyPanel(ctx: SettingsViewContext): string {
         <p class="cc-field-hint" style="margin: 2px 0 4px 0;">${t("插座、扫地机等默认不参与")}</p>
         <details class="cc-conn-secondary" data-conn-section="allOffDevices">
         <summary class="cc-conn-secondary-summary">${ctx.escapeHtml(t("已包含 {count} 台设备", {
-          count: allOffCandidates.filter((d) => joinsAllOff(d, ctx.settings.allOffOverrides) && deviceCanTogglePower(d)).length,
+          count: allOffCandidates.filter((d) => joinsAllOff(d, ctx.settings.allOffOverrides)).length,
         }))}</summary>
         <div class="cc-timers-stack">
           ${allOffCandidates

@@ -619,4 +619,188 @@ describe("Wave 2 · Settings All Off Checklist Safety", () => {
     assert.equal(app.settings.allOffOverrides["camera.living"], true, "legacy HA camera override is preserved on disk");
     assert.equal(app.settings.allOffOverrides["mi_cam_entry"], true, "legacy MIoT camera override is preserved on disk");
   });
+
+  it("omits TV, speaker, generic, sensor, fridge, and read-only devices from the Settings 'all off' checklist (MBH-05)", async () => {
+    const app = startDemoApp({
+      allOffOverrides: {
+        "tv.living": true,
+        "speaker.living": true,
+        "generic.tank": true,
+        "plug.router": true,
+      },
+    });
+    const tv: SmartDevice = {
+      id: "tv.living",
+      name: "客厅电视",
+      roomId: "living",
+      roomName: "客厅",
+      model: "xiaomi.tv.tv1",
+      isOnline: true,
+      kind: {
+        kind: "tv",
+        mediaEntityId: "miot:tv_living:2",
+        state: "playing",
+        volumePercent: 30,
+        volumeWritable: true,
+        isMuted: false,
+        muteSwitchEntityId: null,
+        currentSource: null,
+        availableSources: [],
+        turnOnButtonId: null,
+        powerWritable: true,
+      },
+    };
+    const speaker: SmartDevice = {
+      id: "speaker.living",
+      name: "小爱音箱",
+      roomId: "living",
+      roomName: "客厅",
+      model: "xiaomi.wifispeaker.lx06",
+      isOnline: true,
+      kind: {
+        kind: "speaker",
+        mediaEntityId: "miot:spk:2",
+        state: "playing",
+        volumePercent: 40,
+        volumeWritable: true,
+        isMuted: false,
+        muteSwitchEntityId: null,
+        sleepModeEntityId: null,
+        isSleepMode: false,
+      },
+    };
+    const generic: SmartDevice = {
+      id: "generic.tank",
+      name: "鱼缸",
+      roomId: "living",
+      roomName: "客厅",
+      model: "hfjh.fishbowl.v2",
+      isOnline: true,
+      kind: {
+        kind: "generic",
+        deviceType: "fish-tank",
+        typeTitle: "鱼缸",
+        isOn: true,
+        powerControl: {
+          id: "2.1",
+          serviceName: "fish-tank",
+          name: "on",
+          title: null,
+          kind: "toggle",
+          unit: null,
+          scale: null,
+          value: true,
+          options: [],
+          range: null,
+          isWritable: true,
+          writesByDefault: true,
+          isHighValue: true,
+          target: { kind: "property", entityId: "miot:tank:2", piid: 1 },
+        },
+        readouts: ["开"],
+        isReadOnly: false,
+        symbolName: "power",
+      },
+    };
+    const sensor: SmartDevice = {
+      id: "sensor.temp",
+      name: "温湿度计",
+      roomId: "living",
+      roomName: "客厅",
+      model: "miaomiaoce.sensor_ht.t2",
+      isOnline: true,
+      kind: { kind: "sensor", temperature: 24, humidity: 50, battery: 90 },
+    };
+    const fridge: SmartDevice = {
+      id: "fridge.kitchen",
+      name: "冰箱",
+      roomId: "living",
+      roomName: "客厅",
+      model: "viomi.fridge.u2",
+      isOnline: true,
+      kind: {
+        kind: "fridge",
+        modeEntityId: "miot:fridge:2",
+        currentMode: "Smart",
+        availableModes: ["Smart"],
+        fridgeCurrentTemp: 4,
+        fridgeTargetTemp: 4,
+        fridgeTargetEntityId: "miot:fridge:3",
+        freezerCurrentTemp: -18,
+        freezerTargetTemp: -18,
+        freezerTargetEntityId: "miot:fridge:4",
+      },
+    };
+    const readOnlyLight: SmartDevice = {
+      id: "light.readonly",
+      name: "只读灯",
+      roomId: "living",
+      roomName: "客厅",
+      model: "yeelink.light.ro",
+      isOnline: true,
+      kind: {
+        kind: "light",
+        entityId: "miot:ro:2",
+        isOn: true,
+        brightnessPercent: 50,
+        colorTempKelvin: null,
+        minKelvin: 2700,
+        maxKelvin: 6500,
+        currentEffect: null,
+        availableEffects: [],
+        powerWritable: false,
+      },
+    };
+    const light: SmartDevice = {
+      id: "light.living",
+      name: "客厅灯",
+      roomId: "living",
+      roomName: "客厅",
+      model: "yeelink.light.lamp4",
+      isOnline: true,
+      kind: {
+        kind: "light",
+        entityId: "light.living",
+        isOn: true,
+        brightnessPercent: 80,
+        colorTempKelvin: 4000,
+        minKelvin: 2700,
+        maxKelvin: 6500,
+        currentEffect: null,
+        availableEffects: [],
+      },
+    };
+    const plug: SmartDevice = {
+      id: "plug.router",
+      name: "路由器插座",
+      roomId: "living",
+      roomName: "客厅",
+      model: "cuco.plug.v3",
+      isOnline: true,
+      kind: {
+        kind: "plug",
+        switchEntityId: "switch.router",
+        isOn: true,
+        powerWatts: 12,
+        childLockEntityId: null,
+        isChildLocked: false,
+      },
+    };
+    app.devices = [tv, speaker, generic, sensor, fridge, readOnlyLight, light, plug];
+    app.render();
+
+    await click("#btn-settings");
+    await click('[data-settings-tab="safety"]');
+
+    assertMissing(document.querySelector('[data-alloff-device="tv.living"]'));
+    assertMissing(document.querySelector('[data-alloff-device="speaker.living"]'));
+    assertMissing(document.querySelector('[data-alloff-device="generic.tank"]'));
+    assertMissing(document.querySelector('[data-alloff-device="sensor.temp"]'));
+    assertMissing(document.querySelector('[data-alloff-device="fridge.kitchen"]'));
+    assertMissing(document.querySelector('[data-alloff-device="light.readonly"]'));
+    assert.ok(document.querySelector('[data-alloff-device="light.living"]'));
+    assert.ok(document.querySelector('[data-alloff-device="plug.router"]'));
+    assert.equal(app.settings.allOffOverrides["tv.living"], true, "legacy TV override stays untouched");
+    assert.equal(app.settings.allOffOverrides["generic.tank"], true, "legacy generic override stays untouched");
+  });
 });
