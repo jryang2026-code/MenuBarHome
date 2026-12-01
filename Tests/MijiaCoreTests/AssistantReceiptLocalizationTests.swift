@@ -27,8 +27,8 @@ struct AssistantReceiptLocalizationTests {
         }
         L10n.$overrideLanguage.withValue(.zhHant) {
             L10n.$overrideTemperatureUnit.withValue(.fahrenheit) {
-                #expect(reply(.targetTemperature(24)) == "已书房灯設為 75.2°F")
-                #expect(reply(.temperatureStep(2)) == "已书房灯溫度調高 3.6°F")
+                #expect(reply(.targetTemperature(24)) == "已將书房灯設為 75.2°F")
+                #expect(reply(.temperatureStep(2)) == "已將书房灯溫度調高 3.6°F")
             }
         }
     }
@@ -41,9 +41,35 @@ struct AssistantReceiptLocalizationTests {
         }
         L10n.$overrideLanguage.withValue(.zhHant) {
             #expect(IntentReply.describe([DeviceIntent(targetId: scene.id, operation: .activateScene)], devices: [], scenes: [scene]) == "已執行場景「观影」")
-            #expect(reply(.colorTemperature(4000)) == "已书房灯色溫調至 4000K")
-            #expect(reply(.brightnessStep(-10)) == "已书房灯亮度調低 10%")
-            #expect(reply(.lightEffect("Night")) == "已书房灯切換為月光模式")
+            #expect(reply(.colorTemperature(4000)) == "已將书房灯色溫調至 4000K")
+            #expect(reply(.brightnessStep(-10)) == "已將书房灯亮度調低 10%")
+            #expect(reply(.lightEffect("Night")) == "已將书房灯切換為月光模式")
+            #expect(reply(.oscillation(true)) == "已開啟书房灯的搖頭")
+            #expect(reply(.fanPercentage(50)) == "已將书房灯風速調為 50%")
+            #expect(reply(.coverPosition(40)) == "已將书房灯開至 40%")
+        }
+    }
+
+    @Test("Mixed Chinese clauses place 将 only before device-led clauses")
+    func mixedChineseClauses() {
+        let livingLight = SmartDevice(
+            id: "living_light", name: "客厅灯", roomId: "living", roomName: "客厅",
+            model: "test.light", isOnline: true,
+            kind: .light(LightSpec(entityId: "light.living", isOn: false))
+        )
+        let fan = SmartDevice(
+            id: "living_fan", name: "客厅风扇", roomId: "living", roomName: "客厅",
+            model: "dmaker.fan.p5", isOnline: true,
+            kind: .fan(FanSpec(entityId: "fan.living", isOn: true))
+        )
+        L10n.$overrideLanguage.withValue(.zhHans) {
+            let mixed = IntentReply.describe([
+                DeviceIntent(targetId: livingLight.id, operation: .power(true)),
+                DeviceIntent(targetId: device.id, operation: .brightness(60)),
+            ], devices: [livingLight, device], scenes: [])
+            #expect(mixed == "已打开客厅灯，将书房灯亮度调至 60%")
+            let oscOff = IntentReply.describe([DeviceIntent(targetId: fan.id, operation: .oscillation(false))], devices: [fan], scenes: [])
+            #expect(oscOff == "已关闭客厅风扇的摇头")
         }
     }
 }

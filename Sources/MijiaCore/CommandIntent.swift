@@ -419,40 +419,40 @@ public enum IntentReply {
             switch op {
             case .power(true): return L10n.format("打开%@", "Turned on %@", joined)
             case .power(false): return L10n.format("关闭%@", "Turned off %@", joined)
-            case .brightness(let b): return L10n.format("%@亮度调至 %@%", "Set %@ brightness to %@%", joined, String(b))
-            case .colorTemperature(let k): return L10n.format("%@色温调至 %@K", "Set %@ color temp to %@K", joined, String(k))
+            case .brightness(let b): return L10n.format("将%@亮度调至 %@%", "Set %@ brightness to %@%", joined, String(b))
+            case .colorTemperature(let k): return L10n.format("将%@色温调至 %@K", "Set %@ color temp to %@K", joined, String(k))
             case .lightEffect(let e):
-                return L10n.format("%@切换为%@模式", "Switched %@ to %@ mode", joined, SmartDevice.localizeEffect(e))
+                return L10n.format("将%@切换为%@模式", "Switched %@ to %@ mode", joined, SmartDevice.localizeEffect(e))
             case .hvacMode(let m):
-                return L10n.format("%@切换为%@", "Switched %@ to %@", joined, SmartDevice.localizeHVACMode(m))
+                return L10n.format("将%@切换为%@", "Switched %@ to %@", joined, SmartDevice.localizeHVACMode(m))
             case .targetTemperature(let t):
                 let temperature = formatTemperature(L10n.temperatureNumber(t)) + L10n.temperatureSymbol
-                return L10n.format("%@设为 %@", "Set %@ to %@", joined, temperature)
+                return L10n.format("将%@设为 %@", "Set %@ to %@", joined, temperature)
             case .activateScene: return L10n.format("执行场景「%@」", "Activated scene \"%@\"", joined)
             case .fanPercentage(let percent):
-                return L10n.format("%@风速调为 %@%", "Set %@ fan speed to %@%", joined, String(percent))
+                return L10n.format("将%@风速调为 %@%", "Set %@ fan speed to %@%", joined, String(percent))
             case .coverPosition(let percent):
                 if percent == 0 { return L10n.format("关闭%@", "Closed %@", joined) }
                 if percent == 100 { return L10n.format("打开%@", "Opened %@", joined) }
-                return L10n.format("%@开至 %@%", "Set %@ to %@%", joined, String(percent))
+                return L10n.format("将%@开至 %@%", "Set %@ to %@%", joined, String(percent))
             case .fanSpeed(let v):
                 let label = fanSpeedLabel(v)
                 let spaced = !isEn && label.first?.isNumber == true ? " " + label : label
-                return L10n.format("%@风速调为%@", "Set %@ fan speed to %@", joined, spaced)
+                return L10n.format("将%@风速调为%@", "Set %@ fan speed to %@", joined, spaced)
             case .oscillation(let on):
                 return on
-                    ? L10n.format("%@开启摇头", "Enabled oscillation on %@", joined)
-                    : L10n.format("%@关闭摇头", "Disabled oscillation on %@", joined)
+                    ? L10n.format("打开%@的摇头", "Enabled oscillation on %@", joined)
+                    : L10n.format("关闭%@的摇头", "Disabled oscillation on %@", joined)
             case .brightnessStep(let d):
                 return d >= 0
-                    ? L10n.format("%@亮度调高 %@%", "Increased %@ brightness by %@%", joined, String(d.magnitude))
-                    : L10n.format("%@亮度调低 %@%", "Decreased %@ brightness by %@%", joined, String(d.magnitude))
+                    ? L10n.format("将%@亮度调高 %@%", "Increased %@ brightness by %@%", joined, String(d.magnitude))
+                    : L10n.format("将%@亮度调低 %@%", "Decreased %@ brightness by %@%", joined, String(d.magnitude))
             case .temperatureStep(let d):
                 let delta = L10n.temperatureUnit == .fahrenheit ? abs(d) * 9 / 5 : abs(d)
                 let temperature = formatTemperature(delta) + L10n.temperatureSymbol
                 return d >= 0
-                    ? L10n.format("%@温度调高 %@", "Increased %@ temp by %@", joined, temperature)
-                    : L10n.format("%@温度调低 %@", "Decreased %@ temp by %@", joined, temperature)
+                    ? L10n.format("将%@温度调高 %@", "Increased %@ temp by %@", joined, temperature)
+                    : L10n.format("将%@温度调低 %@", "Decreased %@ temp by %@", joined, temperature)
             }
         }
         if clauses.isEmpty { return "" }
