@@ -681,6 +681,7 @@ export async function setMiAccountEnabledOnHost(
         ...(survivingById ? { survivingDevices: survivingById } : {}),
         ...(nextMerged?.home.deviceFacets ? { survivingDeviceFacets: nextMerged.home.deviceFacets } : {}),
         ...(nextMerged ? { survivingReadings: nextMerged.home.environmentReadings } : {}),
+        ...(nextMerged ? { survivingOutOfScopeIdentities: nextMerged.outOfScopeIdentities ?? [] } : {}),
       }) ?? null)
     : null;
   if (isXiaomiSnapshot && host.waitingDeviceIds) {
@@ -1377,11 +1378,26 @@ async function performSignOutSingleMiAccountOnHost(
       removal.accounts,
       resolveHostMiSelectionState(host, removal.accounts),
     );
+    const survivingSignOutChildren =
+      removal.accounts.length > 0 && host.multiAccountState
+        ? (() => {
+            const copy = { ...host.multiAccountState.children };
+            delete copy[accountId];
+            return copy;
+          })()
+        : null;
+    const survivingSignOutMerged =
+      survivingSignOutChildren && enabledRemaining.length > 0
+        ? mergeMiAccountSnapshots(enabledRemaining, survivingSignOutChildren)
+        : null;
     const nextDual =
       wasDualSource && removal.accounts.length > 0
         ? (host.dualSourceCoordinator?.removeXiaomiAccount(accountId, host.settings.interfaceLanguage, {
             remainingEnabledCount: enabledRemaining.length,
             reason: enabledRemaining.length === 0 ? "disabled" : "signedOut",
+            ...(survivingSignOutMerged
+              ? { survivingOutOfScopeIdentities: survivingSignOutMerged.outOfScopeIdentities ?? [] }
+              : {}),
           }) ?? null)
         : null;
 

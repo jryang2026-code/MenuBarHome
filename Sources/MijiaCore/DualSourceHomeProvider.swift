@@ -1237,6 +1237,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             }
             if snapshot.devices.isEmpty, snapshot.accountStatuses.isEmpty {
                 snapshot.localNetworkBlockedFeatures = []
+                snapshot.outOfScopeIdentities = []
             }
         }
         let activeExpiredIDs = miExpiredAccountIDs
@@ -1347,6 +1348,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             }
             if !hasNonExpiredAccount {
                 snapshot.localNetworkBlockedFeatures = []
+                snapshot.outOfScopeIdentities = []
             }
         }
         guard !snapshot.accountStatuses.isEmpty else { return (snapshot, []) }

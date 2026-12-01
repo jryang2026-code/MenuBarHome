@@ -810,6 +810,33 @@ public actor MiAccountsProvider: HomeProvider {
         merged.freshAccountIds = freshAccounts
         merged.miAccountsEpoch = configEpoch
         merged.deviceIdentities = identities
+        var visibleDids = Set<String>()
+        for (account, home) in reported where !expiredAccounts.contains(account.id) {
+            for device in home.devices {
+                let normalizedId = device.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !normalizedId.isEmpty { visibleDids.insert(normalizedId) }
+                for cmdDid in device.miotCommandDids {
+                    let normalizedCmd = cmdDid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !normalizedCmd.isEmpty { visibleDids.insert(normalizedCmd) }
+                }
+                if let identity = home.deviceIdentities[device.id] {
+                    visibleDids.formUnion(identity.dids)
+                }
+            }
+        }
+        var outOfScopeIdentities: [DeviceSourceIdentity] = []
+        var seenWitnessDids = Set<String>()
+        for (account, home) in reported where !expiredAccounts.contains(account.id) {
+            for witness in home.outOfScopeIdentities {
+                if !witness.dids.isEmpty {
+                    guard witness.dids.allSatisfy({ !visibleDids.contains($0) }) else { continue }
+                    guard witness.dids.allSatisfy({ !seenWitnessDids.contains($0) }) else { continue }
+                    seenWitnessDids.formUnion(witness.dids)
+                }
+                outOfScopeIdentities.append(witness)
+            }
+        }
+        merged.outOfScopeIdentities = outOfScopeIdentities
         merged.deviceFacets = facetsByDevice
         merged.devicePollCapturedEpochs = deviceCaptures
         merged.facetPollCapturedEpochs = facetCaptures

@@ -28,7 +28,8 @@ import {
 import {
   MI_ACCOUNTS_INDEX_STORAGE_KEY, MiAccountScope, MiAccountsStore,
   executeMultiAccountMiotCommand, formatAccountTokenNotice, getAccountTokenStatus,
-  hasSecondaryMiAccountsInIndex, makeMiAccount, markAccountSessionRejected, miAccountId, refreshMiAccountsConcurrently,
+  hasSecondaryMiAccountsInIndex, makeMiAccount, markAccountSessionRejected, mergeMiAccountSnapshots,
+  miAccountId, refreshMiAccountsConcurrently,
 } from "../src/core/miAccountsStore.js";
 import { MiCloudRateLimiter } from "../src/core/miCloud/rateLimiter.js";
 import {
@@ -1251,6 +1252,234 @@ describe("B7: Home Assistant + Xiaomi Cloud dual-source parallel fusion, 3-tier 
     assert.ok(afterRemoveAcc2);
     assert.equal(afterRemoveAcc2.routes["ha-lamp-2"]?.backend, "homeAssistant");
     assert.equal(afterRemoveAcc2.activeBackends.has("xiaomiCloud"), false);
+  });
+
+  // MBH-01: Out-of-scope witnesses prevent cross-home fallback pairing
+  const lampSnap = (
+    devices: SmartDevice[],
+    idMap: Record<string, ReturnType<typeof makeDeviceSourceIdentity>>,
+    outOfScopeIdentities?: ReturnType<typeof makeDeviceSourceIdentity>[],
+  ) => ({
+    home: { devices, rooms: [], environmentReadings: [], scenes: [] } as SynthesizedHome,
+    identities: idMap,
+    ...(outOfScopeIdentities ? { outOfScopeIdentities } : {}),
+  });
+
+  it("MBH-01: two Mi homes never cross-home fallback-pair with HA lamp and never route Mi commands to HA", async () => {
+    const haLamp = makeLightDevice({ id: "ha-living-lamp", name: "客厅灯", roomId: "living", roomName: "客厅", entityId: "light.living" });
+    const haSnap = lampSnap([haLamp], { [haLamp.id]: makeDeviceSourceIdentity({ model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) });
+    const lampA = makeLightDevice({ id: "1001001", name: "客厅灯", roomId: "mi-living", roomName: "客厅", entityId: "miot:1001001:2" });
+    const lampB = makeLightDevice({ id: "2002002", name: "客厅灯", roomId: "mi-living", roomName: "客厅", entityId: "miot:2002002:2" });
+    const witnessA = makeDeviceSourceIdentity({ dids: [lampA.id], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "sensor" });
+    const witnessB = makeDeviceSourceIdentity({ dids: [lampB.id], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "sensor" });
+
+    for (const [visible, witness] of [[lampA, witnessB], [lampB, witnessA]] as const) {
+      const miSnap = lampSnap([visible], { [visible.id]: makeDeviceSourceIdentity({ dids: [visible.id], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) }, [witness]);
+      const merged = DeviceDeduplicator.merge({ homeAssistant: haSnap, xiaomiCloud: miSnap });
+      assert.equal(merged.home.devices.length, 2);
+      assert.equal(merged.pairedDeviceIds.size, 0);
+      assert.equal(merged.routes[haLamp.id]?.backend, "homeAssistant");
+      assert.equal(merged.routes[haLamp.id]?.sourceDeviceId, haLamp.id);
+      assert.equal(merged.routes[visible.id]?.backend, "xiaomiCloud");
+      assert.equal(merged.routes[visible.id]?.sourceDeviceId, visible.id);
+
+      const haCalls: string[] = [];
+      const miCalls: string[] = [];
+      const provider = new DualSourceHomeProvider({
+        haProvider: { execute: async (cmd) => { haCalls.push(cmd.entityId); return true; } },
+        miProvider: { execute: async (cmd) => { miCalls.push(cmd.entityId); return true; } },
+        routes: merged.routes,
+        deviceIdForEntity: (eid) => merged.home.devices.find((d) => d.kind.kind === "light" && d.kind.entityId === eid)?.id ?? null,
+      });
+      const miCard = merged.home.devices.find((d) => d.id === visible.id)!;
+      const eid = miCard.kind.kind === "light" ? miCard.kind.entityId : "";
+      await provider.execute({ kind: "setLightPower", entityId: eid, isOn: false });
+      assert.deepEqual(haCalls, []);
+      assert.deepEqual(miCalls, [`miot:${visible.id}:2`]);
+    }
+  });
+
+  it("MBH-01: DID-matched witness blocks HA fallback, accounts for witness, preserves hardware/disjoint/single-home pairing, and heals poisoned registry", () => {
+    const haA = makeLightDevice({ id: "ha-lamp-a", name: "客厅灯", roomId: "living", roomName: "客厅", entityId: "light.a" });
+    const haB = makeLightDevice({ id: "ha-lamp-b", name: "客厅灯", roomId: "living", roomName: "客厅", entityId: "light.b" });
+    const miB = makeLightDevice({ id: "2002002", name: "客厅灯", roomId: "mi-living", roomName: "客厅", entityId: "miot:2002002:2" });
+    const miStudy = makeLightDevice({ id: "2002002", name: "书房灯", roomId: "mi-study", roomName: "书房", entityId: "miot:2002002:2" });
+
+    // 2) HA shares DID with hidden home-A device (different room/model) but shares room/model with visible home-B → no pair.
+    const blocked = DeviceDeduplicator.merge({
+      homeAssistant: lampSnap([haA], { [haA.id]: makeDeviceSourceIdentity({ dids: ["1001001"], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) }),
+      xiaomiCloud: lampSnap([miB], { [miB.id]: makeDeviceSourceIdentity({ dids: [miB.id], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) }, [
+        makeDeviceSourceIdentity({ dids: ["1001001"], model: "xiaomi.light.other", name: "卧室灯", roomName: "卧室", kindTag: "sensor" }),
+      ]),
+    });
+    assert.equal(blocked.home.devices.length, 2);
+    assert.equal(blocked.pairedDeviceIds.size, 0);
+
+    // Rule 4b: witness accounted for by HA-A lets unpaired HA-B fallback-pair with Mi-B.
+    const accounted = DeviceDeduplicator.merge({
+      homeAssistant: lampSnap([haA, haB], {
+        [haA.id]: makeDeviceSourceIdentity({ dids: ["1001001"], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }),
+        [haB.id]: makeDeviceSourceIdentity({ model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }),
+      }),
+      xiaomiCloud: lampSnap([miB], { [miB.id]: makeDeviceSourceIdentity({ dids: [miB.id], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) }, [
+        makeDeviceSourceIdentity({ dids: ["1001001"], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "sensor" }),
+      ]),
+    });
+    assert.equal(accounted.home.devices.length, 2);
+    assert.deepEqual([...accounted.pairedDeviceIds], [haB.id]);
+
+    // 3) Same DID, different room names, device visible in selected home → hardware pairing still succeeds.
+    const hw = DeviceDeduplicator.merge({
+      homeAssistant: lampSnap([haA], { [haA.id]: makeDeviceSourceIdentity({ dids: [miStudy.id], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) }),
+      xiaomiCloud: lampSnap([miStudy], { [miStudy.id]: makeDeviceSourceIdentity({ dids: [miStudy.id], model: LIGHT_MODEL, name: "书房灯", roomName: "书房", kindTag: "light" }) }, [
+        makeDeviceSourceIdentity({ dids: ["1001001"], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "sensor" }),
+      ]),
+    });
+    assert.equal(hw.home.devices.length, 1);
+    assert.equal(hw.pairedDeviceIds.size, 1);
+
+    // 4) Disjoint hidden witness still allows fallback pairing; 5) empty witnesses pair as today.
+    const haFallback = lampSnap([haB], { [haB.id]: makeDeviceSourceIdentity({ model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) });
+    const miLivingId = { [miB.id]: makeDeviceSourceIdentity({ dids: [miB.id], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) };
+    const disjoint = DeviceDeduplicator.merge({
+      homeAssistant: haFallback,
+      xiaomiCloud: lampSnap([miB], miLivingId, [makeDeviceSourceIdentity({ dids: ["1001001"], model: "xiaomi.light.bed", name: "卧室灯", roomName: "卧室", kindTag: "sensor" })]),
+    });
+    assert.equal(disjoint.home.devices.length, 1);
+    assert.equal(disjoint.pairedDeviceIds.size, 1);
+    const noWitness = DeviceDeduplicator.merge({ homeAssistant: haFallback, xiaomiCloud: lampSnap([miB], miLivingId) });
+    assert.equal(noWitness.home.devices.length, 1);
+    assert.equal(noWitness.pairedDeviceIds.size, 1);
+
+    // 6) Poisoned registry separates both cards with distinct canonical IDs/routes and blocks fallback ID theft.
+    const normModel = DeviceIdentityNormalizer.normalizedToken(LIGHT_MODEL);
+    const miWithWitness = lampSnap([miB], miLivingId, [makeDeviceSourceIdentity({ dids: ["1001001"], model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "sensor" })]);
+    const poisoned = new CanonicalDeviceRegistry({
+      [`pair:${haB.id}|${miB.id}`]: haB.id,
+      [`ha:${haB.id}`]: haB.id,
+      [`mi:${miB.id}`]: haB.id,
+      [`fallback-model:客厅|${normModel}|light`]: haB.id,
+      "fallback-name:客厅|客厅灯|light": haB.id,
+    });
+    const healed = DeviceDeduplicator.merge({ homeAssistant: haFallback, xiaomiCloud: miWithWitness, canonical: poisoned });
+    assert.equal(healed.home.devices.length, 2);
+    assert.equal(healed.pairedDeviceIds.size, 0);
+    assert.equal(healed.haCanonicalIds[haB.id], haB.id);
+    assert.equal(healed.miCanonicalIds[miB.id], miB.id);
+    assert.equal(healed.routes[haB.id]?.backend, "homeAssistant");
+    assert.equal(healed.routes[miB.id]?.backend, "xiaomiCloud");
+    const fallbackOnly = new CanonicalDeviceRegistry({ [`fallback-model:客厅|${normModel}|light`]: haB.id, "fallback-name:客厅|客厅灯|light": haB.id });
+    const miOnly = DeviceDeduplicator.merge({ homeAssistant: null, xiaomiCloud: miWithWitness, canonical: fallbackOnly });
+    assert.deepEqual(miOnly.home.devices.map((d) => d.id), [miB.id]);
+  });
+
+  it("MBH-01: refreshMiAccountsConcurrently emits witnesses on Stage-1/final snapshots and drops shared visible dids across accounts", async () => {
+    const accA = makeMiAccount(SESSION_CN_PRIMARY);
+    const accB = makeMiAccount(SESSION_SG_SECONDARY);
+    const specResolver = new MiotSpecResolver(async () => ({ status: 200, headers: {}, body: JSON.stringify(LIGHT_SPEC_RAW) }));
+    const twoHomeTransport: HttpTransport = async (req: HttpRequest): Promise<HttpResponse> => {
+      if (req.url.includes("miot-spec.org")) return { status: 200, headers: {}, body: JSON.stringify(LIGHT_SPEC_RAW) };
+      const { path } = cookieHeaderAccount(req);
+      const payload = req.body ? decryptMiPayload(req.body) : {};
+      if (path === "v2/homeroom/gethome_merged" || path === "v2/homeroom/gethome") {
+        return okMi({ homelist: [
+          { id: "home-a", name: "A 家", roomlist: [{ id: "ra", name: "客厅", dids: ["1001001"] }] },
+          { id: "home-b", name: "B 家", roomlist: [{ id: "rb", name: "客厅", dids: ["2002002"] }] },
+        ] });
+      }
+      if (path === "v2/home/device_list_page" || path === "home/device_list") {
+        return okMi({ list: [
+          { did: "1001001", name: "客厅灯", model: LIGHT_MODEL, isOnline: true, mac: "AA:BB:CC:DD:EE:01" },
+          { did: "1001001.s2", name: "左键", model: LIGHT_MODEL, isOnline: true, extra: { split: { parentId: "1001001", moduleId: 2 } }, mac: "AA:BB:CC:DD:EE:01" },
+          { did: "2002002", name: "客厅灯", model: LIGHT_MODEL, isOnline: true, mac: "AA:BB:CC:DD:EE:02" },
+        ] });
+      }
+      if (path === "miotspec/prop/get") {
+        const params = (payload["params"] as Array<{ did: string; siid: number; piid: number }>) ?? [];
+        return okMi(params.map((p) => ({ ...p, code: 0, value: p.piid === 1 ? true : 70 })));
+      }
+      return okMi({});
+    };
+
+    const stage1WitnessDids: string[][] = [];
+    const selectedB = await refreshMiAccountsConcurrently({
+      accounts: [accA], transport: twoHomeTransport, specResolver, selectedHomeId: "home-b",
+      onDeviceListReady: ({ merged }) => { stage1WitnessDids.push((merged.outOfScopeIdentities ?? []).flatMap((w) => w.dids)); },
+    });
+    assert.deepEqual(stage1WitnessDids, [["1001001", "1001001.s2"]]);
+    assert.deepEqual(selectedB.merged.home.devices.map((d) => d.id), ["2002002"]);
+    assert.deepEqual(selectedB.merged.outOfScopeIdentities?.[0]?.dids, ["1001001"]);
+    assert.deepEqual(selectedB.merged.outOfScopeIdentities?.[0]?.macAddresses, ["aabbccddee01"]);
+    const splitWitness = selectedB.merged.outOfScopeIdentities?.find((w) => w.dids.includes("1001001.s2"));
+    assert.ok(splitWitness);
+    assert.deepEqual(splitWitness.macAddresses, []);
+    assert.equal(splitWitness.roomName, "客厅");
+    const allHomes = await refreshMiAccountsConcurrently({ accounts: [accA], transport: twoHomeTransport, specResolver, selectedHomeId: null });
+    assert.deepEqual(allHomes.merged.outOfScopeIdentities, []);
+
+    // Two accounts: accA gets OTHER_ACCOUNT_HOME_SENTINEL; shared visible did 9000001 is dropped and dup 9000003 deduped.
+    const twoAccTransport: HttpTransport = async (req: HttpRequest): Promise<HttpResponse> => {
+      if (req.url.includes("miot-spec.org")) return { status: 200, headers: {}, body: JSON.stringify(LIGHT_SPEC_RAW) };
+      const { userId, path } = cookieHeaderAccount(req);
+      const payload = req.body ? decryptMiPayload(req.body) : {};
+      const isA = userId === SESSION_CN_PRIMARY.userId;
+      if (path === "v2/homeroom/gethome_merged" || path === "v2/homeroom/gethome") {
+        return okMi({ homelist: isA
+          ? [{ id: "home-1", name: "家1", roomlist: [{ id: "ra1", name: "客厅", dids: ["9000001", "9000002", "9000003"] }] }]
+          : [
+              { id: "home-2", name: "家2", roomlist: [{ id: "rb2", name: "客厅", dids: ["9000001", "9000004"] }] },
+              { id: "home-3", name: "家3", roomlist: [{ id: "rb3", name: "次卧", dids: ["9000003"] }] },
+            ] });
+      }
+      if (path === "v2/home/device_list_page" || path === "home/device_list") {
+        return okMi({ list: isA
+          ? [
+              { did: "9000001", name: "共享灯", model: LIGHT_MODEL, isOnline: true },
+              { did: "9000002", name: "客厅灯", model: LIGHT_MODEL, isOnline: true },
+              { did: "9000003", name: "次卧灯", model: LIGHT_MODEL, isOnline: true },
+            ]
+          : [
+              { did: "9000001", name: "共享灯", model: LIGHT_MODEL, isOnline: true },
+              { did: "9000004", name: "书房灯", model: LIGHT_MODEL, isOnline: true },
+              { did: "9000003", name: "次卧灯", model: LIGHT_MODEL, isOnline: true },
+            ] });
+      }
+      if (path === "miotspec/prop/get") {
+        const params = (payload["params"] as Array<{ did: string; siid: number; piid: number }>) ?? [];
+        return okMi(params.map((p) => ({ ...p, code: 0, value: p.piid === 1 ? true : 80 })));
+      }
+      return okMi({});
+    };
+    const multi = await refreshMiAccountsConcurrently({ accounts: [accA, accB], transport: twoAccTransport, specResolver, selectedHomeId: MiAccountScope.id("home-2", accB.id) });
+    const wDids = (multi.merged.outOfScopeIdentities ?? []).flatMap((w) => w.dids);
+    assert.equal(wDids.includes("9000001"), false);
+    assert.equal(wDids.includes("9000004"), false);
+    assert.equal(wDids.includes("9000002"), true);
+    assert.equal(wDids.filter((d) => d === "9000003").length, 1);
+
+    // Stage-1 preview with witnesses blocks cross-home pairing and cached disconnected account retains witnesses.
+    const coord = new DualSourceCoordinator(null);
+    const haLiving = makeLightDevice({ id: "ha-living", name: "客厅灯", roomId: "living", roomName: "客厅", entityId: "light.living" });
+    await coord.refreshParallel({
+      fetchHA: async () => lampSnap([haLiving], { [haLiving.id]: makeDeviceSourceIdentity({ model: LIGHT_MODEL, name: "客厅灯", roomName: "客厅", kindTag: "light" }) }),
+      fetchMi: async () => null,
+    });
+    const preview = coord.previewXiaomiSnapshot({
+      home: selectedB.merged.home,
+      identities: extractMiDeviceIdentities(selectedB.merged.rawDevicesByAccount[accA.id] ?? [], selectedB.merged.home),
+      outOfScopeIdentities: selectedB.merged.outOfScopeIdentities,
+      homes: selectedB.merged.homes,
+      accountStatuses: selectedB.merged.accountStatuses,
+    });
+    assert.equal(preview.home.devices.length, 2);
+    assert.equal(preview.pairedDeviceIds.size, 0);
+    const cachedMerged = mergeMiAccountSnapshots([accA, accB], {
+      [accA.id]: { ...multi.children[accA.id]!, status: { kind: "disconnected", reason: "timeout" } },
+      [accB.id]: multi.children[accB.id]!,
+    });
+    const cachedDids = (cachedMerged.outOfScopeIdentities ?? []).flatMap((w) => w.dids);
+    assert.equal(cachedDids.includes("9000002"), true);
+    assert.equal(cachedDids.includes("9000001"), false);
   });
 });
 

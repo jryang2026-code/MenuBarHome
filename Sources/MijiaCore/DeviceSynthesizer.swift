@@ -254,6 +254,9 @@ public struct SynthesizedHome: Equatable, Sendable {
     public var isInitialLoadComplete: Bool = true
     /// Pairing evidence captured before `SmartDevice` dropped the did / MAC / HA unique id.
     public var deviceIdentities: [String: DeviceSourceIdentity] = [:]
+    /// Pairing witnesses for Mi devices hidden by the active home selection so fallback matching
+    /// never pairs an out-of-scope Home Assistant device with a different home's Mi device.
+    public var outOfScopeIdentities: [DeviceSourceIdentity] = []
     /// Which provider currently drives each merged card; empty on single-source snapshots.
     public var deviceBackends: [String: HomeBackend] = [:]
     /// Cards that matched one physical device in both sources; only these offer a source pin.

@@ -354,6 +354,7 @@ export interface DualSourceInputSnapshot { readonly home: SynthesizedHome;
   readonly identity?: string | null;
   readonly haScope?: string | null;
   readonly identities?: Readonly<Record<string, DeviceSourceIdentity>>;
+  readonly outOfScopeIdentities?: readonly DeviceSourceIdentity[];
   readonly lightGroupOwners?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   readonly homes?: readonly AccountScopedHomeOption[];
   readonly accountStatuses?: Readonly<Record<string, ConnectionStatus>>;
@@ -431,6 +432,16 @@ function sharesDID(a: DeviceSourceIdentity, b: DeviceSourceIdentity): boolean {
 function sharesMAC(a: DeviceSourceIdentity, b: DeviceSourceIdentity): boolean {
   if (a.macAddresses.length === 0 || b.macAddresses.length === 0) return false; const setB = new Set(b.macAddresses);
   return a.macAddresses.some((mac) => setB.has(mac)); } 
+function modelWitnessKey(identity: DeviceSourceIdentity): string | null {
+  const token = DeviceIdentityNormalizer.normalizedToken(identity.model); if (!token) return null;
+  const room = DeviceIdentityNormalizer.normalizedRoomName(identity.roomName);
+  return `${room}|${token}`;
+}
+function nameWitnessKey(identity: DeviceSourceIdentity): string | null {
+  const token = DeviceIdentityNormalizer.normalizedToken(identity.name); if (!token) return null;
+  const room = DeviceIdentityNormalizer.normalizedRoomName(identity.roomName);
+  return `${room}|${token}`;
+}
 function modelFallbackKey(identity: DeviceSourceIdentity): string | null {
   const token = DeviceIdentityNormalizer.normalizedToken(identity.model); if (!token) return null;
   const room = DeviceIdentityNormalizer.normalizedRoomName(identity.roomName);
@@ -439,15 +450,29 @@ function nameFallbackKey(identity: DeviceSourceIdentity): string | null {
   const token = DeviceIdentityNormalizer.normalizedToken(identity.name); if (!token) return null;
   const room = DeviceIdentityNormalizer.normalizedRoomName(identity.roomName);
   return `fallback-name:${room}|${token}|${identity.kindTag}`; } 
+interface WitnessKeyCounts {
+  readonly model: Record<string, number>;
+  readonly name: Record<string, number>;
+}
+function witnessKeyCounts(witnesses: readonly DeviceSourceIdentity[]): WitnessKeyCounts {
+  const model: Record<string, number> = {};
+  const name: Record<string, number> = {};
+  for (const w of witnesses) {
+    const mk = modelWitnessKey(w); if (mk) model[mk] = (model[mk] ?? 0) + 1;
+    const nk = nameWitnessKey(w); if (nk) name[nk] = (name[nk] ?? 0) + 1;
+  }
+  return { model, name };
+}
 function fallbackKeyCounts(candidates: readonly Candidate[]): Record<string, number> {
   const counts: Record<string, number> = {}; for (const c of candidates) { if (!c.identity) continue;
     const mk = modelFallbackKey(c.identity); if (mk) counts[mk] = (counts[mk] ?? 0) + 1;
     const nk = nameFallbackKey(c.identity); if (nk) counts[nk] = (counts[nk] ?? 0) + 1; } return counts; } 
 function uniqueFallbackKeys(identity: DeviceSourceIdentity | null, haCounts: Readonly<Record<string, number>>,
-  miCounts: Readonly<Record<string, number>>): string[] { if (!identity) return [];
-  const keys: string[] = []; const mk = modelFallbackKey(identity);
-  if (mk && (haCounts[mk] ?? 0) <= 1 && (miCounts[mk] ?? 0) <= 1) { keys.push(mk); }
-  const nk = nameFallbackKey(identity); if (nk && (haCounts[nk] ?? 0) <= 1 && (miCounts[nk] ?? 0) <= 1) { keys.push(nk);
+  miCounts: Readonly<Record<string, number>>, miWitnessCounts: WitnessKeyCounts): string[] { if (!identity) return [];
+  const keys: string[] = []; const mk = modelFallbackKey(identity); const mwk = modelWitnessKey(identity);
+  if (mk && (haCounts[mk] ?? 0) <= 1 && (miCounts[mk] ?? 0) + (mwk ? (miWitnessCounts.model[mwk] ?? 0) : 0) <= 1) { keys.push(mk); }
+  const nk = nameFallbackKey(identity); const nwk = nameWitnessKey(identity);
+  if (nk && (haCounts[nk] ?? 0) <= 1 && (miCounts[nk] ?? 0) + (nwk ? (miWitnessCounts.name[nwk] ?? 0) : 0) <= 1) { keys.push(nk);
   }
   return keys; } 
 function deduplicatedPreservingOrder(keys: readonly string[]): string[] { const seen = new Set<string>();
@@ -621,8 +646,12 @@ export const DeviceDeduplicator = {
     };
 
     const haCandidates = toCandidates(haInput, "homeAssistant");
-    const miCandidates = toCandidates(miInput, "xiaomiCloud"); const haFallbackCounts = fallbackKeyCounts(haCandidates);
-    const miFallbackCounts = fallbackKeyCounts(miCandidates); const pairing = new PairingState(); 
+    const miCandidates = toCandidates(miInput, "xiaomiCloud");
+    const miWitnesses = (miInput?.outOfScopeIdentities ?? []).map((w) => makeDeviceSourceIdentity(w));
+    const haFallbackCounts = fallbackKeyCounts(haCandidates);
+    const miFallbackCounts = fallbackKeyCounts(miCandidates);
+    const miWitnessCounts = witnessKeyCounts(miWitnesses);
+    const pairing = new PairingState(); 
     const pairByHardwarePass = (predicate: (a: DeviceSourceIdentity, b: DeviceSourceIdentity) => boolean,
     ) => { for (let haIdx = 0; haIdx < haCandidates.length; haIdx += 1) { if (pairing.pairedHA.has(haIdx)) continue;
         const haIdentity = haCandidates[haIdx]!.identity; if (!haIdentity) continue; const matches: number[] = [];
@@ -632,19 +661,63 @@ export const DeviceDeduplicator = {
         if (matches.length === 1) { pairing.pair(haIdx, matches[0]!); } } }; pairByHardwarePass(sharesDID);
     pairByHardwarePass(sharesMAC);
 
-    const pairByFallbackGroups = (keyFn: (identity: DeviceSourceIdentity) => string | null,
-    ) => { const groups = new Map<string, { ha: number[]; mi: number[] }>();
-      for (let haIdx = 0; haIdx < haCandidates.length; haIdx += 1) { if (pairing.pairedHA.has(haIdx)) continue;
+    const blockedHA = new Set<number>();
+    const accountedWitnesses = new Set<number>();
+    if (miWitnesses.length > 0) {
+      for (let haIdx = 0; haIdx < haCandidates.length; haIdx += 1) {
+        if (pairing.pairedHA.has(haIdx)) continue;
+        const haIdentity = haCandidates[haIdx]!.identity;
+        if (!haIdentity) continue;
+        const didMatches: number[] = [];
+        for (let wIdx = 0; wIdx < miWitnesses.length; wIdx += 1) {
+          if (sharesDID(haIdentity, miWitnesses[wIdx]!)) didMatches.push(wIdx);
+        }
+        if (didMatches.length > 0) {
+          blockedHA.add(haIdx);
+          for (const wIdx of didMatches) accountedWitnesses.add(wIdx);
+          continue;
+        }
+        const macMatches: number[] = [];
+        for (let wIdx = 0; wIdx < miWitnesses.length; wIdx += 1) {
+          if (sharesMAC(haIdentity, miWitnesses[wIdx]!)) macMatches.push(wIdx);
+        }
+        if (macMatches.length > 0) {
+          blockedHA.add(haIdx);
+          if (macMatches.length === 1) accountedWitnesses.add(macMatches[0]!);
+        }
+      }
+    }
+    const remainingWitnesses = miWitnesses.filter((_, idx) => !accountedWitnesses.has(idx));
+
+    const pairByFallbackGroups = (
+      keyFn: (identity: DeviceSourceIdentity) => string | null,
+      witnessKeyFn: (identity: DeviceSourceIdentity) => string | null,
+    ) => {
+      const blockedWitnessKeys = new Set<string>();
+      for (const witness of remainingWitnesses) {
+        const wk = witnessKeyFn(witness);
+        if (wk) blockedWitnessKeys.add(wk);
+      }
+      const groups = new Map<string, { ha: number[]; mi: number[] }>();
+      for (let haIdx = 0; haIdx < haCandidates.length; haIdx += 1) {
+        if (pairing.pairedHA.has(haIdx) || blockedHA.has(haIdx)) continue;
         const identity = haCandidates[haIdx]!.identity; const key = identity ? keyFn(identity) : null;
-        if (!key) continue; const g = groups.get(key) ?? { ha: [], mi: [] }; g.ha.push(haIdx); groups.set(key, g); }
+        if (!key) continue; const g = groups.get(key) ?? { ha: [], mi: [] }; g.ha.push(haIdx); groups.set(key, g);
+      }
       for (let miIdx = 0; miIdx < miCandidates.length; miIdx += 1) { if (pairing.pairedMi.has(miIdx)) continue;
         const identity = miCandidates[miIdx]!.identity; const key = identity ? keyFn(identity) : null;
         if (!key) continue; const g = groups.get(key) ?? { ha: [], mi: [] }; g.mi.push(miIdx); groups.set(key, g); }
       for (const groupKey of [...groups.keys()].sort()) { const g = groups.get(groupKey)!;
         if (g.ha.length !== 1 || g.mi.length !== 1) continue; const haIdx = g.ha[0]!; const miIdx = g.mi[0]!;
-        if (!pairing.pairedHA.has(haIdx) && !pairing.pairedMi.has(miIdx)) { pairing.pair(haIdx, miIdx); } } }; 
-    pairByFallbackGroups(modelFallbackKey);
-    pairByFallbackGroups(nameFallbackKey);
+        if (pairing.pairedHA.has(haIdx) || pairing.pairedMi.has(miIdx)) continue;
+        const miIdentity = miCandidates[miIdx]!.identity;
+        const wk = miIdentity ? witnessKeyFn(miIdentity) : null;
+        if (wk && blockedWitnessKeys.has(wk)) continue;
+        pairing.pair(haIdx, miIdx);
+      }
+    };
+    pairByFallbackGroups(modelFallbackKey, modelWitnessKey);
+    pairByFallbackGroups(nameFallbackKey, nameWitnessKey);
 
     const miGroupOwnersRecord = normalizeOwnersRecord(miInput?.lightGroupOwners);
     reconcilePairedHALightGroups(haCandidates, miCandidates, pairing, miGroupOwnersRecord);
@@ -694,8 +767,8 @@ export const DeviceDeduplicator = {
       const miIdx = pairing.miIndexForHA.get(haIdx); if (miIdx !== undefined) { const mi = miCandidates[miIdx]!;
         const winner = preferredCandidate(ha, mi); const other = winner.backend === "homeAssistant" ? mi : ha;
         const fallbackKeys = deduplicatedPreservingOrder([
-          ...uniqueFallbackKeys(ha.identity, haFallbackCounts, miFallbackCounts),
-          ...uniqueFallbackKeys(mi.identity, haFallbackCounts, miFallbackCounts),
+          ...uniqueFallbackKeys(ha.identity, haFallbackCounts, miFallbackCounts, miWitnessCounts),
+          ...uniqueFallbackKeys(mi.identity, haFallbackCounts, miFallbackCounts, miWitnessCounts),
         ]);
         const defaultPairedCanonical = knownPrefIds.has(mi.device.id) && !knownPrefIds.has(ha.device.id)
             ? mi.device.id
@@ -713,7 +786,7 @@ export const DeviceDeduplicator = {
           winner: ha,
           other: null,
           strongKeys: singleStrongKeys(ha),
-          fallbackKeys: uniqueFallbackKeys(ha.identity, haFallbackCounts, miFallbackCounts),
+          fallbackKeys: uniqueFallbackKeys(ha.identity, haFallbackCounts, miFallbackCounts, miWitnessCounts),
           defaultPairedCanonical: null,
         });
       }
@@ -723,7 +796,7 @@ export const DeviceDeduplicator = {
         winner: mi,
         other: null,
         strongKeys: singleStrongKeys(mi),
-        fallbackKeys: uniqueFallbackKeys(mi.identity, haFallbackCounts, miFallbackCounts),
+        fallbackKeys: uniqueFallbackKeys(mi.identity, haFallbackCounts, miFallbackCounts, miWitnessCounts),
         defaultPairedCanonical: null,
       });
     }
@@ -1419,6 +1492,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
       readonly survivingDevices?: ReadonlyMap<string, AccountScopedSmartDevice>;
       readonly survivingDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
       readonly survivingReadings?: readonly EnvironmentReading[];
+      readonly survivingOutOfScopeIdentities?: readonly DeviceSourceIdentity[];
     } = {},
   ): DeviceMergeResult | null {
     if (!accountId) return null;
@@ -1479,7 +1553,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
 
   private stripAccountFromMiSnapshot(
     snapshot: DualSourceInputSnapshot, accountId: string,
-    options: { readonly survivingDevices?: ReadonlyMap<string, AccountScopedSmartDevice>; readonly survivingDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>; readonly survivingReadings?: readonly EnvironmentReading[] } = {},
+    options: { readonly survivingDevices?: ReadonlyMap<string, AccountScopedSmartDevice>; readonly survivingDeviceFacets?: Readonly<Record<string, readonly FacetControl[]>>; readonly survivingReadings?: readonly EnvironmentReading[]; readonly survivingOutOfScopeIdentities?: readonly DeviceSourceIdentity[] } = {},
   ): DualSourceInputSnapshot {
     const isSurviving = (id: string): boolean => Boolean(options.survivingDevices?.has(id));
     const removedDeviceIds = new Set<string>();
@@ -1575,6 +1649,10 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
         if (id !== accountId) nextAccountStatuses[id] = status;
       }
     }
+    const nextOutOfScopeIdentities =
+      options.survivingOutOfScopeIdentities !== undefined
+        ? [...options.survivingOutOfScopeIdentities]
+        : snapshot.outOfScopeIdentities;
     return {
       ...snapshot,
       home: {
@@ -1585,6 +1663,7 @@ export class DualSourceCoordinator { public canonical: CanonicalDeviceRegistry;
         ...(nextDeviceFacets !== undefined ? { deviceFacets: nextDeviceFacets } : {}),
       },
       ...(nextIdentities !== undefined ? { identities: nextIdentities } : {}),
+      ...(nextOutOfScopeIdentities !== undefined ? { outOfScopeIdentities: nextOutOfScopeIdentities } : {}),
       ...(nextLightGroupOwners !== undefined ? { lightGroupOwners: nextLightGroupOwners } : {}),
       ...(nextHomes !== undefined ? { homes: nextHomes } : {}),
       ...(nextAccountStatuses !== undefined ? { accountStatuses: nextAccountStatuses } : {}),

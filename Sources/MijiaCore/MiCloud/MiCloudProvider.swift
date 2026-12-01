@@ -2018,6 +2018,38 @@ public actor MiCloudProvider: HomeProvider {
     /// MIoT per-item code for "property not supported by this device".
     static let propertyUnsupportedCode = -704002000
 
+    /// Pairing witnesses for Mi records hidden by the active home selection, normalized from the
+    /// unscoped `allDevices`/`allRooms` the same way `MiotSynthesizer.synthesize` builds visible
+    /// identities (specs for hidden devices may not be loaded, so witness matching ignores kind).
+    static func outOfScopeIdentities(
+        allDevices: [MiDeviceRecord],
+        allRooms: [MiRoom],
+        visibleDevices: [MiDeviceRecord]
+    ) -> [DeviceSourceIdentity] {
+        let visibleDids = Set(visibleDevices.map(\.did))
+        let hiddenDevices = allDevices.filter { !visibleDids.contains($0.did) }
+        guard !hiddenDevices.isEmpty else { return [] }
+        var roomByDid: [String: MiRoom] = [:]
+        for room in allRooms {
+            for did in room.dids where roomByDid[did] == nil {
+                roomByDid[did] = room
+            }
+        }
+        return hiddenDevices.map { record in
+            let room = roomByDid[record.did] ?? record.splitParentDid.flatMap { roomByDid[$0] }
+            let roomName = DeviceSynthesizer.normalizeRoomName(room?.name ?? "")
+            let name = DeviceSynthesizer.cleanDeviceName(record.name, roomName: roomName, model: record.model)
+            return DeviceSourceIdentity(
+                dids: [record.did],
+                macAddresses: record.splitParentDid == nil ? [record.mac].compactMap { $0 } : [],
+                model: record.model,
+                name: name,
+                roomName: roomName,
+                kindTag: .sensor
+            )
+        }
+    }
+
     private func emitSnapshot(closesAwayGap: Bool = true) {
         let (visibleDevices, visibleRooms) = scopedDevicesAndRooms()
         let cloudBackingOff = cloudRetryNotBefore != nil
@@ -2026,6 +2058,11 @@ public actor MiCloudProvider: HomeProvider {
             rooms: visibleRooms,
             specs: specsByModel,
             values: values
+        )
+        home.outOfScopeIdentities = Self.outOfScopeIdentities(
+            allDevices: devices,
+            allRooms: rooms,
+            visibleDevices: visibleDevices
         )
         if !isSessionRejected, let session {
             let accountID = MiAccount(session: session).id

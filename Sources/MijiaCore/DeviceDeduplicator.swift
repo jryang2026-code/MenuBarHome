@@ -67,8 +67,10 @@ public enum DeviceDeduplicator {
             backend: .xiaomiCloud,
             isBackendConnected: miConnected
         )
+        let miWitnesses = xiaomiCloud?.outOfScopeIdentities ?? []
         let haFallbackCounts = fallbackKeyCounts(in: haCandidates)
         let miFallbackCounts = fallbackKeyCounts(in: miCandidates)
+        let miWitnessCounts = witnessKeyCounts(in: miWitnesses)
 
         var pairing = PairingState()
 
@@ -77,17 +79,28 @@ public enum DeviceDeduplicator {
             miCandidates: miCandidates,
             pairing: &pairing
         )
-        pairByFallbackGroups(
+        let witnessMatch = matchWitnessesByHardwareKeys(
             haCandidates: haCandidates,
-            miCandidates: miCandidates,
-            pairing: &pairing,
-            key: modelFallbackKey
+            pairing: pairing,
+            miWitnesses: miWitnesses
         )
         pairByFallbackGroups(
             haCandidates: haCandidates,
             miCandidates: miCandidates,
             pairing: &pairing,
-            key: nameFallbackKey
+            blockedHA: witnessMatch.blockedHA,
+            remainingWitnesses: witnessMatch.remainingWitnesses,
+            key: modelFallbackKey,
+            witnessKey: modelWitnessKey
+        )
+        pairByFallbackGroups(
+            haCandidates: haCandidates,
+            miCandidates: miCandidates,
+            pairing: &pairing,
+            blockedHA: witnessMatch.blockedHA,
+            remainingWitnesses: witnessMatch.remainingWitnesses,
+            key: nameFallbackKey,
+            witnessKey: nameWitnessKey
         )
         reconcilePairedHALightGroups(
             haCandidates: &haCandidates,
@@ -106,11 +119,13 @@ public enum DeviceDeduplicator {
                 let fallbackKeys = uniqueFallbackKeys(
                     for: ha.identity,
                     haCounts: haFallbackCounts,
-                    miCounts: miFallbackCounts
+                    miCounts: miFallbackCounts,
+                    miWitnessCounts: miWitnessCounts
                 ) + uniqueFallbackKeys(
                     for: mi.identity,
                     haCounts: haFallbackCounts,
-                    miCounts: miFallbackCounts
+                    miCounts: miFallbackCounts,
+                    miWitnessCounts: miWitnessCounts
                 )
                 draftCards.append(
                     DraftCard(
@@ -145,7 +160,8 @@ public enum DeviceDeduplicator {
                         fallbackKeys: uniqueFallbackKeys(
                             for: ha.identity,
                             haCounts: haFallbackCounts,
-                            miCounts: miFallbackCounts
+                            miCounts: miFallbackCounts,
+                            miWitnessCounts: miWitnessCounts
                         ),
                         defaultPairedCanonical: nil
                     )
@@ -161,7 +177,8 @@ public enum DeviceDeduplicator {
                     fallbackKeys: uniqueFallbackKeys(
                         for: mi.identity,
                         haCounts: haFallbackCounts,
-                        miCounts: miFallbackCounts
+                        miCounts: miFallbackCounts,
+                        miWitnessCounts: miWitnessCounts
                     ),
                     defaultPairedCanonical: nil
                 )
@@ -878,19 +895,54 @@ public enum DeviceDeduplicator {
         return !sharedDIDs.isEmpty
     }
 
+    private static func matchWitnessesByHardwareKeys(
+        haCandidates: [Candidate],
+        pairing: PairingState,
+        miWitnesses: [DeviceSourceIdentity]
+    ) -> (blockedHA: Set<Int>, remainingWitnesses: [DeviceSourceIdentity]) {
+        guard !miWitnesses.isEmpty else { return ([], []) }
+        var blockedHA: Set<Int> = []
+        var accountedWitnesses: Set<Int> = []
+        for (haIndex, candidate) in haCandidates.enumerated() where !pairing.pairedHA.contains(haIndex) {
+            guard let haIdentity = candidate.identity else { continue }
+            let didMatches = miWitnesses.indices.filter { sharesDID(haIdentity, miWitnesses[$0]) }
+            if !didMatches.isEmpty {
+                blockedHA.insert(haIndex)
+                accountedWitnesses.formUnion(didMatches)
+                continue
+            }
+            let macMatches = miWitnesses.indices.filter { sharesMAC(haIdentity, miWitnesses[$0]) }
+            if !macMatches.isEmpty {
+                blockedHA.insert(haIndex)
+                if macMatches.count == 1 {
+                    accountedWitnesses.insert(macMatches[0])
+                }
+            }
+        }
+        let remaining = miWitnesses.indices
+            .filter { !accountedWitnesses.contains($0) }
+            .map { miWitnesses[$0] }
+        return (blockedHA, remaining)
+    }
+
     private static func pairByFallbackGroups(
         haCandidates: [Candidate],
         miCandidates: [Candidate],
         pairing: inout PairingState,
-        key: (DeviceSourceIdentity) -> String?
+        blockedHA: Set<Int>,
+        remainingWitnesses: [DeviceSourceIdentity],
+        key: (DeviceSourceIdentity) -> String?,
+        witnessKey: (DeviceSourceIdentity) -> String?
     ) {
         struct Group {
             var homeAssistant: [Int] = []
             var xiaomiCloud: [Int] = []
         }
 
+        let blockedWitnessKeys = Set(remainingWitnesses.compactMap(witnessKey))
         var groups: [String: Group] = [:]
-        for (index, candidate) in haCandidates.enumerated() where !pairing.pairedHA.contains(index) {
+        for (index, candidate) in haCandidates.enumerated()
+        where !pairing.pairedHA.contains(index) && !blockedHA.contains(index) {
             guard let identity = candidate.identity, let groupKey = key(identity) else { continue }
             groups[groupKey, default: Group()].homeAssistant.append(index)
         }
@@ -905,6 +957,11 @@ public enum DeviceDeduplicator {
             let haIndex = group.homeAssistant[0]
             let miIndex = group.xiaomiCloud[0]
             guard !pairing.pairedHA.contains(haIndex), !pairing.pairedMi.contains(miIndex) else { continue }
+            if let miIdentity = miCandidates[miIndex].identity,
+               let wKey = witnessKey(miIdentity),
+               blockedWitnessKeys.contains(wKey) {
+                continue
+            }
             pairing.pair(ha: haIndex, mi: miIndex)
         }
     }
@@ -958,6 +1015,24 @@ public enum DeviceDeduplicator {
         return keys
     }
 
+    private struct WitnessKeyCounts {
+        var model: [String: Int] = [:]
+        var name: [String: Int] = [:]
+    }
+
+    private static func witnessKeyCounts(in witnesses: [DeviceSourceIdentity]) -> WitnessKeyCounts {
+        var counts = WitnessKeyCounts()
+        for witness in witnesses {
+            if let modelKey = modelWitnessKey(witness) {
+                counts.model[modelKey, default: 0] += 1
+            }
+            if let nameKey = nameWitnessKey(witness) {
+                counts.name[nameKey, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
     private static func fallbackKeyCounts(in candidates: [Candidate]) -> [String: Int] {
         var counts: [String: Int] = [:]
         for candidate in candidates {
@@ -975,18 +1050,19 @@ public enum DeviceDeduplicator {
     private static func uniqueFallbackKeys(
         for identity: DeviceSourceIdentity?,
         haCounts: [String: Int],
-        miCounts: [String: Int]
+        miCounts: [String: Int],
+        miWitnessCounts: WitnessKeyCounts
     ) -> [String] {
         guard let identity else { return [] }
         var keys: [String] = []
         if let key = modelFallbackKey(identity),
            haCounts[key, default: 0] <= 1,
-           miCounts[key, default: 0] <= 1 {
+           miCounts[key, default: 0] + (modelWitnessKey(identity).flatMap { miWitnessCounts.model[$0] } ?? 0) <= 1 {
             keys.append(key)
         }
         if let key = nameFallbackKey(identity),
            haCounts[key, default: 0] <= 1,
-           miCounts[key, default: 0] <= 1 {
+           miCounts[key, default: 0] + (nameWitnessKey(identity).flatMap { miWitnessCounts.name[$0] } ?? 0) <= 1 {
             keys.append(key)
         }
         return keys
@@ -995,6 +1071,20 @@ public enum DeviceDeduplicator {
     private static func deduplicatedPreservingOrder(_ keys: [String]) -> [String] {
         var seen: Set<String> = []
         return keys.filter { seen.insert($0).inserted }
+    }
+
+    private static func modelWitnessKey(_ identity: DeviceSourceIdentity) -> String? {
+        let value = DeviceIdentityNormalizer.normalizedToken(identity.model)
+        guard !value.isEmpty else { return nil }
+        let room = DeviceIdentityNormalizer.normalizedRoomName(identity.roomName)
+        return "\(room)|\(value)"
+    }
+
+    private static func nameWitnessKey(_ identity: DeviceSourceIdentity) -> String? {
+        let value = DeviceIdentityNormalizer.normalizedToken(identity.name)
+        guard !value.isEmpty else { return nil }
+        let room = DeviceIdentityNormalizer.normalizedRoomName(identity.roomName)
+        return "\(room)|\(value)"
     }
 
     private static func modelFallbackKey(_ identity: DeviceSourceIdentity) -> String? {

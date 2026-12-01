@@ -7,8 +7,9 @@ import {
   type MiCloudChannelWriteBatcher,
 } from "./miCloud/channelWriteBatcher.js";
 import { PowerReadBackError, type ExecuteOptions, type HomeCommandProvider } from "./homeProvider.js";
+import type { DeviceSourceIdentity } from "./dualSourceProvider.js";
 import { readMiotPower } from "./models.js";
-import { tr3, type LanguagePreference } from "./i18n.js";
+import { t, tr3, type LanguagePreference } from "./i18n.js";
 import { MI_SESSION_WARNING_LEAD_MS,
   miSessionExpiryState,
 } from "./miCloud/session.js";
@@ -723,6 +724,7 @@ export interface AccountChildSnapshot { readonly account: MiAccount;
   readonly rawDevices: readonly MiDeviceRecord[];
   readonly allDevices: readonly MiDeviceRecord[];
   readonly allRooms: readonly MiRoom[];
+  readonly outOfScopeIdentities?: readonly DeviceSourceIdentity[];
   readonly sceneSnapshot?: MiSceneSnapshot;
   readonly propValues?: ReadonlyMap<string, unknown>;
   readonly specs: Readonly<Record<string, MiotDeviceSpec>>;
@@ -742,6 +744,7 @@ export interface MergedMiAccountsSnapshot {
   readonly rawDevicesByAccount: Readonly<Record<string, readonly MiDeviceRecord[]>>;
   readonly allDevicesByAccount: Readonly<Record<string, readonly MiDeviceRecord[]>>;
   readonly allRoomsByAccount: Readonly<Record<string, readonly MiRoom[]>>;
+  readonly outOfScopeIdentities?: readonly DeviceSourceIdentity[];
   readonly specsByModel: Readonly<Record<string, MiotDeviceSpec>>;
   readonly lightGroupOwners: Map<string, string>;
   readonly resetSelectedHome: boolean;
@@ -1031,6 +1034,53 @@ export function mergeMiAccountSnapshots(accounts: readonly MiAccount[],
   );
   readings.sort((a, b) => (priorityById.get(a.id) ?? 3) - (priorityById.get(b.id) ?? 3));
 
+  const visibleDids = new Set<string>();
+  for (const account of accounts) {
+    const child = children[account.id];
+    if (!child || child.tokenStatus.kind === "expired") continue;
+    const childFacets = child.home.deviceFacets ?? {};
+    for (const device of child.home.devices) {
+      const normalizedId = device.id.trim().toLowerCase();
+      if (normalizedId) {
+        visibleDids.add(normalizedId);
+        visibleDids.add(normalizedId.replace(/\.s\d+$/, ""));
+      }
+      for (const cmdDid of extractDeviceMiotCommandDids(device, childFacets[device.id] ?? [])) {
+        const normalizedCmd = cmdDid.trim().toLowerCase();
+        if (normalizedCmd) visibleDids.add(normalizedCmd);
+      }
+    }
+    for (const rec of child.rawDevices) {
+      const normalizedDid = rec.did.trim().toLowerCase();
+      if (normalizedDid) visibleDids.add(normalizedDid);
+    }
+  }
+  const outOfScopeIdentities: DeviceSourceIdentity[] = [];
+  const seenWitnessDids = new Set<string>();
+  const orderedForWitnesses = [
+    ...accounts.filter((acc) => children[acc.id]?.status.kind === "connected"),
+    ...accounts.filter((acc) => {
+      const child = children[acc.id];
+      return child !== undefined && child.status.kind !== "connected" && child.tokenStatus.kind !== "expired";
+    }),
+  ];
+  for (const account of orderedForWitnesses) {
+    const child = children[account.id];
+    if (!child) continue;
+    const childWitnesses =
+      child.outOfScopeIdentities ??
+      extractOutOfScopeMiIdentities(child.allDevices, child.allRooms, child.rawDevices);
+    for (const witness of childWitnesses) {
+      const normalizedDids = witness.dids.map((did) => did.trim().toLowerCase()).filter(Boolean);
+      if (normalizedDids.length > 0) {
+        if (normalizedDids.some((did) => visibleDids.has(did))) continue;
+        if (normalizedDids.some((did) => seenWitnessDids.has(did))) continue;
+        for (const did of normalizedDids) seenWitnessDids.add(did);
+      }
+      outOfScopeIdentities.push(witness);
+    }
+  }
+
   return {
     home: {
       rooms,
@@ -1047,6 +1097,7 @@ export function mergeMiAccountSnapshots(accounts: readonly MiAccount[],
     rawDevicesByAccount,
     allDevicesByAccount,
     allRoomsByAccount,
+    outOfScopeIdentities,
     specsByModel,
     lightGroupOwners: filteredGroupOwners,
     resetSelectedHome,
@@ -1076,6 +1127,59 @@ export function collectAccountMiotPropKeys(
     }
   }
   return propKeys;
+}
+
+function normalizeWitnessMac(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isFormattedMac =
+    /^[0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5}$/.test(trimmed) ||
+    /^[0-9a-fA-F]{4}(?:\.[0-9a-fA-F]{4}){2}$/.test(trimmed) ||
+    /^[0-9a-fA-F]{12}$/.test(trimmed);
+  if (!isFormattedMac) return null;
+  const hex = trimmed.replace(/[^0-9a-fA-F]/g, "").toLowerCase();
+  if (hex.length !== 12 || hex === "000000000000" || hex === "ffffffffffff") return null;
+  return hex;
+}
+
+/**
+ * Pairing witnesses for Mi records hidden by the active home selection, normalized from the
+ * unfiltered device/room list the same way `MiotSynthesizer.synthesize` produces visible identities.
+ * Specs for hidden devices may not be loaded, so witness matching ignores `kindTag`.
+ */
+export function extractOutOfScopeMiIdentities(
+  allDevices: readonly MiDeviceRecord[],
+  allRooms: readonly MiRoom[],
+  visibleDevices: readonly MiDeviceRecord[],
+): DeviceSourceIdentity[] {
+  const visibleDids = new Set(visibleDevices.map((d) => d.did));
+  const hiddenDevices = allDevices.filter((d) => !visibleDids.has(d.did));
+  if (hiddenDevices.length === 0) return [];
+  const roomByDid = new Map<string, MiRoom>();
+  for (const room of allRooms) {
+    for (const did of room.dids) {
+      if (!roomByDid.has(did)) roomByDid.set(did, room);
+    }
+  }
+  const witnesses: DeviceSourceIdentity[] = [];
+  for (const rec of hiddenDevices) {
+    const room =
+      roomByDid.get(rec.did) ??
+      (rec.splitParentDid ? roomByDid.get(rec.splitParentDid) : undefined);
+    const roomName = room?.name.trim() || t("全屋");
+    const did = rec.did.trim().toLowerCase();
+    const mac = !rec.splitParentDid && rec.mac ? normalizeWitnessMac(rec.mac) : null;
+    witnesses.push({
+      dids: did ? [did] : [],
+      macAddresses: mac ? [mac] : [],
+      uniqueIds: [],
+      model: rec.model.trim(),
+      name: rec.name.trim(),
+      roomName: roomName.trim(),
+      kindTag: "sensor",
+    });
+  }
+  return witnesses;
 }
 
 function filterDevicesByRawHomeSelection(
@@ -1213,7 +1317,14 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
       const previous = previousSnapshots[account.id];
       const readPaused = client.readCooldownMs > 0;
       if (readPaused && previous && !previous.propValues) {
-        return { ...previous, account, tokenStatus: preTokenStatus };
+        return {
+          ...previous,
+          account,
+          outOfScopeIdentities:
+            previous.outOfScopeIdentities ??
+            extractOutOfScopeMiIdentities(previous.allDevices, previous.allRooms, previous.rawDevices),
+          tokenStatus: preTokenStatus,
+        };
       }
       const rawSelection = MiAccountScope.scopedSelectionForAccount(effectiveSelectedHomeId,
         account.id,
@@ -1234,6 +1345,7 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
           rawDevices: [],
           allDevices: discovered.devices,
           allRooms: discovered.rooms,
+          outOfScopeIdentities: [],
           specs: previous?.specs ?? {},
           lightGroupOwners: new Map(),
           status: { kind: "connecting" },
@@ -1244,12 +1356,22 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
         discovered.rooms,
         rawSelection,
       );
+      const outOfScopeIdentities = extractOutOfScopeMiIdentities(
+        discovered.devices,
+        discovered.rooms,
+        filtered.devices,
+      );
 
       const groupDids = filtered.devices
         .map((d) => d.did)
         .filter((did) => did.startsWith("group."));
-      const [specs, lightGroupOwners] = readPaused
-        ? [previous?.specs ?? {}, previous?.lightGroupOwners ?? new Map<string, string>()]
+      const [specs, lightGroupOwners] = readPaused || filtered.devices.length === 0
+        ? [
+            previous?.specs ?? {},
+            filtered.devices.length === 0
+              ? new Map<string, string>()
+              : (previous?.lightGroupOwners ?? new Map<string, string>()),
+          ]
         : await Promise.all([
             specResolver.resolveForDevices(filtered.devices),
             groupDids.length > 0
@@ -1274,6 +1396,7 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
           rawDevices: filtered.devices,
           allDevices: discovered.devices,
           allRooms: discovered.rooms,
+          outOfScopeIdentities,
           specs,
           lightGroupOwners,
           status: { kind: "connected" },
@@ -1295,6 +1418,7 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
           rawDevices: filtered.devices,
           allDevices: discovered.devices,
           allRooms: discovered.rooms,
+          outOfScopeIdentities,
           specs,
           lightGroupOwners,
           status: { kind: "connecting" },
@@ -1315,6 +1439,7 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
           rawDevices: filtered.devices,
           allDevices: discovered.devices,
           allRooms: discovered.rooms,
+          outOfScopeIdentities,
           specs,
           lightGroupOwners,
           status: { kind: "connecting" },
@@ -1342,6 +1467,7 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
         rawDevices: filtered.devices,
         allDevices: discovered.devices,
         allRooms: discovered.rooms,
+        outOfScopeIdentities,
         sceneSnapshot,
         propValues: values,
         specs,
@@ -1394,6 +1520,11 @@ export async function refreshMiAccountsConcurrently(options: RefreshMiAccountsOp
         rawDevices: previous?.rawDevices ?? [],
         allDevices: previous?.allDevices ?? [],
         allRooms: previous?.allRooms ?? [],
+        outOfScopeIdentities:
+          previous?.outOfScopeIdentities ??
+          (previous
+            ? extractOutOfScopeMiIdentities(previous.allDevices, previous.allRooms, previous.rawDevices)
+            : []),
         sceneSnapshot: previous?.sceneSnapshot,
         propValues: previous?.propValues,
         specs: previous?.specs ?? {},

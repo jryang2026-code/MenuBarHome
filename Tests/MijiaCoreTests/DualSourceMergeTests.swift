@@ -1466,4 +1466,268 @@ struct DualSourceMergeTests {
         #expect(result.home.deviceIdentities["ha-tv-1"]?.macAddresses == ["aabbccddee01", "aabbccddee02"])
         #expect(result.home.deviceIdentities["999000999"]?.macAddresses == ["112233445566"])
     }
+
+    // MARK: - MBH-01: Out-of-scope witnesses prevent cross-home fallback pairing
+
+    private func makeMiLamp(_ did: String, room: String = "客厅", name: String = "客厅灯", model: String = "yeelink.light.ceiling1") -> SmartDevice {
+        SmartDevice(
+            id: did, name: name, roomId: "mi_\(room)", roomName: room, model: model, isOnline: true,
+            kind: .light(LightSpec(entityId: "miot:\(did):2", isOn: true, brightnessPercent: 80))
+        )
+    }
+
+    private func makeMiWitnessHome(
+        visible: SmartDevice,
+        witnesses: [DeviceSourceIdentity]
+    ) -> SynthesizedHome {
+        var home = makeHome(
+            devices: [visible],
+            identities: [visible.id: makeIdentity(dids: [visible.id], model: visible.model, name: visible.name, roomName: visible.roomName, kind: .light)]
+        )
+        home.outOfScopeIdentities = witnesses
+        return home
+    }
+
+    @Test("MBH-01: Two Mi homes with same room/model/kind never cross-home fallback-pair with HA lamp")
+    func crossHomeWitnessBlocksFallbackPairingAndIsolatesRoutes() async throws {
+        let haLight = makeLight(id: "ha-living-lamp", name: "客厅灯", roomId: "living", roomName: "客厅", model: "yeelink.light.ceiling1")
+        let haHome = makeHome(devices: [haLight], identities: [haLight.id: makeIdentity(model: haLight.model, name: haLight.name, roomName: "客厅", kind: .light)])
+        let lampA = makeMiLamp("1001001")
+        let lampB = makeMiLamp("2002002")
+        // Witness kind is `.sensor` (spec not loaded for hidden home) to verify kind-agnostic blocking.
+        let witnessA = makeIdentity(dids: [lampA.id], model: lampA.model, name: lampA.name, roomName: "客厅", kind: .sensor)
+        let witnessB = makeIdentity(dids: [lampB.id], model: lampB.model, name: lampB.name, roomName: "客厅", kind: .sensor)
+
+        for (selectedMi, expectedMiID) in [
+            (makeMiWitnessHome(visible: lampA, witnesses: [witnessB]), lampA.id),
+            (makeMiWitnessHome(visible: lampB, witnesses: [witnessA]), lampB.id),
+        ] {
+            let result = DeviceDeduplicator.merge(homeAssistant: haHome, xiaomiCloud: selectedMi)
+            #expect(result.home.devices.count == 2)
+            #expect(result.home.pairedDeviceIDs.isEmpty)
+            #expect(result.routes[haLight.id]?.backend == .homeAssistant)
+            #expect(result.routes[haLight.id]?.sourceDeviceID == haLight.id)
+            #expect(result.routes[expectedMiID]?.backend == .xiaomiCloud)
+            #expect(result.routes[expectedMiID]?.sourceDeviceID == expectedMiID)
+            #expect(result.routes.count == 2 && result.home.rooms.count == 1)
+
+            // Verify a command to the Mi card executes ONLY on Mi and never targets HA.
+            let haProvider = WitnessRecordingHomeProvider(snapshot: haHome)
+            let miProvider = WitnessRecordingHomeProvider(snapshot: selectedMi)
+            let dual = DualSourceHomeProvider(homeAssistant: haProvider, xiaomiCloud: miProvider)
+            let stream = dual.events()
+            let mergedSnap = try #require(await { () async -> SynthesizedHome? in
+                for await event in stream {
+                    if case .snapshotUpdated(let snap) = event, snap.devices.count == 2 { return snap }
+                }
+                return nil
+            }())
+            let miCard = try #require(mergedSnap.devices.first(where: { $0.id == expectedMiID }))
+            guard case .light(let miSpec) = miCard.kind else {
+                Issue.record("expected Mi light card"); await dual.shutdown(); return
+            }
+            try await dual.execute(.setLightPower(entityId: miSpec.entityId, isOn: false))
+            #expect(await haProvider.executedCommands.isEmpty)
+            #expect(await miProvider.executedCommands == [.setLightPower(entityId: "miot:\(expectedMiID):2", isOn: false)])
+            await dual.shutdown()
+        }
+    }
+
+    @Test("MBH-01: HA lamp sharing DID with hidden home-A device never fallback-pairs with home-B lamp")
+    func haSharingDIDWithHiddenWitnessNeverFallbackPairsWithVisibleOtherHome() throws {
+        let haFromA = makeLight(id: "ha-lamp-a", name: "客厅灯", roomId: "living", roomName: "客厅", model: "yeelink.light.ceiling1")
+        let miFromB = makeMiLamp("2002002")
+        let haHome = makeHome(devices: [haFromA], identities: [haFromA.id: makeIdentity(dids: ["1001001"], model: haFromA.model, name: haFromA.name, roomName: "客厅", kind: .light)])
+        let miHome = makeMiWitnessHome(visible: miFromB, witnesses: [makeIdentity(dids: ["1001001"], model: "xiaomi.light.other", name: "卧室灯", roomName: "卧室", kind: .sensor)])
+
+        let result = DeviceDeduplicator.merge(homeAssistant: haHome, xiaomiCloud: miHome)
+        #expect(result.home.devices.count == 2 && result.home.pairedDeviceIDs.isEmpty)
+        #expect(result.routes[haFromA.id]?.backend == .homeAssistant)
+        #expect(result.routes[miFromB.id]?.backend == .xiaomiCloud)
+
+        // Rule 4b: once HA-A accounts for the hidden witness by DID, an unpaired HA-B lamp can pair with Mi-B.
+        let haFromB = makeLight(id: "ha-lamp-b", name: "客厅灯", roomId: "living", roomName: "客厅", model: "yeelink.light.ceiling1")
+        let twoHA = makeHome(devices: [haFromA, haFromB], identities: [
+            haFromA.id: makeIdentity(dids: ["1001001"], model: haFromA.model, name: haFromA.name, roomName: "客厅", kind: .light),
+            haFromB.id: makeIdentity(model: haFromB.model, name: haFromB.name, roomName: "客厅", kind: .light),
+        ])
+        let miSameModelWitness = makeMiWitnessHome(visible: miFromB, witnesses: [makeIdentity(dids: ["1001001"], model: "yeelink.light.ceiling1", name: "客厅灯", roomName: "客厅", kind: .sensor)])
+        let accounted = DeviceDeduplicator.merge(homeAssistant: twoHA, xiaomiCloud: miSameModelWitness)
+        #expect(accounted.home.devices.count == 2)
+        #expect(accounted.home.pairedDeviceIDs == [haFromB.id])
+        #expect(accounted.miCanonicalIDs[miFromB.id] == haFromB.id && accounted.haCanonicalIDs[haFromA.id] == haFromA.id)
+    }
+
+    @Test("MBH-01: Hardware DID pairing, disjoint witnesses, and single/no-selection fallback stay intact")
+    func hardwarePairingDisjointWitnessesAndSingleHomeBehavior() throws {
+        let haLight = makeLight(id: "ha-living", name: "客厅灯", roomId: "living", roomName: "客厅", model: "yeelink.light.ceiling1")
+        // 3) Same DID, different room names, device visible in selected home → hardware pairing still succeeds.
+        let miStudy = makeMiLamp("2002002", room: "书房", name: "书房灯")
+        let hw = DeviceDeduplicator.merge(
+            homeAssistant: makeHome(devices: [haLight], identities: [haLight.id: makeIdentity(dids: ["2002002"], model: haLight.model, name: haLight.name, roomName: "客厅", kind: .light)]),
+            xiaomiCloud: makeMiWitnessHome(visible: miStudy, witnesses: [makeIdentity(dids: ["1001001"], model: haLight.model, name: "客厅灯", roomName: "客厅", kind: .sensor)])
+        )
+        #expect(hw.home.devices.count == 1 && hw.home.pairedDeviceIDs.count == 1)
+
+        // 4) Hidden home A has only a disjoint bedroom device → fallback still pairs living room lamp.
+        let haFallbackHome = makeHome(devices: [haLight], identities: [haLight.id: makeIdentity(model: haLight.model, name: haLight.name, roomName: "客厅", kind: .light)])
+        let miLiving = makeMiLamp("2002002")
+        let disjoint = DeviceDeduplicator.merge(
+            homeAssistant: haFallbackHome,
+            xiaomiCloud: makeMiWitnessHome(visible: miLiving, witnesses: [makeIdentity(dids: ["1001001"], model: "xiaomi.light.bedside", name: "卧室台灯", roomName: "卧室", kind: .sensor)])
+        )
+        #expect(disjoint.home.devices.count == 1 && disjoint.home.pairedDeviceIDs.count == 1)
+
+        // 5) Single home / no selection (empty witnesses) → fallback pairs as today.
+        let single = DeviceDeduplicator.merge(homeAssistant: haFallbackHome, xiaomiCloud: makeMiWitnessHome(visible: miLiving, witnesses: []))
+        #expect(single.home.devices.count == 1 && single.home.pairedDeviceIDs.count == 1)
+    }
+
+    @Test("MBH-01: Poisoned registry from old cross-home bug separates both cards with distinct canonical IDs and routes")
+    func poisonedRegistrySeparatesCardsAndPreventsFallbackIDInheritance() throws {
+        let haLight = makeLight(id: "ha-living-lamp", name: "客厅灯", roomId: "living", roomName: "客厅", model: "yeelink.light.ceiling1")
+        let miLightB = makeMiLamp("2002002")
+        let haHome = makeHome(devices: [haLight], identities: [haLight.id: makeIdentity(model: haLight.model, name: haLight.name, roomName: "客厅", kind: .light)])
+        let miHomeB = makeMiWitnessHome(visible: miLightB, witnesses: [makeIdentity(dids: ["1001001"], model: "yeelink.light.ceiling1", name: "客厅灯", roomName: "客厅", kind: .sensor)])
+        let poisoned = CanonicalDeviceRegistry(assignments: [
+            "pair:ha-living-lamp|2002002": "ha-living-lamp",
+            "ha:ha-living-lamp": "ha-living-lamp",
+            "mi:2002002": "ha-living-lamp",
+            "fallback-model:客厅|yeelinklightceiling1|light": "ha-living-lamp",
+            "fallback-name:客厅|客厅灯|light": "ha-living-lamp",
+        ])
+
+        let result = DeviceDeduplicator.merge(homeAssistant: haHome, xiaomiCloud: miHomeB, canonical: poisoned)
+        #expect(result.home.devices.count == 2 && result.home.pairedDeviceIDs.isEmpty)
+        let haCanonical = try #require(result.haCanonicalIDs[haLight.id])
+        let miCanonical = try #require(result.miCanonicalIDs[miLightB.id])
+        #expect(haCanonical == haLight.id && miCanonical == miLightB.id && haCanonical != miCanonical)
+        #expect(result.routes[haCanonical]?.backend == .homeAssistant && result.routes[haCanonical]?.sourceDeviceID == haLight.id)
+        #expect(result.routes[miCanonical]?.backend == .xiaomiCloud && result.routes[miCanonical]?.sourceDeviceID == miLightB.id)
+
+        // Rule 4d: even when HA is absent, home-B lamp never inherits home-A's canonical ID via fallback key.
+        let fallbackOnly = CanonicalDeviceRegistry(assignments: [
+            "fallback-model:客厅|yeelinklightceiling1|light": "ha-living-lamp",
+            "fallback-name:客厅|客厅灯|light": "ha-living-lamp",
+        ])
+        let miOnly = DeviceDeduplicator.merge(homeAssistant: nil, xiaomiCloud: miHomeB, canonical: fallbackOnly)
+        #expect(miOnly.home.devices.map(\.id) == [miLightB.id])
+    }
+
+    @Test("MBH-01: MiCloudProvider emits out-of-scope witnesses and MiAccountsProvider drops shared visible dids")
+    func providersEmitAndMergeOutOfScopeWitnesses() async throws {
+        let lightSpec = MiotDeviceSpec(
+            type: "urn:miot-spec-v2:device:light:0000A001:yeelink-ceiling22:1",
+            services: [MiotService(iid: 2, type: "urn:miot-spec-v2:service:light:00007802:yeelink-ceiling22:1", properties: [
+                MiotProperty(iid: 1, type: "urn:miot-spec-v2:property:on:00000006:yeelink-ceiling22:1", format: "bool", access: ["read", "write"])
+            ], actions: [])]
+        )
+        let specs = WitnessStubSpecSource(specs: ["yeelink.light.ceiling22": lightSpec])
+        let sessionA = MiSession(userId: "10001", cUserId: "c1", ssecurity: "c2VjcmV0", serviceToken: "tokA", region: "cn")
+        let sessionB = MiSession(userId: "20002", cUserId: "c2", ssecurity: "c2VjcmV0", serviceToken: "tokB", region: "cn")
+        let devA = MiDeviceRecord(did: "1001001", name: "吸顶灯", model: "yeelink.light.ceiling22", isOnline: true, mac: "AA:BB:CC:DD:EE:01")
+        let devASplit = MiDeviceRecord(did: "1001001.s2", name: "左键", model: "yeelink.light.ceiling22", isOnline: true, splitParentDid: "1001001", splitSiid: 2, mac: "AA:BB:CC:DD:EE:01")
+        let devB = MiDeviceRecord(did: "2002002", name: "吸顶灯", model: "yeelink.light.ceiling22", isOnline: true, mac: "AA:BB:CC:DD:EE:02")
+        let twoHomeAPI = WitnessStubMiCloudAPI(
+            devices: [devA, devASplit, devB],
+            rooms: [
+                MiRoom(id: "r-a", name: "客厅", dids: ["1001001"], homeId: "home-a", homeName: "A 家"),
+                MiRoom(id: "r-b", name: "客厅", dids: ["2002002"], homeId: "home-b", homeName: "B 家"),
+            ],
+            values: [MiotPropKey(did: "2002002", siid: 2, piid: 1): .bool(true)]
+        )
+
+        func snapshotFor(api: WitnessStubMiCloudAPI, selected: String?) async throws -> SynthesizedHome {
+            let provider = MiCloudProvider(
+                sessionLoader: { sessionA }, apiFactory: { _ in api }, specSource: specs, localClient: nil,
+                pollInterval: .seconds(300), closedPollInterval: .seconds(300), selectedHomeLoader: { selected }
+            )
+            let snap = try #require(await firstSnapshot(from: provider))
+            await provider.shutdown()
+            return snap
+        }
+
+        let selectedB = try await snapshotFor(api: twoHomeAPI, selected: "home-b")
+        #expect(selectedB.devices.map(\.id) == ["2002002"] && selectedB.outOfScopeIdentities.count == 2)
+        let parentWitness = try #require(selectedB.outOfScopeIdentities.first(where: { $0.dids == ["1001001"] }))
+        #expect(parentWitness.macAddresses == ["aabbccddee01"] && parentWitness.roomName == "客厅" && parentWitness.name == "客厅吸顶灯")
+        let splitWitness = try #require(selectedB.outOfScopeIdentities.first(where: { $0.dids == ["1001001.s2"] }))
+        #expect(splitWitness.macAddresses.isEmpty && splitWitness.roomName == "客厅")
+        #expect(try await snapshotFor(api: twoHomeAPI, selected: nil).outOfScopeIdentities.isEmpty)
+        let singleAPI = WitnessStubMiCloudAPI(devices: [devB], rooms: [MiRoom(id: "r-b", name: "客厅", dids: ["2002002"], homeId: "home-b", homeName: "B 家")], values: [MiotPropKey(did: "2002002", siid: 2, piid: 1): .bool(true)])
+        #expect(try await snapshotFor(api: singleAPI, selected: "home-b").outOfScopeIdentities.isEmpty)
+
+        // MiAccountsProvider drops witnesses whose did is visible through another account and dedupes by did.
+        let accountA = MiAccount(session: sessionA)
+        let accountB = MiAccount(session: sessionB)
+        let sharedDev = MiDeviceRecord(did: "9000001", name: "共享灯", model: "yeelink.light.ceiling22", isOnline: true)
+        let hiddenOnlyA = MiDeviceRecord(did: "9000002", name: "客厅灯", model: "yeelink.light.ceiling22", isOnline: true)
+        let dupHidden = MiDeviceRecord(did: "9000003", name: "次卧灯", model: "yeelink.light.ceiling22", isOnline: true)
+        let visibleOnlyB = MiDeviceRecord(did: "9000004", name: "书房灯", model: "yeelink.light.ceiling22", isOnline: true)
+        let apiA = WitnessStubMiCloudAPI(devices: [sharedDev, hiddenOnlyA, dupHidden], rooms: [MiRoom(id: "ra1", name: "客厅", dids: ["9000001", "9000002", "9000003"], homeId: "home-1", homeName: "家1")], values: [:])
+        let apiB = WitnessStubMiCloudAPI(
+            devices: [sharedDev, visibleOnlyB, dupHidden],
+            rooms: [
+                MiRoom(id: "rb2", name: "客厅", dids: ["9000001", "9000004"], homeId: "home-2", homeName: "家2"),
+                MiRoom(id: "rb3", name: "次卧", dids: ["9000003"], homeId: "home-3", homeName: "家3"),
+            ],
+            values: [MiotPropKey(did: "9000001", siid: 2, piid: 1): .bool(true), MiotPropKey(did: "9000004", siid: 2, piid: 1): .bool(true)]
+        )
+        let multi = MiAccountsProvider(
+            accounts: [accountA, accountB], apiFactory: { $0.userId == sessionA.userId ? apiA : apiB },
+            specSource: specs, localClientFactory: { nil }, pollInterval: .seconds(300), closedPollInterval: .seconds(300),
+            selectedHomeLoader: { MiAccountScope.id("home-2", account: accountB.id) }
+        )
+        let multiStream = multi.events()
+        let mergedMulti = try #require(await { () async -> SynthesizedHome? in
+            for await event in multiStream {
+                if case .snapshotUpdated(let home) = event, home.isInitialLoadComplete,
+                   Set(home.devices.map(\.id)) == Set(["9000001", "9000004"]) { return home }
+            }
+            return nil
+        }())
+        await multi.shutdown()
+        let witnessDids = mergedMulti.outOfScopeIdentities.flatMap(\.dids)
+        #expect(!witnessDids.contains("9000001") && !witnessDids.contains("9000004"))
+        #expect(witnessDids.contains("9000002") && witnessDids.filter { $0 == "9000003" }.count == 1)
+    }
+}
+
+private func firstSnapshot(from provider: MiCloudProvider) async -> SynthesizedHome? {
+    let stream = provider.events()
+    for await event in stream {
+        if case .snapshotUpdated(let home) = event { return home }
+    }
+    return nil
+}
+
+private actor WitnessStubMiCloudAPI: MiCloudAPI {
+    let devices: [MiDeviceRecord]
+    let rooms: [MiRoom]
+    let values: [MiotPropKey: JSONValue]
+    init(devices: [MiDeviceRecord], rooms: [MiRoom], values: [MiotPropKey: JSONValue]) {
+        self.devices = devices; self.rooms = rooms; self.values = values
+    }
+    func deviceList() async throws -> [MiDeviceRecord] { devices }
+    func homeRooms() async throws -> [MiRoom] { rooms }
+    func getProps(_ keys: [MiotPropKey]) async throws -> [MiotPropKey: JSONValue] { values.filter { keys.contains($0.key) } }
+    func setProps(_ writes: [MiotPropWrite]) async throws {}
+    func action(_ call: MiotActionCall) async throws {}
+}
+
+private struct WitnessStubSpecSource: MiotSpecSource {
+    let specs: [String: MiotDeviceSpec]
+    func spec(model: String, specType: String?) async throws -> MiotDeviceSpec? { specs[model] }
+}
+
+private actor WitnessRecordingHomeProvider: HomeProvider {
+    let snapshot: SynthesizedHome
+    private(set) var executedCommands: [DeviceCommand] = []
+    init(snapshot: SynthesizedHome) { self.snapshot = snapshot }
+    nonisolated func events() -> AsyncStream<HomeProviderEvent> {
+        let snap = snapshot
+        return AsyncStream { cont in cont.yield(.statusChanged(.connected)); cont.yield(.snapshotUpdated(snap)) }
+    }
+    func refreshNow() async {}
+    func execute(_ command: DeviceCommand) async throws { executedCommands.append(command) }
 }
