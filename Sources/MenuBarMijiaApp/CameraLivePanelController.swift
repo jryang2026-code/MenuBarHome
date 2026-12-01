@@ -89,9 +89,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     private(set) var panelWindow: CameraFloatingPanel?
     private var resolveTask: Task<Void, Never>?
     private var cancelledResolveTask: Task<Void, Never>?
-    private var snapshotLoopTask: Task<Void, Never>?
+    private(set) var snapshotLoopTask: Task<Void, Never>?
+    private var streamLoopGeneration: UInt64 = 0
     private var mjpegSession: URLSession?
-    private var closeReleaseTask: Task<Void, Never>?
+    private(set) var closeReleaseTask: Task<Void, Never>?
     private var closeReleaseGeneration = 0
     private var pendingStopTasks: [String: Task<Void, Never>] = [:]
     private var pendingStopGenerations: [String: Int] = [:]
@@ -108,6 +109,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     /// Remembered window frame. Tests pass a private suite so parallel runs do not share one key.
     var frameDefaults: UserDefaults = .standard
     var consumeMJPEGOverride: (@MainActor (URL, @escaping @MainActor (NSImage) -> Void) async -> Void)?
+    var fetchSnapshotFrameOverride: (@MainActor (URL) async -> NSImage?)?
     var pendingStopCount: Int { pendingStopTasks.count }
     private(set) var terminationTask: Task<Void, Never>?
     private var isClosing = false
@@ -279,7 +281,9 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
         closeReleaseTask = Task { @MainActor [weak self] in
             guard let store, let closingDeviceId else {
-                self?.closeReleaseTask = nil
+                if self?.closeReleaseGeneration == releaseGeneration {
+                    self?.closeReleaseTask = nil
+                }
                 return
             }
             guard let self else { return }
@@ -291,7 +295,9 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             ) {
                 await store.stopCameraStream(for: closingDeviceId)
             }
-            self.closeReleaseTask = nil
+            if self.closeReleaseGeneration == releaseGeneration {
+                self.closeReleaseTask = nil
+            }
         }
     }
 
@@ -392,6 +398,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
         snapshotLoopTask?.cancel()
         snapshotLoopTask = nil
+        streamLoopGeneration &+= 1
         setMJPEGSession(nil)
         detectedAudioTrack = nil
         snapshotImage = nil
@@ -565,10 +572,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             guard let self else { return }
             await self.closeReleaseTask?.value
             await self.pendingStopTasks[deviceId]?.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.activeDeviceId == deviceId else { return }
             do {
                 let resolved = try await store.resolveCameraStream(for: deviceId)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.activeDeviceId == deviceId else { return }
                 let allowsLoopback: Bool
                 switch resolved {
                 case .hls(let url), .mjpeg(let url), .snapshot(let url):
@@ -576,32 +583,46 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 case .demo:
                     allowsLoopback = false
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.activeDeviceId == deviceId else { return }
                 self.streamAllowsLoopback = allowsLoopback
                 self.streamSource = resolved
                 self.isLoadingStream = false
                 switch resolved {
                 case .snapshot(let url):
-                    self.startSnapshotLoop(url: url)
+                    self.startSnapshotLoop(url: url, deviceId: deviceId)
                 case .mjpeg(let url):
-                    self.startMJPEGStream(url: url)
+                    self.startMJPEGStream(url: url, deviceId: deviceId)
                 case .hls, .demo:
                     break
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.activeDeviceId == deviceId else { return }
                 self.isLoadingStream = false
                 self.errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
     }
 
-    private func startSnapshotLoop(url: URL) {
+    private func startSnapshotLoop(url: URL, deviceId targetDeviceID: String) {
         snapshotLoopTask?.cancel()
+        streamLoopGeneration &+= 1
+        let loopGeneration = streamLoopGeneration
         snapshotLoopTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            while !Task.isCancelled, self.isVisible {
-                if let img = await self.fetchSnapshotFrame(from: url) {
+            while !Task.isCancelled,
+                  self.isVisible,
+                  self.streamLoopGeneration == loopGeneration,
+                  self.activeDeviceId == targetDeviceID {
+                let img: NSImage?
+                if let override = self.fetchSnapshotFrameOverride {
+                    img = await override(url)
+                } else {
+                    img = await self.fetchSnapshotFrame(from: url, for: targetDeviceID)
+                }
+                guard !Task.isCancelled,
+                      self.streamLoopGeneration == loopGeneration,
+                      self.activeDeviceId == targetDeviceID else { return }
+                if let img {
                     self.snapshotImage = img
                 }
                 try? await Task.sleep(for: .milliseconds(900))
@@ -609,14 +630,19 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func startMJPEGStream(url: URL) {
+    private func startMJPEGStream(url: URL, deviceId targetDeviceID: String) {
         snapshotLoopTask?.cancel()
-        let targetDeviceID = activeDeviceId
+        streamLoopGeneration &+= 1
+        let loopGeneration = streamLoopGeneration
         snapshotLoopTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var attempts = 0
             var totalReconnects = 0
-            while !Task.isCancelled, attempts < self.mjpegMaxAttempts, totalReconnects < self.mjpegMaxReconnects {
+            while !Task.isCancelled,
+                  self.streamLoopGeneration == loopGeneration,
+                  self.activeDeviceId == targetDeviceID,
+                  attempts < self.mjpegMaxAttempts,
+                  totalReconnects < self.mjpegMaxReconnects {
                 attempts += 1
                 totalReconnects += 1
                 let attemptStartedAt = ContinuousClock.now
@@ -626,18 +652,25 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 let stallTimeout = self.mjpegStallTimeout
                 let pollInterval = self.mjpegWatchdogInterval
                 let handleFrame: @MainActor (NSImage) -> Void = { [weak self] image in
+                    guard !Task.isCancelled,
+                          let self,
+                          self.streamLoopGeneration == loopGeneration,
+                          self.activeDeviceId == targetDeviceID else { return }
                     let now = ContinuousClock.now
                     frameCount += 1
                     if firstFrameAt == nil {
                         firstFrameAt = now
                     }
                     lastFrameAt = now
-                    self?.snapshotImage = image
+                    self.snapshotImage = image
                 }
                 let watchdog = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: pollInterval)
-                        guard !Task.isCancelled, let self else { return }
+                        guard !Task.isCancelled,
+                              let self,
+                              self.streamLoopGeneration == loopGeneration,
+                              self.activeDeviceId == targetDeviceID else { return }
                         let reference = lastFrameAt ?? attemptStartedAt
                         if ContinuousClock.now - reference >= stallTimeout {
                             self.setMJPEGSession(nil)
@@ -650,8 +683,19 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                     await override(url, handleFrame)
                 } else {
                     do {
-                        _ = try await self.validatePlaybackURL(url, for: targetDeviceID ?? self.activeDeviceId)
-                        await self.consumeMJPEGConnection(url: url, onFrame: handleFrame)
+                        _ = try await self.validatePlaybackURL(url, for: targetDeviceID)
+                        guard !Task.isCancelled,
+                              self.streamLoopGeneration == loopGeneration,
+                              self.activeDeviceId == targetDeviceID else {
+                            watchdog.cancel()
+                            return
+                        }
+                        await self.consumeMJPEGConnection(
+                            url: url,
+                            deviceId: targetDeviceID,
+                            loopGeneration: loopGeneration,
+                            onFrame: handleFrame
+                        )
                     } catch {
                         if error is HAEndpointResolutionError || (error as? URLError)?.code == .badURL {
                             policyBlockedError = error
@@ -659,16 +703,16 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                     }
                 }
                 watchdog.cancel()
-                if Task.isCancelled { break }
+                guard !Task.isCancelled,
+                      self.streamLoopGeneration == loopGeneration,
+                      self.activeDeviceId == targetDeviceID else { return }
                 if let policyBlockedError {
                     self.setMJPEGSession(nil)
                     self.snapshotImage = nil
                     self.streamSource = nil
                     self.streamAllowsLoopback = false
                     self.errorMessage = (policyBlockedError as? LocalizedError)?.errorDescription ?? policyBlockedError.localizedDescription
-                    if let deviceID = targetDeviceID ?? self.activeDeviceId {
-                        self.scheduleStopCameraStream(for: deviceID)
-                    }
+                    self.scheduleStopCameraStream(for: targetDeviceID)
                     return
                 }
                 if frameCount >= 2,
@@ -680,7 +724,9 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 }
                 try? await Task.sleep(for: self.mjpegRetryBackoff)
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled,
+                  self.streamLoopGeneration == loopGeneration,
+                  self.activeDeviceId == targetDeviceID else { return }
             self.setMJPEGSession(nil)
             self.snapshotImage = nil
             self.streamSource = nil
@@ -688,9 +734,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                 "实时画面连接中断，请检查摄像机与电脑是否在同一局域网或点击重试",
                 "Live stream disconnected. Check that the camera and Mac are on the same LAN, or click Retry"
             )
-            if let deviceID = targetDeviceID ?? self.activeDeviceId {
-                self.scheduleStopCameraStream(for: deviceID)
-            }
+            self.scheduleStopCameraStream(for: targetDeviceID)
         }
     }
 
@@ -792,14 +836,22 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
     private func consumeMJPEGConnection(
         url: URL,
+        deviceId targetDeviceID: String,
+        loopGeneration: UInt64,
         onFrame: @escaping @MainActor (NSImage) -> Void
     ) async {
+        guard !Task.isCancelled,
+              streamLoopGeneration == loopGeneration,
+              activeDeviceId == targetDeviceID else { return }
         setMJPEGSession(nil)
         do {
-            _ = try await validatePlaybackURL(url, for: activeDeviceId)
+            _ = try await validatePlaybackURL(url, for: targetDeviceID)
         } catch {
             return
         }
+        guard !Task.isCancelled,
+              streamLoopGeneration == loopGeneration,
+              activeDeviceId == targetDeviceID else { return }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
         cfg.timeoutIntervalForRequest = 25
@@ -843,7 +895,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         clearMJPEGSessionIfMatching(session)
     }
 
-    private func fetchSnapshotFrame(from url: URL) async -> NSImage? {
+    private func fetchSnapshotFrame(from url: URL, for deviceId: String) async -> NSImage? {
         var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         var items = comps?.queryItems ?? []
         items.append(URLQueryItem(name: "_t", value: String(Int(Date().timeIntervalSince1970 * 1000))))
@@ -852,7 +904,6 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
 
         var req = HAPlaintextConsent.authorizedURLRequest(for: targetURL)
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        let deviceId = currentDevice?.id ?? ""
         let isHADevice = store?.deviceBackend(for: deviceId) == .homeAssistant
         let matchesHAOrigin = store.map {
             HAPlaintextConsent.matchesServerOrigin(targetURL, serverBaseURL: $0.serverURLString)
@@ -1651,6 +1702,7 @@ struct CameraLivePanelView: View {
                         isMuted: controller.isMuted,
                         allowsLoopback: controller.streamAllowsLoopback
                     ) { available in
+                        guard controller.streamSource == .hls(url) else { return }
                         controller.updateActiveStreamAudioAvailable(available)
                     }
                 }
