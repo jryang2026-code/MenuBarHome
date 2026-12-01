@@ -82,12 +82,16 @@ exec bash \"\$(git rev-parse --show-toplevel)/scripts/hooks/${hook_name}\" \"\$@
     done
 }
 
-install_git_hooks
+[ "${CHECK_SH_LIB_ONLY:-0}" = "1" ] || install_git_hooks
+
+has_rg() {
+    [ "${CHECK_SH_DISABLE_RG:-0}" != "1" ] && command -v rg >/dev/null 2>&1
+}
 
 search_matches() {
     local pattern="$1"
     shift
-    if command -v rg >/dev/null 2>&1; then
+    if has_rg; then
         rg -n --glob '!**/node_modules/**' --glob '!**/target/**' --glob '!**/dist/**' "$pattern" "$@"
     else
         grep -rnE --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist "$pattern" "$@"
@@ -97,7 +101,7 @@ search_matches() {
 search_quiet() {
     local pattern="$1"
     shift
-    if command -v rg >/dev/null 2>&1; then
+    if has_rg; then
         rg -q "$pattern" "$@"
     else
         grep -qE "$pattern" "$@"
@@ -107,10 +111,19 @@ search_quiet() {
 search_files() {
     local pattern="$1"
     shift
-    if command -v rg >/dev/null 2>&1; then
+    if has_rg; then
         rg -l --glob '!**/node_modules/**' --glob '!**/target/**' --glob '!**/dist/**' "$pattern" "$@"
     else
         grep -rlE --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist "$pattern" "$@"
+    fi
+}
+
+check_return_tuple_await() {
+    local target="${1:-Sources}"
+    if has_rg; then
+        rg -nU 'return \([^;{}]*\bawait\b' "$target"
+    else
+        search_matches 'return \([^;{}]*\bawait\b' "$target"
     fi
 }
 
@@ -190,6 +203,13 @@ check_git_identity() {
     return 0
 }
 
+if [ "${CHECK_SH_LIB_ONLY:-0}" = "1" ]; then
+    if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+        return 0
+    fi
+    exit 0
+fi
+
 echo "🔍 检查是否存在硬编码 JWT / 密钥 / 个人局域网地址泄露..."
 check_secret_leaks
 check_git_identity
@@ -213,12 +233,7 @@ for f in $(search_files 'UNUserNotificationCenter\.current\(\)' Sources || true)
     fi
 done
 
-if command -v rg >/dev/null 2>&1; then
-    if rg -nU 'return \([^;{}]*\bawait\b' Sources; then
-        echo "❌ 请勿在 return 元组字面量内直接内联 await（Swift 6.4 -O 协程分片优化会消除元组首字段写入导致 EXC_BAD_ACCESS），请先用 let 变量接收 await 结果再构造返回值！"
-        exit 1
-    fi
-elif search_matches 'return \([^)]*\bawait\b' Sources; then
+if check_return_tuple_await Sources; then
     echo "❌ 请勿在 return 元组字面量内直接内联 await（Swift 6.4 -O 协程分片优化会消除元组首字段写入导致 EXC_BAD_ACCESS），请先用 let 变量接收 await 结果再构造返回值！"
     exit 1
 fi
@@ -333,6 +348,7 @@ run_script_self_tests() {
         run_clean_env bash scripts/test_nas_setup.sh
         run_clean_env "$PYTHON_BIN" scripts/test_pr_ready.py
     fi
+    run_clean_env bash scripts/test_check_lint.sh
 }
 
 if [ "$RUN_SCRIPT_TESTS" = "1" ]; then
