@@ -2877,6 +2877,44 @@
       ]
     },
     {
+      "name": "MBH-03 room alias: 浴室 and 卫生间 stay interchangeable inside longer room names",
+      "devices": [
+        {
+          "id": "dev_bath_light",
+          "name": "吸顶灯",
+          "roomId": "bath_1f",
+          "roomName": "一楼卫生间",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_bath_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        }
+      ],
+      "cases": [
+        {
+          "utterance": "打开浴室灯",
+          "expected": [
+            { "targetId": "dev_bath_light", "kind": "power", "value": true }
+          ]
+        },
+        {
+          "utterance": "turn on bathroom light",
+          "expected": [
+            { "targetId": "dev_bath_light", "kind": "power", "value": true }
+          ]
+        }
+      ]
+    },
+    {
       "name": "MBH-16 fan speed matching avoids compound presets via LocalIntentParser",
       "devices": [
         {

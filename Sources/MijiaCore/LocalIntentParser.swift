@@ -108,6 +108,10 @@ public enum LocalIntentParser {
         "卫生间": ["卫生间", "浴室"], "浴室": ["浴室", "卫生间"]
     ]
 
+    /// Bedroom words name different rooms that contain each other's text (小卧室 contains 卧室), so as an
+    /// alias they match a whole room name only. 浴室 and 卫生间 name the same room and stay substrings.
+    private static let wholeNameRoomAliases: Set<String> = ["卧室", "主卧", "次卧", "小卧室"]
+
     private static let fillers: Set<String> = [
         "请", "帮我", "帮忙", "麻烦", "给我", "把", "将", "给", "一下", "一点", "一些",
         "吧", "了", "的", "呢", "啊", "呀", "都", "里", "模式",
@@ -713,7 +717,7 @@ public enum LocalIntentParser {
         let matched = devices.filter { dev in
             let room = toSimplifiedChinese(dev.roomName)
             return aliases.contains { alias in
-                alias == normWord ? room.contains(alias) : room == alias
+                alias == normWord || !wholeNameRoomAliases.contains(alias) ? room.contains(alias) : room == alias
             }
         }
         guard !matched.isEmpty else { return [] }

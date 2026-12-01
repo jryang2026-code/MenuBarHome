@@ -96,6 +96,12 @@ export const CN_ROOM_ALIASES: Readonly<Record<string, readonly string[]>> = {
   卫生间: ["卫生间", "浴室"], 浴室: ["浴室", "卫生间"],
 };
 
+/**
+ * Bedroom words name different rooms that contain each other's text (小卧室 contains 卧室), so as an
+ * alias they match a whole room name only. 浴室 and 卫生间 name the same room and stay substrings.
+ */
+const CN_WHOLE_NAME_ROOM_ALIASES: ReadonlySet<string> = new Set(["卧室", "主卧", "次卧", "小卧室"]);
+
 export const CN_FILLERS = [
   "请", "帮我", "帮忙", "麻烦", "给我", "把", "将", "给", "一下", "一点", "一些",
   "吧", "了", "的", "呢", "啊", "呀", "都", "里", "模式",
@@ -407,7 +413,9 @@ export function chineseRoomDeviceIds(
   const aliases = CN_ROOM_ALIASES[normWord] ?? [normWord];
   const matched = devices.filter((dev) => {
     const room = toSimplifiedChinese(dev.roomName);
-    return aliases.some((a) => (a === normWord ? room.includes(a) : room === a));
+    return aliases.some((a) =>
+      a === normWord || !CN_WHOLE_NAME_ROOM_ALIASES.has(a) ? room.includes(a) : room === a,
+    );
   });
   if (matched.length === 0) return [];
   const resolved = disambiguateRoomDevices(matched, panelRoom);
