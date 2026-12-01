@@ -407,7 +407,7 @@ export function chineseRoomDeviceIds(
   const aliases = CN_ROOM_ALIASES[normWord] ?? [normWord];
   const matched = devices.filter((dev) => {
     const room = toSimplifiedChinese(dev.roomName);
-    return aliases.some((a) => room.includes(a));
+    return aliases.some((a) => (a === normWord ? room.includes(a) : room === a));
   });
   if (matched.length === 0) return [];
   const resolved = disambiguateRoomDevices(matched, panelRoom);

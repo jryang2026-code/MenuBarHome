@@ -2658,6 +2658,299 @@
           "expectedReply": "已关闭台灯"
         }
       ]
+    },
+    {
+      "name": "MBH-03 room alias: only 小卧室 must not match 主卧 or master bedroom",
+      "devices": [
+        {
+          "id": "dev_small_bedroom_light",
+          "name": "小卧室吸顶灯",
+          "roomId": "small_bedroom",
+          "roomName": "小卧室",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_small_bedroom_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        }
+      ],
+      "cases": [
+        {
+          "utterance": "打开主卧灯",
+          "expected": null
+        },
+        {
+          "utterance": "turn on master bedroom light",
+          "expected": null
+        }
+      ]
+    },
+    {
+      "name": "MBH-03 room alias: 主卧 and 小卧室 hits only 主卧 for 主卧 and master bedroom",
+      "devices": [
+        {
+          "id": "dev_master_light",
+          "name": "主卧吸顶灯",
+          "roomId": "master_bedroom",
+          "roomName": "主卧",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_master_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        },
+        {
+          "id": "dev_small_bedroom_light",
+          "name": "小卧室吸顶灯",
+          "roomId": "small_bedroom",
+          "roomName": "小卧室",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_small_bedroom_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        }
+      ],
+      "cases": [
+        {
+          "utterance": "打开主卧灯",
+          "expected": [
+            { "targetId": "dev_master_light", "kind": "power", "value": true }
+          ]
+        },
+        {
+          "utterance": "turn on master bedroom light",
+          "expected": [
+            { "targetId": "dev_master_light", "kind": "power", "value": true }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MBH-03 room alias: only 卧室 matches 主卧 and master bedroom by equality",
+      "devices": [
+        {
+          "id": "dev_generic_bedroom_light",
+          "name": "卧室吸顶灯",
+          "roomId": "bedroom",
+          "roomName": "卧室",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_generic_bedroom_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        }
+      ],
+      "cases": [
+        {
+          "utterance": "打开主卧灯",
+          "expected": [
+            { "targetId": "dev_generic_bedroom_light", "kind": "power", "value": true }
+          ]
+        },
+        {
+          "utterance": "turn on master bedroom light",
+          "expected": [
+            { "targetId": "dev_generic_bedroom_light", "kind": "power", "value": true }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MBH-03 room alias: spoken room and direct translation keep substring matching",
+      "devices": [
+        {
+          "id": "dev_master_suite_light",
+          "name": "主卧室吸顶灯",
+          "roomId": "master_suite",
+          "roomName": "主卧室",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_master_suite_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        },
+        {
+          "id": "dev_small_bedroom_light",
+          "name": "小卧室吸顶灯",
+          "roomId": "small_bedroom",
+          "roomName": "小卧室",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_small_bedroom_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        },
+        {
+          "id": "dev_first_floor_living_light",
+          "name": "一楼客厅吸顶灯",
+          "roomId": "living_1f",
+          "roomName": "一楼客厅",
+          "model": "yeelink.light.ceiling20",
+          "isOnline": true,
+          "kind": {
+            "kind": "light",
+            "entityId": "miot:dev_first_floor_living_light:2",
+            "isOn": false,
+            "brightnessPercent": 80,
+            "colorTempKelvin": 4000,
+            "minKelvin": 2700,
+            "maxKelvin": 6500,
+            "currentEffect": null,
+            "availableEffects": []
+          }
+        }
+      ],
+      "cases": [
+        {
+          "utterance": "打开主卧灯",
+          "expected": [
+            { "targetId": "dev_master_suite_light", "kind": "power", "value": true }
+          ]
+        },
+        {
+          "utterance": "turn on master bedroom light",
+          "expected": [
+            { "targetId": "dev_master_suite_light", "kind": "power", "value": true }
+          ]
+        },
+        {
+          "utterance": "打开客厅灯",
+          "expected": [
+            { "targetId": "dev_first_floor_living_light", "kind": "power", "value": true }
+          ]
+        },
+        {
+          "utterance": "turn on living room light",
+          "expected": [
+            { "targetId": "dev_first_floor_living_light", "kind": "power", "value": true }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "MBH-16 fan speed matching avoids compound presets via LocalIntentParser",
+      "devices": [
+        {
+          "id": "dev_compound_high_fan",
+          "name": "客厅风扇",
+          "roomId": "living",
+          "roomName": "客厅",
+          "model": "dmaker.fan.p5",
+          "isOnline": true,
+          "kind": {
+            "kind": "fan",
+            "entityId": "fan.living_high",
+            "isOn": true,
+            "percentage": null,
+            "presetMode": "Medium-High",
+            "availablePresetModes": ["Medium-High", "High Speed"],
+            "isOscillating": false
+          }
+        },
+        {
+          "id": "dev_compound_low_fan",
+          "name": "书房风扇",
+          "roomId": "study",
+          "roomName": "书房",
+          "model": "dmaker.fan.p5",
+          "isOnline": true,
+          "kind": {
+            "kind": "fan",
+            "entityId": "fan.study_low",
+            "isOn": true,
+            "percentage": null,
+            "presetMode": "Medium-Low",
+            "availablePresetModes": ["Medium-Low", "Low Speed"],
+            "isOscillating": false
+          }
+        }
+      ],
+      "cases": [
+        {
+          "utterance": "客厅风扇最大风",
+          "expected": [
+            { "targetId": "dev_compound_high_fan", "kind": "fanSpeed", "value": "High Speed" }
+          ]
+        },
+        {
+          "utterance": "living room fan max speed",
+          "expected": [
+            { "targetId": "dev_compound_high_fan", "kind": "fanSpeed", "value": "High Speed" }
+          ]
+        },
+        {
+          "utterance": "书房风扇低档",
+          "expected": [
+            { "targetId": "dev_compound_low_fan", "kind": "fanSpeed", "value": "Low Speed" }
+          ]
+        }
+      ]
     }
+  ],
+  "fanSpeedMatchCases": [
+    { "raw": "最大", "options": ["Medium-High", "High"], "expected": "High" },
+    { "raw": "max", "options": ["Medium-High", "High"], "expected": "High" },
+    { "raw": "高", "options": ["Medium-High", "High"], "expected": "High" },
+    { "raw": "Medium-High", "options": ["Medium-High", "High"], "expected": "Medium-High" },
+    { "raw": "高", "options": ["Medium-High", "High Speed"], "expected": "High Speed" },
+    { "raw": "中", "options": ["Low", "Medium", "High"], "expected": "Medium" },
+    { "raw": "中", "options": ["Medium-Low", "Medium", "Medium-High"], "expected": "Medium" },
+    { "raw": "低", "options": ["Medium-Low", "Low"], "expected": "Low" },
+    { "raw": "低", "options": ["Medium-Low", "Low Speed"], "expected": "Low Speed" },
+    { "raw": "中", "options": ["Auto", "Sleep", "Favorite"], "expected": null },
+    { "raw": "medium", "options": ["Auto", "Sleep", "Favorite"], "expected": null },
+    { "raw": "normal", "options": ["Low", "Medium", "High"], "expected": null },
+    { "raw": "med", "options": ["Low", "Medium", "High"], "expected": null },
+    { "raw": "高", "options": ["Auto", "Level1", "Level2", "Level3"], "expected": "Level3" },
+    { "raw": "中", "options": ["Auto", "Level1", "Level2", "Level3", "Level4"], "expected": "Level3" }
   ]
 }

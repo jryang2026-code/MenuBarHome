@@ -79,21 +79,27 @@ const FAN_NON_LEVEL_HINTS = [
 export function matchFanSpeed(raw: string, options: readonly string[]): string | null {
   const wanted = raw.trim();
   if (!wanted || options.length === 0) return null;
-  const exact = options.find((opt) => opt.toLowerCase() === wanted.toLowerCase());
+  const lowered = wanted.toLowerCase();
+  const exact = options.find((opt) => opt.trim().toLowerCase() === lowered);
   if (exact !== undefined) return exact;
 
-  const lowered = wanted.toLowerCase();
   const levelEntry = FAN_SPOKEN_LEVELS.find(([, words]) =>
     words.some((w) => lowered === w || lowered.startsWith(w)),
   );
   if (!levelEntry) return null;
   const level = levelEntry[0];
   const hints = FAN_OPTION_HINTS[level];
-  const named = options.find((opt) => {
-    const optLower = opt.toLowerCase();
-    return hints.some((h) => optLower.includes(h));
+  const exactHint = options.find((opt) => hints.includes(opt.trim().toLowerCase()));
+  if (exactHint !== undefined) return exactHint;
+
+  const otherHints = (Object.entries(FAN_OPTION_HINTS) as Array<[FanSpeedLevel, readonly string[]]>)
+    .filter(([key]) => key !== level)
+    .flatMap(([, list]) => list);
+  const exclusive = options.find((opt) => {
+    const optLower = opt.trim().toLowerCase();
+    return hints.some((h) => optLower.includes(h)) && !otherHints.some((h) => optLower.includes(h));
   });
-  if (named !== undefined) return named;
+  if (exclusive !== undefined) return exclusive;
 
   const levels = options.filter((opt) => {
     const optLower = opt.toLowerCase();
@@ -132,6 +138,19 @@ const LIGHT_EFFECT_ALIASES: Readonly<Record<string, string>> = {
   日光: "Day",
   日光模式: "Day",
 };
+
+function climateResumeMode(hvacMode: string, availableModes: readonly string[]): string {
+  const current = hvacMode.trim();
+  if (current && current !== "off" && current !== "unknown" && current !== "unavailable") {
+    return current;
+  }
+  return (
+    availableModes.find((mode) => {
+      const normalized = mode.trim();
+      return normalized.length > 0 && normalized !== "off" && normalized !== "unknown" && normalized !== "unavailable";
+    }) ?? "heat"
+  );
+}
 
 export const IntentValidator = {
   normalize(op: IntentOperation, device: SmartDevice): IntentOperation | null {
@@ -307,7 +326,14 @@ export const IntentValidator = {
         if (k.kind === "climate")
           return k.powerWritable === false
             ? []
-            : [{ kind: "setClimatePower", entityId: k.entityId, isOn: op.isOn, resumeMode: "cool" }];
+            : [
+                {
+                  kind: "setClimatePower",
+                  entityId: k.entityId,
+                  isOn: op.isOn,
+                  resumeMode: climateResumeMode(k.hvacMode, k.availableModes),
+                },
+              ];
         if (k.kind === "fan")
           return k.powerWritable === false ? [] : [{ kind: "setFanPower", entityId: k.entityId, isOn: op.isOn }];
         if (k.kind === "plug") {
@@ -845,19 +871,24 @@ function bareCategoryOutcome(
   }
 }
 
-const EN_ROOM_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  "master bedroom": ["主卧", "卧室", "master bedroom", "master"],
-  "second bedroom": ["次卧", "小卧室", "second bedroom", "guest"],
-  "guest room": ["次卧", "小卧室", "guest room"],
-  "living room": ["客厅", "living room", "living"],
-  "dining room": ["餐厅", "dining room", "dining"],
-  "study room": ["书房", "study"],
-  study: ["书房", "study"],
-  bedroom: ["卧室", "主卧", "bedroom"],
-  kitchen: ["厨房", "kitchen"],
-  balcony: ["阳台", "balcony"],
-  bathroom: ["卫生间", "浴室", "bathroom", "bath"],
-  entryway: ["玄关", "entryway", "entry"],
+interface EnglishRoomAlias {
+  readonly substring: readonly string[];
+  readonly exact: readonly string[];
+}
+
+const EN_ROOM_ALIASES: Readonly<Record<string, EnglishRoomAlias>> = {
+  "master bedroom": { substring: ["主卧", "master bedroom"], exact: ["卧室", "master"] },
+  "second bedroom": { substring: ["次卧", "小卧室", "second bedroom"], exact: ["guest"] },
+  "guest room": { substring: ["次卧", "小卧室", "guest room"], exact: [] },
+  "living room": { substring: ["客厅", "living room"], exact: ["living"] },
+  "dining room": { substring: ["餐厅", "dining room"], exact: ["dining"] },
+  "study room": { substring: ["书房", "study room", "study"], exact: [] },
+  study: { substring: ["书房", "study"], exact: [] },
+  bedroom: { substring: ["卧室", "bedroom"], exact: ["主卧"] },
+  kitchen: { substring: ["厨房", "kitchen"], exact: [] },
+  balcony: { substring: ["阳台", "balcony"], exact: [] },
+  bathroom: { substring: ["卫生间", "浴室", "bathroom"], exact: ["bath"] },
+  entryway: { substring: ["玄关", "entryway"], exact: ["entry"] },
 };
 
 const EN_SCOPE_WORDS = [
@@ -1458,11 +1489,22 @@ export const LocalIntentParser = {
 
     const roomDeviceIds = new Set<string>();
     for (const key of matchedRoomKeys) {
-      const aliases = EN_ROOM_ALIASES[key] ?? [key];
-      const matched = devices.filter((dev) => {
-        const rLower = dev.roomName.toLowerCase();
-        return aliases.some((a) => rLower === a.toLowerCase() || rLower.includes(a.toLowerCase()));
+      const normKey = toSimplifiedChinese(key).toLowerCase();
+      const alias = EN_ROOM_ALIASES[key] ?? { substring: [normKey], exact: [] };
+      const exact = devices.filter((dev) => {
+        const rNorm = toSimplifiedChinese(dev.roomName).toLowerCase();
+        return alias.substring.some((a) => rNorm === a);
       });
+      const matched =
+        exact.length > 0
+          ? exact
+          : devices.filter((dev) => {
+              const rNorm = toSimplifiedChinese(dev.roomName).toLowerCase();
+              return (
+                alias.substring.some((a) => rNorm.includes(a)) ||
+                alias.exact.some((a) => rNorm === a)
+              );
+            });
       if (matched.length > 0) {
         const resolved = disambiguateRoomDevices(matched, panelRoom);
         if (resolved.length === 0) return null;

@@ -582,14 +582,29 @@ public enum FanSpeedMatcher {
     public static func match(_ raw: String, in options: [String]) -> String? {
         let wanted = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty, !options.isEmpty else { return nil }
-        if let exact = options.first(where: { $0.caseInsensitiveCompare(wanted) == .orderedSame }) { return exact }
+        if let exact = options.first(where: {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wanted) == .orderedSame
+        }) {
+            return exact
+        }
 
         let lowered = wanted.lowercased()
         guard let level = spoken.first(where: { $0.1.contains(where: { lowered == $0 || lowered.hasPrefix($0) }) })?.0 else {
             return nil
         }
-        if let named = options.first(where: { opt in optionHints[level]!.contains { opt.lowercased().contains($0) } }) {
-            return named
+        let hints = optionHints[level]!
+        if let exactHint = options.first(where: { opt in
+            hints.contains(opt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }) {
+            return exactHint
+        }
+        let otherHints = optionHints.filter { $0.key != level }.flatMap(\.value)
+        if let exclusive = options.first(where: { opt in
+            let optLower = opt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return hints.contains(where: { optLower.contains($0) })
+                && !otherHints.contains(where: { optLower.contains($0) })
+        }) {
+            return exclusive
         }
         let levels = options.filter { opt in !nonLevelHints.contains { opt.lowercased().contains($0) } }
         guard !levels.isEmpty else { return nil }
