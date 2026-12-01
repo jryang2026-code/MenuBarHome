@@ -571,4 +571,48 @@ struct CredentialVaultTests {
         #expect(legacy.remaining.isEmpty)
         #expect(Set(legacy.deletedAccounts) == Set(initialLegacy.keys))
     }
+
+    @Test("Pending legacy adoption yields to a vault another instance wrote", arguments: 0..<3)
+    func pendingLegacyAdoptionMergesOverVaultWrittenByAnotherInstance(write: Int) throws {
+        let storage = MemoryVaultStorage()
+        storage.writeSucceeds = false
+        let legacy = MemoryLegacyItems(["ha_access_token": Data("old".utf8)])
+        let stale = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+        #expect(stale.lookup("ha_access_token") == .value(Data("old".utf8)))
+
+        storage.writeSucceeds = true
+        let other = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+        try #require(other.setAll(["ha_access_token": Data("new".utf8), "other": Data("keep".utf8)]))
+
+        switch write {
+        case 0: #expect(stale.setAll(["assistant": Data("x".utf8)]))
+        case 1: #expect(stale.insertIfMissing(Data("x".utf8), for: "assistant"))
+        default: #expect(stale.mutateSlot("assistant") { _ in .replace(Data("x".utf8)) } == .updated)
+        }
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("new".utf8),
+            "other": Data("keep".utf8),
+            "assistant": Data("x".utf8),
+        ])
+        #expect(stale.lookup("ha_access_token") == .value(Data("new".utf8)))
+    }
+
+    @Test("Pending legacy adoption writes and deletes nothing while the vault cannot be read")
+    func pendingLegacyAdoptionFailsClosedWhenVaultIsUnreadable() {
+        for failure in [CredentialVault.Storage.ReadResult.unavailable, .found(Data("not-a-vault".utf8))] {
+            let storage = MemoryVaultStorage()
+            storage.writeSucceeds = false
+            let legacy = MemoryLegacyItems(["ha_access_token": Data("old".utf8)])
+            let vault = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+            #expect(vault.lookup("ha_access_token") == .value(Data("old".utf8)))
+
+            storage.writeSucceeds = true
+            storage.readResult = failure
+            #expect(!vault.setAll(["assistant": Data("x".utf8)]))
+            #expect(!vault.insertIfMissing(Data("x".utf8), for: "assistant"))
+            #expect(vault.mutateSlot("assistant") { _ in .replace(Data("x".utf8)) } == .unavailable)
+            #expect(storage.rawBlob == nil)
+            #expect(legacy.deletedAccounts.isEmpty)
+        }
+    }
 }

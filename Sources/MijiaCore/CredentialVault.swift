@@ -362,7 +362,22 @@ public final class CredentialVault: @unchecked Sendable {
         let wasLoaded: Bool = if case .loaded = state { true } else { false }
         guard let writable = itemsForWriteUnlocked(retryingUnavailable: retryingUnavailable) else { return nil }
         completedLegacyAccounts = writable.legacyAccounts
-        guard wasLoaded, completedLegacyAccounts.isEmpty else { return writable.items }
+        if !completedLegacyAccounts.isEmpty {
+            // Another instance may have written the vault since this one read the legacy items. The
+            // legacy snapshot is the base only while there is still no vault.
+            switch storage.read() {
+            case .found(let blob):
+                completedLegacyAccounts = []
+                guard let fresh = Self.decode(blob) else { state = .unavailable; return nil }
+                state = .loaded(fresh)
+                return fresh
+            case .notFound:
+                return writable.items
+            case .unavailable:
+                return nil
+            }
+        }
+        guard wasLoaded else { return writable.items }
         switch storage.read() {
         case .found(let blob):
             guard let fresh = Self.decode(blob) else { state = .unavailable; return nil }
