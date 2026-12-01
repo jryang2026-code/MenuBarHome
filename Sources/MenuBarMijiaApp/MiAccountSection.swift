@@ -344,9 +344,12 @@ public struct MiAccountSection: View {
     @ViewBuilder
     private func accountStatusLine(isEnabled: Bool, disconnectReason: String?, expiryState: MiSessionExpiryState) -> some View {
         if !isEnabled {
-            Text(L10n.tr("连接已停用", "Connection turned off"))
+            Text(store.isCorruptDisabledConnectionsDiagnostic
+                 ? L10n.tr("停用记录损坏，已暂停连接；点「启用连接」可仅恢复此连接", "Disable record is damaged; click Turn On Connection to recover only this connection")
+                 : L10n.tr("连接已停用", "Connection turned off"))
                 .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(store.isCorruptDisabledConnectionsDiagnostic ? .orange : DesignTokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         } else if let reason = disconnectReason {
             Text(reason)
                 .font(.system(size: DesignTokens.TypeSize.caption))

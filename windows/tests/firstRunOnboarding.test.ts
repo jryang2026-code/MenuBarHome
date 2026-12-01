@@ -302,6 +302,193 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     app.dispose();
   });
 
+  it("refuses corrupt disabledConnections recovery when credentials, settings, or account index are incomplete, supports 1.4.x legacy recovery and write-failure safety (#620)", async () => {
+    const haUrl = "http://192.168.1.9:8123";
+    const sessX = { userId: "10086", cUserId: "c1", passToken: "p1", serviceToken: "s1", ssecurity: "k1", region: "cn" };
+    const sessY = { userId: "20086", cUserId: "c2", passToken: "p2", serviceToken: "s2", ssecurity: "k2", region: "cn" };
+    const acctX = makeMiAccount(sessX), acctY = makeMiAccount(sessY);
+    const indexJson = JSON.stringify([acctX, acctY].map(({ id, slotId, region, maskedUserId }) => ({ id, slotId, region, maskedUserId })));
+    const vaultMap = new Map([
+      ["mi_session", serializeMiSession(sessX)],
+      [`mi_session_${acctX.slotId}`, serializeMiSession(sessX)],
+      [`mi_session_${acctY.slotId}`, serializeMiSession(sessY)],
+      ["ha_token", "tok"],
+    ]);
+    let failGetKeys = new Set<string>();
+    let listSlotsResult: string[] | null = [acctX.slotId, acctY.slotId];
+    let gen = 0;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {
+        invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
+          if (cmd === "secure_store_get") {
+            const name = String(args["name"] ?? "");
+            if (failGetKeys.has(name)) throw new Error(`vault_read_failed:${name}`);
+            return vaultMap.get(name) ?? null;
+          }
+          if (cmd === "secure_store_list_mi_account_slots") return listSlotsResult;
+          if (cmd === "ha_set_connection") return ++gen;
+          return null;
+        },
+      },
+    });
+
+    const mountApp = async () => {
+      const app = new MenuMijiaWindowsApp(el("#app"));
+      await app.initialCredentialsReady;
+      return app;
+    };
+
+    // 1. Legacy 1.4.x capabilitySelection.v1 corrupt -> enabling X writes disabledConnections.v1, backs up raw, relaunch reads new key.
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", indexJson);
+    localStorage.setItem(CAPABILITY_SELECTION_STORAGE_KEY, "{broken-1.4x");
+    const legacyApp = await mountApp();
+    await getHostMiAccountsStore(legacyApp).load();
+    assert.equal((await setMiAccountEnabledOnHost(legacyApp, acctX.id, true)).status, "applied");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), "{broken-1.4x");
+    assert.ok(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY));
+    assert.equal(isHostMiSessionEnabled(legacyApp, sessX), true);
+    assert.equal(isHostMiSessionEnabled(legacyApp, sessY), false);
+    assert.equal(isHostHaEnabled(legacyApp), false);
+    legacyApp.dispose();
+
+    const relaunched = await mountApp();
+    assert.equal(relaunched.identityMigrationDiagnostic, null);
+    assert.equal(isHostMiSessionEnabled(relaunched, sessX), true);
+    assert.equal(isHostMiSessionEnabled(relaunched, sessY), false);
+    assert.equal(isHostHaEnabled(relaunched), false);
+    relaunched.dispose();
+
+    // 2. Credential vault read failure (load failed + diagnostic) refuses both Mi and HA recovery, raw untouched.
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "homeAssistant", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", indexJson);
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, "{corrupt-vault");
+    failGetKeys = new Set(["mi_session", "ha_token"]);
+    const vaultFailApp = await mountApp();
+    vaultFailApp.settings.haToken = "tok";
+    assert.equal(vaultFailApp.credentialVault.didLastCredentialLoadFail(), true);
+    assert.equal((await setHaConnectionEnabledOnHost(vaultFailApp, true)).status, "blocked");
+    assert.equal((await setMiAccountEnabledOnHost(vaultFailApp, acctX.id, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-vault");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), null);
+    assert.match(vaultFailApp.replyBanner?.text ?? "", /凭据|credentials/i);
+    vaultFailApp.dispose();
+
+    // 3. Primary session read failure refuses recovery even when vault.load() previously succeeded.
+    failGetKeys = new Set();
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", indexJson);
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, "{corrupt-primary");
+    const primaryFailApp = await mountApp();
+    failGetKeys = new Set(["mi_session"]);
+    await getHostMiAccountsStore(primaryFailApp).load();
+    assert.equal(primaryFailApp.credentialVault.didLastPrimaryMiSessionReadFail(), true);
+    assert.equal((await setHaConnectionEnabledOnHost(primaryFailApp, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-primary");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), null);
+    primaryFailApp.dispose();
+
+    // 4. Secondary slot read failure / partial read refuses recovery; once slot heals, single re-read recovers with all accounts disabled except chosen HA.
+    failGetKeys = new Set();
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", indexJson);
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, "{corrupt-partial");
+    const partialApp = await mountApp();
+    failGetKeys = new Set([`mi_session_${acctY.slotId}`]);
+    await getHostMiAccountsStore(partialApp).load();
+    assert.equal(getHostMiAccountsStore(partialApp).getAccountsReadState(), "partial");
+    assert.equal((await setHaConnectionEnabledOnHost(partialApp, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-partial");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), null);
+
+    // Slot heals -> re-reads once on partial and recovers safely keeping both X and Y disabled.
+    failGetKeys = new Set();
+    assert.equal((await setHaConnectionEnabledOnHost(partialApp, true)).status, "applied");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), "{corrupt-partial");
+    assert.equal(isHostHaEnabled(partialApp), true);
+    assert.equal(isHostMiSessionEnabled(partialApp, sessX), false);
+    assert.equal(isHostMiSessionEnabled(partialApp, sessY), false);
+    partialApp.dispose();
+
+    // 5. Corrupt account index refuses recovery and leaves corrupt index & corrupt disable key untouched.
+    failGetKeys = new Set();
+    listSlotsResult = [acctX.slotId, acctY.slotId];
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", "{bad-index");
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, "{corrupt-idx");
+    const badIndexApp = await mountApp();
+    assert.equal((await setMiAccountEnabledOnHost(badIndexApp, acctX.id, true)).status, "blocked");
+    assert.equal((await setHaConnectionEnabledOnHost(badIndexApp, true)).status, "blocked");
+    assert.equal(localStorage.getItem("menumijia.windows.miAccountsIndex.v1"), "{bad-index");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
+    assert.equal(localStorage.getItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`), null);
+
+    // 6. Settings read error, other identity diagnostic, corrupt connectionRemoval, and write failure all refuse without corrupting raw.
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", indexJson);
+    await getHostMiAccountsStore(badIndexApp).load();
+    const origLoaded = badIndexApp.loadedSettings;
+    badIndexApp.loadedSettings = { ...origLoaded, settingsReadError: "corrupt_settings_storage" };
+    assert.equal((await setMiAccountEnabledOnHost(badIndexApp, acctX.id, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
+    badIndexApp.loadedSettings = origLoaded;
+
+    badIndexApp.identityMigrationDiagnostic = "partial_mi_accounts_vault";
+    assert.equal((await setMiAccountEnabledOnHost(badIndexApp, acctX.id, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
+    badIndexApp.identityMigrationDiagnostic = "corrupt_capability_selection_storage";
+
+    localStorage.setItem("menumijia.windows.connectionRemoval.v1", "{bad-removal");
+    assert.equal((await setMiAccountEnabledOnHost(badIndexApp, acctX.id, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
+    localStorage.removeItem("menumijia.windows.connectionRemoval.v1");
+
+    // Non-recovery mutations (disable, removal, retry, auto-migration) and write failure all leave raw untouched.
+    assert.equal(writeMiAccountSelectionMutation({ storage: localStorage, mutate: (p) => ({ ...p, disabledAccountIds: [...p.disabledAccountIds, acctX.id] }) }), false);
+    assert.equal(resolveMiAccountSelectionState({ storage: localStorage, accounts: [acctX, acctY], haBaseURL: haUrl, haToken: "tok", dualSourceEnabled: true, hasExistingPreferences: true }).persistIfMigrationReady(), false);
+    await badIndexApp.retryIdentityMigration();
+    assert.equal(badIndexApp.identityMigrationDiagnostic, "corrupt_capability_selection_storage");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
+
+    const origSetItem = localStorage.setItem.bind(localStorage);
+    for (const failKey of [`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`, DISABLED_CONNECTIONS_STORAGE_KEY]) {
+      Object.defineProperty(localStorage, "setItem", {
+        configurable: true,
+        writable: true,
+        value: (k: string, v: string) => {
+          if (k === failKey) throw new Error("QuotaExceeded");
+          origSetItem(k, v);
+        },
+      });
+      try {
+        assert.equal((await setMiAccountEnabledOnHost(badIndexApp, acctX.id, true)).status, "blocked");
+        assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
+      } finally {
+        Object.defineProperty(localStorage, "setItem", { configurable: true, writable: true, value: origSetItem });
+        localStorage.removeItem(`${DISABLED_CONNECTIONS_STORAGE_KEY}.unreadable`);
+      }
+    }
+    badIndexApp.dispose();
+
+    // 7. Normal (non-corrupt) disable/enable path stays unaffected even with credential_vault_read_failed or partial accounts.
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem("menumijia.windows.miAccountsIndex.v1", indexJson);
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, JSON.stringify({ schemaVersion: 1, migrationComplete: true, disabledMiAccountIds: [acctX.id] }));
+    const normalApp = await mountApp();
+    failGetKeys = new Set([`mi_session_${acctY.slotId}`]);
+    await getHostMiAccountsStore(normalApp).load();
+    normalApp.identityMigrationDiagnostic = "credential_vault_read_failed";
+    assert.equal((await setMiAccountEnabledOnHost(normalApp, acctX.id, true)).status, "applied");
+    assert.equal(isHostMiSessionEnabled(normalApp, sessX), true);
+    normalApp.dispose();
+  });
+
   it("keeps healthy accounts and HA usable on partial_mi_accounts_vault and credential_vault_read_failed without sealing migration", async () => {
     const haUrl = "http://192.168.1.9:8123", haScope = `ha:${haUrl}`;
     const sessA = { userId: "10086", cUserId: "c1", passToken: "p1", serviceToken: "s1", ssecurity: "k1", region: "cn" };

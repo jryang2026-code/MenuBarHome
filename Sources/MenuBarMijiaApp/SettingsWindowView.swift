@@ -1601,12 +1601,11 @@ private struct ConnectionSettingsTab: View {
                 .foregroundStyle(DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             } else if !isEnabled {
-                Text(L10n.tr(
-                    "已停用，配置与历史已保留",
-                    "Turned off; settings and history are kept"
-                ))
+                Text(store.isCorruptDisabledConnectionsDiagnostic
+                    ? L10n.tr("停用记录损坏，已暂停连接；点「启用连接」可仅恢复此连接", "Disable record is damaged; click Turn On Connection to recover only this connection")
+                    : L10n.tr("已停用，配置与历史已保留", "Turned off; settings and history are kept"))
                 .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
+                .foregroundStyle(store.isCorruptDisabledConnectionsDiagnostic ? .orange : DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }

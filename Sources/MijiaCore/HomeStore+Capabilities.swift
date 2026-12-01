@@ -78,9 +78,10 @@ extension HomeStore {
 
     @discardableResult
     func updateDisabledConnections(
+        recoverFromCorrupt: (disabledConnections: Set<ConnectionSourceKind>, disabledScopes: Set<String>)? = nil,
         _ mutate: (inout Set<ConnectionSourceKind>, inout Set<String>) -> Void
     ) -> Bool {
-        let result = ConnectionDisableStore.update(defaults: userDefaults, mutate)
+        let result = ConnectionDisableStore.update(defaults: userDefaults, recoverFromCorrupt: recoverFromCorrupt, mutate)
         if result.succeeded {
             if explicitlyDisabledConnections != result.disabledConnections
                 || explicitlyDisabledScopes != result.disabledScopes {
@@ -96,6 +97,51 @@ extension HomeStore {
         ConnectionDisableStore.canPersist(defaults: userDefaults)
     }
 
+    public var isCorruptDisabledConnectionsDiagnostic: Bool {
+        identityMigrationDiagnostic == "corrupt_disabled_connections" || identityMigrationDiagnostic == "corrupt_capability_selection"
+    }
+
+    private func corruptRecoveryBaseline(
+        enablingMiAccountId: String? = nil, enablingHA: Bool = false
+    ) -> (disabledConnections: Set<ConnectionSourceKind>, disabledScopes: Set<String>)? {
+        guard isCorruptDisabledConnectionsDiagnostic else { return nil }
+        let removalState = ConnectionRemovalStore.readState(defaults: userDefaults)
+        guard !removalState.readError, !hasCorruptConnectionRemovalState else { return nil }
+        let pendingMi = Set(removalState.records.filter { $0.kind == .mi }.map(\.scope))
+        let pendingHA = removalState.records.contains { $0.kind == .ha }
+        let activeVault = credentialVault ?? ((!isTestEnvironment && userDefaults === UserDefaults.standard) ? .shared : nil)
+        if let activeVault {
+            guard activeVault.reloadForIdentityRecovery(interactive: true) else { return nil }
+            if case .value(let data) = activeVault.lookup(KeychainHelper.tokenAccount), String(data: data, encoding: .utf8) == nil { return nil }
+            if userDefaults === UserDefaults.standard,
+               (userDefaults.object(forKey: KeychainHelper.legacyPlaintextTokenKey) != nil && activeVault.lookup(KeychainHelper.tokenAccount) == .missing)
+               || (userDefaults.object(forKey: MiSessionStore.fallbackDefaultsKey) != nil && activeVault.lookup(MiSessionStore.keychainAccount) == .missing) { return nil }
+        }
+        guard activeVault != nil || userDefaults !== UserDefaults.standard,
+              case .loaded(let liveAccounts) = MiSessionStore.loadAccountsResult(
+                  defaults: userDefaults, vault: credentialVault, retryingUnavailable: false, migrateLegacyEnvelope: false
+              ) else { return nil }
+        let liveHasHA = !KeychainHelper.loadToken(defaults: userDefaults, vault: credentialVault).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let id = enablingMiAccountId, pendingMi.contains(ConnectionRemovalStore.miScope(accountId: id)) || !liveAccounts.contains(where: { $0.id == id }) { return nil }
+        if enablingHA && (pendingHA || !liveHasHA) { return nil }
+        return ((liveHasHA || pendingHA) ? [.homeAssistant] : [], Set(liveAccounts.map(\.id)))
+    }
+
+    private func commitEnableDisabledConnection(
+        enablingMiAccountId: String? = nil, enablingHA: Bool = false,
+        _ mutate: (inout Set<ConnectionSourceKind>, inout Set<String>) -> Void
+    ) -> Bool? {
+        let isCorruptDisable = isCorruptDisabledConnectionsDiagnostic
+        let baseline = isCorruptDisable ? corruptRecoveryBaseline(enablingMiAccountId: enablingMiAccountId, enablingHA: enablingHA) : nil
+        guard updateDisabledConnections(recoverFromCorrupt: baseline, mutate) else {
+            showToast(isCorruptDisable && baseline == nil
+                ? L10n.tr("无法确认已保存凭据或配置，请先检查钥匙串授权后重试", "Could not verify saved credentials or settings; check Keychain access and try again")
+                : L10n.tr("无法保存连接状态，请重试", "Could not save connection state; try again"), isError: true)
+            return nil
+        }
+        return baseline != nil
+    }
+
     // MARK: - Xiaomi Account & Home Assistant Connection Enablement
 
     @discardableResult
@@ -104,17 +150,19 @@ extension HomeStore {
             guard !isMiAccountPendingRemoval(id) else { return false }
             let wasDisabled = explicitlyDisabledConnections.contains(.xiaomiCloud)
                 || explicitlyDisabledScopes.contains(id)
-            guard wasDisabled else { return true }
-            guard updateDisabledConnections({ conns, scopes in
+            guard wasDisabled || isCorruptDisabledConnectionsDiagnostic else { return true }
+            guard let recovered = commitEnableDisabledConnection(enablingMiAccountId: id, { conns, scopes in
                 conns.remove(.xiaomiCloud)
                 scopes.remove(id)
-            }) else {
-                showToast(L10n.tr("无法保存连接状态，请重试", "Could not save connection state; try again"), isError: true)
-                return false
-            }
+            }) else { return false }
             revokedMiAccountScopes.remove(id)
             (activeDualProvider ?? (provider as? DualSourceHomeProvider))?.markXiaomiAccountEnabled(id)
             activeMiAccountsProvider?.markAccountEnabled(id)
+            if recovered {
+                guard retryIdentityMigration() else { return false }
+                if provider is DualSourceHomeProvider || provider is MiAccountsProvider { pendingRevalidationScopes.insert(id) }
+                return true
+            }
             miSessionExpiresAt = enabledMiAccounts.compactMap(\.session.expiresAt).min()
             miSessionScopeIdentifier = enabledMiAccounts.first?.session.historyScopeIdentifier
             if provider is DualSourceHomeProvider || provider is MiAccountsProvider {
@@ -126,11 +174,11 @@ extension HomeStore {
             return true
         }
 
-        guard isMiAccountEnabled(id) else { return true }
         guard !isIdentityUncertain, canPersistDisabledConnections() else {
             showToast(L10n.tr("无法停用该连接：本地配置无法读取或保存", "Could not turn off this connection: settings could not be read or saved"), isError: true)
             return false
         }
+        guard isMiAccountEnabled(id) else { return true }
         if !devices.isEmpty { syncIndexedDevices(from: devices) }
         if !scenes.isEmpty { syncIndexedScenes(from: scenes) }
         guard updateDisabledConnections({ _, scopes in scopes.insert(id) }) else {
@@ -156,15 +204,17 @@ extension HomeStore {
             guard !hasPendingHARemoval else { return false }
             let wasDisabled = explicitlyDisabledConnections.contains(.homeAssistant)
                 || explicitlyDisabledScopes.contains(haScope)
-            guard wasDisabled else { return true }
-            guard updateDisabledConnections({ conns, scopes in
+            guard wasDisabled || isCorruptDisabledConnectionsDiagnostic else { return true }
+            guard let recovered = commitEnableDisabledConnection(enablingHA: true, { conns, scopes in
                 conns.remove(.homeAssistant)
                 scopes.remove(haScope)
-            }) else {
-                showToast(L10n.tr("无法保存连接状态，请重试", "Could not save connection state; try again"), isError: true)
-                return false
-            }
+            }) else { return false }
             clearHATeardownState()
+            if recovered {
+                guard retryIdentityMigration() else { return false }
+                if homeBackend != .demo, hasManagedHAProvider { pendingRevalidationScopes.insert(haScope) }
+                return true
+            }
             if homeBackend != .demo, hasManagedHAProvider {
                 pendingRevalidationScopes.insert(haScope)
                 if activeDualProvider != nil || provider.haWebSocketProvider != nil || haProviderFactory != nil {
@@ -178,11 +228,11 @@ extension HomeStore {
             return true
         }
 
-        guard isHAConnectionEnabled else { return true }
         guard !isIdentityUncertain, canPersistDisabledConnections() else {
             showToast(L10n.tr("无法停用该连接：本地配置无法读取或保存", "Could not turn off this connection: settings could not be read or saved"), isError: true)
             return false
         }
+        guard isHAConnectionEnabled else { return true }
         if !devices.isEmpty { syncIndexedDevices(from: devices) }
         if !scenes.isEmpty { syncIndexedScenes(from: scenes) }
         guard updateDisabledConnections({ conns, scopes in
@@ -198,18 +248,16 @@ extension HomeStore {
     }
 
     func registerNewlyConfiguredScope(_ scope: String, connection: ConnectionSourceKind) {
-        explicitlyDisabledConnections.remove(connection)
-        explicitlyDisabledScopes.remove(scope)
+        guard updateDisabledConnections({ conns, scopes in
+            conns.remove(connection)
+            scopes.remove(scope)
+        }) else { return }
         if connection == .xiaomiCloud {
             revokedMiAccountScopes.remove(scope)
             (activeDualProvider ?? (provider as? DualSourceHomeProvider))?.markXiaomiAccountEnabled(scope)
             activeMiAccountsProvider?.markAccountEnabled(scope)
         }
         pendingRevalidationScopes.insert(scope)
-        _ = updateDisabledConnections { conns, scopes in
-            conns.remove(connection)
-            scopes.remove(scope)
-        }
     }
 
     func migrateHomeAssistantScope(from oldServerURL: String) {

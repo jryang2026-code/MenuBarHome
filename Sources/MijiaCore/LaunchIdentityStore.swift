@@ -73,6 +73,7 @@ public enum ConnectionDisableStore {
     public static let storageKey = "disabled_connections_v1"
     public static let legacyStorageKey = "capability_selection_v1"
     public static let schemaVersion = 1
+    static let maxUnreadableBackups = 64
     private static let storeLock = NSLock()
 
     private struct StoredEnvelope: Codable {
@@ -161,15 +162,19 @@ public enum ConnectionDisableStore {
     @discardableResult
     static func update(
         defaults: UserDefaults = .standard,
+        recoverFromCorrupt: (disabledConnections: Set<ConnectionSourceKind>, disabledScopes: Set<String>)? = nil,
         _ mutate: (inout Set<ConnectionSourceKind>, inout Set<String>) -> Void
     ) -> (succeeded: Bool, disabledConnections: Set<ConnectionSourceKind>, disabledScopes: Set<String>) {
         storeLock.withLock {
             let current = readUnlocked(defaults: defaults)
-            guard current.corruptDiagnostic == nil else {
-                return (false, current.disabledConnections, current.disabledScopes)
+            let isRecovering = current.corruptDiagnostic != nil
+            var (conns, scopes) = (current.disabledConnections, current.disabledScopes)
+            if isRecovering {
+                guard let base = recoverFromCorrupt, !base.disabledConnections.isEmpty || !base.disabledScopes.isEmpty else {
+                    return (false, current.disabledConnections, current.disabledScopes)
+                }
+                (conns, scopes) = base
             }
-            var conns = current.disabledConnections
-            var scopes = current.disabledScopes
             mutate(&conns, &scopes)
             let payload = StoredEnvelope(
                 schemaVersion: schemaVersion,
@@ -182,9 +187,32 @@ public enum ConnectionDisableStore {
             guard let data = try? encoder.encode(payload) else {
                 return (false, current.disabledConnections, current.disabledScopes)
             }
+            let backupKey = isRecovering
+                ? backupCorruptValueUnlocked(forKey: current.fromCurrentKey ? storageKey : legacyStorageKey, defaults: defaults)
+                : nil
+            if isRecovering && backupKey == nil { return (false, current.disabledConnections, current.disabledScopes) }
             defaults.set(data, forKey: storageKey)
+            guard defaults.data(forKey: storageKey) == data else {
+                if let backupKey { defaults.removeObject(forKey: backupKey) }
+                return (false, current.disabledConnections, current.disabledScopes)
+            }
+            if isRecovering && !current.fromCurrentKey { defaults.removeObject(forKey: legacyStorageKey) }
             return (true, conns, scopes)
         }
+    }
+
+    private static func backupCorruptValueUnlocked(forKey corruptKey: String, defaults: UserDefaults) -> String? {
+        guard let raw = defaults.object(forKey: corruptKey) else { return nil }
+        for suffix in 0..<maxUnreadableBackups {
+            let key = suffix == 0 ? "\(corruptKey).unreadable" : "\(corruptKey).unreadable.\(suffix)"
+            guard defaults.object(forKey: key) == nil else { continue }
+            defaults.set(raw, forKey: key)
+            let ok = (raw as? Data).map { defaults.data(forKey: key) == $0 }
+                ?? (raw as? String).map { defaults.string(forKey: key) == $0 }
+                ?? (defaults.object(forKey: key) != nil)
+            return ok ? key : nil
+        }
+        return nil
     }
 
     private static func readUnlocked(defaults: UserDefaults) -> ReadRecord {

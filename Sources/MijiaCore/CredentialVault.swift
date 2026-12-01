@@ -154,16 +154,17 @@ public final class CredentialVault: @unchecked Sendable {
     }
 
     /// Refreshes the in-memory view of the Keychain without migrating legacy items.
-    func reloadForIdentityRecovery() -> Bool {
+    func reloadForIdentityRecovery(interactive: Bool = false) -> Bool {
         lock.withLock {
-            switch (storage.readForRecovery ?? storage.read)() {
+            let reader = interactive ? storage.read : (storage.readForRecovery ?? storage.read)
+            switch reader() {
             case .found(let blob):
                 if let items = Self.decode(blob) {
                     state = .loaded(items)
                     return true
                 }
             case .notFound:
-                if reloadLegacyItemsForRecovery() { return true }
+                if reloadLegacyItemsForRecovery(interactive: interactive) { return true }
             case .unavailable:
                 break
             }
@@ -173,9 +174,9 @@ public final class CredentialVault: @unchecked Sendable {
         }
     }
 
-    private func reloadLegacyItemsForRecovery() -> Bool {
+    private func reloadLegacyItemsForRecovery(interactive: Bool = false) -> Bool {
         guard let accounts = legacy.accounts() else { return false }
-        let read = legacy.readForRecovery ?? legacy.read
+        let read = interactive ? legacy.read : (legacy.readForRecovery ?? legacy.read)
         var items: [String: Data] = [:]
         for account in accounts {
             guard let data = read(account) else { return false }

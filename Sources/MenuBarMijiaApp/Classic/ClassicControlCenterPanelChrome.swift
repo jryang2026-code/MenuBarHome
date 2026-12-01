@@ -771,10 +771,9 @@ extension ClassicControlCenterPanel {
                 Text(L10n.tr("配置或凭据读取受阻", "Could not read settings or credentials"))
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text(L10n.tr(
-                    "暂时无法确认历史连接与凭据，已保持现有配置不变，不会清空或覆盖原设置。",
-                    "Existing connections or credentials could not be read. Your settings were left untouched."
-                ))
+                Text(store.isCorruptDisabledConnectionsDiagnostic
+                    ? L10n.tr("连接停用记录损坏，已暂停所有连接以防误连；请到「连接设置」手动启用所需连接恢复。", "The disabled-connections record is damaged, so all connections stay off. Open Connection Settings to turn on the connection you want.")
+                    : L10n.tr("暂时无法确认历史连接与凭据，已保持现有配置不变，不会清空或覆盖原设置。", "Existing connections or credentials could not be read. Your settings were left untouched."))
                     .font(.system(size: DesignTokens.TypeSize.caption))
                     .foregroundStyle(.primary.opacity(0.85))
                     .multilineTextAlignment(.center)

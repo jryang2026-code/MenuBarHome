@@ -420,4 +420,273 @@ struct FirstRunOnboardingTests {
         #expect(fresh.launchIdentityMode == .freshInstall && !fresh.isIdentityUncertain && fresh.isHAConnectionEnabled && fresh.isMiAccountEnabled(acctAId))
         await fresh.shutdown()
     }
+
+    private final class WriteBlockingDefaults: UserDefaults, @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: Any] = [:]
+        var blockedKeys: Set<String> = []
+
+        func seed(_ value: Any?, forKey key: String) {
+            lock.withLock {
+                if let value { values[key] = value } else { _ = values.removeValue(forKey: key) }
+            }
+        }
+
+        override func object(forKey defaultName: String) -> Any? {
+            lock.withLock { values[defaultName] }
+        }
+
+        override func set(_ value: Any?, forKey defaultName: String) {
+            lock.withLock {
+                guard !blockedKeys.contains(defaultName) else { return }
+                if let value { values[defaultName] = value } else { _ = values.removeValue(forKey: defaultName) }
+            }
+        }
+
+        override func removeObject(forKey defaultName: String) {
+            lock.withLock {
+                guard !blockedKeys.contains(defaultName) else { return }
+                _ = values.removeValue(forKey: defaultName)
+            }
+        }
+    }
+
+    @Test("macOS #619: corrupt disabled-connections recovers only via explicit single-connection enable, backs up raw value, handles 1.4.x legacy key, and never revives pending removals")
+    @MainActor
+    func corruptDisabledConnectionsSingleConnectionRecovery() async throws {
+        let sessionA = MiSession(userId: "11101", cUserId: "c1", ssecurity: "s1", serviceToken: "t1", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        let sessionB = MiSession(userId: "22202", cUserId: "c2", ssecurity: "s2", serviceToken: "t2", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        let sessionP = MiSession(userId: "33303", cUserId: "c3", ssecurity: "s3", serviceToken: "t3", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        let acctAId = MiAccount(session: sessionA).id, acctBId = MiAccount(session: sessionB).id, acctPId = MiAccount(session: sessionP).id
+
+        func seed(_ sessions: [MiSession]) -> (InMemoryUserDefaults, CredentialVault, MemoryVaultStorage) {
+            let defaults = InMemoryUserDefaults(), mem = MemoryVaultStorage(), vault = CredentialVault(storage: mem.storage)
+            for s in sessions { #expect(MiSessionStore.upsert(s, defaults: defaults, vault: vault)) }
+            #expect(KeychainHelper.saveToken("ha-tok", defaults: defaults, vault: vault))
+            defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
+            return (defaults, vault, mem)
+        }
+
+        // 1. Corrupt disabled_connections_v1: non-recovery writes refuse; enabling A recovers only A and backs up raw.
+        do {
+            let (defaults, vault, _) = seed([sessionA, sessionB])
+            let corrupt1 = Data("{corrupt-v1".utf8)
+            defaults.set(corrupt1, forKey: ConnectionDisableStore.storageKey)
+            let miCalls = RequestCounter(), haCalls = RequestCounter()
+            var startedMiIds: [String] = []
+            let store = HomeStore(
+                credentialVault: vault,
+                miAccountsProviderFactory: { accts in miCalls.increment(); startedMiIds = accts.map(\.id); return Self.stubMiFactory(accts) },
+                haProviderFactory: { _, _ in haCalls.increment(); return MockHomeProvider() },
+                defaults: defaults
+            )
+            #expect(store.launchIdentityMode == .uncertainFallback && store.isCorruptDisabledConnectionsDiagnostic)
+            #expect(!store.isMiAccountEnabled(acctAId) && !store.isMiAccountEnabled(acctBId) && !store.isHAConnectionEnabled)
+            #expect(miCalls.requests == 0 && haCalls.requests == 0)
+
+            // Disable, removal, retry, save, register, and relaunch auto-migration must all stay fail-closed.
+            #expect(!store.setMiAccountEnabled(false, id: acctAId))
+            #expect(!store.setHAConnectionEnabled(false))
+            #expect(await store.removeMiAccount(id: acctAId) == .blockedByUncertainIdentity)
+            #expect(await store.removeHomeAssistantConnection() == .blockedByUncertainIdentity)
+            #expect(!store.retryIdentityMigration())
+            #expect(!ConnectionDisableStore.save(disabledConnections: [], disabledScopes: [], defaults: defaults))
+            store.registerNewlyConfiguredScope(acctAId, connection: .xiaomiCloud)
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt1)
+            #expect(defaults.object(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == nil)
+
+            let relaunchedCorrupt = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(relaunchedCorrupt.launchIdentityMode == .uncertainFallback && defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt1)
+            await relaunchedCorrupt.shutdown()
+
+            // Explicit Settings enable of A: only A enabled, B + HA disabled, corrupt raw backed up.
+            #expect(store.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults.data(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == corrupt1)
+            #expect(store.launchIdentityMode == .explicit && store.identityMigrationDiagnostic == nil && !store.isCorruptDisabledConnectionsDiagnostic)
+            #expect(store.isMiAccountEnabled(acctAId) && !store.isMiAccountEnabled(acctBId) && !store.isHAConnectionEnabled)
+            #expect(miCalls.requests >= 1 && startedMiIds == [acctAId] && haCalls.requests == 0)
+
+            let relaunchedAfterA = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(relaunchedAfterA.launchIdentityMode == .explicit && relaunchedAfterA.identityMigrationDiagnostic == nil)
+            #expect(relaunchedAfterA.isMiAccountEnabled(acctAId) && !relaunchedAfterA.isMiAccountEnabled(acctBId) && !relaunchedAfterA.isHAConnectionEnabled)
+            await relaunchedAfterA.shutdown()
+            await store.shutdown()
+
+            // 2. Second corruption + enabling HA: only HA enabled, all Mi disabled, backup increments to .unreadable.1.
+            let corrupt2 = Data("{corrupt-ha".utf8)
+            defaults.set(corrupt2, forKey: ConnectionDisableStore.storageKey)
+            let miCalls2 = RequestCounter(), haCalls2 = RequestCounter()
+            let store2 = HomeStore(
+                credentialVault: vault,
+                miAccountsProviderFactory: { accts in miCalls2.increment(); return Self.stubMiFactory(accts) },
+                haProviderFactory: { _, _ in haCalls2.increment(); return MockHomeProvider() },
+                defaults: defaults
+            )
+            #expect(store2.setHAConnectionEnabled(true))
+            #expect(defaults.data(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == corrupt1)
+            #expect(defaults.data(forKey: "\(ConnectionDisableStore.storageKey).unreadable.1") == corrupt2)
+            #expect(store2.launchIdentityMode == .explicit && store2.identityMigrationDiagnostic == nil)
+            #expect(store2.isHAConnectionEnabled && !store2.isMiAccountEnabled(acctAId) && !store2.isMiAccountEnabled(acctBId))
+            #expect(haCalls2.requests >= 1 && miCalls2.requests == 0)
+
+            let relaunchedAfterHA = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(relaunchedAfterHA.launchIdentityMode == .explicit && relaunchedAfterHA.isHAConnectionEnabled && !relaunchedAfterHA.isMiAccountEnabled(acctAId) && !relaunchedAfterHA.isMiAccountEnabled(acctBId))
+            await relaunchedAfterHA.shutdown()
+            await store2.shutdown()
+        }
+
+        // 3. Corrupt 1.4.x legacy key (capability_selection_v1): writes new key, backs up legacy key, never re-reads corrupt legacy on relaunch.
+        do {
+            let (defaults, vault, _) = seed([sessionA, sessionB])
+            let corruptLegacy = Data("{broken-1.4x".utf8)
+            defaults.set(corruptLegacy, forKey: ConnectionDisableStore.legacyStorageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(store.launchIdentityMode == .uncertainFallback && store.identityMigrationDiagnostic == "corrupt_capability_selection")
+            #expect(store.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults.data(forKey: "\(ConnectionDisableStore.legacyStorageKey).unreadable") == corruptLegacy)
+            #expect(defaults.object(forKey: ConnectionDisableStore.legacyStorageKey) == nil)
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) != nil)
+            #expect(store.launchIdentityMode == .explicit && store.isMiAccountEnabled(acctAId) && !store.isMiAccountEnabled(acctBId) && !store.isHAConnectionEnabled)
+
+            let relaunched = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(relaunched.launchIdentityMode == .explicit && relaunched.identityMigrationDiagnostic == nil)
+            #expect(relaunched.isMiAccountEnabled(acctAId) && !relaunched.isMiAccountEnabled(acctBId) && !relaunched.isHAConnectionEnabled)
+            await relaunched.shutdown()
+            await store.shutdown()
+        }
+
+        // 4. Pending removal account is never revived and cannot be enabled to trigger recovery.
+        do {
+            let (defaults, vault, _) = seed([sessionA, sessionB, sessionP])
+            let removal = ConnectionRemovalStore.beginRemoval(
+                kind: .mi, scope: ConnectionRemovalStore.miScope(accountId: acctPId), accountId: acctPId, defaults: defaults
+            )
+            #expect(removal != nil)
+            let corrupt = Data("{corrupt-pending".utf8)
+            defaults.set(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(!store.miAccounts.contains { $0.id == acctPId })
+            #expect(!store.setMiAccountEnabled(true, id: acctPId))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+
+            #expect(store.setMiAccountEnabled(true, id: acctAId))
+            #expect(store.isMiAccountEnabled(acctAId) && !store.isMiAccountEnabled(acctBId) && !store.isMiAccountEnabled(acctPId) && !store.isHAConnectionEnabled)
+            #expect(!store.miAccounts.contains { $0.id == acctPId } && store.isMiAccountPendingRemoval(acctPId))
+
+            let relaunched = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(!relaunched.miAccounts.contains { $0.id == acctPId } && !relaunched.isMiAccountEnabled(acctPId) && relaunched.isMiAccountEnabled(acctAId))
+            await relaunched.shutdown()
+            await store.shutdown()
+        }
+    }
+
+    @Test("macOS #619: corrupt recovery refuses unreadable/partial credentials, corrupt removal record, and defaults write/backup failures without touching raw value")
+    @MainActor
+    func corruptDisabledConnectionsRefusesIncompleteCredentialsAndWriteFailures() async throws {
+        let sessionA = MiSession(userId: "11101", cUserId: "c1", ssecurity: "s1", serviceToken: "t1", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        let sessionB = MiSession(userId: "22202", cUserId: "c2", ssecurity: "s2", serviceToken: "t2", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        let acctAId = MiAccount(session: sessionA).id
+        let corrupt = Data("{corrupt-guard".utf8)
+
+        // 1. Vault becomes unavailable -> refuses both Mi and HA recovery, raw untouched.
+        do {
+            let defaults = InMemoryUserDefaults(), mem = MemoryVaultStorage(), vault = CredentialVault(storage: mem.storage)
+            #expect(MiSessionStore.upsert(sessionA, defaults: defaults, vault: vault))
+            #expect(MiSessionStore.upsert(sessionB, defaults: defaults, vault: vault))
+            #expect(KeychainHelper.saveToken("ha-tok", defaults: defaults, vault: vault))
+            defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
+            defaults.set(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            mem.readResult = .unavailable
+            #expect(!store.setMiAccountEnabled(true, id: acctAId))
+            #expect(!store.setHAConnectionEnabled(true))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            #expect(defaults.object(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == nil)
+            #expect(store.identityMigrationDiagnostic == "corrupt_disabled_connections")
+            await store.shutdown()
+        }
+
+        // 2. Partial legacy Keychain (Mi readable, HA unreadable) -> refuses recovery.
+        do {
+            let defaults = InMemoryUserDefaults()
+            let miBlob = try #require(MiSessionStore.encodeAccounts([MiAccount(session: sessionA)]))
+            let legacy = MemoryLegacyItems([MiSessionStore.keychainAccount: miBlob, KeychainHelper.tokenAccount: Data("ha-tok".utf8)], unreadable: [KeychainHelper.tokenAccount])
+            let vault = CredentialVault(storage: MemoryVaultStorage().storage, legacy: legacy.legacy)
+            defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
+            defaults.set(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(!store.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            #expect(defaults.object(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == nil)
+            await store.shutdown()
+        }
+
+        // 3. Corrupt Mi slot JSON (HA readable) and non-UTF8 HA token (Mi readable) -> refuse recovery.
+        do {
+            let defaults = InMemoryUserDefaults()
+            let badMiVault = CredentialVault(storage: MemoryVaultStorage(blob: CredentialVault.encode([
+                MiSessionStore.keychainAccount: Data("{bad-mi".utf8),
+                KeychainHelper.tokenAccount: Data("ha-tok".utf8),
+            ])).storage)
+            defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
+            defaults.set(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store = HomeStore(credentialVault: badMiVault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(!store.setHAConnectionEnabled(true))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            await store.shutdown()
+
+            let defaults2 = InMemoryUserDefaults()
+            let miBlob = try #require(MiSessionStore.encodeAccounts([MiAccount(session: sessionA)]))
+            let badHAVault = CredentialVault(storage: MemoryVaultStorage(blob: CredentialVault.encode([
+                MiSessionStore.keychainAccount: miBlob,
+                KeychainHelper.tokenAccount: Data([0xFF, 0xFE]),
+            ])).storage)
+            defaults2.set(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store2 = HomeStore(credentialVault: badHAVault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults2)
+            #expect(!store2.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults2.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            await store2.shutdown()
+        }
+
+        // 4. Corrupt connection_removal_v1 alongside corrupt disabled_connections_v1 -> refuses recovery.
+        do {
+            let defaults = InMemoryUserDefaults(), vault = CredentialVault(storage: MemoryVaultStorage().storage)
+            #expect(MiSessionStore.upsert(sessionA, defaults: defaults, vault: vault))
+            #expect(KeychainHelper.saveToken("ha-tok", defaults: defaults, vault: vault))
+            defaults.set("https://ha.example.local:8123", forKey: "ha_server_url")
+            defaults.set(Data("{bad-removal".utf8), forKey: ConnectionRemovalStore.storageKey)
+            defaults.set(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(!store.setMiAccountEnabled(true, id: acctAId) && !store.setHAConnectionEnabled(true))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            #expect(defaults.object(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == nil)
+            await store.shutdown()
+        }
+
+        // 5. Write failures (backup blocked, storageKey blocked, bounded backup slots full) leave raw corrupt bytes untouched.
+        do {
+            let defaults = WriteBlockingDefaults(), vault = CredentialVault(storage: MemoryVaultStorage().storage)
+            #expect(MiSessionStore.upsert(sessionA, defaults: defaults, vault: vault))
+            defaults.seed(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+
+            defaults.blockedKeys = ["\(ConnectionDisableStore.storageKey).unreadable"]
+            #expect(!store.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+
+            defaults.blockedKeys = [ConnectionDisableStore.storageKey]
+            #expect(!store.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            #expect(defaults.object(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == nil)
+
+            defaults.blockedKeys = []
+            for i in 0..<ConnectionDisableStore.maxUnreadableBackups {
+                let key = i == 0 ? "\(ConnectionDisableStore.storageKey).unreadable" : "\(ConnectionDisableStore.storageKey).unreadable.\(i)"
+                defaults.seed(Data("old-\(i)".utf8), forKey: key)
+            }
+            #expect(!store.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            await store.shutdown()
+        }
+    }
 }

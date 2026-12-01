@@ -53,7 +53,7 @@ import { environmentReadingPriority, type EnvironmentReading, type FacetControl,
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { clearHostActivitiesOnSignOut, isFullPanelHost } from "./activityStackView.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
-import type { PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
+import type { LoadedSettings, PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
 import { adoptRecoveredPrimarySession, buildHostCapabilityContext, canUseDualSource, collectHostKnownScenes, getHostDualSourceState, getHostHaLifecyclePhase, getHostMiAccountsState, getHostMiAccountsStore, isDualSourceEnabled, isHostHaEnabled, recomputeHostDualSource, resolveHostMiSelectionState, setHostDeviceSourcePin, setHostDualSourceEnabled, setHostMiAccounts, type HostMultiAccountState } from "./cloudRefresh.js";
 import { cancelEchoReadBack } from "./commandDispatch.js";
 import { applyOrder, type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
@@ -168,6 +168,7 @@ export interface ConnectionsAndDiagHost extends SourceSwitchHost {
   multiAccountState?: HostMultiAccountState | null;
   dualSourceCoordinator?: DualSourceCoordinator | null;
   connDiagSession?: HostConnDiagSession;
+  readonly loadedSettings?: LoadedSettings;
   identityMigrationDiagnostic?: string | null;
 }
 
@@ -411,23 +412,44 @@ function restoreRawStorageItem(key: string, prevValue: string | null): void {
   } catch {}
 }
 
+function formatCorruptRecoveryBlockedMessage(lang: AppLanguage): string {
+  return tr3(
+    "当前凭据或本地配置未完整读取，无法安全重建连接状态。请先修复凭据或重试读取后再启用。",
+    "目前憑據或本地設定未完整讀取，無法安全重建連線狀態。請先修復憑據或重試讀取後再啟用。",
+    "Saved credentials or settings could not be fully read, so connection state cannot be rebuilt safely. Fix credentials or retry reading first.",
+    lang,
+  );
+}
+
+function failReenable(host: ConnectionsAndDiagHost, msg: string, onError: (msg: string) => void): SetMiAccountEnabledOutcome {
+  onError(msg);
+  host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", activeLanguage(host.settings.interfaceLanguage)), isError: true };
+  host.render();
+  return { status: "blocked" };
+}
+
+/** Returns `undefined` when storage is not corrupt, `null` when recovery must refuse, or the full baseline scope. */
 async function collectCorruptRecoveryScope(
   host: ConnectionsAndDiagHost,
   allAccounts: readonly MiAccount[],
   extraAccountId?: string | null,
   extraHaScope?: string | null,
-): Promise<CorruptSelectionRecoveryScope> {
+): Promise<CorruptSelectionRecoveryScope | null | undefined> {
+  if (getDisabledConnectionsStorageFailure() !== "corrupt_capability_selection_storage") return undefined;
   const store = getHostMiAccountsStore(host);
-  let accounts = allAccounts;
-  if (
-    getDisabledConnectionsStorageFailure() === "corrupt_capability_selection_storage" &&
-    (hasSecondaryMiAccountsInIndex() || hasCorruptMiAccountIndex()) &&
-    store.getAccounts().length === 0 &&
-    !hasPendingMiVaultDeletion()
-  ) {
-    await store.load().catch(() => []);
+  let accounts = allAccounts, storeLoadFailed = false;
+  if (!hasPendingMiVaultDeletion() && !hasCorruptMiAccountIndex() &&
+      (store.getAccountsReadState() === "partial" || (store.getAccounts().length === 0 && hasSecondaryMiAccountsInIndex()))) {
+    await store.load().catch(() => { storeLoadFailed = true; return []; });
     accounts = resolveHostMiAccounts(host);
   }
+  const vault = host.credentialVault, diag = host.identityMigrationDiagnostic?.trim() || null;
+  if (
+    Boolean(host.loadedSettings?.settingsReadError) ||
+    Boolean(vault?.didLastCredentialLoadFail() || vault?.didLastPrimaryMiSessionReadFail() || vault?.didLastMiAccountSlotsReadFail()) ||
+    storeLoadFailed || store.getAccountsReadState() === "partial" || hasCorruptMiAccountIndex() ||
+    readConnectionRemovalState().readError || (diag !== null && diag !== "corrupt_capability_selection_storage")
+  ) return null;
   const accountIds = new Set<string>([
     ...accounts.map((a) => miAccountScope(a.id)),
     ...(host.miAccountsOverride ?? []).map((a) => miAccountScope(a.id)),
@@ -464,7 +486,8 @@ export async function setMiAccountEnabledOnHost(
 ): Promise<SetMiAccountEnabledOutcome> {
   const session = getHostConnDiagSession(host), store = getHostMiAccountsStore(host);
   let allAccounts = resolveHostMiAccounts(host);
-  if (!allAccounts.some((acc) => acc.id === accountId) && store.getAccounts().length === 0 && !hasPendingMiVaultDeletion()) {
+  if (!allAccounts.some((acc) => acc.id === accountId) && store.getAccounts().length === 0 && !hasPendingMiVaultDeletion() &&
+      !(enabled && getDisabledConnectionsStorageFailure() === "corrupt_capability_selection_storage" && hasCorruptMiAccountIndex())) {
     await store.load();
     allAccounts = resolveHostMiAccounts(host);
   }
@@ -473,6 +496,9 @@ export async function setMiAccountEnabledOnHost(
     delete session.disableErrorByAccountId[accountId];
     const targetScope = miAccountScope(accountId);
     const recoverFromCorrupt = await collectCorruptRecoveryScope(host, allAccounts, accountId);
+    if (recoverFromCorrupt === null) {
+      return failReenable(host, formatCorruptRecoveryBlockedMessage(activeLanguage(host.settings.interfaceLanguage)), (m) => { session.disableErrorByAccountId[accountId] = m; });
+    }
     if (host.settings.connectionMode === "demo") {
       const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
         ...prev,
@@ -758,6 +784,9 @@ export async function setHaConnectionEnabledOnHost(
   if (enabled) {
     session.haDisableError = null;
     const recoverFromCorrupt = await collectCorruptRecoveryScope(host, allAccounts, null, haScope);
+    if (recoverFromCorrupt === null) {
+      return failReenable(host, formatCorruptRecoveryBlockedMessage(activeLanguage(host.settings.interfaceLanguage)), (m) => { session.haDisableError = m; });
+    }
     if (isHaScopeStopTimedOut(haScope)) {
       abandonHungHaScopeInFlight(haScope);
     }
