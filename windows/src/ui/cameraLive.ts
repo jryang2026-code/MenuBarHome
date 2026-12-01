@@ -42,6 +42,87 @@ export function nextCameraRotation(deg: CameraRotationDeg): CameraRotationDeg {
   }
 }
 
+export type CustomCameraStreamRejectionReason =
+  | "invalidUrl" | "unsupportedProtocol" | "unsupportedFormat" | "cspBlocked";
+export type CustomCameraStreamVerdict =
+  | { readonly playable: true; readonly route: "haProxy" | "direct"; readonly normalizedUrl: string }
+  | { readonly playable: false; readonly reason: CustomCameraStreamRejectionReason };
+export interface CustomCameraStreamContext { readonly haBaseURL?: string | null; readonly haEnabled?: boolean; }
+
+const HA_CAMERA_PROXY_PATH_RE = /\/api\/camera_proxy(?:_stream)?\//i;
+const VALID_HA_CAMERA_ENTITY_RE = /^[A-Za-z0-9_.-]{1,256}$/;
+const UNPLAYABLE_STREAM_PATH_RE =
+  /\.(?:m3u8|m3u|hls|mpd|flv|ts|m2ts|sdp|html?)(?:$|;)|\/api\/(?:ws|webrtc)(?:\/|$)/i;
+const hasBadHaPath = (rawPath: string): boolean =>
+  /[\u0000-\u001f\u007f\\]|%2e|%2f|%5c/i.test(rawPath) || rawPath.split("/").some((s) => s === "." || s === "..");
+const canonicalOrigin = (url: URL): string =>
+  `${url.protocol.toLowerCase()}//${url.hostname.replace(/\.+$/, "").toLowerCase()}:${url.port || (url.protocol === "https:" ? "443" : "80")}`;
+
+function parseHaBase(rawBaseURL?: string | null) {
+  const trimmed = rawBaseURL?.trim() ?? "";
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+  const rawTail = trimmed.split("://")[1]?.split("/").slice(1).join("/") ?? "";
+  if (rawTail && hasBadHaPath(rawTail.split(/[?#]/)[0] ?? "")) return null;
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch { return null; }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  const segs = parsed.pathname.replace(/\/+$/, "").split("/").filter(Boolean);
+  if (segs.length >= 2 && segs.at(-2) === "api" && segs.at(-1) === "websocket") segs.splice(-2);
+  else if (segs.at(-1) === "api") segs.pop();
+  return { origin: canonicalOrigin(parsed), rawOrigin: parsed.origin, basePrefix: segs.length ? `/${segs.join("/")}` : "" };
+}
+
+export function normalizeWindowsCameraStreamUrl(rawUrl: string): string {
+  return rawUrl.trim().replace(/^(https?):\/\/localhost(?::(\d+))?(?=\/|\?|#|$)/i, (_, s: string, p?: string) =>
+    `${s.toLowerCase()}://127.0.0.1${p ? `:${p}` : ""}`,
+  );
+}
+
+/** Pure verdict for Windows 1.5.0 playback (HA loopback proxy + `tauri.conf.json` CSP + WebView2 formats). */
+export function evaluateCustomCameraStreamUrl(rawUrl: string, context: CustomCameraStreamContext = {}): CustomCameraStreamVerdict {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return { playable: false, reason: "invalidUrl" };
+  const haBase = context.haEnabled === false ? null : parseHaBase(context.haBaseURL);
+  const checkHaProxy = (pathname: string, rawPath: string, originMatch: boolean): CustomCameraStreamVerdict => {
+    if (trimmed.includes("\\") || trimmed.includes("#") || hasBadHaPath(rawPath)) return { playable: false, reason: "invalidUrl" };
+    if (!haBase || !originMatch) return { playable: false, reason: "cspBlocked" };
+    const prefixes = [`${haBase.basePrefix}/api/camera_proxy_stream/`, `${haBase.basePrefix}/api/camera_proxy/`];
+    return prefixes.some((p) => pathname.startsWith(p) && VALID_HA_CAMERA_ENTITY_RE.test(pathname.slice(p.length)))
+      ? { playable: true, route: "haProxy", normalizedUrl: trimmed } : { playable: false, reason: "invalidUrl" };
+  };
+
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    const rawPath = trimmed.split("?")[0] ?? "";
+    if (!HA_CAMERA_PROXY_PATH_RE.test(rawPath)) return { playable: false, reason: "invalidUrl" };
+    const fullPath = haBase?.basePrefix && !rawPath.startsWith(`${haBase.basePrefix}/api/camera_proxy`) ? `${haBase.basePrefix}${rawPath}` : rawPath;
+    return checkHaProxy(fullPath, rawPath, true);
+  }
+
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch { return { playable: false, reason: "invalidUrl" }; }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { playable: false, reason: "unsupportedProtocol" };
+  if (parsed.username || parsed.password) return { playable: false, reason: "invalidUrl" };
+  if (HA_CAMERA_PROXY_PATH_RE.test(parsed.pathname)) {
+    const rawTail = trimmed.split("://")[1]?.split("/").slice(1).join("/") ?? "";
+    return checkHaProxy(parsed.pathname, `/${rawTail.split(/[?#]/)[0] ?? ""}`, haBase !== null && canonicalOrigin(parsed) === haBase.origin);
+  }
+  if (UNPLAYABLE_STREAM_PATH_RE.test(parsed.pathname)) return { playable: false, reason: "unsupportedFormat" };
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost") return { playable: false, reason: "cspBlocked" };
+  return { playable: true, route: "direct", normalizedUrl: normalizeWindowsCameraStreamUrl(trimmed) };
+}
+
+export function customCameraStreamRejectionMessage(reason: CustomCameraStreamRejectionReason, options?: { readonly forSavedUrl?: boolean }): string {
+  const detail = reason === "unsupportedFormat"
+    ? t("当前版本已移除内置转码，不支持 .m3u8 等流格式；请留空使用 Home Assistant 代理，或改填本机回环（http://127.0.0.1）直连流")
+    : reason === "cspBlocked"
+      ? t("受页面安全策略（CSP）限制，仅支持当前 Home Assistant 的 /api/camera_proxy 地址或本机回环（http://127.0.0.1）直连流")
+      : reason === "unsupportedProtocol"
+        ? t("仅支持 http/https 或 Home Assistant 代理路径，不支持 RTSP 等协议")
+        : t("流地址格式无效，请输入完整 URL 或留空恢复默认");
+  return options?.forSavedUrl ? t("已保存的自定义流地址无法播放：{reason}", { reason: detail }) : detail;
+}
+
 export interface CameraLiveHost extends DualSourceInspectableHost {
   readonly root: HTMLElement;
   readonly settings: PersistedSettings;
@@ -84,6 +165,8 @@ export class CameraLiveController {
   public liveCameraLoading = false;
   public liveCameraError: string | null = null;
   public liveCameraShowingURLInput = false;
+  public liveCameraUrlInputError: string | null = null;
+  public liveCameraUrlDraft: string | null = null;
   public cameraStreamURLs: Record<string, string> = {};
   public cameraRotations: Record<string, CameraRotationDeg> = {};
   public liveCameraMuted = true;
@@ -210,6 +293,7 @@ export class CameraLiveController {
     this.syncModalEscapeListener();
     this.liveCameraError = null;
     this.liveCameraShowingURLInput = false;
+    this.liveCameraUrlInputError = this.liveCameraUrlDraft = null;
     this.liveCameraStreamURL = null;
     this.liveCameraSnapshotURL = null;
     this.liveCameraLoading = false;
@@ -260,45 +344,55 @@ export class CameraLiveController {
   }
 
   public normalizeWindowsCameraStreamUrl(rawUrl: string): string {
-    return rawUrl.trim().replace(/^(https?):\/\/localhost:(\d+)(\/|$)/i, "$1://127.0.0.1:$2$3");
+    return normalizeWindowsCameraStreamUrl(rawUrl);
   }
 
   public needsHaCameraProxy(url: string): boolean {
     if (!window.__TAURI_INTERNALS__?.invoke) return false;
-    const trimmed = url.trim();
-    if (/^\/api\/camera_proxy(?:_stream)?\//i.test(trimmed)) return true;
-    try {
-      const parsed = new URL(trimmed);
-      return (
-        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-        /\/api\/camera_proxy(?:_stream)?\//i.test(parsed.pathname)
-      );
-    } catch {
-      return false;
+    const verdict = evaluateCustomCameraStreamUrl(url, { haBaseURL: this.host.settings.haBaseURL, haEnabled: isHostHaEnabled(this.host) });
+    return verdict.playable && verdict.route === "haProxy";
+  }
+
+  private startDefaultHaPlayback(dev: SmartDevice): boolean {
+    const proxyPath = this.resolveHaCameraProxyPath(dev);
+    if (!proxyPath) return false;
+    if (window.__TAURI_INTERNALS__?.invoke) {
+      if (!parseHaBase(this.host.settings.haBaseURL)) return false;
+      void this.startHaCameraProxy(dev.id, proxyPath);
+      return true;
     }
+    const streamUrl = this.resolveHaCameraStreamUrl(dev);
+    if (!streamUrl) return false;
+    this.liveCameraStreamURL = streamUrl;
+    return true;
   }
 
   private startCameraPlayback(dev: SmartDevice, streamUrlOverride?: string | null): void {
-    const customUrl = this.cameraStreamURLs[dev.id] ?? streamUrlOverride ?? null;
-    if (customUrl) {
-      const normalized = this.normalizeWindowsCameraStreamUrl(customUrl);
-      if (this.needsHaCameraProxy(normalized)) {
-        void this.startHaCameraProxy(dev.id, normalized);
-      } else {
-        this.liveCameraStreamURL = normalized;
-        this.liveCameraSnapshotURL = null;
-        this.liveCameraLoading = false;
-      }
-      return;
-    }
-    const proxyPath = this.resolveHaCameraProxyPath(dev);
-    if (proxyPath && window.__TAURI_INTERNALS__?.invoke) {
-      void this.startHaCameraProxy(dev.id, proxyPath);
-      return;
-    }
-    this.liveCameraStreamURL = this.resolveHaCameraStreamUrl(dev);
     this.liveCameraSnapshotURL = null;
     this.liveCameraLoading = false;
+    const customUrl = (this.cameraStreamURLs[dev.id] ?? streamUrlOverride ?? "").trim();
+    if (customUrl) {
+      const haBaseURL = this.host.settings.haBaseURL;
+      const verdict = evaluateCustomCameraStreamUrl(customUrl, { haBaseURL, haEnabled: isHostHaEnabled(this.host) });
+      if (verdict.playable) {
+        if (verdict.route === "haProxy" && window.__TAURI_INTERNALS__?.invoke) {
+          void this.startHaCameraProxy(dev.id, verdict.normalizedUrl);
+        } else if (verdict.route === "haProxy") {
+          const haBase = parseHaBase(haBaseURL);
+          const url = verdict.normalizedUrl;
+          const prefix = haBase?.basePrefix && !url.startsWith(`${haBase.basePrefix}/`) ? haBase.basePrefix : "";
+          this.liveCameraStreamURL = /^https?:\/\//i.test(url) ? url : (haBase ? `${haBase.rawOrigin}${prefix}${url}` : null);
+        } else {
+          this.liveCameraStreamURL = verdict.normalizedUrl;
+        }
+        return;
+      }
+      if (this.startDefaultHaPlayback(dev)) return;
+      this.liveCameraStreamURL = null;
+      this.liveCameraError = customCameraStreamRejectionMessage(verdict.reason, { forSavedUrl: true });
+      return;
+    }
+    if (!this.startDefaultHaPlayback(dev)) this.liveCameraStreamURL = null;
   }
 
   public async startHaCameraProxy(devId: string, pathOrUrl: string): Promise<boolean> {
@@ -384,6 +478,7 @@ export class CameraLiveController {
     this.liveCameraLoading = false;
     this.liveCameraError = null;
     this.liveCameraShowingURLInput = false;
+    this.liveCameraUrlInputError = this.liveCameraUrlDraft = null;
     invokeTauriVoid("set_pin_popover", { pin: this.host.shouldKeepPopoverPinned() });
     if (render) this.host.render();
   }
@@ -422,6 +517,7 @@ export class CameraLiveController {
       this.cameraStreamURLs[dev.id] ?? (pendingStart ? this.liveCameraStreamURL : null);
     this.activeLiveCameraId = dev.id;
     this.activeLiveCameraSnapshot = dev;
+    if (!this.liveCameraShowingURLInput) this.liveCameraUrlInputError = this.liveCameraUrlDraft = null;
     this.syncModalEscapeListener();
     if (pendingStart) {
       this.reconnectCameraLiveView(preservedStreamUrl);
@@ -607,8 +703,18 @@ export class CameraLiveController {
     const val = input?.value.trim() ?? "";
     const dev = this.host.devices.find((d) => d.id === id) ??
       (this.activeLiveCameraSnapshot?.id === id ? this.activeLiveCameraSnapshot : undefined);
-    if (val) this.cameraStreamURLs[id] = val;
-    else delete this.cameraStreamURLs[id];
+    if (val) {
+      const verdict = evaluateCustomCameraStreamUrl(val, { haBaseURL: this.host.settings.haBaseURL, haEnabled: isHostHaEnabled(this.host) });
+      if (!verdict.playable) {
+        this.liveCameraUrlDraft = val;
+        this.liveCameraUrlInputError = customCameraStreamRejectionMessage(verdict.reason);
+        this.liveCameraShowingURLInput = true;
+        this.host.render();
+        return;
+      }
+      this.cameraStreamURLs[id] = val;
+    } else delete this.cameraStreamURLs[id];
+    this.liveCameraUrlDraft = this.liveCameraUrlInputError = null;
     this.host.settings.cameraStreamURLs = { ...this.cameraStreamURLs };
     this.host.saveSettings();
     this.stopLiveTransport();
@@ -662,6 +768,7 @@ export class CameraLiveController {
     this.host.root.querySelectorAll<HTMLElement>("#btn-toggle-camera-url, [data-toggle-camera-url]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this.liveCameraShowingURLInput = !this.liveCameraShowingURLInput;
+        this.liveCameraUrlInputError = this.liveCameraUrlDraft = null;
         this.host.render();
       });
     });

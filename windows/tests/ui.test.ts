@@ -2059,7 +2059,7 @@ describe("Smart camera support and live view (#97)", () => {
   it("keeps native video playback position and mute state through panel renders and resets on close", async () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo", hasCompletedOnboarding: true,
-      cameraStreamURLs: { "camera.living_cam": "https://example.com/live.m3u8" },
+      cameraStreamURLs: { "camera.living_cam": "http://127.0.0.1:8080/live.mp4" },
     }));
     const app = new MenuMijiaWindowsApp(element("#app"));
     await click('[data-open-camera="camera.living_cam"]');
@@ -2078,7 +2078,7 @@ describe("Smart camera support and live view (#97)", () => {
   it("keeps a custom image through renders and retires old media when the source changes or reconnects", async () => {
     localStorage.setItem("menumijia.windows.settings.v2", JSON.stringify({
       connectionMode: "demo", hasCompletedOnboarding: true,
-      cameraStreamURLs: { "camera.living_cam": "https://example.com/frame.jpeg" },
+      cameraStreamURLs: { "camera.living_cam": "http://127.0.0.1:8080/frame.jpeg" },
     }));
     const app = new MenuMijiaWindowsApp(element("#app"));
     await click('[data-open-camera="camera.living_cam"]');
@@ -2086,7 +2086,7 @@ describe("Smart camera support and live view (#97)", () => {
     app.render();
     assert.ok(element("#cc-camera-live-img") === image);
     await click("#btn-toggle-camera-url");
-    (element("#camera-stream-url-input") as HTMLInputElement).value = "https://example.com/live.mp4";
+    (element("#camera-stream-url-input") as HTMLInputElement).value = "http://127.0.0.1:8080/live.mp4";
     await click("#btn-save-camera-url");
     const video = element("#cc-camera-video") as HTMLVideoElement;
     assert.equal(image.isConnected, false);
@@ -2187,11 +2187,11 @@ describe("Smart camera support and live view (#97)", () => {
     await click('[data-open-camera="camera.living_cam"]');
     await click("#btn-toggle-camera-url");
     const input = element("#camera-stream-url-input") as HTMLInputElement;
-    input.value = "https://localhost:8443/live.m3u8";
+    input.value = "https://localhost:8443/live.mp4";
     await click("#btn-save-camera-url");
     assert.equal(
       (element("#cc-camera-video") as HTMLVideoElement).getAttribute("src"),
-      "https://127.0.0.1:8443/live.m3u8",
+      "https://127.0.0.1:8443/live.mp4",
     );
 
     document.body.innerHTML = '<div id="app"></div>';
@@ -2199,7 +2199,7 @@ describe("Smart camera support and live view (#97)", () => {
     await click('[data-open-camera="camera.living_cam"]');
     assert.equal(
       (element("#cc-camera-video") as HTMLVideoElement).getAttribute("src"),
-      "https://127.0.0.1:8443/live.m3u8",
+      "https://127.0.0.1:8443/live.mp4",
     );
 
     // Under B3, camera power-off also requires two-step confirmation.
@@ -2213,7 +2213,7 @@ describe("Smart camera support and live view (#97)", () => {
     await click('.cc-camera-stage.is-sleeping [data-toggle-device="camera.living_cam"]');
     assert.equal(
       (element("#cc-camera-video") as HTMLVideoElement).getAttribute("src"),
-      "https://127.0.0.1:8443/live.m3u8",
+      "https://127.0.0.1:8443/live.mp4",
     );
   });
 
@@ -2227,7 +2227,7 @@ describe("Smart camera support and live view (#97)", () => {
     assert.equal(textOf("#cc-camera-audio-badge"), "仅画面");
     assertMissing(document.querySelector("#cc-camera-mute"));
     await click("#btn-toggle-camera-url");
-    (element("#camera-stream-url-input") as HTMLInputElement).value = "https://example.com/live.m3u8";
+    (element("#camera-stream-url-input") as HTMLInputElement).value = "http://127.0.0.1:8080/live.mp4";
     await click("#btn-save-camera-url");
     const video = element("#cc-camera-video") as HTMLVideoElement;
     // The HUD mute button swaps its drawn icon, so its pressed state is the observable contract.
@@ -2275,7 +2275,7 @@ describe("Smart camera support and live view (#97)", () => {
     const app = new MenuMijiaWindowsApp(element("#app"));
     await click('[data-open-camera="camera.living_cam"]');
     await click("#btn-toggle-camera-url");
-    (element("#camera-stream-url-input") as HTMLInputElement).value = "https://example.com/live.m3u8";
+    (element("#camera-stream-url-input") as HTMLInputElement).value = "http://127.0.0.1:8080/live.mp4";
     await click("#btn-save-camera-url");
     await click("#cc-camera-mute");
     assert.equal(app.cameraLive.liveCameraMuted, false);

@@ -122,7 +122,7 @@ describe("Wave 2 — A1 Camera Adaptive Frame Pacing (>5fps), Fast Switch, HUD M
     assert.match(demoBadge.title, /演示预览|音视频流/);
 
     await click("#btn-toggle-camera-url");
-    element<HTMLInputElement>("#camera-stream-url-input").value = "https://example.com/camera/live.mp4";
+    element<HTMLInputElement>("#camera-stream-url-input").value = "http://127.0.0.1:8080/camera/live.mp4";
     await click("#btn-save-camera-url");
 
     const video = element<HTMLVideoElement>("#cc-camera-video");
@@ -138,7 +138,7 @@ describe("Wave 2 — A1 Camera Adaptive Frame Pacing (>5fps), Fast Switch, HUD M
     assert.match(muteBtn.textContent ?? "", /关闭声音/);
 
     await click("#btn-toggle-camera-url");
-    element<HTMLInputElement>("#camera-stream-url-input").value = "https://example.com/camera/snapshot.jpg";
+    element<HTMLInputElement>("#camera-stream-url-input").value = "http://127.0.0.1:8080/camera/snapshot.jpg";
     await click("#btn-save-camera-url");
     const snapBadge = element("#cc-camera-audio-badge");
     assert.equal(snapBadge.textContent, "仅画面");
