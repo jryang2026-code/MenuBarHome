@@ -386,3 +386,27 @@ it("rejects refreshParallel when HA is empty and Mi grace is expired instead of 
   assert.equal(direct.home.devices.find((d) => d.id === "mi-only")?.isOnline, false);
   assert.equal(direct.home.devices.find((d) => d.id === "mi-only")?.telemetryStale, true);
 });
+
+it("keeps a retained Mi light group offline when its member falls back to a live HA light (#627)", () => {
+  const withGroup: DualSourceInputSnapshot = {
+    home: {
+      rooms: [{ id: "cn:100/room", name: "Room", deviceCount: 2 }],
+      environmentReadings: [],
+      scenes: [],
+      devices: [
+        lightDevice("mi-lamp", "miot:12345678:2", { name: "Lamp", isOn: true, accountId: "cn:100" }),
+        lightDevice("group.1", "miot:group.1:2", { name: "灯组", isOn: true, accountId: "cn:100" }),
+      ],
+    },
+    identities: {
+      "mi-lamp": { dids: ["12345678"], macAddresses: [], uniqueIds: [], model: "lamp", name: "Lamp", roomName: "Room", kindTag: "light" },
+    },
+    lightGroupOwners: new Map([["mi-lamp", "group.1"]]),
+    accountStatuses: { "cn:100": { kind: "connected" } },
+  };
+  const groupIn = (miConnected: boolean) =>
+    DeviceDeduplicator.merge({ homeAssistant: ha, xiaomiCloud: withGroup, miConnected }).home.devices.find((d) => d.name === "灯组")!;
+  assert.equal(groupIn(true).isOnline, true);
+  assert.equal(groupIn(false).isOnline, false);
+  assert.equal(groupIn(false).telemetryStale, true);
+});

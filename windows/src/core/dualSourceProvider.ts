@@ -966,7 +966,7 @@ export const DeviceDeduplicator = {
         if (!m) continue; const arr = membersByGroup.get(groupId) ?? []; arr.push(m); membersByGroup.set(groupId, arr);
       }
       for (let i = 0; i < mergedDevices.length; i += 1) { const dev = mergedDevices[i]!;
-        const members = membersByGroup.get(dev.id); if (!members || dev.kind.kind !== "light") continue;
+        const members = membersByGroup.get(dev.id); if (!members || dev.telemetryStale || dev.kind.kind !== "light") continue;
         const states = members
           .filter((m) => !m.telemetryStale && m.kind.kind === "light")
           .map((m) => ({

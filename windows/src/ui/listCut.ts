@@ -1,5 +1,5 @@
 import { t } from "../core/i18n.js";
-import type { DeviceKind, SmartDevice } from "../core/models.js";
+import { isRetainedOffline, type DeviceKind, type SmartDevice } from "../core/models.js";
 import {
   applyKindOrder,
   applyRoomOrder,
@@ -125,14 +125,14 @@ export function memberGroupOwners(
 
 /**
  * Hides member lights only while their owning group card is itself on screen;
- * a group filtered out by room/kind/offline leaves its members visible.
+ * a group filtered out by room/kind/offline, or kept only as a stale card, leaves its members visible.
  */
 export function foldGroupedLights(
   devices: readonly SmartDevice[],
   owners: ReadonlyMap<string, string>,
 ): SmartDevice[] {
   if (owners.size === 0) return [...devices];
-  const listed = new Set(devices.map((device) => device.id));
+  const listed = new Set(devices.filter((device) => !isRetainedOffline(device)).map((device) => device.id));
   return devices.filter((device) => {
     const owner = owners.get(device.id);
     return owner === undefined || !listed.has(owner);

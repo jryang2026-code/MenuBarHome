@@ -662,7 +662,7 @@ export class SafetyMonitor {
         }
       }
 
-      if (dev.isOnline && isDeviceActiveOn(dev)) {
+      if (isDeviceActiveOn(dev)) {
         let startedAtMs = this.activeSinceByDeviceId.get(dev.id);
         if (startedAtMs === undefined) {
           startedAtMs = nowMs;

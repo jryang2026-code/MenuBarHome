@@ -178,6 +178,12 @@ describe("light-group folding (#214)", () => {
     assert.deepEqual(folded.map((device) => device.id), ["group.living", "dev.other"]);
   });
 
+  it("keeps members visible when their group is only a retained offline card", () => {
+    const group = { ...light("group.living", "客厅"), isOnline: false, telemetryStale: true };
+    const folded = foldGroupedLights([group, light("dev.a", "客厅")], new Map([["dev.a", "group.living"]]));
+    assert.deepEqual(folded.map((device) => device.id), ["group.living", "dev.a"]);
+  });
+
   it("keeps members visible when their group card is filtered out", () => {
     const member = light("dev.a", "书房");
     const folded = foldGroupedLights([member], new Map([["dev.a", "group.away"]]));

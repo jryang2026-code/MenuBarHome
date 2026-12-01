@@ -62,13 +62,14 @@ import {
   type MiotPropKey,
 } from "../core/miCloudClient.js";
 import { facetTitle, facetValue } from "../core/miotFacetText.js";
-import type {
-  DeviceCommand,
-  DeviceIntent,
-  DeviceKind,
-  FacetControl,
-  HomeScene,
-  SmartDevice,
+import {
+  isRetainedOffline,
+  type DeviceCommand,
+  type DeviceIntent,
+  type DeviceKind,
+  type FacetControl,
+  type HomeScene,
+  type SmartDevice,
 } from "../core/models.js";
 import { applyCommandToDevices } from "../core/commandEffects.js";
 import {
@@ -1547,6 +1548,11 @@ async function dispatchCloudCommand(
       });
       if (gateFailure !== null) {
         throw new CapabilityGateError(gateFailure.reason, host.settings?.interfaceLanguage);
+      }
+      // The grace period can end while the command waits, leaving only a retained offline card.
+      const target = currentTargetId === null ? undefined : host.devices.find((d) => d.id === currentTargetId);
+      if (isDualSourceEnabled(host) && target && isRetainedOffline(target)) {
+        throw new BeforeSendRefusalError(t("离线"));
       }
     }
     const refusal = revalidateBeforeSend?.() ?? null;

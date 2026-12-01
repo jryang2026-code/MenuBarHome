@@ -851,6 +851,14 @@ export function joinsAllOff(device: SmartDevice, overrides: Readonly<Record<stri
   return overrides[device.id] ?? joinsAllOffByDefault(device);
 }
 
+/**
+ * A card kept on screen after its source went away. Stale alone is not enough: with several Xiaomi
+ * accounts and no dual source, a throttled account's devices are stale but online and still writable.
+ */
+export function isRetainedOffline(device: SmartDevice): boolean {
+  return device.telemetryStale === true && !device.isOnline;
+}
+
 /** What 全关 turns off: the devices on screen that are on and take part in 全关. */
 export function allOffTargets(
   visible: readonly SmartDevice[],
@@ -858,7 +866,7 @@ export function allOffTargets(
 ): SmartDevice[] {
   return visible.filter(
     (d) =>
-      !d.telemetryStale &&
+      !isRetainedOffline(d) &&
       d.kind.kind !== "cover" &&
       d.kind.kind !== "camera" &&
       isDeviceActiveOn(d) &&
@@ -901,7 +909,7 @@ export function isDeviceActiveOn(device: SmartDevice): boolean {
 
 /** GLOSSARY ActiveDevice: an open cover is not switched on, so it stays out of counts and summaries. */
 export function isActiveDevice(device: SmartDevice): boolean {
-  return !device.telemetryStale && device.kind.kind !== "cover" && isDeviceActiveOn(device);
+  return !isRetainedOffline(device) && device.kind.kind !== "cover" && isDeviceActiveOn(device);
 }
 
 /**

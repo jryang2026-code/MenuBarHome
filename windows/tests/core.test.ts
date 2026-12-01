@@ -3121,6 +3121,9 @@ describe("全关 leaves plugs and vacuums alone unless asked (#23)", () => {
     assert.equal(joinsAllOffByDefault(router), false);
     assert.equal(joinsAllOffByDefault(lamp), true);
     assert.deepEqual(allOffTargets([lamp, router], {}).map((d) => d.id), ["lamp"]);
+    // Stale but online stays a target (a throttled account is still writable); a retained offline card does not.
+    assert.deepEqual(allOffTargets([{ ...lamp, telemetryStale: true }], {}).map((d) => d.id), ["lamp"]);
+    assert.deepEqual(allOffTargets([{ ...lamp, telemetryStale: true, isOnline: false }], {}), []);
     assert.deepEqual(allOffTargets([lamp, router], { router: true, lamp: false }).map((d) => d.id), ["router"]);
   });
 

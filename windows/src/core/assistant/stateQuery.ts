@@ -72,7 +72,7 @@ function finite(value: number | null | undefined): value is number {
 }
 
 function deviceStatus(query: StateQuery, device: SmartDevice): string | null {
-  if (!device.isOnline || device.telemetryStale) return query.kind === "temperature" || query.kind === "humidity" ? null : t("离线");
+  if (!device.isOnline) return query.kind === "temperature" || query.kind === "humidity" ? null : t("离线");
   const kind = device.kind;
   switch (query.kind) {
     case "status": {
@@ -117,7 +117,7 @@ export function answerStateQuery(query: StateQuery, devices: readonly SmartDevic
   if (kind === "unsupported") return null;
   let reply: string;
   if (kind === "activeLights" || kind === "lightCount" || kind === "anyActive") {
-    const active = devices.filter((d) => d.isOnline && !d.telemetryStale && d.kind.kind !== "cover" && !isMomentaryButton(d)
+    const active = devices.filter((d) => d.isOnline && d.kind.kind !== "cover" && !isMomentaryButton(d)
       && (d.kind.kind === "climate" ? d.kind.isOn && d.kind.hvacMode !== "off" : isDeviceActiveOn(d))
       && (kind === "anyActive" || deviceCategory(d) === "light"));
     if (kind === "lightCount") reply = t("现在有 {count} 盏灯开着", { count: active.length });
