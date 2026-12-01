@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 import {
+  IntentReply,
   IntentValidator,
   LocalIntentParser,
 } from "../src/core/assistant.js";
@@ -110,6 +111,34 @@ describe("Assistant cross-platform parity & hardening (F18, F19, F20, F30h, F39,
       [],
     );
     assert.equal(deduped.length, 1);
+  });
+
+  it("formats natural Chinese IntentReply clauses with 将 and oscillation phrasing", () => {
+    const livingLight = makeLight({ id: "dev_living", name: "客厅灯", roomId: "living", roomName: "客厅" });
+    const studyLight = makeLight({ id: "dev_study", name: "书房灯" });
+    const ac: SmartDevice = {
+      id: "dev_ac",
+      name: "客厅空调",
+      roomId: "living",
+      roomName: "客厅",
+      model: "xiaomi.aircondition.mc5",
+      isOnline: true,
+      kind: { kind: "climate", entityId: "climate.ac", isOn: true, hvacMode: "cool", availableModes: ["cool"], targetTemperature: 26, currentTemperature: 26, minTemp: 16, maxTemp: 30, step: 0.5, fanMode: "auto", availableFanModes: ["auto"], swingMode: null, availableSwingModes: [] },
+    };
+    const fan: SmartDevice = {
+      id: "dev_fan",
+      name: "客厅风扇",
+      roomId: "living",
+      roomName: "客厅",
+      model: "dmaker.fan.p5",
+      isOnline: true,
+      kind: { kind: "fan", entityId: "fan.living", isOn: true, percentage: null, presetMode: "Level1", availablePresetModes: ["Level1", "Level3"], isOscillating: false },
+    };
+    const all = [livingLight, studyLight, ac, fan];
+    assert.equal(IntentReply.describe([{ targetId: ac.id, operation: { kind: "targetTemperature", celsius: 24 } }], all, []), "已将客厅空调设为 24°C");
+    assert.equal(IntentReply.describe([{ targetId: livingLight.id, operation: { kind: "power", isOn: true } }, { targetId: studyLight.id, operation: { kind: "brightness", percent: 60 } }], all, []), "已打开客厅灯，将书房灯亮度调至 60%");
+    assert.equal(IntentReply.describe([{ targetId: fan.id, operation: { kind: "oscillation", enabled: true } }], all, []), "已打开客厅风扇的摇头");
+    assert.equal(IntentReply.describe([{ targetId: fan.id, operation: { kind: "oscillation", enabled: false } }], all, []), "已关闭客厅风扇的摇头");
   });
 });
 

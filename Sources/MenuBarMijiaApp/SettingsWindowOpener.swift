@@ -99,7 +99,9 @@ final class SettingsWindowOpener {
                 requestedTab = tab
             }
         }
-        NSApp?.activate()
+        // Plain `activate()` is cooperative: after ⌥M then ⌘, (no click) macOS refuses it, and the
+        // window opens behind the app the user was in.
+        NSApp?.activate(ignoringOtherApps: true)
         // Both paths are attempted because either can be inert: this app hosts the control center in
         // a plain `NSHostingView`, which is not part of a scene, so the `openSettings` action it sees
         // can be a no-op; and the app menu has no Settings item until SwiftUI builds it. Calling both

@@ -40,6 +40,12 @@
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/readme-v3/keyboard-search.gif" alt="macOS 真机录屏：按 ⌥M 呼出面板，输入 sftd 找到书房台灯，回车开灯" width="420">
+</p>
+
+<p align="center"><sub>按 <code>⌥M</code> 呼出面板，敲 <code>sftd</code>（书房台灯的拼音首字母），回车开灯。本页 macOS 画面均为真机录屏，使用演示模式的虚拟设备。</sub></p>
+
 **三步上手：** [安装](#1-安装)（Homebrew、DMG，或 Windows 安装包）→ [连接](#2-连接你的家)（扫一个二维码，或先用不需要账号的演示模式）→ 按 `⌥M`（Windows 是 `Alt+M`）。
 
 > [!NOTE]
@@ -133,15 +139,40 @@ Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64.msi
 
 macOS 与 Windows 11 统一采用扁平、克制的经典双列分体磁贴面板。顶部搜索框兼顾查找设备、查状态和执行本地一句话口令；「我家现在」摘要行一目了然展示开启设备、室温与功率；所有卡片遵循「点图标开关、点名称展开控制」的统一规则，右键可切换半行 / 整行尺寸，编辑模式支持拖拽排序。内置快捷动作、Home Assistant / 米家手动场景与按频次排序的 **「最近常用」（最多 4 项）** 统一折叠在 **快捷** 胶囊里（`⌘K` / `Ctrl+K` 展开），保持首屏清爽。
 
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/assets/readme-v3/one-line-command.gif" alt="macOS 真机录屏：输入「客厅空调调到24度」立即执行，再输入「关掉所有灯」，先预览 3 项变更，点确认后执行" width="380"><br><sub>一句话口令：单台直接执行，多台先预览再确认</sub></td>
+    <td align="center"><img src="docs/assets/readme-v3/tile-controls.gif" alt="macOS 真机录屏：点床头灯图标开灯，点客厅吸顶灯名称展开抽屉，拖动亮度与色温滑块" width="380"><br><sub>点图标开关，点名称展开，拖滑块调亮度和色温</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/assets/readme-v3/panel-appearance.png" alt="macOS 面板的浅色与深色外观" width="760">
+</p>
+
 两端均支持浅色 / 深色 / 自动外观。macOS 面板打开时不抢占当前工作应用焦点，提供四档面板高度与「共享屏幕时隐藏面板与摄像机窗口」；Windows 11 22H2+ 支持主面板原生 `TransientAcrylic` 与设置窗口 `Mica` 背景。
+
+<p align="center">
+  <img src="docs/assets/readme-v3/windows-panel.png" alt="Windows 11 托盘面板的浅色与深色外观" width="760">
+</p>
+
+<p align="center"><sub>Windows 11 面板的浅色与深色外观（1.5.0 前端在演示模式下的渲染图，不含系统 Acrylic 材质）。</sub></p>
 
 ### 四栏式设置窗口
 
 macOS 与 Windows 共享清晰一致的四栏侧边设置结构：**常规**、**家居连接**、**安全与提醒**、**关于与诊断**，常用选项一目了然，含未保存更改离开保护与一键复制本机脱敏诊断摘要。
 
+<p align="center">
+  <img src="docs/assets/readme-v3/settings.gif" alt="macOS 真机录屏：设置窗口切换到深色外观，依次浏览家居连接、安全与提醒、关于与诊断，再切回浅色" width="760">
+</p>
+
 ### 一键全关，随时撤销
 
 出门或睡前，按住「全关」0.6 秒，当前视图里允许关闭且处于开启状态的设备会一起关掉。插座、扫地机、家电与阀门默认不参与（可在设置中按设备调整），窗帘开合类与摄像机永不参与「全关」。关完后底部出现 10–15 秒「撤销」横幅，点一下就能恢复原样。
+
+<p align="center">
+  <img src="docs/assets/readme-v3/all-off-undo.gif" alt="macOS 真机录屏：按住全关 0.6 秒关掉 3 盏灯，插座等 4 台保持开启，再点撤销全部恢复" width="420">
+</p>
 
 ---
 

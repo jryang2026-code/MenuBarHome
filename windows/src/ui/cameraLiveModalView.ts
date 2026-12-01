@@ -187,8 +187,9 @@ export function renderCameraLiveModalView(ctrl: CameraLiveController): string {
         ${
           ctrl.liveCameraShowingURLInput
             ? `<div class="cc-field" style="margin-bottom:10px;">
-                <input id="camera-stream-url-input" class="cc-input" type="text" value="${ctrl.host.escapeHtml(customURL)}" placeholder="http://192.168.1.10:8123/api/camera_proxy_stream/camera.door" />
-                <small id="camera-stream-url-hint" class="cc-field-hint" style="display:block;margin-top:6px;">${t("请填写局域网或本机回环地址（http://127.0.0.1:...）")}</small>
+                <input id="camera-stream-url-input" class="cc-input" type="text" value="${ctrl.host.escapeHtml(ctrl.liveCameraUrlDraft ?? customURL)}" placeholder="http://192.168.1.10:8123/api/camera_proxy_stream/camera.door"${ctrl.liveCameraUrlInputError ? ' aria-invalid="true" aria-describedby="camera-stream-url-error"' : ""} />
+                ${ctrl.liveCameraUrlInputError ? `<small id="camera-stream-url-error" class="cc-field-hint" role="alert" style="display:block;margin-top:6px;color:var(--win-critical);">${ctrl.host.escapeHtml(ctrl.liveCameraUrlInputError)}</small>` : ""}
+                <small id="camera-stream-url-hint" class="cc-field-hint" style="display:block;margin-top:6px;">${t("支持当前 Home Assistant 代理地址（/api/camera_proxy_stream/...）或本机回环（http://127.0.0.1:...）直连流，留空恢复默认")}</small>
                 <div style="display:flex;gap:6px;margin-top:6px;">
                   <button class="cc-btn-primary" id="btn-save-camera-url">${t("连接流地址")}</button>
                 </div>

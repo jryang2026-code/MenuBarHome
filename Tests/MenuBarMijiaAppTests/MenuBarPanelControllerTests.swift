@@ -1736,6 +1736,25 @@ struct MenuBarPanelControllerTests {
         #expect(typedCommandSucceeded == true)
     }
 
+    @Test("Typing to search keeps the first key when the field selects its text on focus")
+    func typeToSearchKeepsFirstKey() {
+        let search = PanelSearchState()
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+        search.query = "s"
+        search.focusAfterMonitorEdit()
+        editor.string = "s"
+        editor.selectAll(nil)
+
+        search.placeCaretAtEndIfNeeded(in: editor)
+        editor.insertText("f", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(editor.string == "sf")
+
+        // Moving the caret is one-shot: a later ⌘A must still select everything.
+        editor.selectAll(nil)
+        search.placeCaretAtEndIfNeeded(in: editor)
+        #expect(editor.selectedRange().length == 2)
+    }
+
     @Test("WP2d: Hiding or losing key focus cancels an active 0.6s All-Off hold, declines pending confirmation, and collapses transient surfaces")
     func panelHideAndFocusLossCleanup() async throws {
         let transient = PanelTransientUIState.shared

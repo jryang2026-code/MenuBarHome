@@ -220,8 +220,14 @@ struct SplitDeviceTileHeader<Orb: View, Badge: View, QuickBadge: View>: View {
                 .padding(.vertical, verticalPadding)
                 .frame(maxWidth: .infinity, minHeight: DesignTokens.minHitTarget, maxHeight: isExpanded ? nil : .infinity, alignment: isHeroTile ? .topLeading : .leading)
                 // The whole name-and-status target lights on hover, so its reach is visible before the click.
+                // Its trailing edge is the tile's own, so it takes the tile's corners instead of squaring them off.
                 .background(
-                    Color.primary.opacity(isAdjustHovered && !isEditingLayout ? (colorScheme == .dark ? 0.09 : 0.05) : 0)
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 0, bottomLeadingRadius: 0,
+                        bottomTrailingRadius: ClassicDesign.Radius.card, topTrailingRadius: ClassicDesign.Radius.card,
+                        style: .continuous
+                    )
+                    .fill(Color.primary.opacity(isAdjustHovered && !isEditingLayout ? (colorScheme == .dark ? 0.09 : 0.05) : 0))
                         .animation(AppleMotion.resolve(.hoverFade, reduceMotion: reduceMotion), value: isAdjustHovered)
                 )
                 .tahoeHoverHitTarget()

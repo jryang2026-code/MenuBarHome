@@ -419,40 +419,40 @@ public enum IntentReply {
             switch op {
             case .power(true): return L10n.format("打开%@", "Turned on %@", joined)
             case .power(false): return L10n.format("关闭%@", "Turned off %@", joined)
-            case .brightness(let b): return L10n.format("%@亮度调至 %@%", "Set %@ brightness to %@%", joined, String(b))
-            case .colorTemperature(let k): return L10n.format("%@色温调至 %@K", "Set %@ color temp to %@K", joined, String(k))
+            case .brightness(let b): return L10n.format("将%@亮度调至 %@%", "Set %@ brightness to %@%", joined, String(b))
+            case .colorTemperature(let k): return L10n.format("将%@色温调至 %@K", "Set %@ color temp to %@K", joined, String(k))
             case .lightEffect(let e):
-                return L10n.format("%@切换为%@模式", "Switched %@ to %@ mode", joined, SmartDevice.localizeEffect(e))
+                return L10n.format("将%@切换为%@模式", "Switched %@ to %@ mode", joined, SmartDevice.localizeEffect(e))
             case .hvacMode(let m):
-                return L10n.format("%@切换为%@", "Switched %@ to %@", joined, SmartDevice.localizeHVACMode(m))
+                return L10n.format("将%@切换为%@", "Switched %@ to %@", joined, SmartDevice.localizeHVACMode(m))
             case .targetTemperature(let t):
                 let temperature = formatTemperature(L10n.temperatureNumber(t)) + L10n.temperatureSymbol
-                return L10n.format("%@设为 %@", "Set %@ to %@", joined, temperature)
+                return L10n.format("将%@设为 %@", "Set %@ to %@", joined, temperature)
             case .activateScene: return L10n.format("执行场景「%@」", "Activated scene \"%@\"", joined)
             case .fanPercentage(let percent):
-                return L10n.format("%@风速调为 %@%", "Set %@ fan speed to %@%", joined, String(percent))
+                return L10n.format("将%@风速调为 %@%", "Set %@ fan speed to %@%", joined, String(percent))
             case .coverPosition(let percent):
                 if percent == 0 { return L10n.format("关闭%@", "Closed %@", joined) }
                 if percent == 100 { return L10n.format("打开%@", "Opened %@", joined) }
-                return L10n.format("%@开至 %@%", "Set %@ to %@%", joined, String(percent))
+                return L10n.format("将%@开至 %@%", "Set %@ to %@%", joined, String(percent))
             case .fanSpeed(let v):
                 let label = fanSpeedLabel(v)
                 let spaced = !isEn && label.first?.isNumber == true ? " " + label : label
-                return L10n.format("%@风速调为%@", "Set %@ fan speed to %@", joined, spaced)
+                return L10n.format("将%@风速调为%@", "Set %@ fan speed to %@", joined, spaced)
             case .oscillation(let on):
                 return on
-                    ? L10n.format("%@开启摇头", "Enabled oscillation on %@", joined)
-                    : L10n.format("%@关闭摇头", "Disabled oscillation on %@", joined)
+                    ? L10n.format("打开%@的摇头", "Enabled oscillation on %@", joined)
+                    : L10n.format("关闭%@的摇头", "Disabled oscillation on %@", joined)
             case .brightnessStep(let d):
                 return d >= 0
-                    ? L10n.format("%@亮度调高 %@%", "Increased %@ brightness by %@%", joined, String(d.magnitude))
-                    : L10n.format("%@亮度调低 %@%", "Decreased %@ brightness by %@%", joined, String(d.magnitude))
+                    ? L10n.format("将%@亮度调高 %@%", "Increased %@ brightness by %@%", joined, String(d.magnitude))
+                    : L10n.format("将%@亮度调低 %@%", "Decreased %@ brightness by %@%", joined, String(d.magnitude))
             case .temperatureStep(let d):
                 let delta = L10n.temperatureUnit == .fahrenheit ? abs(d) * 9 / 5 : abs(d)
                 let temperature = formatTemperature(delta) + L10n.temperatureSymbol
                 return d >= 0
-                    ? L10n.format("%@温度调高 %@", "Increased %@ temp by %@", joined, temperature)
-                    : L10n.format("%@温度调低 %@", "Decreased %@ temp by %@", joined, temperature)
+                    ? L10n.format("将%@温度调高 %@", "Increased %@ temp by %@", joined, temperature)
+                    : L10n.format("将%@温度调低 %@", "Decreased %@ temp by %@", joined, temperature)
             }
         }
         if clauses.isEmpty { return "" }
@@ -494,40 +494,22 @@ public enum IntentCatalog {
         guard device.isOnline else { return "离线" }
         switch device.kind {
         case .light(let s):
-            let effects = s.availableEffects
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-            let effectList = effects.isEmpty ? "" : " 可用模式:\(effects.joined(separator: "/"))"
-            guard s.isOn else { return "关" + effectList }
+            guard s.isOn else { return "关" }
             let bri = s.brightnessPercent.map { " 亮度\($0)%" } ?? ""
             let eff = s.currentEffect
                 .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
                 .flatMap { $0.isEmpty ? nil : " 当前:\($0)" } ?? ""
-            return "开\(bri)\(eff)\(effectList)"
+            return "开\(bri)\(eff)"
         case .climate(let s):
-            let modes = s.availableModes
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "/")
-            let range = "\(IntentReply.formatTemperature(s.minTemp))-\(IntentReply.formatTemperature(s.maxTemp))°C"
             let currentMode = PromptText.cleanField(s.hvacMode, limit: PromptText.optionLimit)
-            let current = (s.isOn && s.hvacMode != "off")
+            return (s.isOn && s.hvacMode != "off")
                 ? "\(currentMode) \(IntentReply.formatTemperature(s.targetTemperature))°C"
                 : "关"
-            let fanModes = s.availableFanModes
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-            let fan = fanModes.isEmpty ? "" : " 可选风速:\(fanModes.joined(separator: "/"))"
-            return "\(current) 可用模式:\(modes) 温度范围:\(range)\(fan)"
         case .fan(let s):
             var out = s.isOn ? "开" : "关"
             if s.isOn, let preset = s.presetMode.map({ PromptText.cleanField($0, limit: PromptText.optionLimit) }), !preset.isEmpty {
                 out += " 风速:\(preset)"
             }
-            let presets = s.availablePresetModes
-                .map { PromptText.cleanField($0, limit: PromptText.optionLimit) }
-                .filter { !$0.isEmpty }
-            if !presets.isEmpty { out += " 可选风速:\(presets.joined(separator: "/"))" }
             if s.isOscillating != nil { out += " 摇头:\(s.isOscillating == true ? "开" : "关")" }
             return out
         case .plug(let s): return s.isOn ? "开" : "关"

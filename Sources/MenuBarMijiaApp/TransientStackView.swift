@@ -6,7 +6,7 @@ import MijiaCore
 /// taking turns (spec §2.2). The newest card sits in front and the other keeps only its glass bottom
 /// edge; resting the pointer on the stack spreads both into a readable list.
 ///
-/// The panel owns the height: `onHeightChange` reports the whole surface, its 42 pt bottom inset
+/// The panel owns the height: `onHeightChange` reports the whole surface, its 48 pt bottom inset
 /// included, so the device list can stay clear of it. Nothing else measures the transient surface,
 /// which keeps one source of truth for this geometry.
 struct TransientStackView: View {
@@ -129,7 +129,7 @@ struct TransientStackView: View {
             .tahoeHoverHitTarget()
             .contentShape(Rectangle())
             .onHover { hovering in handleHover(hovering) }
-            .padding(.bottom, 42)
+            .padding(.bottom, 48)
         }
     }
 
@@ -262,7 +262,7 @@ struct TransientStackView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .classicAdaptiveGlass(in: shape)
+        .floatingCardSurface(in: shape)
         .clipShape(shape)
     }
 
@@ -284,11 +284,11 @@ struct TransientStackView: View {
             // Inside the stack every card fills the row, so the two edges line up.
             banner
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .classicAdaptiveGlass(in: stackShape)
+                .floatingCardSurface(in: stackShape)
                 .clipShape(stackShape)
         } else {
             banner
-                .classicAdaptiveGlass(in: Capsule(style: .continuous))
+                .floatingCardSurface(in: Capsule(style: .continuous))
         }
     }
 
@@ -407,5 +407,14 @@ enum TransientStackExpansion {
         cardCount: Int
     ) -> Bool {
         isHovered || (isManuallyExpanded && cardCount > 1)
+    }
+}
+
+private extension View {
+    /// These cards float over the device list, and the classic chip fill alone is 6% ink: without an
+    /// opaque layer under it the tiles' text shows through the card's own.
+    func floatingCardSurface<S: InsettableShape>(in shape: S) -> some View {
+        classicAdaptiveGlass(in: shape)
+            .background(.regularMaterial, in: shape)
     }
 }

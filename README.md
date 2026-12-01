@@ -40,6 +40,12 @@ English | [简体中文](README.zh-CN.md)
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/readme-v3/keyboard-search.gif" alt="macOS screen recording: press Option-M, type sftd to find the study desk lamp, and press Return to turn it on" width="420">
+</p>
+
+<p align="center"><sub>Press <code>⌥M</code>, type <code>sftd</code> (the pinyin initials of 书房台灯, "study desk lamp"), and hit Return. Every macOS clip on this page is a real screen recording in demo mode with virtual devices; the interface shown is in Chinese.</sub></p>
+
 **Three steps:** [install](#1-install) (Homebrew, DMG, or the Windows installer) → [connect](#2-connect-your-home) (scan one QR code, or try the Demo with no account) → press `⌥M` (`Alt+M` on Windows).
 
 > [!NOTE]
@@ -133,15 +139,40 @@ Click the menu bar (or tray) icon to open the panel, open Settings `⚙️`, and
 
 Both macOS and Windows 11 use a flat, restrained Classic two-column split-tile panel. Search sits at the top and doubles as a local one-line command bar; the home summary row shows active devices, indoor climate, and power at a glance; every tile follows one rule — click the icon to toggle, click the name to open controls — with right-click half/full row sizing and drag-to-reorder edit mode. Quick Actions, Home Assistant / Xiaomi Cloud manual scenes, and **Recently Used** (up to 4 items ranked by frequency and recency) fold behind a single **Shortcuts** pill (`⌘K` on macOS, `Ctrl+K` on Windows) so the first screen stays uncluttered.
 
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/assets/readme-v3/one-line-command.gif" alt="macOS screen recording: a typed command sets the living room AC to 24 degrees at once; a second command to turn off all lights previews three changes and runs after Confirm" width="380"><br><sub>One-line commands: one device runs at once, several ask first</sub></td>
+    <td align="center"><img src="docs/assets/readme-v3/tile-controls.gif" alt="macOS screen recording: click the bedside lamp icon to turn it on, click the ceiling light name to open its drawer, then drag brightness and color temperature" width="380"><br><sub>Click the icon to toggle, click the name to open, drag to adjust</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/assets/readme-v3/panel-appearance.png" alt="The macOS panel in light and dark appearance" width="760">
+</p>
+
 Both platforms support light, dark, and automatic appearance. Opening the macOS panel does not steal focus from your active app, with four height choices and an opt-in "Hide from screen sharing" toggle; Windows 11 22H2+ renders a native `TransientAcrylic` backdrop on the panel and `Mica` on the standalone Settings window.
+
+<p align="center">
+  <img src="docs/assets/readme-v3/windows-panel.png" alt="The Windows 11 tray panel in light and dark appearance" width="760">
+</p>
+
+<p align="center"><sub>The Windows 11 panel in light and dark appearance (the 1.5.0 front end rendered in demo mode, without the system Acrylic backdrop).</sub></p>
 
 ### Clean 4-tab Settings
 
 macOS and Windows share the same 4-category Settings sidebar — **General**, **Connections**, **Safety & Alerts**, and **About & Diagnostics** — with unsaved-changes prompts and one-click local redacted diagnostics copy.
 
+<p align="center">
+  <img src="docs/assets/readme-v3/settings.gif" alt="macOS screen recording: the Settings window switches to dark, tours Connections, Safety and Alerts, and About and Diagnostics, then switches back to light" width="760">
+</p>
+
 ### All Off, with Undo
 
 Heading out or going to bed? Hold All Off for 0.6 seconds and every eligible device that's on in the current view switches off. Plugs, robot vacuums, appliances, and valves sit it out by default (configurable per device in Settings), while covers and cameras never participate in All Off. A 10–15 second Undo banner appears right after; one tap restores the way things were.
+
+<p align="center">
+  <img src="docs/assets/readme-v3/all-off-undo.gif" alt="macOS screen recording: hold All Off for 0.6 seconds to turn off three lights while four devices including plugs stay on, then tap Undo to restore them" width="420">
+</p>
 
 ---
 

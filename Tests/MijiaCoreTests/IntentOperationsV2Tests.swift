@@ -44,7 +44,7 @@ struct IntentOperationsV2Tests {
     func dimmerByStep() throws {
         let plan = try #require(Self.parse("床头灯暗一点"))
         #expect(plan.intents == [DeviceIntent(targetId: "dev_bedside", operation: .brightness(60))])
-        #expect(plan.reply == "已主卧床头灯亮度调至 60%")
+        #expect(plan.reply == "已将主卧床头灯亮度调至 60%")
     }
 
     @Test("再暗一点 without a target picks all lights that are currently on")
@@ -88,12 +88,12 @@ struct IntentOperationsV2Tests {
             Self.parse("空调调高两度")
         })
         #expect(up.intents == [DeviceIntent(targetId: "dev_living_ac", operation: .targetTemperature(28))])
-        #expect(up.reply == "已客厅空调设为 28°C")
+        #expect(up.reply == "已将客厅空调设为 28°C")
         let fahrenheitUp = try #require(L10n.$overrideTemperatureUnit.withValue(.fahrenheit) {
             Self.parse("空调调高两度")
         })
         #expect(fahrenheitUp.intents == up.intents)
-        #expect(fahrenheitUp.reply == "已客厅空调设为 82.4°F")
+        #expect(fahrenheitUp.reply == "已将客厅空调设为 82.4°F")
         let down = try #require(Self.parse("空调温度低一点"))
         #expect(down.intents == [DeviceIntent(targetId: "dev_living_ac", operation: .targetTemperature(25))])
         let clamp = IntentValidator.normalize(.temperatureStep(10), for: Self.livingAC)
@@ -114,7 +114,7 @@ struct IntentOperationsV2Tests {
 
         let plan = try #require(Self.parse("风扇调到高档"))
         #expect(plan.intents == [DeviceIntent(targetId: "dev_fan", operation: .fanSpeed("Level3"))])
-        #expect(plan.reply == "已客厅风扇风速调为 3 档")
+        #expect(plan.reply == "已将客厅风扇风速调为 3 档")
         let ac = try #require(Self.parse("空调风速调低"))
         #expect(ac.intents == [DeviceIntent(targetId: "dev_living_ac", operation: .fanSpeed("low"))])
     }
@@ -123,9 +123,10 @@ struct IntentOperationsV2Tests {
     func oscillation() throws {
         let on = try #require(Self.parse("风扇摇头"))
         #expect(on.intents == [DeviceIntent(targetId: "dev_fan", operation: .oscillation(true))])
-        #expect(on.reply == "已客厅风扇开启摇头")
+        #expect(on.reply == "已打开客厅风扇的摇头")
         let off = try #require(Self.parse("风扇停止摇头"))
         #expect(off.intents == [DeviceIntent(targetId: "dev_fan", operation: .oscillation(false))])
+        #expect(off.reply == "已关闭客厅风扇的摇头")
     }
 
     // MARK: - 执行
