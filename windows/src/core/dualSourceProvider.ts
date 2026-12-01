@@ -885,9 +885,27 @@ export const DeviceDeduplicator = {
       }
     }
 
+    const ambiguousRoomNames = new Set<string>();
+    if (miInput) {
+      const roomIdsByScope = new Map<string, Set<string>>();
+      const recordMiRoom = (name: string, id: string) => {
+        if (!id || isRoomUnassigned(name)) return;
+        const key = DeviceIdentityNormalizer.normalizedRoomName(name);
+        if (!key) return;
+        const owner = MiAccountScope.owner(id);
+        const scopeKey = `${owner === null ? "single" : `acct:${owner}`}\0${key}`;
+        let ids = roomIdsByScope.get(scopeKey);
+        if (!ids) { ids = new Set<string>(); roomIdsByScope.set(scopeKey, ids); }
+        ids.add(id);
+        if (ids.size >= 2) ambiguousRoomNames.add(key);
+      };
+      for (const room of miInput.home.rooms) recordMiRoom(room.name, room.id);
+      for (const dev of miInput.home.devices) recordMiRoom(dev.roomName, dev.roomId);
+    }
+
     const collectRoomIdentities = (home?: SynthesizedHome) => { if (!home) return;
       const recordRoom = (name: string, id: string) => { const key = DeviceIdentityNormalizer.normalizedRoomName(name);
-        if (!key) return; if (!updatedRooms.idsByName[key]) updatedRooms.idsByName[key] = id;
+        if (!key || ambiguousRoomNames.has(key)) return; if (!updatedRooms.idsByName[key]) updatedRooms.idsByName[key] = id;
         if (isRoomUnassigned(name) || !updatedRooms.displayNames[key]) {
           updatedRooms.displayNames[key] = normalizeDisplayRoomName(name, options.languagePreference);
         } };
@@ -966,7 +984,14 @@ export const DeviceDeduplicator = {
       const accountId = winnerDev.accountId ?? otherDev?.accountId;
       const accountLabel = winnerDev.accountLabel ?? otherDev?.accountLabel; 
       const roomKey = DeviceIdentityNormalizer.normalizedRoomName(roomName);
-      if (roomKey) { if (!updatedRooms.idsByName[roomKey]) updatedRooms.idsByName[roomKey] = roomId;
+      if (roomKey && ambiguousRoomNames.has(roomKey)) {
+        const miDev = card.winner.backend === "xiaomiCloud" ? winnerDev : otherDev;
+        if (miDev && !isRoomUnassigned(miDev.roomName)) {
+          roomId = miDev.roomId;
+          roomName = miDev.roomName;
+        }
+        roomName = normalizeDisplayRoomName(roomName, options.languagePreference);
+      } else if (roomKey) { if (!updatedRooms.idsByName[roomKey]) updatedRooms.idsByName[roomKey] = roomId;
         if (isRoomUnassigned(roomName) || !updatedRooms.displayNames[roomKey]) {
           updatedRooms.displayNames[roomKey] = normalizeDisplayRoomName(roomName, options.languagePreference);
         }
