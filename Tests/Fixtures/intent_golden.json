@@ -2993,6 +2993,10 @@
     { "raw": "睡眠", "options": ["Sleep (Low)", "Low", "High"], "expected": "Sleep (Low)" },
     { "raw": "低", "options": ["Sleep Low", "Sleep High"], "expected": "Sleep Low" },
     { "raw": "低", "options": ["Auto Low", "Low Speed"], "expected": "Low Speed" },
+    { "raw": "高", "options": ["High Airflow", "Low Airflow", "Medium Airflow"], "expected": "High Airflow" },
+    { "raw": "中", "options": ["High Airflow", "Low Airflow", "Medium Airflow"], "expected": "Medium Airflow" },
+    { "raw": "高", "options": ["medium_high", "high_speed"], "expected": "high_speed" },
+    { "raw": "高", "options": ["中高档", "高档"], "expected": "高档" },
     { "raw": "中", "options": ["Auto", "Level1", "Level2", "Level3", "Level4"], "expected": "Level3" }
   ]
 }

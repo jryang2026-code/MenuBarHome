@@ -579,6 +579,12 @@ public enum FanSpeedMatcher {
     /// Options that are modes rather than speed levels, so they never take part in rank matching.
     private static let nonLevelHints = ["auto", "自动", "sleep", "睡眠", "silent", "静音", "natural", "nature", "自然", "smart", "智能", "favorite", "favourite", "最爱"]
 
+    /// English hints count as whole words ("Airflow" does not say "low"); Chinese has no word breaks.
+    private static func namesLevel(_ option: String, hint: String) -> Bool {
+        guard hint.allSatisfy(\.isASCII) else { return option.contains(hint) }
+        return option.split(whereSeparator: { !$0.isLetter }).contains { $0 == hint }
+    }
+
     public static func match(_ raw: String, in options: [String]) -> String? {
         let wanted = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty, !options.isEmpty else { return nil }
@@ -602,7 +608,7 @@ public enum FanSpeedMatcher {
         if let exclusive = options.first(where: { opt in
             let optLower = opt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return hints.contains(where: { optLower.contains($0) })
-                && !otherHints.contains(where: { optLower.contains($0) })
+                && !otherHints.contains(where: { namesLevel(optLower, hint: $0) })
         }) {
             return exclusive
         }

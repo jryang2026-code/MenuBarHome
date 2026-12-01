@@ -75,6 +75,12 @@ const FAN_NON_LEVEL_HINTS = [
   "favorite", "favourite", "最爱",
 ];
 
+/** English hints count as whole words ("Airflow" does not say "low"); Chinese has no word breaks. */
+function namesFanLevel(option: string, hint: string): boolean {
+  if (!/^[a-z]+$/.test(hint)) return option.includes(hint);
+  return option.split(/[^\p{L}]+/u).includes(hint);
+}
+
 /** 1:1 port of `FanSpeedMatcher.match` (`CommandIntent.swift`). */
 export function matchFanSpeed(raw: string, options: readonly string[]): string | null {
   const wanted = raw.trim();
@@ -97,7 +103,7 @@ export function matchFanSpeed(raw: string, options: readonly string[]): string |
     .flatMap(([, list]) => list);
   const exclusive = options.find((opt) => {
     const optLower = opt.trim().toLowerCase();
-    return hints.some((h) => optLower.includes(h)) && !otherHints.some((h) => optLower.includes(h));
+    return hints.some((h) => optLower.includes(h)) && !otherHints.some((h) => namesFanLevel(optLower, h));
   });
   if (exclusive !== undefined) return exclusive;
 
