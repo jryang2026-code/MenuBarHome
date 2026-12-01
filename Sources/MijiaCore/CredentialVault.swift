@@ -455,8 +455,14 @@ public final class CredentialVault: @unchecked Sendable {
             state = .partialLegacy(items: items, unreadable: unreadable, allLegacyAccounts: Set(accounts))
             return
         }
-        state = .loaded(items)
-        guard !items.isEmpty, persist(items) else { return }
+        guard !items.isEmpty else {
+            state = .loaded([:])
+            return
+        }
+        guard persist(items) else {
+            state = .partialLegacy(items: items, unreadable: [], allLegacyAccounts: Set(accounts))
+            return
+        }
         for account in items.keys {
             legacy.delete(account)
         }
