@@ -460,9 +460,9 @@ export const IntentReply = {
       case "power":
         return `已${op.isOn ? "打开" : "关闭"}${targetNames}`;
       case "brightness":
-        return `已${targetNames}亮度调至 ${op.percent}%`;
+        return `已将${targetNames}亮度调至 ${op.percent}%`;
       case "colorTemperature":
-        return `已${targetNames}色温调至 ${op.kelvin}K`;
+        return `已将${targetNames}色温调至 ${op.kelvin}K`;
       case "lightEffect": {
         const label =
           op.effect.toLowerCase() === "night"
@@ -470,7 +470,7 @@ export const IntentReply = {
             : op.effect.toLowerCase() === "day"
               ? "日光模式"
               : op.effect;
-        return `已${targetNames}切换为${label}`;
+        return `已将${targetNames}切换为${label}`;
       }
       case "hvacMode": {
         const map: Record<string, string> = {
@@ -481,18 +481,18 @@ export const IntentReply = {
           auto: "自动",
           off: "关闭",
         };
-        return `已${targetNames}设为${map[op.mode] ?? op.mode}模式`;
+        return `已将${targetNames}设为${map[op.mode] ?? op.mode}模式`;
       }
       case "targetTemperature":
-        return `已${targetNames}设为 ${op.celsius}°C`;
+        return `已将${targetNames}设为 ${op.celsius}°C`;
       case "fanPercentage":
         return `已将${targetNames}风速调为 ${op.percent}%`;
       case "coverPosition":
-        return op.percent === 0 ? `已关闭${targetNames}` : op.percent === 100 ? `已打开${targetNames}` : `已${targetNames}开至 ${op.percent}%`;
+        return op.percent === 0 ? `已关闭${targetNames}` : op.percent === 100 ? `已打开${targetNames}` : `已将${targetNames}开至 ${op.percent}%`;
       case "fanSpeed":
-        return `已${targetNames}风速调为 ${this.fanSpeedLabel(op.speed)}`;
+        return `已将${targetNames}风速调为 ${this.fanSpeedLabel(op.speed)}`;
       case "oscillation":
-        return `已${targetNames}${op.enabled ? "开启摇头" : "停止摇头"}`;
+        return op.enabled ? `已打开${targetNames}的摇头` : `已关闭${targetNames}的摇头`;
       case "activateScene":
         return `已执行${targetNames}`;
       case "brightnessStep":

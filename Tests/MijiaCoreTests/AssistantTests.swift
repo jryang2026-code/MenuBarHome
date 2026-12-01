@@ -61,13 +61,13 @@ struct AssistantTests {
         #expect(plan.intents == [
             DeviceIntent(targetId: "dev_study_ceiling", operation: .lightEffect("Night"))
         ])
-        #expect(plan.reply == "已书房吸顶灯切换为月光模式")
+        #expect(plan.reply == "已将书房吸顶灯切换为月光模式")
 
         let dayPlan = try #require(Self.parse("把书房吸顶灯切换为日光模式"))
         #expect(dayPlan.intents == [
             DeviceIntent(targetId: "dev_study_ceiling", operation: .lightEffect("Day"))
         ])
-        #expect(dayPlan.reply == "已书房吸顶灯切换为日光模式")
+        #expect(dayPlan.reply == "已将书房吸顶灯切换为日光模式")
 
         // A desk lamp without availableEffects cannot accept Night mode when explicitly named.
         #expect(Self.parse("书房台灯月光模式") == nil)
