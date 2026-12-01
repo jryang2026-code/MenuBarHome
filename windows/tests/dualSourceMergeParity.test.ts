@@ -632,4 +632,34 @@ describe("MBH-07: ambiguous same-named Mi rooms within one account scope", () =>
     });
     assert.equal(backToAll.rooms.idsByName["客厅"], "ha_living", "registry entry kept while ignored during ambiguity");
   });
+
+  it("sends a paired card whose Mi room is not ambiguous through the registry, so no duplicate room appears", () => {
+    const room = (id: string, name: string) => ({ id, name, deviceCount: 1 });
+    const lamp = (id: string, entityId: string, roomId: string, roomName: string) => ({
+      ...makeLamp(id, entityId, "fresh", { roomId, roomName, highScore: entityId.startsWith("light.") }), name: `灯${id}`,
+    });
+    const haStudy = lamp("ha-study", "light.study", "ha_study", "书房");
+    const haPaired = lamp("ha-paired", "light.paired", "ha_living", "客厅");
+    const mi1 = lamp("100001", "miot:100001:2", "room_h1_living", "客厅");
+    const mi2 = lamp("200001", "miot:200001:2", "room_h2_living", "客厅");
+    const miStudy = lamp("100002", "miot:100002:2", "room_h1_study", "书房");
+    const res = DeviceDeduplicator.merge({
+      homeAssistant: {
+        home: { devices: [haStudy, haPaired], rooms: [room("ha_study", "书房"), room("ha_living", "客厅")], environmentReadings: [], scenes: [] },
+        identities: { "ha-study": idOf("900001", haStudy.name, "书房"), "ha-paired": idOf("100002", haPaired.name, "客厅") },
+      },
+      xiaomiCloud: {
+        home: {
+          devices: [mi1, mi2, miStudy],
+          rooms: [room("room_h1_living", "客厅"), room("room_h2_living", "客厅"), room("room_h1_study", "书房")],
+          environmentReadings: [],
+          scenes: [],
+        },
+        identities: Object.fromEntries([mi1, mi2, miStudy].map((d) => [d.id, idOf(d.id, d.name, d.roomName)])),
+      },
+    });
+    assert.equal(res.home.devices.find((d) => d.id === "ha-paired")?.sourceBackend, "homeAssistant");
+    assert.equal(res.home.devices.find((d) => d.id === "ha-paired")?.roomId, "ha_study");
+    assert.deepEqual(res.home.rooms.filter((r) => r.name === "书房").map((r) => [r.id, r.deviceCount]), [["ha_study", 2]]);
+  });
 });
