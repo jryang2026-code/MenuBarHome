@@ -187,13 +187,17 @@ public enum ConnectionDisableStore {
             guard let data = try? encoder.encode(payload) else {
                 return (false, current.disabledConnections, current.disabledScopes)
             }
+            let previousStorageValue = isRecovering ? defaults.object(forKey: storageKey) : nil
             let backupKey = isRecovering
                 ? backupCorruptValueUnlocked(forKey: current.fromCurrentKey ? storageKey : legacyStorageKey, defaults: defaults)
                 : nil
             if isRecovering && backupKey == nil { return (false, current.disabledConnections, current.disabledScopes) }
             defaults.set(data, forKey: storageKey)
             guard defaults.data(forKey: storageKey) == data else {
-                if let backupKey { defaults.removeObject(forKey: backupKey) }
+                if isRecovering {
+                    if let previousStorageValue { defaults.set(previousStorageValue, forKey: storageKey) }
+                    else { defaults.removeObject(forKey: storageKey) }
+                }
                 return (false, current.disabledConnections, current.disabledScopes)
             }
             if isRecovering && !current.fromCurrentKey { defaults.removeObject(forKey: legacyStorageKey) }

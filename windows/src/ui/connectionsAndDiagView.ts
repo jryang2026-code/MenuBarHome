@@ -437,10 +437,9 @@ async function collectCorruptRecoveryScope(
 ): Promise<CorruptSelectionRecoveryScope | null | undefined> {
   if (getDisabledConnectionsStorageFailure() !== "corrupt_capability_selection_storage") return undefined;
   const store = getHostMiAccountsStore(host);
-  let accounts = allAccounts, storeLoadFailed = false;
-  if (!hasPendingMiVaultDeletion() && !hasCorruptMiAccountIndex() &&
-      (store.getAccountsReadState() === "partial" || (store.getAccounts().length === 0 && hasSecondaryMiAccountsInIndex()))) {
-    await store.load().catch(() => { storeLoadFailed = true; return []; });
+  let accounts = allAccounts, loadedAccounts: MiAccount[] = [], storeLoadFailed = false;
+  if (!hasPendingMiVaultDeletion() && !hasCorruptMiAccountIndex()) {
+    loadedAccounts = await store.load({ forceEnumerate: true }).catch(() => { storeLoadFailed = true; return []; });
     accounts = resolveHostMiAccounts(host);
   }
   const vault = host.credentialVault, diag = host.identityMigrationDiagnostic?.trim() || null;
@@ -448,9 +447,10 @@ async function collectCorruptRecoveryScope(
     Boolean(host.loadedSettings?.settingsReadError) ||
     Boolean(vault?.didLastCredentialLoadFail() || vault?.didLastPrimaryMiSessionReadFail() || vault?.didLastMiAccountSlotsReadFail()) ||
     storeLoadFailed || store.getAccountsReadState() === "partial" || hasCorruptMiAccountIndex() ||
-    readConnectionRemovalState().readError || (diag !== null && diag !== "corrupt_capability_selection_storage")
+    readConnectionRemovalState(undefined, { strictEntries: true }).readError || (diag !== null && diag !== "corrupt_capability_selection_storage")
   ) return null;
   const accountIds = new Set<string>([
+    ...loadedAccounts.map((a) => miAccountScope(a.id)),
     ...accounts.map((a) => miAccountScope(a.id)),
     ...(host.miAccountsOverride ?? []).map((a) => miAccountScope(a.id)),
     ...(host.multiAccountState?.accounts ?? []).map((a) => miAccountScope(a.id)),

@@ -425,6 +425,7 @@ struct FirstRunOnboardingTests {
         private let lock = NSLock()
         private var values: [String: Any] = [:]
         var blockedKeys: Set<String> = []
+        var mismatchOnceKeys: Set<String> = []
 
         func seed(_ value: Any?, forKey key: String) {
             lock.withLock {
@@ -439,6 +440,10 @@ struct FirstRunOnboardingTests {
         override func set(_ value: Any?, forKey defaultName: String) {
             lock.withLock {
                 guard !blockedKeys.contains(defaultName) else { return }
+                if mismatchOnceKeys.remove(defaultName) != nil {
+                    values[defaultName] = Data("garbled-write".utf8)
+                    return
+                }
                 if let value { values[defaultName] = value } else { _ = values.removeValue(forKey: defaultName) }
             }
         }
@@ -663,7 +668,21 @@ struct FirstRunOnboardingTests {
             await store.shutdown()
         }
 
-        // 5. Write failures (backup blocked, storageKey blocked, bounded backup slots full) leave raw corrupt bytes untouched.
+        // 5. Corrupt/non-String ha_server_url refuses HA corrupt recovery without falling back to default URL.
+        for badURL in [Data("not-a-string".utf8) as Any, 12345 as Any, "ftp://bad.local" as Any, "   " as Any] {
+            let defaults = InMemoryUserDefaults(), vault = CredentialVault(storage: MemoryVaultStorage().storage)
+            #expect(MiSessionStore.upsert(sessionA, defaults: defaults, vault: vault))
+            #expect(KeychainHelper.saveToken("ha-tok", defaults: defaults, vault: vault))
+            defaults.set(badURL, forKey: "ha_server_url")
+            defaults.set(corrupt, forKey: ConnectionDisableStore.storageKey)
+            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: Self.stubHAFactory, defaults: defaults)
+            #expect(!store.setHAConnectionEnabled(true))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            #expect(defaults.object(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == nil)
+            await store.shutdown()
+        }
+
+        // 6. Write failures (backup blocked, storageKey blocked/mismatched, bounded backup slots full) restore raw value and keep backups.
         do {
             let defaults = WriteBlockingDefaults(), vault = CredentialVault(storage: MemoryVaultStorage().storage)
             #expect(MiSessionStore.upsert(sessionA, defaults: defaults, vault: vault))
@@ -677,9 +696,28 @@ struct FirstRunOnboardingTests {
             defaults.blockedKeys = [ConnectionDisableStore.storageKey]
             #expect(!store.setMiAccountEnabled(true, id: acctAId))
             #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
-            #expect(defaults.object(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == nil)
+            #expect(defaults.data(forKey: "\(ConnectionDisableStore.storageKey).unreadable") == corrupt)
 
+            // Mismatched write on current key restores original corrupt value and keeps the backup key.
             defaults.blockedKeys = []
+            defaults.mismatchOnceKeys = [ConnectionDisableStore.storageKey]
+            #expect(!store.setMiAccountEnabled(true, id: acctAId))
+            #expect(defaults.data(forKey: ConnectionDisableStore.storageKey) == corrupt)
+            #expect(defaults.data(forKey: "\(ConnectionDisableStore.storageKey).unreadable.1") == corrupt)
+
+            // Mismatched write on 1.4.x legacy key removes the newly written storageKey and keeps backup + legacy key.
+            let legacyDefaults = WriteBlockingDefaults()
+            let corruptLegacy = Data("{corrupt-legacy".utf8)
+            legacyDefaults.seed(corruptLegacy, forKey: ConnectionDisableStore.legacyStorageKey)
+            legacyDefaults.mismatchOnceKeys = [ConnectionDisableStore.storageKey]
+            let legacyRes = ConnectionDisableStore.update(
+                defaults: legacyDefaults, recoverFromCorrupt: ([], [acctAId])
+            ) { _, scopes in _ = scopes.remove(acctAId) }
+            #expect(!legacyRes.succeeded)
+            #expect(legacyDefaults.object(forKey: ConnectionDisableStore.storageKey) == nil)
+            #expect(legacyDefaults.data(forKey: ConnectionDisableStore.legacyStorageKey) == corruptLegacy)
+            #expect(legacyDefaults.data(forKey: "\(ConnectionDisableStore.legacyStorageKey).unreadable") == corruptLegacy)
+
             for i in 0..<ConnectionDisableStore.maxUnreadableBackups {
                 let key = i == 0 ? "\(ConnectionDisableStore.storageKey).unreadable" : "\(ConnectionDisableStore.storageKey).unreadable.\(i)"
                 defaults.seed(Data("old-\(i)".utf8), forKey: key)

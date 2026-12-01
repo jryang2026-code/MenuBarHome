@@ -7,6 +7,7 @@ import type { Window } from "happy-dom";
 
 import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
 import { setLanguage } from "../src/core/i18n.js";
+import { readConnectionRemovalState } from "../src/core/connectionRemoval.js";
 import { DUAL_SOURCE_ENABLED_STORAGE_KEY } from "../src/core/dualSourceProvider.js";
 import { acquireHaTransportLease, getHaScopeLifecyclePhase, isHaScopeDisabledInStorage } from "../src/core/haTransportGate.js";
 import {
@@ -446,6 +447,11 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     localStorage.setItem("menumijia.windows.connectionRemoval.v1", "{bad-removal");
     assert.equal((await setMiAccountEnabledOnHost(badIndexApp, acctX.id, true)).status, "blocked");
     assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
+    // Valid outer removal envelope with a corrupt single entry is tolerated by default reader, but rejected by recovery.
+    localStorage.setItem("menumijia.windows.connectionRemoval.v1", JSON.stringify({ schemaVersion: 1, ownerVersion: 1, removals: [{ kind: "mi", scope: "broken-no-prefix" }] }));
+    assert.equal(readConnectionRemovalState().readError, false);
+    assert.equal((await setMiAccountEnabledOnHost(badIndexApp, acctX.id, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-idx");
     localStorage.removeItem("menumijia.windows.connectionRemoval.v1");
 
     // Non-recovery mutations (disable, removal, retry, auto-migration) and write failure all leave raw untouched.
@@ -475,7 +481,25 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     }
     badIndexApp.dispose();
 
-    // 7. Normal (non-corrupt) disable/enable path stays unaffected even with credential_vault_read_failed or partial accounts.
+    // 7. Unindexed second account in vault is still discovered via forced enumeration during corrupt recovery; enumeration failure refuses.
+    failGetKeys = new Set();
+    listSlotsResult = [acctX.slotId, acctY.slotId];
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
+    localStorage.setItem(DISABLED_CONNECTIONS_STORAGE_KEY, "{corrupt-unindexed");
+    const unindexedApp = await mountApp();
+    // Do NOT seed miAccountsIndex.v1 or call store.load() beforehand; acctY exists only in vault.
+    listSlotsResult = null;
+    assert.equal((await setMiAccountEnabledOnHost(unindexedApp, acctX.id, true)).status, "blocked");
+    assert.equal(localStorage.getItem(DISABLED_CONNECTIONS_STORAGE_KEY), "{corrupt-unindexed");
+    listSlotsResult = [acctX.slotId, acctY.slotId];
+    assert.equal((await setMiAccountEnabledOnHost(unindexedApp, acctX.id, true)).status, "applied");
+    assert.equal(isHostMiSessionEnabled(unindexedApp, sessX), true);
+    assert.equal(isHostMiSessionEnabled(unindexedApp, sessY), false);
+    assert.equal(isHostHaEnabled(unindexedApp), false);
+    unindexedApp.dispose();
+
+    // 8. Normal (non-corrupt) disable/enable path stays unaffected even with credential_vault_read_failed or partial accounts.
     localStorage.clear();
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "xiaomiCloud", haBaseURL: haUrl, dualSourceEnabled: true, hasCompletedOnboarding: true }));
     localStorage.setItem("menumijia.windows.miAccountsIndex.v1", indexJson);

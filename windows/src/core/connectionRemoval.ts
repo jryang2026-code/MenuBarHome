@@ -194,18 +194,32 @@ function parseEnvelope(raw: string | null): Record<string, unknown> | null {
  */
 export function readConnectionRemovalState(
   storage: ConnectionRemovalReadStorage | null = defaultStorage(),
+  options?: { readonly strictEntries?: boolean },
 ): ConnectionRemovalState {
-  const raw = readRaw(storage);
   const empty: ConnectionRemovalState = { ownerVersion: 0, records: [], readError: false, corruptRaw: null };
+  let raw: string | null = null;
+  if (storage) {
+    try { raw = storage.getItem(CONNECTION_REMOVAL_STORAGE_KEY); }
+    catch { return options?.strictEntries ? { ...empty, readError: true } : empty; }
+  }
   if (raw === null) return empty;
   const parsed = parseEnvelope(raw);
   if (parsed === null) return { ...empty, readError: true, corruptRaw: raw };
   const records: ConnectionRemovalRecord[] = [];
-  for (const item of parsed["removals"] as readonly unknown[]) {
+  const rawRemovals = parsed["removals"] as readonly unknown[];
+  for (const item of rawRemovals) {
     const record = parseRemovalRecord(item);
-    if (!record || records.some((existing) => existing.scope === record.scope)) continue;
+    if (!record || records.some((existing) => existing.scope === record.scope)) {
+      if (options?.strictEntries) return { ...empty, readError: true, corruptRaw: raw };
+      continue;
+    }
     records.push(record);
-    if (records.length >= MAX_REMOVALS) break;
+    if (records.length >= MAX_REMOVALS) {
+      if (options?.strictEntries && rawRemovals.length > MAX_REMOVALS) {
+        return { ...empty, readError: true, corruptRaw: raw };
+      }
+      break;
+    }
   }
   return {
     ownerVersion: Math.max(positiveInt(parsed["ownerVersion"], 0), ...records.map((record) => record.ownerVersion)),

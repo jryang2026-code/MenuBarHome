@@ -123,7 +123,12 @@ extension HomeStore {
               ) else { return nil }
         let liveHasHA = !KeychainHelper.loadToken(defaults: userDefaults, vault: credentialVault).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let id = enablingMiAccountId, pendingMi.contains(ConnectionRemovalStore.miScope(accountId: id)) || !liveAccounts.contains(where: { $0.id == id }) { return nil }
-        if enablingHA && (pendingHA || !liveHasHA) { return nil }
+        if enablingHA {
+            if let rawURL = userDefaults.object(forKey: "ha_server_url") {
+                guard let urlStr = rawURL as? String, AssistantEndpoint(urlStr) != nil else { return nil }
+            }
+            if pendingHA || !liveHasHA { return nil }
+        }
         return ((liveHasHA || pendingHA) ? [.homeAssistant] : [], Set(liveAccounts.map(\.id)))
     }
 

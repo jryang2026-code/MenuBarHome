@@ -392,8 +392,8 @@ export class MiAccountsStore { private cachedAccounts: MiAccount[] = [];
     return miSessionFingerprint(current) === miSessionFingerprint(session) ? "current" : "stale";
   }
 
-  async load(): Promise<MiAccount[]> {
-    return this.enqueue(() => this.loadUnlocked());
+  async load(options?: { readonly forceEnumerate?: boolean }): Promise<MiAccount[]> {
+    return this.enqueue(() => this.loadUnlocked(Boolean(options?.forceEnumerate)));
   }
 
   /**
@@ -401,7 +401,7 @@ export class MiAccountsStore { private cachedAccounts: MiAccount[] = [];
    * supplies display metadata (#228). Enumeration is additive and runs on the first load of a
    * cold store (plus a corrupt/missing index with an empty cache), never on every poll.
    */
-  private async loadUnlocked(): Promise<MiAccount[]> { this.syncExternalRevocation();
+  private async loadUnlocked(forceEnumerate = false): Promise<MiAccount[]> { this.syncExternalRevocation();
     const indexState = readAccountIndexState(this.storage);
     const index = indexState.entries;
     const indexUnreadable = indexState.status === "corrupt";
@@ -418,7 +418,8 @@ export class MiAccountsStore { private cachedAccounts: MiAccount[] = [];
       this.cachedAccounts = [];
     }
 
-    const shouldEnumerate = !this.firstLoadDone
+    const shouldEnumerate = forceEnumerate
+      || !this.firstLoadDone
       || ((indexState.status !== "ok") && this.cachedAccounts.length === 0);
     const scannedSlotIds = shouldEnumerate
       ? await this.vault.listMiAccountSlotIds().catch(() => null)
@@ -486,10 +487,12 @@ export class MiAccountsStore { private cachedAccounts: MiAccount[] = [];
       ?? (primaryReadFailed && this.primaryConfirmed ? this.cachedAccounts[0]?.slotId : undefined);
     const unreadKnownSlots = slotIds.filter((slotId) =>
       slotId !== primarySlotId && loadedSlots[slotId] === undefined);
+    const hasNativeHost = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__?.invoke);
     this.accountsReadState = slotsReadFailed
       || unreadKnownSlots.length > 0
       || unreadScannedSlots.length > 0
       || (indexUnreadable && scannedSlotIds === null)
+      || (forceEnumerate && hasNativeHost && scannedSlotIds === null)
       ? "partial"
       : "complete";
     this.firstLoadDone = true;
