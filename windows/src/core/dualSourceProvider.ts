@@ -398,6 +398,7 @@ export interface DeviceMergeResult {
 
 interface Candidate { readonly backend: HomeBackend;
   device: AccountScopedSmartDevice;
+  decisionOnline: boolean;
   readonly identity: DeviceSourceIdentity | null;
 }
 
@@ -535,15 +536,19 @@ function reconcilePairedHALightGroups(haCandidates: Candidate[], miCandidates: r
       }
     }
 
-    if (haLightMembers.length > 0) { haCandidate.device = clampLightGroupDevice(haCandidate.device, haLightMembers); }
+    const applyClamp = (next: AccountScopedSmartDevice): void => {
+      haCandidate.decisionOnline = next.isOnline;
+      haCandidate.device = haCandidate.device.telemetryStale ? { ...next, isOnline: false } : next;
+    };
+    if (haLightMembers.length > 0) { applyClamp(clampLightGroupDevice(haCandidate.device, haLightMembers)); }
     if (!groupMi.isOnline && miLightMembers.length > 0 && miLightMembers.every((m) => !m.isOnline)) {
-      haCandidate.device = clampLightGroupDevice(haCandidate.device, [], true);
+      applyClamp(clampLightGroupDevice(haCandidate.device, [], true));
     } else if (haLightMembers.length === 0 &&
       groupMi.kind.kind === "light" &&
       !groupMi.kind.isOn &&
       miLightMembers.length > 0 &&
       miLightMembers.filter((m) => m.isOnline).every((m) => !m.isOn)
-    ) { haCandidate.device = clampLightGroupDevice(haCandidate.device, miLightMembers);
+    ) { applyClamp(clampLightGroupDevice(haCandidate.device, miLightMembers));
     }
   }
 }
@@ -629,11 +634,12 @@ export const DeviceDeduplicator = {
         const accountStatus = backend === "xiaomiCloud" && dev.accountId && input.accountStatuses
           ? input.accountStatuses[dev.accountId]
           : undefined;
-        const accountDisconnected = (backend === "xiaomiCloud" && !miConnected) || allAccountsDisconnected || accountStatus?.kind === "disconnected" || dev.telemetryStale === true;
-        const effectiveDev = accountDisconnected ? { ...dev, isOnline: false, telemetryStale: true } : dev;
+        const sourceDisconnected = (backend === "xiaomiCloud" && !miConnected) || allAccountsDisconnected || (accountStatus !== undefined && accountStatus.kind !== "connected");
+        const effectiveDev = sourceDisconnected || dev.telemetryStale === true ? { ...dev, isOnline: false, telemetryStale: true } : dev;
         return {
           backend,
           device: effectiveDev,
+          decisionOnline: sourceDisconnected ? false : dev.isOnline,
           identity: fallbackIdentities[dev.id] ??
             makeDeviceSourceIdentity({
               dids: backend === "xiaomiCloud" ? [stripTrackSuffix(dev.id)] : DeviceIdentityNormalizer.didCandidates([dev.id]),
@@ -723,8 +729,11 @@ export const DeviceDeduplicator = {
     const miGroupOwnersRecord = normalizeOwnersRecord(miInput?.lightGroupOwners);
     reconcilePairedHALightGroups(haCandidates, miCandidates, pairing, miGroupOwnersRecord);
 
+    const isFreshOnline = (c: Candidate): boolean => c.decisionOnline && !c.device.telemetryStale;
     const preferredCandidate = (ha: Candidate, mi: Candidate): Candidate => { const haDev = ha.device;
-      const miDev = mi.device; if (haDev.isOnline !== miDev.isOnline) { return haDev.isOnline ? ha : mi; }
+      const miDev = mi.device; const haFresh = isFreshOnline(ha); const miFresh = isFreshOnline(mi);
+      if (haFresh !== miFresh) { return haFresh ? ha : mi; }
+      if (ha.decisionOnline !== mi.decisionOnline) { return ha.decisionOnline ? ha : mi; }
       if (miDev.kind.kind === "appliance" && haDev.kind.kind === "climate") return mi;
       if (haDev.kind.kind === "appliance" && miDev.kind.kind === "climate") return ha;
       const haLive = this.hasLiveView(haDev, "homeAssistant"); const miLive = this.hasLiveView(miDev, "xiaomiCloud");
@@ -934,9 +943,9 @@ export const DeviceDeduplicator = {
       }
 
       const wasPaired = card.other !== null; const pinned = pinnedBackends[canonicalId] ?? null;
-      if (pinned && card.other) { const pairList = [card.winner, card.other];
+      if (pinned && card.other) { const pairList = [card.winner, card.other]; const winnerFresh = isFreshOnline(card.winner);
         const pinnedCandidate = pairList.find((c) => c.backend === pinned &&
-            (c.device.isOnline || !card.winner.device.isOnline));
+            (isFreshOnline(c) || (!winnerFresh && (c.decisionOnline || !card.winner.decisionOnline))));
         if (pinnedCandidate && pinnedCandidate.backend !== card.winner.backend) { card.other = card.winner;
           card.winner = pinnedCandidate;
         }
