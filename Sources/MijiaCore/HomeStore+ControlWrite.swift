@@ -828,10 +828,9 @@ extension HomeStore {
             let precedingGate = MiCloudProvider.channelWriteStillAllowed
             let context = controlContextID
             let currentProvider = provider
-            let wasLocked = isControlBlockedByScreenLock
             try await MiCloudProvider.$channelWriteStillAllowed.withValue({ [weak self] in
                 guard await precedingGate?() != false else { return false }
-                return await self?.channelWriteAllowed(command, context: context, wasLocked: wasLocked) == true
+                return await self?.channelWriteAllowed(command, context: context) == true
             }) {
                 try await currentProvider.execute(command)
             }
@@ -840,8 +839,8 @@ extension HomeStore {
         }
     }
 
-    private func channelWriteAllowed(_ command: DeviceCommand, context: UUID, wasLocked: Bool) -> Bool {
-        controlContextID == context && (wasLocked || !isControlBlockedByScreenLock)
+    private func channelWriteAllowed(_ command: DeviceCommand, context: UUID) -> Bool {
+        controlContextID == context && !isControlBlockedByScreenLock
             && capabilityUndoRejectionReason(for: command) == nil && !rejectWritesBlockedByMiSession()
     }
 

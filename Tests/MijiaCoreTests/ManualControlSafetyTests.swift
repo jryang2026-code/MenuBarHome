@@ -735,4 +735,225 @@ struct ManualControlSafetyTests {
         }
         #expect(await mock.executedCommands.count == 2)
     }
+
+    @Test("Locking the Mac mid-全关 stops remaining commands, reverts unsent rows, trims banner, excludes habits, and shows lock toast", .timeLimit(.minutes(1)))
+    @MainActor
+    func turnAllOffStopsRemainingCommandsWhenScreenLocksMidBatch() async throws {
+        let studyLight = SmartDevice(
+            id: "dev_light_study",
+            name: "书房灯",
+            roomId: "study",
+            roomName: "书房",
+            model: "yeelink.light.lamp4",
+            isOnline: true,
+            kind: .light(LightSpec(entityId: "light.study", isOn: true))
+        )
+        let livingLight = SmartDevice(
+            id: "dev_light_living",
+            name: "客厅灯",
+            roomId: "living",
+            roomName: "客厅",
+            model: "yeelink.light.lamp4",
+            isOnline: true,
+            kind: .light(LightSpec(entityId: "light.living", isOn: true))
+        )
+        let (store, mock) = try await makeStore([studyLight, livingLight])
+        store.toastAutoDismissInterval = nil
+        await mock.holdNextExecute()
+
+        let batch = try #require(store.turnAllOff())
+        store.pauseUndoBannerCountdown()
+        await waitUntil { await mock.executeStarted == 1 }
+
+        store.setScreenLocked(true)
+        await mock.releaseExecute()
+        let outcome = await batch.value
+
+        #expect(outcome == .partial)
+        #expect(await mock.executeStarted == 1, "Second lamp must never enter execute after lock")
+        #expect(await mock.executedCommands == [.setLightPower(entityId: "light.study", isOn: false)])
+        #expect(store.devices.first(where: { $0.id == studyLight.id })?.isActiveOn == false)
+        #expect(store.devices.first(where: { $0.id == livingLight.id })?.isActiveOn == true)
+        #expect(store.optimisticLockUntil[livingLight.id] == nil)
+        let banner = try #require(store.undoBanner)
+        #expect(banner.restoreCommands == [.setLightPower(entityId: "light.study", isOn: true)])
+        #expect(banner.previousDevices.map(\.id) == [studyLight.id])
+        #expect(banner.deviceCount == 1)
+        #expect(store.toastNotice?.isError == true)
+        #expect(store.toastNotice?.message == store.screenLockBlockedMessage)
+        #expect(store.userHabitMemory.entries.map { "\($0.targetId)|\($0.operationKey)" } == ["\(studyLight.id)|power:off"])
+    }
+
+    @Test("Locking the Mac mid-quick-action stops remaining commands, keeps partly-applied devices, reverts unsent rows, and shows lock toast", .timeLimit(.minutes(1)))
+    @MainActor
+    func executeQuickActionStopsRemainingCommandsWhenScreenLocksMidBatch() async throws {
+        let studyLight = SmartDevice(
+            id: "dev_light_study",
+            name: "书房灯",
+            roomId: "study",
+            roomName: "书房",
+            model: "yeelink.light.lamp4",
+            isOnline: true,
+            kind: .light(LightSpec(
+                entityId: "light.study", isOn: true, brightnessPercent: 80, colorTempKelvin: 4000
+            ))
+        )
+        let livingLight = SmartDevice(
+            id: "dev_light_living",
+            name: "客厅灯",
+            roomId: "living",
+            roomName: "客厅",
+            model: "yeelink.light.lamp4",
+            isOnline: true,
+            kind: .light(LightSpec(
+                entityId: "light.living", isOn: true, brightnessPercent: 60, colorTempKelvin: 5000
+            ))
+        )
+
+        // Single-command quick action (.lightsOff): mirrors turnAllOff over two lamps.
+        do {
+            let (store, mock) = try await makeStore([studyLight, livingLight])
+            store.toastAutoDismissInterval = nil
+            await mock.holdNextExecute()
+
+            let batch = try #require(store.executeQuickAction(.lightsOff))
+            store.pauseUndoBannerCountdown()
+            await waitUntil { await mock.executeStarted == 1 }
+
+            store.setScreenLocked(true)
+            await mock.releaseExecute()
+            let outcome = await batch.value
+
+            #expect(outcome == .partial)
+            #expect(await mock.executeStarted == 1, "Second lamp must never enter execute after lock")
+            #expect(await mock.executedCommands == [.setLightPower(entityId: "light.study", isOn: false)])
+            #expect(store.devices.first(where: { $0.id == studyLight.id })?.isActiveOn == false)
+            #expect(store.devices.first(where: { $0.id == livingLight.id })?.isActiveOn == true)
+            #expect(store.optimisticLockUntil[livingLight.id] == nil)
+            let banner = try #require(store.undoBanner)
+            #expect(banner.restoreCommands == [.setLightPower(entityId: "light.study", isOn: true)])
+            #expect(banner.previousDevices.map(\.id) == [studyLight.id])
+            #expect(banner.deviceCount == 1)
+            #expect(store.toastNotice?.isError == true)
+            #expect(store.toastNotice?.message == store.screenLockBlockedMessage)
+            #expect(store.userHabitMemory.entries.map { "\($0.targetId)|\($0.operationKey)" } == ["\(studyLight.id)|power:off"])
+        }
+
+        // Multi-command quick action (.softNightLight): a device with one accepted command and one
+        // unsent command stays as applied in the row and banner while an unsent second device reverts.
+        do {
+            let (store, mock) = try await makeStore([studyLight, livingLight])
+            store.toastAutoDismissInterval = nil
+            await mock.holdNextExecute()
+
+            let batch = try #require(store.executeQuickAction(.softNightLight))
+            store.pauseUndoBannerCountdown()
+            await waitUntil { await mock.executeStarted == 1 }
+
+            store.setScreenLocked(true)
+            await mock.releaseExecute()
+            let outcome = await batch.value
+
+            #expect(outcome == .partial)
+            #expect(await mock.executeStarted == 1)
+            #expect(await mock.executedCommands == [.setLightBrightness(entityId: "light.study", percent: 15)])
+
+            let study = try #require(store.devices.first(where: { $0.id == studyLight.id }))
+            if case .light(let spec) = study.kind {
+                #expect(spec.brightnessPercent == 15, "Partly-applied device must not be reverted as if nothing happened")
+            } else {
+                Issue.record("Expected study light, got \(study.kind)")
+            }
+            let living = try #require(store.devices.first(where: { $0.id == livingLight.id }))
+            if case .light(let spec) = living.kind {
+                #expect(spec.brightnessPercent == 60, "Unsent device must revert to its pre-action state")
+                #expect(spec.colorTempKelvin == 5000)
+            } else {
+                Issue.record("Expected living light, got \(living.kind)")
+            }
+            #expect(store.optimisticLockUntil[livingLight.id] == nil)
+
+            let banner = try #require(store.undoBanner)
+            #expect(banner.restoreCommands == [
+                .setLightBrightness(entityId: "light.study", percent: 80),
+                .setLightColorTemp(entityId: "light.study", kelvin: 4000),
+            ])
+            #expect(banner.previousDevices.map(\.id) == [studyLight.id])
+            #expect(banner.deviceCount == 1)
+            #expect(store.toastNotice?.isError == true)
+            #expect(store.toastNotice?.message == store.screenLockBlockedMessage)
+            #expect(store.userHabitMemory.entries.isEmpty, "Neither partly-applied nor unsent devices train habits")
+        }
+    }
+
+    @Test("Bulk actions send every command after screen lock when blockControlWhileLocked is off", .timeLimit(.minutes(1)))
+    @MainActor
+    func bulkActionsContinueWhenBlockControlWhileLockedIsOff() async throws {
+        let studyLight = SmartDevice(
+            id: "dev_light_study",
+            name: "书房灯",
+            roomId: "study",
+            roomName: "书房",
+            model: "yeelink.light.lamp4",
+            isOnline: true,
+            kind: .light(LightSpec(entityId: "light.study", isOn: true))
+        )
+        let livingLight = SmartDevice(
+            id: "dev_light_living",
+            name: "客厅灯",
+            roomId: "living",
+            roomName: "客厅",
+            model: "yeelink.light.lamp4",
+            isOnline: true,
+            kind: .light(LightSpec(entityId: "light.living", isOn: true))
+        )
+
+        do {
+            let (store, mock) = try await makeStore([studyLight, livingLight])
+            store.toastAutoDismissInterval = nil
+            store.blockControlWhileLocked = false
+            await mock.holdNextExecute()
+
+            let batch = try #require(store.turnAllOff())
+            store.pauseUndoBannerCountdown()
+            await waitUntil { await mock.executeStarted == 1 }
+
+            store.setScreenLocked(true)
+            await mock.releaseExecute()
+            let outcome = await batch.value
+
+            #expect(outcome == .completed)
+            #expect(await mock.executedCommands == [
+                .setLightPower(entityId: "light.study", isOn: false),
+                .setLightPower(entityId: "light.living", isOn: false),
+            ])
+            #expect(store.devices.allSatisfy { !$0.isActiveOn })
+            #expect(store.undoBanner?.deviceCount == 2)
+            #expect(store.toastNotice == nil)
+        }
+
+        do {
+            let (store, mock) = try await makeStore([studyLight, livingLight])
+            store.toastAutoDismissInterval = nil
+            store.blockControlWhileLocked = false
+            await mock.holdNextExecute()
+
+            let batch = try #require(store.executeQuickAction(.lightsOff))
+            store.pauseUndoBannerCountdown()
+            await waitUntil { await mock.executeStarted == 1 }
+
+            store.setScreenLocked(true)
+            await mock.releaseExecute()
+            let outcome = await batch.value
+
+            #expect(outcome == .completed)
+            #expect(await mock.executedCommands == [
+                .setLightPower(entityId: "light.study", isOn: false),
+                .setLightPower(entityId: "light.living", isOn: false),
+            ])
+            #expect(store.devices.allSatisfy { !$0.isActiveOn })
+            #expect(store.undoBanner?.deviceCount == 2)
+            #expect(store.toastNotice == nil)
+        }
+    }
 }

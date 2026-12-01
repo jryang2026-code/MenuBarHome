@@ -276,13 +276,16 @@ extension HomeStore {
             // Every exit drops the registration, so a later undo never waits on a finished batch.
             defer { runningBatches[bannerId] = nil }
             guard let outcome = await runBatchCommands(
-                commands, context: context, batchId: bannerId, writes: writes
+                commands, context: context, batchId: bannerId, writes: writes, respectScreenLock: respectScreenLock
             ) else { return .partial }
             // Undo needs this report after this task ends: a device a newer write took before its
             // send keeps its own state and must not receive a restore command.
             if undoBanner?.id == bannerId { undoBanner?.attemptedDeviceIds = outcome.attemptedDeviceIds }
             let failedDeviceIds = outcome.failedDeviceIds
-            let refusedDeviceIds = Set(failedDeviceIds.filter { outcome.acceptedByDevice[$0] == nil })
+            let lockBlockedDeviceIds = outcome.screenLockBlockedDeviceIds
+            let refusedDeviceIds = Set(
+                failedDeviceIds.union(lockBlockedDeviceIds).filter { outcome.acceptedByDevice[$0] == nil }
+            )
             let droppedDeviceIds = refusedDeviceIds.union(outcome.takenOverDeviceIds)
             if !droppedDeviceIds.isEmpty {
                 // A device with no accepted command keeps nothing on screen: its row goes back and
@@ -299,20 +302,27 @@ extension HomeStore {
                 )
             }
             // A session-refused device already has the persistent expiry toast; naming it in the
-            // "did not respond" toast would blame the device and queue a second message.
+            // "did not respond" toast would blame the device and queue a second message. Devices
+            // stopped by the screen lock get the lock message once instead.
             let reportedFailureIds = failedDeviceIds.subtracting(outcome.sessionRefusedDeviceIds)
-            if !reportedFailureIds.isEmpty {
+            if !lockBlockedDeviceIds.isEmpty {
+                if !rejectControlWhileLocked() {
+                    showToast(screenLockBlockedMessage, isError: true)
+                }
+            } else if !reportedFailureIds.isEmpty {
                 let names = Self.batchFailureNames(
                     commands: commands,
                     failedDeviceIds: reportedFailureIds,
                     acceptedByDevice: outcome.acceptedByDevice,
                     deviceNames: deviceNames
                 )
-                showBatchWriteFailure(
-                    actionTitle: action.title,
-                    refusedNames: names.refused,
-                    partlyAppliedNames: names.partlyApplied
-                )
+                if !names.refused.isEmpty || !names.partlyApplied.isEmpty {
+                    showBatchWriteFailure(
+                        actionTitle: action.title,
+                        refusedNames: names.refused,
+                        partlyAppliedNames: names.partlyApplied
+                    )
+                }
             }
             // Habits train only on devices this action actually reached in full, without a newer
             // write taking the row, and only while the banner this action created is still the live
@@ -320,13 +330,16 @@ extension HomeStore {
             let succeededIntents = habitIntents.filter {
                 outcome.attemptedDeviceIds.contains($0.targetId)
                     && !failedDeviceIds.contains($0.targetId)
+                    && !lockBlockedDeviceIds.contains($0.targetId)
                     && !outcome.takenOverDeviceIds.contains($0.targetId)
             }
             if context == controlContextID, !succeededIntents.isEmpty, recordsHabits, undoBanner?.id == bannerId {
                 undoBanner?.habitReceipt = confirmManualControl(intents: succeededIntents)
             }
             if !outcome.sessionRefusedDeviceIds.isEmpty { return .refusedByMiSession }
-            if !failedDeviceIds.isEmpty || !outcome.takenOverDeviceIds.isEmpty { return .partial }
+            if !failedDeviceIds.isEmpty || !lockBlockedDeviceIds.isEmpty || !outcome.takenOverDeviceIds.isEmpty {
+                return .partial
+            }
             return .completed
         }
         // A main-actor task only starts once this synchronous section yields, so the entry is in
@@ -524,7 +537,9 @@ extension HomeStore {
             // send keeps its own state and must not receive a restore command.
             if undoBanner?.id == bannerId { undoBanner?.attemptedDeviceIds = outcome.attemptedDeviceIds }
             let failedDeviceIds = outcome.failedDeviceIds
-            let refusedDeviceIds = failedDeviceIds.filter { outcome.acceptedByDevice[$0] == nil }
+            let lockBlockedDeviceIds = outcome.screenLockBlockedDeviceIds
+            let refusedDeviceIds = failedDeviceIds.union(lockBlockedDeviceIds)
+                .filter { outcome.acceptedByDevice[$0] == nil }
             let droppedDeviceIds = refusedDeviceIds.union(outcome.takenOverDeviceIds)
             if !droppedDeviceIds.isEmpty {
                 revertRefusedBatchWrites(refusedDeviceIds, writes: writes)
@@ -538,31 +553,40 @@ extension HomeStore {
                 )
             }
             let reportedFailureIds = failedDeviceIds.subtracting(outcome.sessionRefusedDeviceIds)
-            if !reportedFailureIds.isEmpty {
+            if !lockBlockedDeviceIds.isEmpty {
+                if !rejectControlWhileLocked() {
+                    showToast(screenLockBlockedMessage, isError: true)
+                }
+            } else if !reportedFailureIds.isEmpty {
                 let names = Self.batchFailureNames(
                     commands: offCommands,
                     failedDeviceIds: reportedFailureIds,
                     acceptedByDevice: outcome.acceptedByDevice,
                     deviceNames: deviceNames
                 )
-                showBatchWriteFailure(
-                    actionTitle: L10n.tr("全关", "Turn all off"),
-                    refusedNames: names.refused,
-                    partlyAppliedNames: names.partlyApplied
-                )
+                if !names.refused.isEmpty || !names.partlyApplied.isEmpty {
+                    showBatchWriteFailure(
+                        actionTitle: L10n.tr("全关", "Turn all off"),
+                        refusedNames: names.refused,
+                        partlyAppliedNames: names.partlyApplied
+                    )
+                }
             }
             // Habits train only on devices this action actually reached in full, without a newer
             // write taking the row, while this action's banner is live (#113).
             let succeededIntents = habitIntents.filter {
                 outcome.attemptedDeviceIds.contains($0.targetId)
                     && !failedDeviceIds.contains($0.targetId)
+                    && !lockBlockedDeviceIds.contains($0.targetId)
                     && !outcome.takenOverDeviceIds.contains($0.targetId)
             }
             if context == controlContextID, !succeededIntents.isEmpty, undoBanner?.id == bannerId {
                 undoBanner?.habitReceipt = confirmManualControl(intents: succeededIntents)
             }
             if !outcome.sessionRefusedDeviceIds.isEmpty { return .refusedByMiSession }
-            if !failedDeviceIds.isEmpty || !outcome.takenOverDeviceIds.isEmpty { return .partial }
+            if !failedDeviceIds.isEmpty || !lockBlockedDeviceIds.isEmpty || !outcome.takenOverDeviceIds.isEmpty {
+                return .partial
+            }
             return .completed
         }
         // A main-actor task only starts once this synchronous section yields, so the entry is in
@@ -680,6 +704,10 @@ extension HomeStore {
         /// Devices a `MiSessionWriteBlocked` refused. Their persistent toast is already up, so the
         /// failure toast must not name them a second time.
         var sessionRefusedDeviceIds: Set<String> = []
+        /// Devices whose remaining commands were not sent because the Mac locked before they were
+        /// dispatched (or while a coalesced channel write waited). Reported with the lock message
+        /// once instead of as unresponsive devices.
+        var screenLockBlockedDeviceIds: Set<String> = []
         /// Devices the batch sent to, including the one in flight at undo time.
         var attemptedDeviceIds: Set<String> = []
         /// Devices the batch skipped because a newer write owns their row.
@@ -708,9 +736,12 @@ extension HomeStore {
     }
 
     /// Sends a bulk action's commands in order. Once a command on a device fails, that device's
-    /// remaining commands are not sent, the same rule the undo executor follows. Returns nil when
-    /// the control context moved on or the action's undo stopped this batch: a stopped batch
-    /// reports nothing, so it cannot revert, trim or toast over the rows the undo put back.
+    /// remaining commands are not sent, the same rule the undo executor follows. When the Mac locks
+    /// mid-batch (and `respectScreenLock` is true), no further commands are marked attempted or
+    /// sent; remaining devices are recorded in `screenLockBlockedDeviceIds` so callers can revert
+    /// unsent rows and trim the banner. Returns nil when the control context moved on or the
+    /// action's undo stopped this batch: a stopped batch reports nothing, so it cannot revert, trim
+    /// or toast over the rows the undo put back.
     ///
     /// `batchId` names the entry the action registered for its banner; each device is recorded
     /// before its command is sent, so the command in flight at undo time counts as attempted.
@@ -721,7 +752,8 @@ extension HomeStore {
         context: UUID,
         batchId: UUID,
         writes: [String: OptimisticWrite],
-        coalesceSwitchChannels: Bool = false
+        coalesceSwitchChannels: Bool = false,
+        respectScreenLock: Bool = true
     ) async -> BatchCommandOutcome? {
         typealias Item = (deviceId: String, command: DeviceCommand)
         let channelGroups: [String: [Item]] = coalesceSwitchChannels
@@ -732,6 +764,7 @@ extension HomeStore {
             : [:]
         var groupedDeviceIDs = Set<String>()
         var outcome = BatchCommandOutcome()
+        var stoppedByScreenLock = false
         for item in commands {
             guard context == controlContextID,
                   let batch = runningBatches[batchId], !batch.isStopped else { return nil }
@@ -744,19 +777,29 @@ extension HomeStore {
             } else {
                 members = [item]
             }
-            let eligible = members.filter {
+            let candidates = members.filter {
                 if outcome.failedDeviceIds.contains($0.deviceId) { return false }
                 if let write = writes[$0.deviceId], !ownsRow(write) {
                     batch.takenOverDeviceIds.insert($0.deviceId)
                     return false
                 }
-                batch.attemptedDeviceIds.insert($0.deviceId)
                 return true
             }
+            guard !candidates.isEmpty else { continue }
+            if stoppedByScreenLock || (respectScreenLock && isControlBlockedByScreenLock) {
+                stoppedByScreenLock = true
+                for member in candidates {
+                    outcome.screenLockBlockedDeviceIds.insert(member.deviceId)
+                }
+                continue
+            }
+            for member in candidates {
+                batch.attemptedDeviceIds.insert(member.deviceId)
+            }
             let results: [(String, Result<Void, any Error>)]
-            if eligible.count > 1 {
+            if candidates.count > 1 {
                 results = await withTaskGroup(of: (String, Result<Void, any Error>).self) { group in
-                    for member in eligible {
+                    for member in candidates {
                         let write = writes[member.deviceId]
                         group.addTask { [self] in
                             do {
@@ -775,7 +818,7 @@ extension HomeStore {
                     for await result in group { results.append(result) }
                     return results
                 }
-            } else if let member = eligible.first {
+            } else if let member = candidates.first {
                 do {
                     try await executeDeviceCommand(member.command)
                     results = [(member.deviceId, .success(()))]
@@ -785,12 +828,22 @@ extension HomeStore {
             } else {
                 continue
             }
+            guard context == controlContextID,
+                  runningBatches[batchId]?.isStopped == false else { return nil }
             for (id, result) in results {
                 switch result {
                 case .success: outcome.acceptedByDevice[id, default: 0] += 1
                 case .failure(let error):
-                    if error is MiSessionWriteBlocked { outcome.sessionRefusedDeviceIds.insert(id) }
-                    outcome.failedDeviceIds.insert(id)
+                    if error is CancellationError,
+                       respectScreenLock,
+                       isControlBlockedByScreenLock,
+                       writes[id].map(ownsRow) ?? true {
+                        stoppedByScreenLock = true
+                        outcome.screenLockBlockedDeviceIds.insert(id)
+                    } else {
+                        if error is MiSessionWriteBlocked { outcome.sessionRefusedDeviceIds.insert(id) }
+                        outcome.failedDeviceIds.insert(id)
+                    }
                 }
             }
         }

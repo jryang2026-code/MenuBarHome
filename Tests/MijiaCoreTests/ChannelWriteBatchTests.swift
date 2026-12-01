@@ -48,10 +48,12 @@ struct ChannelWriteBatchTests {
         }
         let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
         try await store.waitForTestSnapshot()
+        store.toastAutoDismissInterval = nil
         store.blockControlWhileLocked = true
         for channel in channels { store.setJoinsAllOff(true, deviceId: channel.did) }
         #expect(store.allOffTargets.count == 4)
         let allOff = try #require(store.turnAllOff())
+        store.pauseUndoBannerCountdown()
         await waitUntil { await provider.pendingChannelWriteCountForTesting(did: did) == 4 && sleepGate.waiting == 1 }
         #expect(await api.setPropsCalls.isEmpty)
         if lockWhilePending { store.setScreenLocked(true) }
@@ -60,6 +62,10 @@ struct ChannelWriteBatchTests {
         if lockWhilePending {
             #expect(await allOff.value == .partial)
             #expect(await api.setPropsCalls.isEmpty)
+            #expect(store.devices.filter { $0.id.hasPrefix("\(did).s") }.allSatisfy { $0.isActiveOn })
+            #expect(store.undoBanner == nil)
+            #expect(store.toastNotice?.isError == true)
+            #expect(store.toastNotice?.message == store.screenLockBlockedMessage)
             await provider.shutdown()
             return
         }
@@ -199,5 +205,45 @@ struct ChannelWriteBatchTests {
             return
         }
         #expect(code == -1)
+    }
+
+    @Test
+    func lockedBeforeExecuteDeviceCommandBlocksMiSetSwitch() async throws {
+        let did = Self.did
+        let model = Self.model
+        let channelIDs = [2, 3]
+        let spec = Self.stripSpec(channelIDs: channelIDs)
+        let parent = MiDeviceRecord(did: did, name: "Strip", model: model, isOnline: true)
+        let channels = channelIDs.map { siid in
+            MiDeviceRecord(did: "\(did).s\(siid)", name: "Outlet \(siid)", model: model, isOnline: true,
+                           splitParentDid: did, splitSiid: siid)
+        }
+        let properties = Dictionary(uniqueKeysWithValues: channelIDs.map {
+            (MiotPropKey(did: did, siid: $0, piid: 1), JSONValue.bool(true))
+        })
+        let api = HybridMockCloudAPI(devices: [parent] + channels, rooms: [], props: properties)
+        let session = MiSession(userId: "test", cUserId: "test", ssecurity: "test", serviceToken: "test", region: "cn")
+        let provider = MiCloudProvider(
+            sessionLoader: { session }, apiFactory: { _ in api },
+            specSource: HybridMockSpecSource(specs: [model: spec]), localClient: nil,
+            pollInterval: .seconds(3600), closedPollInterval: .seconds(3600), selectedHomeLoader: { nil }
+        )
+        await provider.setChannelWriteSleepForTesting { _ in }
+        let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
+        try await store.waitForTestSnapshot()
+        store.blockControlWhileLocked = true
+        store.setScreenLocked(true)
+
+        await #expect(throws: CancellationError.self) {
+            try await store.executeDeviceCommand(.setSwitch(entityId: "miot:\(did):2", isOn: false))
+        }
+        #expect(await api.setPropsCalls.isEmpty)
+
+        // With the lock preference disabled, the same command executes normally while locked.
+        store.blockControlWhileLocked = false
+        try await store.executeDeviceCommand(.setSwitch(entityId: "miot:\(did):2", isOn: false))
+        let requests = await api.setPropsCalls
+        #expect(requests == [[MiotPropWrite(did: did, siid: 2, piid: 1, value: .bool(false))]])
+        await provider.shutdown()
     }
 }
