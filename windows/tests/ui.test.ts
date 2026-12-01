@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { HomeAssistantSynthesizer, homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
@@ -471,6 +471,17 @@ describe("Windows device control and undo", () => {
 });
 
 describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
+  let refreshOffsetMs = 0;
+
+  beforeEach(() => {
+    refreshOffsetMs = 0;
+    const realNow = performance.now.bind(performance);
+    // Each simulated polling interval also refills the cloud client's read budget.
+    mock.method(performance, "now", () => realNow() + refreshOffsetMs);
+  });
+
+  afterEach(() => mock.restoreAll());
+
   async function readyCloudApp(configure?: (cloud: ReturnType<typeof cloudFixture>) => void): Promise<{
     cloud: ReturnType<typeof cloudFixture>;
     triggerRefresh(): void;
@@ -497,11 +508,10 @@ describe("Silent Xiaomi cloud refresh (#81)", { concurrency: false }, () => {
     );
     assert.match(tile("fixture-light"), /50%/);
     const runTimerTick = () => (timerTick as () => void)();
-    let refreshOffset = 0;
     const triggerRefresh = () => {
-      refreshOffset += 7_000;
+      refreshOffsetMs += 7_000;
       const realNow = Date.now;
-      Date.now = () => realNow() + refreshOffset;
+      Date.now = () => realNow() + refreshOffsetMs;
       try {
         runTimerTick();
       } finally {
