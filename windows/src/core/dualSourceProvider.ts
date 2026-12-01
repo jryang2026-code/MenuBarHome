@@ -983,16 +983,14 @@ export const DeviceDeduplicator = {
       const model = winnerDev.model.trim() === "" && otherDev ? otherDev.model : winnerDev.model;
       const accountId = winnerDev.accountId ?? otherDev?.accountId;
       const accountLabel = winnerDev.accountLabel ?? otherDev?.accountLabel; 
-      let roomKey = DeviceIdentityNormalizer.normalizedRoomName(roomName);
+      const roomKey = DeviceIdentityNormalizer.normalizedRoomName(roomName);
       if (roomKey && ambiguousRoomNames.has(roomKey)) {
         const miDev = card.winner.backend === "xiaomiCloud" ? winnerDev : otherDev;
-        if (miDev && !isRoomUnassigned(miDev.roomName)) {
+        const miRoomKey = miDev ? DeviceIdentityNormalizer.normalizedRoomName(miDev.roomName) : "";
+        if (miDev && miRoomKey && ambiguousRoomNames.has(miRoomKey)) {
           roomId = miDev.roomId;
           roomName = miDev.roomName;
-          roomKey = DeviceIdentityNormalizer.normalizedRoomName(roomName);
         }
-      }
-      if (roomKey && ambiguousRoomNames.has(roomKey)) {
         roomName = normalizeDisplayRoomName(roomName, options.languagePreference);
       } else if (roomKey) { if (!updatedRooms.idsByName[roomKey]) updatedRooms.idsByName[roomKey] = roomId;
         if (isRoomUnassigned(roomName) || !updatedRooms.displayNames[roomKey]) {

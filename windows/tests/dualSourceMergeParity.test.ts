@@ -633,7 +633,7 @@ describe("MBH-07: ambiguous same-named Mi rooms within one account scope", () =>
     assert.equal(backToAll.rooms.idsByName["客厅"], "ha_living", "registry entry kept while ignored during ambiguity");
   });
 
-  it("sends a paired card whose Mi room is not ambiguous through the registry, so no duplicate room appears", () => {
+  it("keeps the HA room of a paired card whose Mi room is not ambiguous, so no duplicate room appears", () => {
     const room = (id: string, name: string) => ({ id, name, deviceCount: 1 });
     const lamp = (id: string, entityId: string, roomId: string, roomName: string) => ({
       ...makeLamp(id, entityId, "fresh", { roomId, roomName, highScore: entityId.startsWith("light.") }), name: `灯${id}`,
@@ -659,7 +659,7 @@ describe("MBH-07: ambiguous same-named Mi rooms within one account scope", () =>
       },
     });
     assert.equal(res.home.devices.find((d) => d.id === "ha-paired")?.sourceBackend, "homeAssistant");
-    assert.equal(res.home.devices.find((d) => d.id === "ha-paired")?.roomId, "ha_study");
-    assert.deepEqual(res.home.rooms.filter((r) => r.name === "书房").map((r) => [r.id, r.deviceCount]), [["ha_study", 2]]);
+    assert.equal(res.home.devices.find((d) => d.id === "ha-paired")?.roomId, "ha_living");
+    assert.deepEqual(res.home.rooms.filter((r) => r.name === "书房").map((r) => [r.id, r.deviceCount]), [["ha_study", 1]]);
   });
 });
