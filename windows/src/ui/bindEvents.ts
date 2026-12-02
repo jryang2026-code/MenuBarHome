@@ -402,9 +402,11 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         host.render();
       });
     });
-    host.root.querySelector("[data-start-editing]")?.addEventListener("click", () => {
-      host.ctxMenu = null;
-      host.startEditing();
+    host.root.querySelectorAll("[data-start-editing]").forEach((button) => {
+      button.addEventListener("click", () => {
+        host.ctxMenu = null;
+        host.startEditing();
+      });
     });
 
     const promptInput = host.root.querySelector<HTMLInputElement>("#prompt-input");
@@ -805,13 +807,8 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       host.openSettingsSheet("connection");
     });
 
-    // A home whose devices the cloud hid leaves the panel empty until the user goes back to all homes.
     host.root.querySelector("#btn-empty-all-homes")?.addEventListener("click", () => {
-      host.settings.selectedHomeId = null;
-      host.selectRoom(null);
-      host.saveSettings();
-      host.render();
-      void host.refreshDevices(false);
+      host.selectHome(null);
     });
 
     const settingsBtn = host.root.querySelector<HTMLElement>("#btn-settings");

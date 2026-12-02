@@ -134,13 +134,14 @@ export interface LayoutGestureHost {
       if (!el || target.closest(".cc-inline-slider-wrap, .cc-hero-primary-bar, input")) return;
       const id = el.dataset.tileId as string;
       const currentPress = { pointerId, id, x: e.clientX, y: e.clientY, timer: 0, dimming: false, el };
-      currentPress.timer = host.isEditingLayout
+      const powerControl = target.closest("[data-toggle-device], [data-high-risk-confirm]");
+      currentPress.timer = host.isEditingLayout || powerControl
         ? 0
         : window.setTimeout(() => {
             if (press !== currentPress || currentPress.dimming) return;
             beginDrag(id, el, currentPress.x, currentPress.y);
             host.startEditing();
-          }, 450);
+          }, 650);
       press = currentPress;
     });
 

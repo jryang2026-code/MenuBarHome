@@ -1,7 +1,6 @@
 import { clearOnboardingSession, showOnboardingMiCompletion } from "./onboardingGuide.js";
 import {
   diagnoseEmptyPanel,
-  suggestedActionForEmptyPanelReason,
   type EmptyPanelReason,
   type EmptyPanelSyncOutcome,
   type MiAccountSessionState,
@@ -860,6 +859,7 @@ export class MenuMijiaWindowsApp {
 
   /** Idempotently cancels lifecycle intervals, recovery timers, and global window listeners. */
   public dispose(): void {
+    this.clearLayoutEditHint();
     clearOnboardingSession(this);
     this.cancelXiaomiQRLogin();
     disposeAppLifecycle(this);
@@ -1867,6 +1867,26 @@ export class MenuMijiaWindowsApp {
         ? `<div id="panel-search-results" class="cc-devices-grid is-flow">${results.map((device, index) => this.renderDeviceTile(device, this.settings.isCompactGridMode && this.expandedDeviceId !== device.id ? 3 : 6, index)).join("")}</div>`
         : `<div id="panel-search-results" class="cc-empty-state"><div class="cc-empty-title">${t("没有匹配的设备")}</div><div class="cc-empty-subtitle">${t("输入设备名、房间或拼音首字母；整句话按回车执行")}</div></div>`;
     }
+    // A selected home the cloud no longer returns devices for is not an empty account (#67):
+    // other homes still have devices, so offer the way back to all of them.
+    if (
+      (this.settings.connectionMode === "xiaomiCloud" || isDualSourceEnabled(this)) &&
+      !this.isSyncingCloud &&
+      !this.isSwitchingHome &&
+      this.settings.selectedHomeId !== null &&
+      this.devices.length === 0 &&
+      this.homes.some((home) => home.deviceCount > 0)
+    ) {
+      return `
+        <div class="cc-empty-state" id="empty-selected-home">
+          <div class="cc-empty-icon">${SF_ICONS.houseFill}</div>
+          <div class="cc-empty-title">${t("当前所选家庭暂无可显示的设备")}</div>
+          <div class="cc-empty-actions">
+            <button class="cc-btn-primary" id="btn-empty-all-homes">${t("显示全部家庭")}</button>
+          </div>
+        </div>
+      `;
+    }
     if (this.settings.connectionMode === "homeAssistant" && this.devices.length === 0) {
       if (isUnrecognizedHaBaseUrl(this.settings.haBaseURL)) {
         const pref = this.settings.interfaceLanguage === "system" ? undefined : this.settings.interfaceLanguage;
@@ -1908,7 +1928,13 @@ export class MenuMijiaWindowsApp {
           return this.renderDiagnosedEmptyState(diagnosis);
         }
       }
-      return `<div class="cc-empty-state"><div class="cc-empty-title">Home Assistant</div><div class="cc-empty-subtitle">${this.isSyncingCloud ? "Connecting…" : "No connected devices. Check the saved URL, token and endpoint permission."}</div><button class="cc-btn-secondary" id="btn-empty-settings">Settings</button></div>`;
+      return `
+        <div class="cc-empty-state" id="empty-ha-devices">
+          <div class="cc-empty-title">Home Assistant</div>
+          <div class="cc-empty-subtitle">${t(this.isSyncingCloud ? "正在连接 Home Assistant…" : "未发现已连接的设备。请检查已保存的地址、令牌和连接授权。")}</div>
+          <button class="cc-btn-secondary" id="btn-empty-settings">${t("连接设置")}</button>
+        </div>
+      `;
     }
     if (this.isSwitchingHome && this.devices.length === 0 && !this.miSessionExpired) {
       return `
@@ -1930,23 +1956,6 @@ export class MenuMijiaWindowsApp {
           <div class="cc-empty-icon is-pulsing">${SF_ICONS.sparkles}</div>
           <div class="cc-empty-title">${t("正在同步你的真实米家设备…")}</div>
           <div class="cc-empty-subtitle">${t("正在从小米云端拉取房间、MIoT 规格与实时状态")}</div>
-        </div>
-      `;
-    }
-    // A selected home the cloud no longer returns devices for is not an empty account (#67):
-    // other homes still have devices, so offer the way back to all of them.
-    if (
-      this.settings.selectedHomeId !== null &&
-      this.devices.length === 0 &&
-      this.homes.some((home) => home.deviceCount > 0)
-    ) {
-      return `
-        <div class="cc-empty-state" id="empty-selected-home">
-          <div class="cc-empty-icon">${SF_ICONS.houseFill}</div>
-          <div class="cc-empty-title">${t("当前所选家庭暂无可显示的设备")}</div>
-          <div class="cc-empty-actions">
-            <button class="cc-btn-primary" id="btn-empty-all-homes">${t("显示全部家庭")}</button>
-          </div>
         </div>
       `;
     }
@@ -2079,7 +2088,6 @@ export class MenuMijiaWindowsApp {
 
   private renderDiagnosedEmptyState(reason: EmptyPanelReason): string {
     const region = normalizeMiCloudRegion(this.settings.miSession?.region ?? this.settings.miCloudRegion);
-    const action = suggestedActionForEmptyPanelReason(reason);
     const icon =
       reason === "sessionReauthRequired"
         ? SF_ICONS.qrcode
@@ -2091,64 +2099,58 @@ export class MenuMijiaWindowsApp {
 
     let title: string;
     let subtitle: string;
-    let actionId: string;
-    let actionLabel: string;
-    let showsResync = true;
+    const confirmMiHome = { id: "btn-empty-confirm-mi-home", label: t("查看米家账号") };
+    const checkRegion = { id: "btn-empty-switch-region", label: t("检查地区") };
+    const resync = { id: "btn-empty-resync", label: t("重新同步") };
+    const diagnostics = { id: "btn-empty-copy-diagnostics", label: t("复制诊断") };
+    let actions: readonly { id: string; label: string }[];
 
     switch (reason) {
-      case "sessionReauthRequired":
-        if (this.hasActiveMiLoginRefused426() && !this.miSessionExpired) {
-          title = t("米家云拒绝了当前登录 (HTTP 426)");
-          subtitle = t("米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录。如果只是临时网关异常，稍后同步成功会自动恢复。");
-          actionId = "btn-empty-reauth";
-          actionLabel = t("重新扫码登录");
-          showsResync = true;
-        } else {
-          title = t("米家登录状态已失效");
-          subtitle = t("升级或改名迁移后旧会话可能已失效，重新扫码登录即可恢复设备列表。");
-          actionId = "btn-empty-reauth";
-          actionLabel = t("重新扫码登录");
-          showsResync = false;
-        }
+      case "sessionReauthRequired": {
+        const refused = this.hasActiveMiLoginRefused426() && !this.miSessionExpired;
+        title = refused ? t("米家云拒绝了当前登录 (HTTP 426)") : t("米家登录状态已失效");
+        subtitle = refused
+          ? t("米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录。如果只是临时网关异常，稍后同步成功会自动恢复。")
+          : t("升级或改名迁移后旧会话可能已失效，重新扫码登录即可恢复设备列表。");
+        const reauth = { id: "btn-empty-reauth", label: t("重新扫码登录") };
+        actions = refused ? [reauth, resync] : [reauth];
         break;
+      }
       case "syncFailed":
         title = t("同步米家设备失败");
-        subtitle = t("最近一次云端同步未能拉取设备，可复制脱敏诊断信息排查或重试同步。");
-        actionId = "btn-empty-copy-diagnostics";
-        actionLabel = t("复制诊断");
+        subtitle = t("最近一次云端同步未能拉取设备，请重试同步或复制脱敏诊断信息。");
+        actions = [resync, diagnostics];
         break;
       case "possibleWrongRegion":
         title = t("当前服务器区域未找到家庭");
         subtitle = t("当前地区（{region}）没有返回任何家庭，可能选错了米家服务器区域。", { region });
-        actionId = "btn-empty-switch-region";
-        actionLabel = t("切换区域");
+        actions = [checkRegion, resync];
         break;
       case "noHomes":
         title = t("当前米家账号下没有家庭");
         subtitle = t("请先在手机「米家」App 中确认已创建或接受共享家庭，再回来重新同步。");
-        actionId = "btn-empty-confirm-mi-home";
-        actionLabel = t("查看米家账号");
+        actions = [confirmMiHome, checkRegion, resync];
         break;
       case "homesWithoutDevices":
         title = t("已找到家庭，但没有可显示的设备");
-        subtitle = t("请确认手机米家 App 里这些家庭下有设备（含被共享家庭）。若设备仍不显示，请复制诊断信息反馈。");
-        actionId = "btn-empty-copy-diagnostics";
-        actionLabel = t("复制诊断");
+        subtitle = t("请在手机「米家」App 中确认已接受共享家庭，且该家庭下有设备，再检查服务器地区。");
+        actions = [confirmMiHome, checkRegion, diagnostics];
+        if (this.settings.selectedHomeId !== null) {
+          actions = [{ id: "btn-empty-all-homes", label: t("显示全部家庭") }, ...actions];
+        }
         break;
     }
-
-    const resyncButton = showsResync
-      ? `<button class="cc-btn-secondary" id="btn-empty-resync">${t("重新同步")}</button>`
-      : "";
+    const actionButtons = actions.map(({ id, label }, index) =>
+      `<button class="cc-btn-${index === 0 ? "primary" : "secondary"}" id="${id}">${this.escapeHtml(label)}</button>`,
+    ).join("");
 
     return `
-      <div class="cc-empty-state" id="empty-mi-diagnosis" data-empty-reason="${reason}" data-empty-action="${action}">
+      <div class="cc-empty-state" id="empty-mi-diagnosis" data-empty-reason="${reason}">
         <div class="cc-empty-icon">${icon}</div>
         <div class="cc-empty-title">${this.escapeHtml(title)}</div>
         <div class="cc-empty-subtitle">${this.escapeHtml(subtitle)}</div>
         <div class="cc-empty-actions">
-          <button class="cc-btn-primary" id="${actionId}">${this.escapeHtml(actionLabel)}</button>
-          ${resyncButton}
+          ${actionButtons}
         </div>
       </div>
     `;
@@ -2221,14 +2223,30 @@ export class MenuMijiaWindowsApp {
     bindEventsImpl(this);
   }
 
+  private layoutEditHintTimer: number | null = null;
+
+  public get showsLayoutEditHint(): boolean {
+    return this.layoutEditHintTimer !== null;
+  }
+
+  public clearLayoutEditHint(): void {
+    if (this.layoutEditHintTimer === null) return;
+    window.clearTimeout(this.layoutEditHintTimer);
+    this.layoutEditHintTimer = null;
+    this.root.querySelector("[data-layout-edit-toast]")?.remove();
+  }
+
   public startEditing(): void {
+    if (this.isEditingLayout) return;
     this.isEditingLayout = true;
     this.expandedDeviceId = null;
+    this.layoutEditHintTimer = window.setTimeout(() => this.clearLayoutEditHint(), 4000);
     invokeTauriVoid("set_pin_popover", { pin: true });
     this.render();
   }
 
   public stopEditing(): void {
+    this.clearLayoutEditHint();
     this.isEditingLayout = false;
     this.draggingId = null;
     this.dragPointer = null;
@@ -2405,6 +2423,7 @@ export class MenuMijiaWindowsApp {
       clearOpenTimer();
       clearDismissTimer();
       this.pipeline.clearTransientState();
+      this.clearLayoutEditHint();
       const hadPendingHighRisk = this.pendingHighRisk !== null;
       const hadOnboarding = this.activeSheet === "onboarding";
       if (hadOnboarding) {
