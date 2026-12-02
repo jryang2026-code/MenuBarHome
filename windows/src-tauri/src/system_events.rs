@@ -76,14 +76,14 @@ unsafe extern "system" fn on_power_broadcast(
             context
                 .app
                 .state::<crate::home_assistant::HaConnections>()
-                .set_system_sleeping(true);
+                .set_power_suspended(true);
             emit_to_panel(&context.app, SYSTEM_SLEEP_SCRIPT);
         }
         PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
             context
                 .app
                 .state::<crate::home_assistant::HaConnections>()
-                .set_system_sleeping(false);
+                .set_power_suspended(false);
             crate::network_monitor::notify_system_resume(&context.app);
             emit_to_panel(&context.app, SYSTEM_WAKE_SCRIPT);
         }
@@ -95,7 +95,7 @@ unsafe extern "system" fn on_power_broadcast(
                 context
                     .app
                     .state::<crate::home_assistant::HaConnections>()
-                    .set_display_off(asleep);
+                    .set_power_suspended(asleep);
                 let script = if asleep {
                     DISPLAY_OFF_SCRIPT
                 } else {

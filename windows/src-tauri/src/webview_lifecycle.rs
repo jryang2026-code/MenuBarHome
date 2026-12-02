@@ -406,7 +406,6 @@ mod tests {
         life.mark_open();
         assert!(!life.should_destroy(g1, false));
 
-        // Hide again -> visible window blocks destroy; hidden current generation destroys once.
         let g2 = life.mark_hidden();
         assert!(!life.should_destroy(g1, false));
         assert!(!life.should_destroy(g2, true));

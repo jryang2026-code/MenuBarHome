@@ -82,11 +82,12 @@ fn parse_ha_ws_event(packet: &Value, generation: u64) -> Option<HaWsEvent> {
 }
 
 fn build_state_changed_dispatch_script(event: &HaStateChangedEvent) -> Option<String> {
-    let safe_json = serde_json::to_string(event).ok()?
+    let json = serde_json::to_string(event).ok()?;
+    let js_string = serde_json::to_string(&json).ok()?
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
     Some(format!(
-        "window.dispatchEvent(new CustomEvent('{HA_STATE_CHANGED_EVENT}', {{ detail: {safe_json} }}))"
+        "window.dispatchEvent(new CustomEvent('{HA_STATE_CHANGED_EVENT}', {{ detail: JSON.parse({js_string}) }}))"
     ))
 }
 
@@ -96,13 +97,6 @@ fn emit_state_changed_to_webview(app: &AppHandle, event: &HaStateChangedEvent) {
     {
         let _ = window.eval(&script);
     }
-}
-
-#[derive(Default)]
-struct PowerSuspendState { system_sleeping: bool, display_off: bool }
-
-impl PowerSuspendState {
-    fn is_suspended(&self) -> bool { self.system_sleeping || self.display_off }
 }
 
 struct CachedRegistries {
@@ -224,7 +218,6 @@ impl MediaArtworkCache {
 pub(crate) struct HaConnections {
     registration: Mutex<HaRegistration>,
     network_epoch: watch::Sender<u64>,
-    power_state: Mutex<PowerSuspendState>,
     power_suspended: watch::Sender<bool>,
     state_events: Mutex<Option<mpsc::Sender<HaStateChangedEvent>>>,
     artwork_cache: Mutex<MediaArtworkCache>,
@@ -237,7 +230,6 @@ impl Default for HaConnections {
         Self {
             registration: Mutex::default(),
             network_epoch,
-            power_state: Mutex::default(),
             power_suspended,
             state_events: Mutex::default(),
             artwork_cache: Mutex::default(),
@@ -297,25 +289,13 @@ impl HaConnections {
         }
     }
 
-    pub(crate) fn set_system_sleeping(&self, sleeping: bool) {
-        self.update_power_state(|s| { s.system_sleeping = sleeping; if !sleeping { s.display_off = false; } });
-    }
-
-    pub(crate) fn set_display_off(&self, off: bool) {
-        self.update_power_state(|s| { s.display_off = off; if !off { s.system_sleeping = false; } });
-    }
-
-    fn clear_power_suspend(&self) {
-        self.update_power_state(|s| { s.system_sleeping = false; s.display_off = false; });
-    }
-
-    fn update_power_state(&self, update: impl FnOnce(&mut PowerSuspendState)) {
-        let suspended = match self.power_state.lock() {
-            Ok(mut state) => { update(&mut state); state.is_suspended() }
-            Err(_) => return,
-        };
-        if suspended { self.invalidate_current_registry_cache(); }
-        self.power_suspended.send_if_modified(|cur| if *cur == suspended { false } else { *cur = suspended; true });
+    pub(crate) fn set_power_suspended(&self, suspended: bool) {
+        let entered_suspend = self.power_suspended.send_if_modified(|cur| {
+            if *cur == suspended { false } else { *cur = suspended; true }
+        }) && suspended;
+        if entered_suspend {
+            self.invalidate_current_registry_cache();
+        }
     }
 
     async fn configure(&self, scope: Option<String>) -> Result<u64, String> {
@@ -488,29 +468,11 @@ impl HaTask {
 
         let worker = self.connection.tasks.clone().try_read_owned().map_err(|_| CANCELLED)?;
         let cancel = self.cancel.clone();
-        let network_epoch = self.connection.network_epoch.subscribe();
-        let power_suspended = self.connection.power_suspended.subscribe();
-        let registry_cache = self.connection.registry_cache.clone();
-        let generation = self.connection.generation;
-        let state_events = self.connection.state_events.clone();
         let (sender, receiver) = mpsc::channel(MAX_PENDING);
-        let worker_url = url.clone();
+        let ws_worker = HaWebSocketWorker::for_connection(url.clone(), receiver, &self.connection);
         tauri::async_runtime::spawn(async move {
             let _running = worker;
-            let _ = select(
-                pin!(cancel.cancelled()),
-                pin!(run_websocket_with_config(
-                    &worker_url,
-                    receiver,
-                    network_epoch,
-                    power_suspended,
-                    registry_cache,
-                    generation,
-                    state_events,
-                    WebSocketTimings::default(),
-                )),
-            )
-            .await;
+            let _ = select(pin!(cancel.cancelled()), pin!(ws_worker.run())).await;
         });
         *session = Some(HaChannel { url, token_digest, sender: sender.clone() });
         Ok(sender)
@@ -793,208 +755,213 @@ async fn wait_for_suspend(rx: &mut watch::Receiver<bool>) -> bool {
     }
 }
 
-#[cfg(test)]
-async fn run_websocket_with_timings(
-    url: &str,
+struct HaWebSocketWorker {
+    url: String,
     requests: mpsc::Receiver<HaRequest>,
     network_epoch: watch::Receiver<u64>,
-    timings: WebSocketTimings,
-) {
-    let (_power_tx, power_rx) = watch::channel(false);
-    run_websocket_with_config(
-        url,
-        requests,
-        network_epoch,
-        power_rx,
-        Arc::default(),
-        0,
-        None,
-        timings,
-    )
-    .await;
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_websocket_with_config(
-    url: &str,
-    mut requests: mpsc::Receiver<HaRequest>,
-    mut network_epoch: watch::Receiver<u64>,
-    mut power_suspended: watch::Receiver<bool>,
+    seen_epoch: u64,
+    power_suspended: watch::Receiver<bool>,
+    was_suspended: bool,
     registry_cache: Arc<Mutex<RegistryCache>>,
     generation: u64,
     state_events: Option<mpsc::Sender<HaStateChangedEvent>>,
     timings: WebSocketTimings,
-) {
-    let mut backoff = ReconnectBackoff::new(std::time::Instant::now());
-    let mut seen_epoch = *network_epoch.borrow_and_update();
-    let _ = *power_suspended.borrow_and_update();
-    let mut last_bypass: Option<std::time::Instant> = None;
+    backoff: ReconnectBackoff,
+}
 
-    enum IdleWake {
-        Request(HaRequest),
-        NetworkChanged,
-        PowerChanged,
-        Shutdown,
+impl HaWebSocketWorker {
+    fn for_connection(
+        url: String,
+        requests: mpsc::Receiver<HaRequest>,
+        connection: &HaConnection,
+    ) -> Self {
+        let mut network_epoch = connection.network_epoch.subscribe();
+        let mut power_suspended = connection.power_suspended.subscribe();
+        let seen_epoch = *network_epoch.borrow_and_update();
+        let was_suspended = *power_suspended.borrow_and_update();
+        Self {
+            url,
+            requests,
+            network_epoch,
+            seen_epoch,
+            power_suspended,
+            was_suspended,
+            registry_cache: connection.registry_cache.clone(),
+            generation: connection.generation,
+            state_events: connection.state_events.clone(),
+            timings: WebSocketTimings::default(),
+            backoff: ReconnectBackoff::new(std::time::Instant::now()),
+        }
     }
 
-    loop {
-        let wake = {
-            let next_req = pin!(requests.recv());
-            let net_chg = pin!(network_epoch.changed());
-            let pwr_chg = pin!(power_suspended.changed());
-            match select(next_req, select(net_chg, pwr_chg)).await {
-                Either::Left((Some(req), _)) => IdleWake::Request(req),
-                Either::Left((None, _)) => IdleWake::Shutdown,
-                Either::Right((Either::Left((Ok(()), _)), _)) => IdleWake::NetworkChanged,
-                Either::Right((Either::Left((Err(_), _)), _)) => IdleWake::Shutdown,
-                Either::Right((Either::Right((Ok(()), _)), _)) => IdleWake::PowerChanged,
-                Either::Right((Either::Right((Err(_), _)), _)) => IdleWake::Shutdown,
-            }
-        };
-        let first = match wake {
-            IdleWake::Request(req) => req,
-            IdleWake::NetworkChanged => {
-                seen_epoch = *network_epoch.borrow_and_update();
-                backoff.reset(std::time::Instant::now());
-                continue;
-            }
-            IdleWake::PowerChanged => {
-                if !*power_suspended.borrow_and_update() {
-                    backoff.reset(std::time::Instant::now());
-                }
-                continue;
-            }
-            IdleWake::Shutdown => return,
-        };
+    async fn run(mut self) {
+        let mut last_bypass: Option<std::time::Instant> = None;
 
-        if first.reply.is_closed() {
-            continue;
-        }
-        if *power_suspended.borrow_and_update() {
-            let _ = first.reply.send(Err(SUSPENDED.into()));
-            continue;
-        }
-        if *network_epoch.borrow() != seen_epoch {
-            seen_epoch = *network_epoch.borrow_and_update();
-            backoff.reset(std::time::Instant::now());
-        }
-
-        let now = std::time::Instant::now();
-        let remaining = backoff.remaining(now);
-        let decision = reconnect_decision(
-            remaining,
-            timings.fast_backoff_wait_limit,
-            first.user_initiated,
-            last_bypass.map(|last| now.saturating_duration_since(last)),
-        );
-        if decision == ReconnectDecision::Reject {
-            let _ = first.reply.send(Err(BACKING_OFF.into()));
-            continue;
-        }
-        if decision == ReconnectDecision::Wait && !remaining.is_zero() {
-            enum BackoffWake {
-                Ready,
-                NetworkChanged,
-                Suspended,
-                Shutdown,
-            }
-            let wake_at = Instant::from_std(backoff.ready_at());
-            let backoff_wake = match select(
-                pin!(tokio::time::sleep_until(wake_at)),
-                select(
-                    pin!(network_epoch.changed()),
-                    pin!(wait_for_suspend(&mut power_suspended)),
-                ),
-            )
-            .await
-            {
-                Either::Left(_) => BackoffWake::Ready,
-                Either::Right((Either::Left((Ok(()), _)), _)) => BackoffWake::NetworkChanged,
-                Either::Right((Either::Left((Err(_), _)), _)) => BackoffWake::Shutdown,
-                Either::Right((Either::Right((true, _)), _)) => BackoffWake::Suspended,
-                Either::Right((Either::Right((false, _)), _)) => BackoffWake::Shutdown,
-            };
-            match backoff_wake {
-                BackoffWake::Ready => {}
-                BackoffWake::NetworkChanged => {
-                    seen_epoch = *network_epoch.borrow_and_update();
-                    backoff.reset(std::time::Instant::now());
-                }
-                BackoffWake::Suspended => {
-                    let _ = first.reply.send(Err(SUSPENDED.into()));
-                    continue;
-                }
-                BackoffWake::Shutdown => return,
-            }
-        }
-        if first.reply.is_closed() {
-            continue;
-        }
-
-        if decision == ReconnectDecision::Bypass {
-            last_bypass = Some(std::time::Instant::now());
-        }
-
-        enum DialOutcome {
-            Result(Result<Socket, String>),
-            NetworkReset,
-            Suspended,
+        enum IdleWake {
+            Request(HaRequest),
+            NetworkChanged,
+            PowerChanged,
             Shutdown,
         }
 
-        let dial_outcome = {
-            let auth = pin!(authenticated(url, &first.token));
-            let net_chg = pin!(network_epoch.changed());
-            let pwr_susp = pin!(wait_for_suspend(&mut power_suspended));
-            match select(auth, select(net_chg, pwr_susp)).await {
-                Either::Left((result, _)) => DialOutcome::Result(result),
-                Either::Right((Either::Left((Ok(()), _)), _)) => DialOutcome::NetworkReset,
-                Either::Right((Either::Left((Err(_), _)), _)) => DialOutcome::Shutdown,
-                Either::Right((Either::Right((true, _)), _)) => DialOutcome::Suspended,
-                Either::Right((Either::Right((false, _)), _)) => DialOutcome::Shutdown,
-            }
-        };
+        loop {
+            let wake = {
+                let next_req = pin!(self.requests.recv());
+                let net_chg = pin!(self.network_epoch.changed());
+                let pwr_chg = pin!(self.power_suspended.changed());
+                match select(next_req, select(net_chg, pwr_chg)).await {
+                    Either::Left((Some(req), _)) => IdleWake::Request(req),
+                    Either::Left((None, _)) => IdleWake::Shutdown,
+                    Either::Right((Either::Left((Ok(()), _)), _)) => IdleWake::NetworkChanged,
+                    Either::Right((Either::Left((Err(_), _)), _)) => IdleWake::Shutdown,
+                    Either::Right((Either::Right((Ok(()), _)), _)) => IdleWake::PowerChanged,
+                    Either::Right((Either::Right((Err(_), _)), _)) => IdleWake::Shutdown,
+                }
+            };
+            let first = match wake {
+                IdleWake::Request(req) => req,
+                IdleWake::NetworkChanged => {
+                    self.seen_epoch = *self.network_epoch.borrow_and_update();
+                    self.backoff.reset(std::time::Instant::now());
+                    continue;
+                }
+                IdleWake::PowerChanged => {
+                    let suspended = *self.power_suspended.borrow_and_update();
+                    if !suspended {
+                        self.backoff.reset(std::time::Instant::now());
+                    }
+                    self.was_suspended = suspended;
+                    continue;
+                }
+                IdleWake::Shutdown => return,
+            };
 
-        match dial_outcome {
-            DialOutcome::Shutdown => return,
-            DialOutcome::NetworkReset => {
-                seen_epoch = *network_epoch.borrow_and_update();
-                backoff.reset(std::time::Instant::now());
-                let _ = first.reply.send(Err(NETWORK_CHANGED.into()));
+            if first.reply.is_closed() {
+                continue;
             }
-            DialOutcome::Suspended => {
-                backoff.reset(std::time::Instant::now());
+            let power_changed = self.power_suspended.has_changed().unwrap_or(false);
+            let suspended = *self.power_suspended.borrow_and_update();
+            if (self.was_suspended || power_changed) && !suspended {
+                self.backoff.reset(std::time::Instant::now());
+            }
+            self.was_suspended = suspended;
+            if suspended {
                 let _ = first.reply.send(Err(SUSPENDED.into()));
+                continue;
             }
-            DialOutcome::Result(Ok(socket)) => {
-                match serve_websocket(
-                    socket,
-                    first,
-                    &mut requests,
-                    &mut backoff,
-                    &mut network_epoch,
-                    &mut seen_epoch,
-                    &mut power_suspended,
-                    &registry_cache,
-                    generation,
-                    state_events.as_ref(),
-                    timings,
+            if *self.network_epoch.borrow() != self.seen_epoch {
+                self.seen_epoch = *self.network_epoch.borrow_and_update();
+                self.backoff.reset(std::time::Instant::now());
+            }
+
+            let now = std::time::Instant::now();
+            let remaining = self.backoff.remaining(now);
+            let decision = reconnect_decision(
+                remaining,
+                self.timings.fast_backoff_wait_limit,
+                first.user_initiated,
+                last_bypass.map(|last| now.saturating_duration_since(last)),
+            );
+            if decision == ReconnectDecision::Reject {
+                let _ = first.reply.send(Err(BACKING_OFF.into()));
+                continue;
+            }
+            if decision == ReconnectDecision::Wait && !remaining.is_zero() {
+                enum BackoffWake {
+                    Ready,
+                    NetworkChanged,
+                    Suspended,
+                    Shutdown,
+                }
+                let wake_at = Instant::from_std(self.backoff.ready_at());
+                let backoff_wake = match select(
+                    pin!(tokio::time::sleep_until(wake_at)),
+                    select(
+                        pin!(self.network_epoch.changed()),
+                        pin!(wait_for_suspend(&mut self.power_suspended)),
+                    ),
                 )
                 .await
                 {
-                    ServeOutcome::Shutdown => return,
-                    ServeOutcome::NetworkReset | ServeOutcome::Suspended => {
-                        backoff.reset(std::time::Instant::now());
+                    Either::Left(_) => BackoffWake::Ready,
+                    Either::Right((Either::Left((Ok(()), _)), _)) => BackoffWake::NetworkChanged,
+                    Either::Right((Either::Left((Err(_), _)), _)) => BackoffWake::Shutdown,
+                    Either::Right((Either::Right((true, _)), _)) => BackoffWake::Suspended,
+                    Either::Right((Either::Right((false, _)), _)) => BackoffWake::Shutdown,
+                };
+                match backoff_wake {
+                    BackoffWake::Ready => {}
+                    BackoffWake::NetworkChanged => {
+                        self.seen_epoch = *self.network_epoch.borrow_and_update();
+                        self.backoff.reset(std::time::Instant::now());
                     }
-                    ServeOutcome::Disconnected => {
-                        backoff.record_failure(std::time::Instant::now(), jitter_unit_now());
+                    BackoffWake::Suspended => {
+                        self.was_suspended = true;
+                        self.backoff.reset(std::time::Instant::now());
+                        let _ = first.reply.send(Err(SUSPENDED.into()));
+                        continue;
                     }
+                    BackoffWake::Shutdown => return,
                 }
             }
-            DialOutcome::Result(Err(error)) => {
-                let _ = first.reply.send(Err(error));
-                if decision != ReconnectDecision::Bypass {
-                    backoff.record_failure(std::time::Instant::now(), jitter_unit_now());
+            if first.reply.is_closed() {
+                continue;
+            }
+
+            if decision == ReconnectDecision::Bypass {
+                last_bypass = Some(std::time::Instant::now());
+            }
+
+            enum DialOutcome {
+                Result(Result<Socket, String>),
+                NetworkReset,
+                Suspended,
+                Shutdown,
+            }
+
+            let dial_outcome = {
+                let auth = pin!(authenticated(&self.url, &first.token));
+                let net_chg = pin!(self.network_epoch.changed());
+                let pwr_susp = pin!(wait_for_suspend(&mut self.power_suspended));
+                match select(auth, select(net_chg, pwr_susp)).await {
+                    Either::Left((result, _)) => DialOutcome::Result(result),
+                    Either::Right((Either::Left((Ok(()), _)), _)) => DialOutcome::NetworkReset,
+                    Either::Right((Either::Left((Err(_), _)), _)) => DialOutcome::Shutdown,
+                    Either::Right((Either::Right((true, _)), _)) => DialOutcome::Suspended,
+                    Either::Right((Either::Right((false, _)), _)) => DialOutcome::Shutdown,
+                }
+            };
+
+            match dial_outcome {
+                DialOutcome::Shutdown => return,
+                DialOutcome::NetworkReset => {
+                    self.seen_epoch = *self.network_epoch.borrow_and_update();
+                    self.backoff.reset(std::time::Instant::now());
+                    let _ = first.reply.send(Err(NETWORK_CHANGED.into()));
+                }
+                DialOutcome::Suspended => {
+                    self.was_suspended = true;
+                    self.backoff.reset(std::time::Instant::now());
+                    let _ = first.reply.send(Err(SUSPENDED.into()));
+                }
+                DialOutcome::Result(Ok(socket)) => match self.serve(socket, first).await {
+                    ServeOutcome::Shutdown => return,
+                    ServeOutcome::NetworkReset => {
+                        self.backoff.reset(std::time::Instant::now());
+                    }
+                    ServeOutcome::Suspended => {
+                        self.was_suspended = true;
+                        self.backoff.reset(std::time::Instant::now());
+                    }
+                    ServeOutcome::Disconnected => {
+                        self.backoff.record_failure(std::time::Instant::now(), jitter_unit_now());
+                    }
+                },
+                DialOutcome::Result(Err(error)) => {
+                    let _ = first.reply.send(Err(error));
+                    if decision != ReconnectDecision::Bypass {
+                        self.backoff.record_failure(std::time::Instant::now(), jitter_unit_now());
+                    }
                 }
             }
         }
@@ -1055,41 +1022,37 @@ fn fail_outstanding(outstanding: BTreeMap<u64, InFlight>, failure: &str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn serve_websocket(
-    mut socket: Socket,
-    first: HaRequest,
-    requests: &mut mpsc::Receiver<HaRequest>,
-    backoff: &mut ReconnectBackoff,
-    network_epoch: &mut watch::Receiver<u64>,
-    seen_epoch: &mut u64,
-    power_suspended: &mut watch::Receiver<bool>,
-    registry_cache: &Arc<Mutex<RegistryCache>>,
-    generation: u64,
-    state_events: Option<&mpsc::Sender<HaStateChangedEvent>>,
-    timings: WebSocketTimings,
-) -> ServeOutcome {
-    let session_id = next_ws_session_id();
-    let _session_guard = SessionGuard::enter(registry_cache.clone(), session_id);
-    let mut outstanding = BTreeMap::new();
-    let mut id = 1u64;
-    let mut last_activity = Instant::now();
-    let mut pending_ping: Option<(u64, Instant)> = None;
+impl HaWebSocketWorker {
+    async fn serve(&mut self, mut socket: Socket, first: HaRequest) -> ServeOutcome {
+        let session_id = next_ws_session_id();
+        let _session_guard = SessionGuard::enter(self.registry_cache.clone(), session_id);
+        let mut outstanding = BTreeMap::new();
+        let mut id = 1u64;
+        let mut last_activity = Instant::now();
+        let mut pending_ping: Option<(u64, Instant)> = None;
 
-    match write_request(&mut socket, id, first).await {
-        Ok(Some(sent)) => {
-            outstanding.insert(id, sent);
+        match write_request(&mut socket, id, first).await {
+            Ok(Some(sent)) => {
+                outstanding.insert(id, sent);
+            }
+            Ok(None) => {}
+            Err(_) => return ServeOutcome::Disconnected,
         }
-        Ok(None) => {}
-        Err(_) => return ServeOutcome::Disconnected,
-    }
-    if state_events.is_some() {
-        for event_type in [
-            "state_changed",
-            "area_registry_updated",
-            "device_registry_updated",
-            "entity_registry_updated",
-        ] {
+        let sub_types: &[&str] = if self.state_events.is_some() {
+            &[
+                "area_registry_updated",
+                "device_registry_updated",
+                "entity_registry_updated",
+                "state_changed",
+            ]
+        } else {
+            &[
+                "area_registry_updated",
+                "device_registry_updated",
+                "entity_registry_updated",
+            ]
+        };
+        for event_type in sub_types {
             id += 1;
             let packet = json!({
                 "id": id,
@@ -1109,139 +1072,140 @@ async fn serve_websocket(
                 }
             }
         }
-    }
-    let (failure, outcome) = loop {
-        let req_deadline = outstanding.first_key_value().map(|(_, sent)| sent.deadline);
-        let (timer_at, timer_action) = match (req_deadline, pending_ping) {
-            (Some(req_at), Some((_, pong_at))) if req_at <= pong_at => {
-                (req_at, TimerAction::RequestTimedOut)
-            }
-            (_, Some((_, pong_at))) => (pong_at, TimerAction::PongTimedOut),
-            (Some(req_at), None) if req_at <= last_activity + timings.ping_interval => {
-                (req_at, TimerAction::RequestTimedOut)
-            }
-            (_, None) => (last_activity + timings.ping_interval, TimerAction::SendPing),
-        };
-        let can_accept = outstanding.len() < MAX_PENDING;
-        let outgoing = async {
-            if can_accept {
-                requests.recv().await
-            } else {
-                pending::<Option<HaRequest>>().await
-            }
-        };
-        let event = {
-            let network = pin!(network_epoch.changed());
-            let power = pin!(wait_for_suspend(power_suspended));
-            let timer = pin!(tokio::time::sleep_until(timer_at));
-            let outgoing = pin!(outgoing);
-            let incoming = pin!(socket.read());
-            let lifecycle = select(network, power);
-            let control = select(lifecycle, timer);
-            let io = select(outgoing, incoming);
-            match select(control, io).await {
-                Either::Left((Either::Left((Either::Left((changed, _)), _)), _)) => {
-                    SocketEvent::NetworkChanged(changed.is_ok())
+        let (failure, outcome) = loop {
+            let req_deadline = outstanding.first_key_value().map(|(_, sent)| sent.deadline);
+            let (timer_at, timer_action) = match (req_deadline, pending_ping) {
+                (Some(req_at), Some((_, pong_at))) if req_at <= pong_at => {
+                    (req_at, TimerAction::RequestTimedOut)
                 }
-                Either::Left((Either::Left((Either::Right((suspended, _)), _)), _)) => {
-                    SocketEvent::PowerSuspended(suspended)
+                (_, Some((_, pong_at))) => (pong_at, TimerAction::PongTimedOut),
+                (Some(req_at), None) if req_at <= last_activity + self.timings.ping_interval => {
+                    (req_at, TimerAction::RequestTimedOut)
                 }
-                Either::Left((Either::Right(_), _)) => SocketEvent::Timer(timer_action),
-                Either::Right((Either::Left((request, _)), _)) => SocketEvent::Request(request),
-                Either::Right((Either::Right((message, _)), _)) => SocketEvent::Message(message),
-            }
-        };
-        match event {
-            SocketEvent::NetworkChanged(true) => {
-                *seen_epoch = *network_epoch.borrow_and_update();
-                break (NETWORK_CHANGED.to_string(), ServeOutcome::NetworkReset);
-            }
-            SocketEvent::NetworkChanged(false) => {
-                break (CANCELLED.to_string(), ServeOutcome::Shutdown);
-            }
-            SocketEvent::PowerSuspended(true) => {
-                break (SUSPENDED.to_string(), ServeOutcome::Suspended);
-            }
-            SocketEvent::PowerSuspended(false) => {
-                break (CANCELLED.to_string(), ServeOutcome::Shutdown);
-            }
-            SocketEvent::Timer(TimerAction::RequestTimedOut) => {
-                break (REQUEST_TIMED_OUT.to_string(), ServeOutcome::Disconnected);
-            }
-            SocketEvent::Timer(TimerAction::PongTimedOut) => {
-                break (PING_TIMED_OUT.to_string(), ServeOutcome::Disconnected);
-            }
-            SocketEvent::Timer(TimerAction::SendPing) => {
-                id += 1;
-                let ping_id = id;
-                let pong_deadline = Instant::now() + timings.pong_timeout;
-                match tokio::time::timeout_at(
-                    pong_deadline,
-                    send_packet(&mut socket, json!({"id": ping_id, "type": "ping"})),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {
-                        pending_ping = Some((ping_id, pong_deadline));
+                (_, None) => (last_activity + self.timings.ping_interval, TimerAction::SendPing),
+            };
+            let can_accept = outstanding.len() < MAX_PENDING;
+            let event = {
+                let requests = &mut self.requests;
+                let outgoing = async move {
+                    if can_accept {
+                        requests.recv().await
+                    } else {
+                        pending::<Option<HaRequest>>().await
                     }
-                    Ok(Err(error)) => break (error, ServeOutcome::Disconnected),
-                    Err(_) => break (PING_TIMED_OUT.to_string(), ServeOutcome::Disconnected),
-                }
-            }
-            SocketEvent::Request(None) => return ServeOutcome::Shutdown,
-            SocketEvent::Request(Some(request)) => {
-                id += 1;
-                match write_request(&mut socket, id, request).await {
-                    Ok(Some(sent)) => {
-                        outstanding.insert(id, sent);
-                    }
-                    Ok(None) => {}
-                    Err(error) => break (error, ServeOutcome::Disconnected),
-                }
-            }
-            SocketEvent::Message(Ok(Message::Text(text))) => {
-                last_activity = Instant::now();
-                let Ok(packet) = serde_json::from_str::<Value>(&text) else {
-                    break ("Invalid Home Assistant response".into(), ServeOutcome::Disconnected);
                 };
-                if packet["type"] == "pong" {
-                    if pending_ping.is_some_and(|(pid, _)| packet["id"].as_u64() == Some(pid)) {
-                        pending_ping = None;
+                let network = pin!(self.network_epoch.changed());
+                let power = pin!(wait_for_suspend(&mut self.power_suspended));
+                let timer = pin!(tokio::time::sleep_until(timer_at));
+                let outgoing = pin!(outgoing);
+                let incoming = pin!(socket.read());
+                let lifecycle = select(network, power);
+                let control = select(lifecycle, timer);
+                let io = select(outgoing, incoming);
+                match select(control, io).await {
+                    Either::Left((Either::Left((Either::Left((changed, _)), _)), _)) => {
+                        SocketEvent::NetworkChanged(changed.is_ok())
                     }
-                    continue;
+                    Either::Left((Either::Left((Either::Right((suspended, _)), _)), _)) => {
+                        SocketEvent::PowerSuspended(suspended)
+                    }
+                    Either::Left((Either::Right(_), _)) => SocketEvent::Timer(timer_action),
+                    Either::Right((Either::Left((request, _)), _)) => SocketEvent::Request(request),
+                    Either::Right((Either::Right((message, _)), _)) => SocketEvent::Message(message),
                 }
-                if let Some(ws_event) = parse_ha_ws_event(&packet, generation) {
-                    match ws_event {
-                        HaWsEvent::StateChanged(state_event) => {
-                            if let Some(tx) = state_events {
-                                let _ = tx.try_send(state_event);
+            };
+            match event {
+                SocketEvent::NetworkChanged(true) => {
+                    self.seen_epoch = *self.network_epoch.borrow_and_update();
+                    break (NETWORK_CHANGED.to_string(), ServeOutcome::NetworkReset);
+                }
+                SocketEvent::NetworkChanged(false) => {
+                    break (CANCELLED.to_string(), ServeOutcome::Shutdown);
+                }
+                SocketEvent::PowerSuspended(true) => {
+                    break (SUSPENDED.to_string(), ServeOutcome::Suspended);
+                }
+                SocketEvent::PowerSuspended(false) => {
+                    break (CANCELLED.to_string(), ServeOutcome::Shutdown);
+                }
+                SocketEvent::Timer(TimerAction::RequestTimedOut) => {
+                    break (REQUEST_TIMED_OUT.to_string(), ServeOutcome::Disconnected);
+                }
+                SocketEvent::Timer(TimerAction::PongTimedOut) => {
+                    break (PING_TIMED_OUT.to_string(), ServeOutcome::Disconnected);
+                }
+                SocketEvent::Timer(TimerAction::SendPing) => {
+                    id += 1;
+                    let ping_id = id;
+                    let pong_deadline = Instant::now() + self.timings.pong_timeout;
+                    match tokio::time::timeout_at(
+                        pong_deadline,
+                        send_packet(&mut socket, json!({"id": ping_id, "type": "ping"})),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {
+                            pending_ping = Some((ping_id, pong_deadline));
+                        }
+                        Ok(Err(error)) => break (error, ServeOutcome::Disconnected),
+                        Err(_) => break (PING_TIMED_OUT.to_string(), ServeOutcome::Disconnected),
+                    }
+                }
+                SocketEvent::Request(None) => return ServeOutcome::Shutdown,
+                SocketEvent::Request(Some(request)) => {
+                    id += 1;
+                    match write_request(&mut socket, id, request).await {
+                        Ok(Some(sent)) => {
+                            outstanding.insert(id, sent);
+                        }
+                        Ok(None) => {}
+                        Err(error) => break (error, ServeOutcome::Disconnected),
+                    }
+                }
+                SocketEvent::Message(Ok(Message::Text(text))) => {
+                    last_activity = Instant::now();
+                    let Ok(packet) = serde_json::from_str::<Value>(&text) else {
+                        break ("Invalid Home Assistant response".into(), ServeOutcome::Disconnected);
+                    };
+                    if packet["type"] == "pong" {
+                        if pending_ping.is_some_and(|(pid, _)| packet["id"].as_u64() == Some(pid)) {
+                            pending_ping = None;
+                        }
+                        continue;
+                    }
+                    if let Some(ws_event) = parse_ha_ws_event(&packet, self.generation) {
+                        match ws_event {
+                            HaWsEvent::StateChanged(state_event) => {
+                                if let Some(tx) = &self.state_events {
+                                    let _ = tx.try_send(state_event);
+                                }
+                            }
+                            HaWsEvent::RegistryUpdated => {
+                                if let Ok(mut cache) = self.registry_cache.lock() {
+                                    cache.invalidate();
+                                }
                             }
                         }
-                        HaWsEvent::RegistryUpdated => {
-                            if let Ok(mut cache) = registry_cache.lock() {
-                                cache.invalidate();
-                            }
+                        continue;
+                    }
+                    if let Some((reply_id, result)) = command_result(packet) {
+                        if let Some(sent) = outstanding.remove(&reply_id) {
+                            self.backoff.reset(std::time::Instant::now());
+                            let _ = sent.reply.send(result.map(|value| HaReply { value, session_id }));
                         }
                     }
-                    continue;
                 }
-                if let Some((reply_id, result)) = command_result(packet) {
-                    if let Some(sent) = outstanding.remove(&reply_id) {
-                        backoff.reset(std::time::Instant::now());
-                        let _ = sent.reply.send(result.map(|value| HaReply { value, session_id }));
-                    }
+                SocketEvent::Message(Ok(Message::Pong(_))) => {
+                    last_activity = Instant::now();
                 }
+                SocketEvent::Message(Err(error)) => break (error, ServeOutcome::Disconnected),
+                SocketEvent::Message(Ok(_)) => {}
             }
-            SocketEvent::Message(Ok(Message::Pong(_))) => {
-                last_activity = Instant::now();
-            }
-            SocketEvent::Message(Err(error)) => break (error, ServeOutcome::Disconnected),
-            SocketEvent::Message(Ok(_)) => {}
-        }
-    };
-    // Commands already written may have taken effect. Fail their callers without replaying them.
-    fail_outstanding(outstanding, &failure);
-    outcome
+        };
+        // Commands already written may have taken effect. Fail their callers without replaying them.
+        fail_outstanding(outstanding, &failure);
+        outcome
+    }
 }
 
 impl HaTask {
@@ -1456,7 +1420,7 @@ pub(crate) async fn ha_snapshot(
 ) -> Result<HaSnapshot, String> {
     let user_initiated = user_initiated.unwrap_or_default();
     if user_initiated {
-        connections.clear_power_suspend();
+        connections.set_power_suspended(false);
     }
     let task = connections.acquire(&base_url, generation)?;
     task.snapshot(endpoint(&base_url, &token)?, &token, user_initiated).await
@@ -1473,7 +1437,7 @@ pub(crate) async fn ha_execute(
 ) -> Result<(), String> {
     let user_initiated = user_initiated.unwrap_or_default();
     if user_initiated {
-        connections.clear_power_suspend();
+        connections.set_power_suspended(false);
     }
     let task = connections.acquire(&base_url, generation)?;
     validate_call(&command)?;
@@ -1922,7 +1886,7 @@ mod tests {
                     assert!(socket.read().unwrap().is_text()); // Snapshot's first request.
                     waiting.send(()).unwrap();
                     let mut disconnected = false;
-                    for _ in 0..4 {
+                    for _ in 0..8 {
                         match socket.read() {
                             Ok(msg) => assert!(msg.is_text()),
                             Err(err) => {
@@ -2061,6 +2025,39 @@ mod tests {
         )).unwrap();
     }
 
+    fn next_non_sub_request(socket: &mut WebSocket<TcpStream>) -> Value {
+        loop {
+            let packet = fixture_request(socket);
+            if packet["type"] == "subscribe_events" {
+                fixture_result(socket, &packet["id"], Value::Null);
+                continue;
+            }
+            return packet;
+        }
+    }
+
+    fn assert_socket_closes(socket: &mut WebSocket<TcpStream>) {
+        for _ in 0..8 {
+            match socket.read() {
+                Ok(Message::Text(text)) => {
+                    let packet: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(packet["type"], "subscribe_events");
+                }
+                Ok(other) => panic!("unexpected frame before close: {other:?}"),
+                Err(err) => {
+                    let timed_out = matches!(
+                        &err,
+                        tungstenite::Error::Io(io_err)
+                            if matches!(io_err.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+                    );
+                    assert!(!timed_out, "expected websocket to close, timed out: {err:?}");
+                    return;
+                }
+            }
+        }
+        panic!("expected websocket to close");
+    }
+
     #[test]
     fn persistent_websocket_routes_reordered_replies_and_reconnects_without_replaying() {
         const TOKEN: &str = "fixture-token";
@@ -2074,12 +2071,11 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let mut first = fixture_socket(&listener, TOKEN);
             send_fixture(&mut first, "auth_ok");
-            let mut batch: Vec<Value> = (0..5).map(|_| fixture_request(&mut first)).collect();
+            let mut batch: Vec<Value> = (0..5).map(|_| next_non_sub_request(&mut first)).collect();
             let mut seen_ids = std::collections::HashSet::new();
             for packet in &batch {
                 assert!(seen_ids.insert(packet["id"].as_u64().unwrap()));
             }
-            // Reply in reverse order to verify out-of-order multiplexing across concurrent RPCs.
             batch.reverse();
             for packet in batch {
                 let value = match packet["type"].as_str().unwrap() {
@@ -2095,15 +2091,15 @@ mod tests {
                 };
                 fixture_result(&mut first, &packet["id"], value);
             }
-            assert_eq!(fixture_request(&mut first)["target"]["entity_id"], "light.dropped");
+            assert_eq!(next_non_sub_request(&mut first)["target"]["entity_id"], "light.dropped");
             drop(first);
 
             let mut second = fixture_socket(&listener, TOKEN);
             send_fixture(&mut second, "auth_ok");
-            let packet = fixture_request(&mut second);
+            let packet = next_non_sub_request(&mut second);
             assert_eq!(packet["target"]["entity_id"], "light.after_drop");
             fixture_result(&mut second, &packet["id"], Value::Null);
-            assert!(second.read().is_err());
+            assert_socket_closes(&mut second);
 
             let mut rotated = fixture_socket(&listener, ROTATED);
             rotated.send(Message::Text(
@@ -2157,15 +2153,15 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let mut first = fixture_socket(&listener, TOKEN);
             send_fixture(&mut first, "auth_ok");
-            let req = fixture_request(&mut first);
+            let req = next_non_sub_request(&mut first);
             fixture_result(&mut first, &req["id"], Value::Null);
             // Expect the client to drop this socket promptly on network change.
-            assert!(first.read().is_err());
+            assert_socket_closes(&mut first);
             let _ = first_dropped_tx.send(());
 
             let mut second = fixture_socket(&listener, TOKEN);
             send_fixture(&mut second, "auth_ok");
-            let req2 = fixture_request(&mut second);
+            let req2 = next_non_sub_request(&mut second);
             fixture_result(&mut second, &req2["id"], Value::Null);
             let _ = second.read();
         });
@@ -2214,27 +2210,42 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let mut sock = fixture_socket(&listener, TOKEN);
             send_fixture(&mut sock, "auth_ok");
-            let first = fixture_request(&mut sock);
+            let first = next_non_sub_request(&mut sock);
             fixture_result(&mut sock, &first["id"], Value::Null);
 
             // Expect a ping packet; intentionally withhold the pong to simulate a half-open socket.
-            let ping = fixture_request(&mut sock);
+            let ping = next_non_sub_request(&mut sock);
             assert_eq!(ping["type"], "ping");
             assert!(ping["id"].as_u64().is_some());
-            assert!(sock.read().is_err());
+            assert_socket_closes(&mut sock);
             let _ = closed_tx.send(());
         });
 
         tauri::async_runtime::block_on(async {
             let (tx, rx) = mpsc::channel(4);
             let (_epoch_tx, epoch_rx) = watch::channel(0u64);
+            let (_power_tx, power_rx) = watch::channel(false);
             let timings = WebSocketTimings {
                 ping_interval: Duration::from_millis(80),
                 pong_timeout: Duration::from_millis(120),
                 fast_backoff_wait_limit: Duration::from_secs(10),
             };
             let worker = tauri::async_runtime::spawn(async move {
-                run_websocket_with_timings(&url, rx, epoch_rx, timings).await;
+                HaWebSocketWorker {
+                    url,
+                    requests: rx,
+                    network_epoch: epoch_rx,
+                    seen_epoch: 0,
+                    power_suspended: power_rx,
+                    was_suspended: false,
+                    registry_cache: Arc::default(),
+                    generation: 0,
+                    state_events: None,
+                    timings,
+                    backoff: ReconnectBackoff::new(std::time::Instant::now()),
+                }
+                .run()
+                .await;
             });
 
             let (reply_tx, reply_rx) = oneshot::channel();
@@ -2414,7 +2425,7 @@ mod tests {
             let ev1 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await.unwrap().unwrap();
             assert_eq!((ev1.entity_id.as_str(), ev1.new_state["state"].as_str(), ev1.old_state["state"].as_str(), ev1.generation), ("light.study", Some("on"), Some("off"), generation));
             let script = build_state_changed_dispatch_script(&ev1).unwrap();
-            assert!(script.contains(HA_STATE_CHANGED_EVENT) && !script.contains('\u{2028}'));
+            assert!(script.contains(HA_STATE_CHANGED_EVENT) && script.contains("JSON.parse(") && !script.contains('\u{2028}'));
 
             let ev2 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await.unwrap().unwrap();
             assert_eq!(ev2.entity_id, "sensor.temp");
@@ -2437,10 +2448,10 @@ mod tests {
             for signal in [Some(dropped_tx), Some(sleep_dropped_tx), None] {
                 let mut sock = fixture_socket(&listener, TOKEN);
                 send_fixture(&mut sock, "auth_ok");
-                let req = fixture_request(&mut sock);
+                let req = next_non_sub_request(&mut sock);
                 fixture_result(&mut sock, &req["id"], Value::Null);
                 if let Some(tx) = signal {
-                    assert!(sock.read().is_err());
+                    assert_socket_closes(&mut sock);
                     let _ = tx.send(());
                 } else {
                     let _ = sock.read();
@@ -2456,19 +2467,84 @@ mod tests {
             let task = connections.acquire(&base, generation).unwrap();
             task.execute(url.clone(), TOKEN, cmd("light.before"), false).await.unwrap();
 
-            connections.set_display_off(true);
+            connections.set_power_suspended(true);
             tokio::time::timeout(Duration::from_secs(2), dropped_rx).await.unwrap().unwrap();
             assert_eq!(task.execute(url.clone(), TOKEN, cmd("light.while_off"), false).await.unwrap_err(), SUSPENDED);
-            connections.set_display_off(false);
+            connections.set_power_suspended(false);
             task.execute(url.clone(), TOKEN, cmd("light.after_display"), false).await.unwrap();
 
-            connections.set_system_sleeping(true);
+            connections.set_power_suspended(true);
             tokio::time::timeout(Duration::from_secs(2), sleep_dropped_rx).await.unwrap().unwrap();
             assert_eq!(task.execute(url.clone(), TOKEN, cmd("light.while_sleeping"), false).await.unwrap_err(), SUSPENDED);
-            connections.set_system_sleeping(false);
+            connections.set_power_suspended(false);
             task.execute(url, TOKEN, cmd("light.after_wake"), false).await.unwrap();
             drop(task);
             connections.configure(None).await.unwrap();
+        });
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn power_wake_resets_slow_backoff_even_when_request_races_wake() {
+        const TOKEN: &str = "fixture-token";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = format!("ws://{address}/api/websocket");
+        let peer = std::thread::spawn(move || {
+            let mut failed = fixture_socket(&listener, TOKEN);
+            send_fixture(&mut failed, "auth_invalid");
+            drop(failed);
+
+            let mut recovered = fixture_socket(&listener, TOKEN);
+            send_fixture(&mut recovered, "auth_ok");
+            let req = next_non_sub_request(&mut recovered);
+            fixture_result(&mut recovered, &req["id"], json!([]));
+            let _ = recovered.read();
+        });
+        tauri::async_runtime::block_on(async {
+            let (tx, rx) = mpsc::channel(4);
+            let (_epoch_tx, epoch_rx) = watch::channel(0u64);
+            let (power_tx, power_rx) = watch::channel(false);
+            let worker = tauri::async_runtime::spawn(async move {
+                HaWebSocketWorker {
+                    url,
+                    requests: rx,
+                    network_epoch: epoch_rx,
+                    seen_epoch: 0,
+                    power_suspended: power_rx,
+                    was_suspended: false,
+                    registry_cache: Arc::default(),
+                    generation: 0,
+                    state_events: None,
+                    timings: WebSocketTimings {
+                        ping_interval: Duration::from_secs(25),
+                        pong_timeout: Duration::from_secs(3),
+                        fast_backoff_wait_limit: Duration::ZERO,
+                    },
+                    backoff: ReconnectBackoff::new(std::time::Instant::now()),
+                }
+                .run()
+                .await;
+            });
+            async fn send_probe(tx: &mpsc::Sender<HaRequest>, token: &str) -> Result<HaReply, String> {
+                let (reply, resp) = oneshot::channel();
+                tx.send(HaRequest {
+                    packet: json!({"type": "get_states"}),
+                    token: token.into(),
+                    user_initiated: false,
+                    reply,
+                }).await.unwrap();
+                resp.await.unwrap()
+            }
+            assert!(send_probe(&tx, TOKEN).await.is_err());
+            assert_eq!(send_probe(&tx, TOKEN).await.err().as_deref(), Some(BACKING_OFF));
+
+            let _ = power_tx.send(true);
+            let _ = power_tx.send(false);
+            assert!(send_probe(&tx, TOKEN).await.is_ok());
+
+            drop(tx);
+            worker.await.unwrap();
         });
         peer.join().unwrap();
     }
