@@ -478,9 +478,9 @@ function hasTauriWindowMetadata(): boolean {
   );
 }
 
-export function saveSettings(host: MenuMijiaWindowsApp, forceSubmitEndpoints = false): void {
+export function saveSettings(host: MenuMijiaWindowsApp, forceSubmitEndpoints = false, onboardingProof?: string): void {
     writeSettingsForStorage(host.settings);
-    submitServiceEndpoints(host, forceSubmitEndpoints);
+    submitServiceEndpoints(host, forceSubmitEndpoints, onboardingProof);
     void persistCredentials(host);
     if (hasTauriWindowMetadata()) {
       invokeTauriVoid("notify_settings_changed", {
@@ -507,7 +507,7 @@ export function applyTemperatureSetting(host: MenuMijiaWindowsApp): void {
     applyTemperatureUnit(locale, host.settings.temperatureUnit);
   }
 
-export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false): void {
+export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false, onboardingProof?: string): void {
     const haUrl = isHostHaEnabled(host) ? host.settings.haBaseURL.trim() : "";
     const serialized = haUrl;
     const invoke = window.__TAURI_INTERNALS__?.invoke;
@@ -518,7 +518,7 @@ export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false)
     if (sameEndpoints && !native) return;
     const authorization = sameEndpoints
       ? host.endpointSubmission
-      : invoke("set_service_endpoints", { haUrl });
+      : invoke("set_service_endpoints", { haUrl, ...(onboardingProof ? { onboardingProof } : {}) });
     host.lastSubmittedEndpoints = serialized;
     host.endpointSubmission = (native ? Promise.all([authorization, native]) : authorization).catch((error: unknown) => {
       host.noteServiceEndpointFailure(error);

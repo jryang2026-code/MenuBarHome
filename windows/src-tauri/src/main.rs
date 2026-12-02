@@ -24,7 +24,7 @@ use single_instance::*;
 use credentials::*;
 use desktop_shell::*;
 use ha_discovery::{cancel_ha_discovery, discover_home_assistant, HaDiscoveryState};
-use home_assistant::{ha_execute, ha_http, ha_media_artwork, ha_set_connection, ha_snapshot, HaConnections};
+use home_assistant::{ha_execute, ha_http, ha_media_artwork, ha_set_connection, ha_snapshot, ha_verify_onboarding, HaConnections};
 use miio::{
     miio_call_action, miio_discover, miio_get_props, miio_handshake, miio_set_props,
     miio_shutdown, MiIOState,
@@ -263,6 +263,7 @@ fn main() {
             ha_http,
             ha_media_artwork,
             ha_snapshot,
+            ha_verify_onboarding,
             ha_execute,
             discover_home_assistant,
             cancel_ha_discovery,

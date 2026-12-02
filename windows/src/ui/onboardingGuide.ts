@@ -1,5 +1,6 @@
-import { DUAL_SOURCE_ENABLED_STORAGE_KEY, type DualSourceCoordinator } from "../core/dualSourceProvider.js";
-import { homeAssistantIdentity } from "../core/homeAssistant.js";
+import { getHaScopeLifecyclePhase } from "../core/haTransportGate.js";
+import { type DualSourceCoordinator } from "../core/dualSourceProvider.js";
+import { HomeAssistantSynthesizer, homeAssistantIdentity } from "../core/homeAssistant.js";
 import { t, tr3 } from "../core/i18n.js";
 import { hasSecondaryMiAccountsInIndex } from "../core/miAccountsStore.js";
 import {
@@ -42,8 +43,7 @@ interface OnboardingSessionState {
   haConnectError: string | null;
   haConnecting: boolean;
   haConnectGeneration: number;
-  /** Undo for the in-flight HA verification, replayed when the guide closes before it settles. */
-  haPendingRollback: (() => void) | null;
+  cancelMiScan: (() => void) | null;
   haConnectedCount: number | null;
   addingSecondPlatform: boolean;
   statusNote: { text: string; isError: boolean } | null;
@@ -62,6 +62,7 @@ export function clearOnboardingSession(host: object): void {
   const existing = onboardingSessionByHost.get(host);
   if (existing) {
     cancelOnboardingHaDiscovery(existing);
+    existing.cancelMiScan?.();
   }
   onboardingSessionByHost.delete(host);
 }
@@ -141,7 +142,7 @@ export interface OnboardingRenderViewHost extends SettingsEventsHost {
   readonly onboardingAwaitingCredentials?: boolean;
   dualSourceCoordinator?: DualSourceCoordinator | null;
   dualSourceEnabledOverride?: boolean | null;
-  submitServiceEndpoints?(force?: boolean): void;
+  cancelXiaomiQRLogin?(): void;
   escapeHtml?(value: string): string;
 }
 
@@ -184,7 +185,7 @@ function ensureSession(host: OnboardingRenderViewHost): OnboardingSessionState {
     haConnectError: null,
     haConnecting: false,
     haConnectGeneration: 0,
-    haPendingRollback: null,
+    cancelMiScan: null,
     haConnectedCount: null,
     addingSecondPlatform: false,
     statusNote: null,
@@ -193,12 +194,14 @@ function ensureSession(host: OnboardingRenderViewHost): OnboardingSessionState {
   return created;
 }
 
-function mapHaErrorToPlainLanguage(rawError: string): string {
+function mapHaErrorToPlainLanguage(rawError: string, endpoint: string): string {
+  if (rawError.includes("not been approved") || rawError.includes("未授权的网络来源")) {
+    return isPlainHttpRemoteEndpoint(endpoint)
+      ? t("公网明文 HTTP 连接已被拦截。请改用 HTTPS，或在警告提示中允许此地址。")
+      : t("未授权的网络来源。你拒绝了连接此地址，可重试并在提示中允许。");
+  }
   if (/authentication rejected|401|unauthorized/i.test(rawError)) {
     return t("专属连接钥匙无效或已过期。设备还未同步。请检查令牌并重新连接。");
-  }
-  if (rawError.includes("not been approved") || rawError.includes("未授权的网络来源")) {
-    return t("明文 HTTP 连接已被拒绝。设备还未同步。请改用 HTTPS 或在提示中允许此地址。");
   }
   // P2-13 (#293): the native layer already reports these as distinct strings, so the guide can tell
   // a timeout from a failed host lookup without inventing new error classes or network probes.
@@ -371,6 +374,7 @@ export function renderOnboardingConnectStep(input: OnboardingConnectStepInput): 
             ${SF_ICONS.qrcode}
             <span>${esc(qrLabel)}</span>
           </button>
+          ${qr.isPolling ? `<button type="button" class="cc-inline-pill" id="btn-onboarding-cancel-qr">${t("取消扫码")}</button>` : ""}
           <div class="cc-qr-status">${esc(qr.statusText)}</div>
           ${
             qr.ticket
@@ -405,8 +409,9 @@ export function renderOnboardingConnectStep(input: OnboardingConnectStepInput): 
             type="url"
             placeholder="http://homeassistant.local:8123"
             value="${esc(ha.urlDraft)}"
+            ${ha.connecting ? "disabled" : ""}
           />
-          <button type="button" class="cc-btn-secondary" id="btn-onboarding-discover-ha" ${discovering ? "disabled" : ""}>
+          <button type="button" class="cc-btn-secondary" id="btn-onboarding-discover-ha" ${discovering || ha.connecting ? "disabled" : ""}>
             ${esc(discovering ? t("正在查找…") : t("在局域网中查找"))}
           </button>
         </div>
@@ -435,6 +440,7 @@ export function renderOnboardingConnectStep(input: OnboardingConnectStepInput): 
             autocomplete="off"
             placeholder="${esc(tr3("粘贴 HA 长期访问令牌", "貼上 HA 長期存取權杖", "Paste HA Long-Lived Access Token"))}"
             value="${esc(ha.tokenDraft)}"
+            ${ha.connecting ? "disabled" : ""}
           />
           <button type="button" class="cc-btn-primary" id="btn-onboarding-connect-ha" ${ha.connecting ? "disabled" : ""}>
             ${esc(t("连接并验证"))}
@@ -649,7 +655,10 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.onboardingMode as ConnectionMode | undefined;
       if (!mode) return;
+      if (mode !== "xiaomiCloud") session.cancelMiScan?.();
       if (mode !== "homeAssistant") {
+        session.haConnectGeneration += 1;
+        session.haConnecting = false;
         cancelOnboardingHaDiscovery(session);
       }
       session.selectedMode = mode;
@@ -698,6 +707,10 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
   });
 
   sheet.querySelector("#btn-onboarding-back")?.addEventListener("click", () => {
+    session.cancelMiScan?.();
+    session.haConnectGeneration += 1;
+    session.haConnecting = false;
+    session.statusNote = null;
     cancelOnboardingHaDiscovery(session);
     session.selectedMode = null;
     session.addingSecondPlatform = false;
@@ -715,31 +728,29 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
 
   sheet.querySelectorAll<HTMLSelectElement>("[data-mi-region]").forEach((select) => {
     select.addEventListener("change", () => {
+      session.cancelMiScan?.();
       host.settings.miCloudRegion = normalizeMiCloudRegion(select.value);
       host.saveSettings();
       host.render();
     });
   });
 
+  sheet.querySelector("#btn-onboarding-cancel-qr")?.addEventListener("click", () => {
+    session.cancelMiScan?.();
+    renderGuideFocused(host, "#btn-start-qr");
+  });
+
   sheet.querySelector("#btn-start-qr")?.addEventListener("click", () => {
-    const wantsDualSource = session.addingSecondPlatform || hasConnectedHA(host);
-    if (wantsDualSource) {
-      // Nit-4 (#293 comment): switching the merge pipeline on before the scan is what puts the code
-      // on screen, but the *persisted* choice waits for a real Mi session below. A scan the user
-      // abandons must not leave "dual source is on" in storage with only one platform connected.
-      setHostDualSourceEnabled(host as unknown as DualSourceMutableHost, true, { persist: false });
-    }
-    const hadMiBefore = hasConnectedMi(host);
-    void host.startXiaomiQRLogin().finally(() => {
-      if (!wantsDualSource) return;
-      const hasMiNow = hasConnectedMi(host);
-      if (!hasMiNow && !hadMiBefore) return;
-      // The scan plus its refresh can take a while; a user who turned dual-source off in Settings
-      // meanwhile owns the newer choice, so this deferred write must not switch it back on.
-      const dualHost = host as unknown as DualSourceMutableHost;
-      if (dualHost.dualSourceEnabledOverride !== true || host.settings.dualSourceEnabled !== true) return;
-      setHostDualSourceEnabled(dualHost, true, { persist: true });
-      host.saveSettings();
+    if (session.cancelMiScan) return;
+    const cancel = () => {
+      session.cancelMiScan = null;
+      host.cancelXiaomiQRLogin?.();
+    };
+    session.cancelMiScan = cancel;
+    void host.startXiaomiQRLogin({
+      enableDualSource: session.addingSecondPlatform || hasConnectedHA(host),
+    }).finally(() => {
+      if (session.cancelMiScan === cancel) session.cancelMiScan = null;
     });
   });
 
@@ -824,172 +835,89 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
       host.render();
       return;
     }
-    const prevIdentity = homeAssistantIdentity(host.settings.haBaseURL, host.settings.haToken);
-    const nextIdentity = homeAssistantIdentity(endpoint, token);
-    const identityChanged =
-      host.settings.connectionMode !== "homeAssistant" ||
-      endpoint !== host.settings.haBaseURL ||
-      token !== host.settings.haToken ||
-      prevIdentity !== nextIdentity;
-    const shouldEnableDual = session.addingSecondPlatform || hasConnectedMi(host);
-    const dualHost = host as unknown as DualSourceMutableHost;
-    const prevHaBaseURL = host.settings.haBaseURL;
-    const prevHaToken = host.settings.haToken;
-    const prevCachedHAHome = host.settings.cachedHAHome;
-    const prevConnectionMode = host.settings.connectionMode;
-    const prevPreDemoConnectionMode = host.settings.preDemoConnectionMode ?? null;
-    const prevDualEnabled = host.settings.dualSourceEnabled;
-    const prevDualOverride = dualHost.dualSourceEnabledOverride;
-    const hadPersistedDualKey = (() => {
-      try {
-        return typeof localStorage !== "undefined" && localStorage.getItem(DUAL_SOURCE_ENABLED_STORAGE_KEY) === "1";
-      } catch {
-        return false;
-      }
-    })();
-    /** Puts back the credentials this attempt replaced, so an unverified token never stays stored. */
-    const restoreHaCredentials = (): void => {
-      host.settings.haBaseURL = prevHaBaseURL;
-      host.settings.haToken = prevHaToken;
-      host.settings.cachedHAHome = prevCachedHAHome;
-      host.settings.connectionMode = prevConnectionMode;
-      // Nit-2 (#293 comment): a failed attempt from demo must not lose the platform demo came from,
-      // or "connect a real home" would forget a still-connected Mi/HA login.
-      host.settings.preDemoConnectionMode = prevPreDemoConnectionMode;
-      host.haConnectionError = null;
-    };
-    /** Undoes the dual-source write; only meaningful when this attempt was the one enabling it. */
-    const restoreDualSource = (): void => {
-      if (!shouldEnableDual) return;
-      if (prevDualEnabled === undefined) delete host.settings.dualSourceEnabled;
-      else host.settings.dualSourceEnabled = prevDualEnabled;
-      dualHost.dualSourceEnabledOverride = prevDualOverride ?? null;
-      host.dualSourceCoordinator?.reset();
-      try {
-        if (typeof localStorage !== "undefined") {
-          if (hadPersistedDualKey) localStorage.setItem(DUAL_SOURCE_ENABLED_STORAGE_KEY, "1");
-          else localStorage.removeItem(DUAL_SOURCE_ENABLED_STORAGE_KEY);
-        }
-      } catch {
-        // Ignore storage failures during rollback.
-      }
-    };
-    /** Full undo of the attempt; skipped when a later connect already wrote different credentials. */
-    const rollbackAttempt = (): void => {
-      if (host.settings.haBaseURL !== endpoint || host.settings.haToken !== token) return;
-      // The non-dual path persists the attempt before verifying, so only a previously working HA
-      // (or a dual-source attempt, which must never leave an unverified token behind) is restored.
-      if (shouldEnableDual || prevIdentity !== null) restoreHaCredentials();
-      restoreDualSource();
-      host.saveSettings(true);
-    };
-
+    if (session.haConnecting) return;
+    const identity = homeAssistantIdentity(endpoint, token);
+    if (!identity || getHaScopeLifecyclePhase(endpoint) !== "enabled") {
+      session.haConnectError = t("无法访问此地址。设备还未同步。请确认电脑和家庭服务器在同一网络，或修改地址。");
+      host.render();
+      return;
+    }
     const connectGen = ++session.haConnectGeneration;
+    const capturedToken = host.sourceEpoch.capture();
     session.haURLDraft = endpoint;
     session.haConnectError = null;
     session.haConnecting = true;
-    session.haPendingRollback = rollbackAttempt;
     session.haConnectedCount = null;
-    switchSource(host, "onboarding-ha-endpoint");
-    host.settings.cachedHAHome = null;
-    if (identityChanged && !shouldEnableDual) {
-      host.devices = [];
-      host.scenes = [];
-      host.environmentReadings = [];
-      host.deviceFacets = {};
-      host.homes = [];
-      host.groupOwnerByMemberDid = new Map();
-      (host as { expandedDeviceId?: string | null }).expandedDeviceId = null;
-      (host as { waitingDeviceIds?: Set<string> }).waitingDeviceIds?.clear();
-      host.selectRoom(null);
-    }
-    host.settings.haBaseURL = endpoint;
-    host.settings.haToken = token;
-    if (endpoint !== prevHaBaseURL) {
-      const maybeConnSession = (host as { connDiagSession?: { haDisableError: string | null } }).connDiagSession;
-      if (maybeConnSession) {
-        const prevErr = maybeConnSession.haDisableError;
-        maybeConnSession.haDisableError = null;
-        if (prevErr && host.replyBanner?.text === prevErr) host.replyBanner = null;
-      }
-    }
-    host.settings.preDemoConnectionMode = null;
-    if (shouldEnableDual) {
-      if (host.settings.connectionMode === "demo") {
-        host.settings.connectionMode = "xiaomiCloud";
-      }
-      host.dualSourceCoordinator?.reset();
-      setHostDualSourceEnabled(dualHost, true, { persist: false });
-      host.submitServiceEndpoints?.(true);
-    } else {
-      host.settings.connectionMode = "homeAssistant";
-      host.saveSettings(true);
-    }
-    session.selectedMode = "homeAssistant";
     session.statusNote = { text: t("正在连接并验证 Home Assistant…"), isError: false };
-    const capturedToken = host.sourceEpoch.capture();
     host.render();
-    announceGuideStatus(host, t("正在连接并验证 Home Assistant…"));
-    const refreshPromise = shouldEnableDual ? host.refreshDevices(false) : host.refreshHADevices(false);
-    void Promise.resolve(refreshPromise)
-      .then(() => {
-        if (onboardingSessionByHost.get(host) !== session || !capturedToken.isCurrent()) {
-          if (session.haConnectGeneration === connectGen) {
-            session.haConnecting = false;
-            session.haPendingRollback = null;
-            if (onboardingSessionByHost.get(host) === session) host.render();
-          }
-          return;
-        }
+    announceGuideStatus(host, session.statusNote.text);
+
+    const stillOwnsAttempt = () =>
+      host.activeSheet === "onboarding" &&
+      onboardingSessionByHost.get(host) === session &&
+      session.haConnectGeneration === connectGen;
+    const verify = async () => {
+      const proof = globalThis.crypto.randomUUID();
+      let home;
+      try {
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (!invoke) throw new Error("Home Assistant requires the Windows app");
+        home = HomeAssistantSynthesizer.synthesize(await invoke("ha_verify_onboarding", { baseUrl: endpoint, token, proof }));
+      } catch (error) {
+        if (!stillOwnsAttempt()) return;
         session.haConnecting = false;
-        session.haPendingRollback = null;
-        const err = typeof host.haConnectionError === "string" ? host.haConnectionError.trim() : "";
-        const verifiedHaHome = shouldEnableDual
-          ? (() => {
-              const snap = host.dualSourceCoordinator?.getLastHASnapshot() ?? null;
-              return err === "" && snap !== null && snap.identity === nextIdentity ? snap.home : null;
-            })()
-          : err === "" && host.settings.cachedHAHome?.identity === nextIdentity
-            ? host.settings.cachedHAHome.home
-            : null;
-        if (verifiedHaHome) {
-          if (shouldEnableDual) {
-            setHostDualSourceEnabled(dualHost, true, { persist: true });
-            host.saveSettings(true);
-            session.addingSecondPlatform = false;
-          }
-          session.haConnectError = null;
-          session.haConnectedCount = verifiedHaHome.devices.length;
-          session.statusNote = null;
-          host.render();
-          announceGuideStatus(host, t("已连接 Home Assistant · {count} 台设备", { count: session.haConnectedCount }));
-          return;
-        }
-        rollbackAttempt();
-        session.haConnectError = err
-          ? mapHaErrorToPlainLanguage(err)
-          : t("无法访问此地址。设备还未同步。请确认电脑和家庭服务器在同一网络，或修改地址。");
         session.statusNote = null;
-        host.render();
-        announceGuideStatus(host, session.haConnectError);
-      })
-      .catch(() => {
-        if (onboardingSessionByHost.get(host) !== session || !capturedToken.isCurrent()) {
-          if (session.haConnectGeneration === connectGen) {
-            session.haConnecting = false;
-            session.haPendingRollback = null;
-            if (onboardingSessionByHost.get(host) === session) host.render();
-          }
-          return;
+        if (capturedToken.isCurrent()) {
+          session.haConnectError = mapHaErrorToPlainLanguage(error instanceof Error ? error.message : String(error), endpoint);
         }
-        session.haConnecting = false;
-        session.haPendingRollback = null;
-        rollbackAttempt();
-        session.haConnectError = t("无法访问此地址。设备还未同步。请确认电脑和家庭服务器在同一网络，或修改地址。");
-        session.statusNote = null;
         host.render();
-        announceGuideStatus(host, session.haConnectError);
-      });
+        if (session.haConnectError) announceGuideStatus(host, session.haConnectError);
+        return;
+      }
+      if (!stillOwnsAttempt()) return;
+      session.haConnecting = false;
+      session.statusNote = null;
+      if (!capturedToken.isCurrent() || getHaScopeLifecyclePhase(endpoint) !== "enabled") {
+        host.render();
+        return;
+      }
+
+      const shouldEnableDual = session.addingSecondPlatform || hasConnectedMi(host);
+      switchSource(host, "onboarding-ha-endpoint");
+      if (endpoint !== host.settings.haBaseURL) {
+        const diagnostics = (host as { connDiagSession?: { haDisableError: string | null } }).connDiagSession;
+        if (diagnostics) {
+          if (host.replyBanner?.text === diagnostics.haDisableError) host.replyBanner = null;
+          diagnostics.haDisableError = null;
+        }
+      }
+      host.settings.haBaseURL = endpoint;
+      host.settings.haToken = token;
+      host.settings.cachedHAHome = { identity, home };
+      host.settings.preDemoConnectionMode = null;
+      if (shouldEnableDual) {
+        if (host.settings.connectionMode === "demo") host.settings.connectionMode = "xiaomiCloud";
+        host.dualSourceCoordinator?.reset();
+        setHostDualSourceEnabled(host as unknown as DualSourceMutableHost, true, { persist: true });
+      } else {
+        host.settings.connectionMode = "homeAssistant";
+        host.homes = [];
+        host.groupOwnerByMemberDid = new Map();
+        host.devices = home.devices;
+        host.scenes = home.scenes;
+        host.environmentReadings = home.environmentReadings;
+        host.deviceFacets = home.deviceFacets ?? {};
+        host.selectRoom(null);
+      }
+      host.saveSettings(true, proof);
+      session.addingSecondPlatform = false;
+      session.haConnectedCount = home.devices.length;
+      host.render();
+      announceGuideStatus(host, t("已连接 Home Assistant · {count} 台设备", { count: home.devices.length }));
+      if (shouldEnableDual) void host.refreshDevices(false);
+      else void host.refreshHADevices(true);
+    };
+    void verify();
   });
 
   sheet.querySelector<HTMLInputElement>("#onboarding-launch-at-login")?.addEventListener("change", (event) => {
@@ -1015,22 +943,12 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
       });
   });
 
-  /** Closing the guide with a verification still in flight must not persist that unverified HA. */
-  const abandonPendingHaVerification = (): void => {
-    if (!session.haConnecting) return;
-    session.haConnecting = false;
-    const rollback = session.haPendingRollback;
-    session.haPendingRollback = null;
-    rollback?.();
-  };
-
   const completeAndClose = (markCompleted: boolean) => {
-    abandonPendingHaVerification();
+    clearOnboardingSession(host);
     if (markCompleted) {
       host.settings.hasCompletedOnboarding = true;
     }
     host.saveSettings(hasConnectedMi(host) || hasConnectedHA(host));
-    clearOnboardingSession(host);
     host.activeSheet = "none";
     invokeTauriVoid("set_pin_popover", { pin: host.shouldKeepPopoverPinned() });
     host.render();

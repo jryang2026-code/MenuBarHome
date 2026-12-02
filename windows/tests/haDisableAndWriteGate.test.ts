@@ -218,6 +218,7 @@ function makeHarness(options: {
       record.result = generation;
       return (generation as unknown) as T;
     }
+    if (cmd === "ha_verify_onboarding") return makeHaSnapshotPayload() as T;
     if (cmd === "ha_snapshot") return ((options.onHaSnapshot ? await options.onHaSnapshot(args) : makeHaSnapshotPayload()) as unknown) as T;
     if (cmd === "ha_execute") return ((options.onHaExecute ? await options.onHaExecute(args) : { ok: true }) as unknown) as T;
     if (cmd === "resolve_ha_camera_stream") return ({ mode: "mjpeg", streamUrl: `${HA_URL}/api/camera_proxy_stream/camera.ha_porch` } as unknown) as T;

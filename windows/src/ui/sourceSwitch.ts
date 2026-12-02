@@ -65,6 +65,7 @@ export function switchSource(host: SourceSwitchHost, reason: string): void {
   host.isSyncingCloud = false;
   app.isSwitchingHome = false;
   app.clearCachedMiHomeSnapshots?.();
+  app.cancelXiaomiQRLogin?.();
   host.isPollingQR = false;
   host.qrTicket = null;
   host.isResolvingIntent = false;

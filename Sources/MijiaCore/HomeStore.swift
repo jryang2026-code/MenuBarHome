@@ -519,6 +519,9 @@ public final class HomeStore {
     /// Transient flag allowing the user to reopen the onboarding guide from Settings at any time.
     public var isShowingOnboarding: Bool = false
 
+    /// Active step inside the onboarding guide, preserved across panel hide/reopen.
+    public var onboardingRoute: OnboardingRoute = .choosePlatform
+
     /// Keeps the onboarding guide visible after a first source connects so the user can optionally
     /// add a second platform (dual-source) before entering the dashboard.
     public var isKeepingOnboardingGuideOpenForDualSource: Bool = false
@@ -553,10 +556,13 @@ public final class HomeStore {
     public func finishOnboardingGuide() {
         cancelPendingHAOnboardingVerification()
         isKeepingOnboardingGuideOpenForDualSource = false
+        onboardingRoute = .choosePlatform
         completeOnboarding()
     }
 
-    public func reopenOnboarding() {
+    public func reopenOnboarding(at route: OnboardingRoute = .choosePlatform) {
+        onboardingRoute = route
+        isKeepingOnboardingGuideOpenForDualSource = (route == .connectMi || route == .connectHA)
         isShowingSettings = false
         isShowingOnboarding = true
     }

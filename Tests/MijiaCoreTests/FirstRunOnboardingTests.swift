@@ -51,10 +51,6 @@ struct FirstRunOnboardingTests {
         await store.checkForUpdatesIfNeeded()
         #expect(counter.requests == 0)
 
-        store.switchBackend(.demo)
-        #expect(store.homeBackend == .demo)
-        #expect(!store.leaveDemo() && store.showsFullOnboardingGuide)
-
         let relaunched = HomeStore(
             credentialVault: vault,
             miAccountsProviderFactory: Self.stubMiFactory,
@@ -64,8 +60,16 @@ struct FirstRunOnboardingTests {
         #expect(relaunched.showsFullOnboardingGuide && relaunched.shouldSuppressBackgroundNetworkWork)
         relaunched.finishOnboardingGuide()
         #expect(relaunched.hasCompletedOnboarding && !relaunched.showsFullOnboardingGuide)
-        relaunched.reopenOnboarding()
-        #expect(relaunched.showsFullOnboardingGuide)
+        relaunched.reopenOnboarding(at: .connectMi)
+        #expect(relaunched.showsFullOnboardingGuide && relaunched.onboardingRoute == .connectMi)
+        relaunched.finishOnboardingGuide()
+        #expect(!relaunched.showsFullOnboardingGuide && relaunched.onboardingRoute == .choosePlatform)
+
+        store.switchBackend(.demo)
+        #expect(store.homeBackend == .demo)
+        #expect(!store.leaveDemo() && store.showsFullOnboardingGuide && store.homeBackend == .demo)
+        store.finishOnboardingGuide()
+        #expect(!store.showsFullOnboardingGuide && store.homeBackend == .demo)
 
         let haDefaults = InMemoryUserDefaults()
         let haVault = CredentialVault(storage: MemoryVaultStorage().storage)
@@ -75,6 +79,43 @@ struct FirstRunOnboardingTests {
         haStore.hasHASource = true
         haStore.switchBackend(.demo)
         #expect(haStore.leaveDemo() && haStore.homeBackend == .homeAssistant)
+    }
+
+    @Test("Leaving demo without real sources keeps demo on cancel and switches to real backend on connect")
+    @MainActor
+    func leaveDemoKeepsDemoUntilRealSourceConnects() async throws {
+        let defaults = InMemoryUserDefaults()
+        let vault = CredentialVault(storage: MemoryVaultStorage().storage)
+        let store = HomeStore(
+            credentialVault: vault,
+            miAccountsProviderFactory: Self.stubMiFactory,
+            haProviderFactory: Self.stubHAFactory,
+            defaults: defaults
+        )
+        store.haOnboardingVerifier = { _, _ in }
+
+        store.switchBackend(.demo)
+        #expect(store.homeBackend == .demo)
+
+        // Clicking "connect real home" opens onboarding while keeping demo intact.
+        #expect(!store.leaveDemo())
+        #expect(store.homeBackend == .demo)
+        #expect(store.showsFullOnboardingGuide)
+
+        // Cancelling / skipping onboarding returns to the demo panel.
+        store.finishOnboardingGuide()
+        #expect(!store.showsFullOnboardingGuide)
+        #expect(store.homeBackend == .demo)
+
+        // Opening onboarding again and actually connecting HA leaves demo.
+        #expect(!store.leaveDemo())
+        let outcome = await store.connectHomeAssistantForOnboarding(
+            serverURL: "http://192.168.1.50:8123",
+            token: "valid-ha-token"
+        )
+        #expect(outcome == .connected)
+        #expect(store.homeBackend == .homeAssistant)
+        #expect(store.hasHASource)
     }
 
     @Test("Legacy users (demo-only, capability-selection-only, or existing account) migrate silently without popping onboarding")

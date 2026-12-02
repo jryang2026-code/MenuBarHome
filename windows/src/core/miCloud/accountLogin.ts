@@ -98,6 +98,7 @@ export class MiAccountLogin {
           method: "GET",
           timeoutMs: 15_000,
         });
+        signal?.throwIfAborted();
         if (resp.status === 200 && resp.body.trim().length > 0) {
           scanned = MiAccountLogin.parseScanResult(resp.body);
         } else {
@@ -112,7 +113,9 @@ export class MiAccountLogin {
       }
     }
 
-    const cookie = await this.fetchServiceToken(scanned.location);
+    signal?.throwIfAborted();
+    const cookie = await this.fetchServiceToken(scanned.location, signal);
+    signal?.throwIfAborted();
     return {
       userId: scanned.userId,
       cUserId: scanned.cUserId,
@@ -190,12 +193,13 @@ export class MiAccountLogin {
     return isTrustedXiaomiLoginRedirect(rawUrl);
   }
 
-  private async fetchServiceToken(initialLocation: string): Promise<{ token: string; expiresAt?: number }> {
+  private async fetchServiceToken(initialLocation: string, signal?: AbortSignal): Promise<{ token: string; expiresAt?: number }> {
     if (!isTrustedXiaomiLoginRedirect(initialLocation)) {
       throw new MiCloudError("badResponse", t("非小米登录跳转地址"));
     }
     let url = initialLocation;
     for (let i = 0; i < 5; i++) {
+      signal?.throwIfAborted();
       const resp = await this.transport({
         url,
         method: "GET",
