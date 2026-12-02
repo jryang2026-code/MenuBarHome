@@ -1,4 +1,4 @@
-import { clearOnboardingSession } from "./onboardingGuide.js";
+import { clearOnboardingSession, showOnboardingMiCompletion } from "./onboardingGuide.js";
 import {
   diagnoseEmptyPanel,
   suggestedActionForEmptyPanelReason,
@@ -443,7 +443,7 @@ export class MenuMijiaWindowsApp {
   /** Explicit QR-login outcome for the views (Nit-5, #293); never derived from translated copy. */
   public qrPhase: QrLoginPhase = "idle";
   /** Deadline of the current QR wait; the only signal the UI needs to call a code expired. */
-  private qrWaitDeadlineMs: number | null = null;
+  public qrWaitDeadlineMs: number | null = null;
   /** Latest GitHub release found by the daily check (#39); shown in settings and the tray menu. */
   public availableUpdate: GitHubRelease | null = null;
   public updateState: UpdateState = { lastCheckedAtMs: null, release: null };
@@ -481,6 +481,7 @@ export class MenuMijiaWindowsApp {
   public suppressNextClick = false;
   public isRecordingHotkey = false;
   public hotkeyNeedsHint = false;
+  public activeGlobalHotkey: string | null = null;
   public hotkeyRegistrationError: string | null = null;
   public lastCoverPositions: Record<string, number> = {};
   /** Retryable diagnostic when settings or credential vault reads failed during legacy migration. */
@@ -682,6 +683,18 @@ export class MenuMijiaWindowsApp {
     this.render();
     if (!this.isStandaloneSettingsWindow) {
       this.notifyPanelReady();
+      if (migration.shouldShowOnboarding) {
+        void this.initialCredentialsReady.then(() => {
+          if (
+            this.root.isConnected &&
+            this.activeSheet === "onboarding" &&
+            this.identityMigrationDiagnostic === null &&
+            !this.settings.hasCompletedOnboarding
+          ) {
+            invokeTauriVoid("present_startup_onboarding");
+          }
+        });
+      }
     }
     if (this.isStandaloneSettingsWindow && initialSettingsAnchor) {
       highlightSettingsAnchor(this.root, initialSettingsAnchor);
@@ -1633,7 +1646,7 @@ export class MenuMijiaWindowsApp {
       this.qrStatusText = t("请打开手机「米家 App → 我的 → 右上角扫一扫」确认登录");
       this.render();
 
-      const session = await login.waitForScan(ticket, abort.signal);
+      const session = await login.waitForScan(ticket, abort.signal, this.qrWaitDeadlineMs);
       if (!isCurrent()) return;
       this.qrLoginAbort = null;
       switchSource(this, "qr-login-success");
@@ -1658,7 +1671,8 @@ export class MenuMijiaWindowsApp {
       this.scenes = [];
       this.groupOwnerByMemberDid = new Map();
       this.selectRoom(null);
-      this.activeSheet = "none";
+      const showCompletion = showOnboardingMiCompletion(this);
+      if (!showCompletion) this.activeSheet = "none";
       this.qrTicket = null;
       this.isPollingQR = false;
       this.qrPhase = "idle";
@@ -1681,6 +1695,7 @@ export class MenuMijiaWindowsApp {
         source: t("扫码成功"),
       };
       this.render();
+      if (showCompletion) this.root.querySelector<HTMLElement>("[data-onboarding-mi-complete] h2")?.focus();
 
       const applied = this.sourceEpoch.capture();
       if (miStore && refreshExistingAccount) {

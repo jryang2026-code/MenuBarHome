@@ -58,12 +58,14 @@ export function normalizeSettingsTab(raw: unknown): SettingsTab {
 
 /** Addressable Settings destinations jumped to from panel notices or cross-tab links. */
 export type SettingsAnchor =
+  | "globalHotkey"
   | "miAccount"
   | "miCloudRegion"
   | "copyDiagnostics"
   | "softwareUpdate";
 
 const VALID_SETTINGS_ANCHORS = new Set<SettingsAnchor>([
+  "globalHotkey",
   "miAccount",
   "miCloudRegion",
   "copyDiagnostics",
@@ -82,6 +84,7 @@ export function resolveSettingsAnchorTab(anchor: SettingsAnchor, hasAvailableUpd
   if (anchor === "softwareUpdate") {
     return hasAvailableUpdate ? "general" : "about";
   }
+  if (anchor === "globalHotkey") return "general";
   if (anchor === "copyDiagnostics") {
     return "about";
   }

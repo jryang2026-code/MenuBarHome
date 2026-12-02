@@ -6,6 +6,7 @@ import { hasSecondaryMiAccountsInIndex } from "../core/miAccountsStore.js";
 import {
   MI_CLOUD_REGIONS,
   maskedMiUserId,
+  miCloudRegionLabel,
   normalizeMiCloudRegion,
   type QRLoginTicket,
 } from "../core/miCloudClient.js";
@@ -44,6 +45,8 @@ interface OnboardingSessionState {
   haConnecting: boolean;
   haConnectGeneration: number;
   cancelMiScan: (() => void) | null;
+  qrCountdownTimer: number | null;
+  miCompletion: { counts: { homes: number; devices: number } | null } | null;
   haConnectedCount: number | null;
   addingSecondPlatform: boolean;
   statusNote: { text: string; isError: boolean } | null;
@@ -63,6 +66,7 @@ export function clearOnboardingSession(host: object): void {
   if (existing) {
     cancelOnboardingHaDiscovery(existing);
     existing.cancelMiScan?.();
+    stopOnboardingQrCountdown(existing);
   }
   onboardingSessionByHost.delete(host);
 }
@@ -138,6 +142,9 @@ export interface OnboardingRenderViewHost extends SettingsEventsHost {
   readonly qrStatusText?: string;
   /** Explicit QR-login outcome (Nit-5, #293); the guide never parses the status copy. */
   readonly qrPhase?: QrLoginPhase;
+  readonly qrWaitDeadlineMs?: number | null;
+  readonly activeGlobalHotkey?: string | null;
+  readonly hotkeyRegistrationError?: string | null;
   /** Set while startup credential hydration has not settled; the sheet is a loading state (P2-6). */
   readonly onboardingAwaitingCredentials?: boolean;
   dualSourceCoordinator?: DualSourceCoordinator | null;
@@ -186,6 +193,8 @@ function ensureSession(host: OnboardingRenderViewHost): OnboardingSessionState {
     haConnecting: false,
     haConnectGeneration: 0,
     cancelMiScan: null,
+    qrCountdownTimer: null,
+    miCompletion: null,
     haConnectedCount: null,
     addingSecondPlatform: false,
     statusNote: null,
@@ -316,6 +325,7 @@ export interface OnboardingQrStepView {
   readonly expired: boolean;
   readonly statusText: string;
   readonly ticket: QRLoginTicket | null;
+  readonly deadlineMs?: number | null;
 }
 
 export interface OnboardingHaStepView {
@@ -343,6 +353,7 @@ export function renderOnboardingConnectStep(input: OnboardingConnectStepInput): 
   if (input.mode === null) return "";
   if (input.mode === "xiaomiCloud") {
     const { qr } = input;
+    const region = miCloudRegionLabel(input.miCloudRegion);
     const qrLabel = qr.isPolling
       ? t("正在等待手机米家扫码确认...")
       : qr.expired
@@ -356,7 +367,7 @@ export function renderOnboardingConnectStep(input: OnboardingConnectStepInput): 
           ${esc(t("使用非官方连接方式。小米可能限制请求或风控账号，登录会过期，到期需重新扫码。凭据安全保存在本机。"))}
         </p>
         <details data-onboarding-mi-region-details class="cc-onboarding-block">
-          <summary class="cc-field-hint cc-onboarding-region-summary">${t("云端服务器地区")}</summary>
+          <summary class="cc-field-hint cc-onboarding-region-summary">${esc(t("地区：{region}", { region }))}</summary>
           <div class="cc-onboarding-block is-compact">
             <select class="cc-input" data-mi-region>
               ${MI_CLOUD_REGIONS.map(
@@ -376,6 +387,7 @@ export function renderOnboardingConnectStep(input: OnboardingConnectStepInput): 
           </button>
           ${qr.isPolling ? `<button type="button" class="cc-inline-pill" id="btn-onboarding-cancel-qr">${t("取消扫码")}</button>` : ""}
           <div class="cc-qr-status">${esc(qr.statusText)}</div>
+          ${qr.deadlineMs != null ? `<div class="cc-field-hint" data-onboarding-qr-countdown>${esc(qrCountdownCopy(qr.deadlineMs))}</div>` : ""}
           ${
             qr.ticket
               ? `<div class="cc-qr-frame"><img src="${esc(qr.ticket.qrImageURL)}" alt="${esc(t("米家登录二维码"))}" /></div>`
@@ -476,6 +488,54 @@ export function renderOnboardingConnectStep(input: OnboardingConnectStepInput): 
   `;
 }
 
+function qrCountdownCopy(deadlineMs: number): string {
+  const seconds = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+  return t("二维码剩余 {seconds} 秒", { seconds });
+}
+
+function stopOnboardingQrCountdown(session: OnboardingSessionState): void {
+  if (session.qrCountdownTimer === null) return;
+  window.clearInterval(session.qrCountdownTimer);
+  session.qrCountdownTimer = null;
+}
+
+function syncOnboardingQrCountdown(host: OnboardingRenderViewHost, session: OnboardingSessionState): void {
+  if (session.selectedMode !== "xiaomiCloud" || host.qrWaitDeadlineMs == null || !host.isPollingQR || session.miCompletion) {
+    stopOnboardingQrCountdown(session);
+    return;
+  }
+  if (session.qrCountdownTimer !== null) return;
+  session.qrCountdownTimer = window.setInterval(() => {
+    const node = host.root.querySelector<HTMLElement>("[data-onboarding-qr-countdown]");
+    const deadline = host.qrWaitDeadlineMs;
+    if (!node || deadline == null) {
+      stopOnboardingQrCountdown(session);
+      return;
+    }
+    node.textContent = qrCountdownCopy(deadline);
+    if (Date.now() >= deadline) stopOnboardingQrCountdown(session);
+  }, 250);
+}
+
+export function showOnboardingMiCompletion(host: OnboardingRenderViewHost): boolean {
+  if (host.activeSheet !== "onboarding") return false;
+  ensureSession(host).miCompletion = { counts: null };
+  return true;
+}
+
+function miCompletionCountsCopy(counts: { homes: number; devices: number }): string {
+  return t("找到 {homes} 个家庭 · {devices} 台设备", counts);
+}
+
+export function noteOnboardingMiSync(host: OnboardingRenderViewHost, homes: number, devices: number): void {
+  const completion = onboardingSessionByHost.get(host)?.miCompletion;
+  if (!completion || completion.counts || host.activeSheet !== "onboarding") return;
+  const counts = { homes, devices };
+  completion.counts = counts;
+  const summary = host.root.querySelector("[data-onboarding-mi-counts]");
+  if (summary) summary.textContent = miCompletionCountsCopy(counts);
+}
+
 export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
   if (host.activeSheet !== "onboarding") {
     clearOnboardingSession(host);
@@ -510,7 +570,41 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
   const session = ensureSession(host);
   const miConnected = hasConnectedMi(host);
   const haConnected = hasConnectedHA(host);
-  const hotkeyText = host.settings.globalHotkey || "Alt+M";
+  const completeAndClose = () => {
+    clearOnboardingSession(host);
+    host.settings.hasCompletedOnboarding = true;
+    host.saveSettings(hasConnectedMi(host) || hasConnectedHA(host));
+    host.activeSheet = "none";
+    invokeTauriVoid("set_pin_popover", { pin: host.shouldKeepPopoverPinned() });
+    host.render();
+  };
+  syncOnboardingQrCountdown(host, session);
+  if (session.miCompletion) {
+    const counts = session.miCompletion.counts;
+    sheet.innerHTML = `
+      <div class="cc-sheet-header">
+        <div class="cc-sheet-badge">${esc(t("首次设置 · MenuBarHome"))}</div>
+        <button type="button" class="cc-circle-btn is-small" id="btn-close-onboarding" title="${t("关闭引导")}" aria-label="${t("关闭引导")}">${SF_ICONS.xmark}</button>
+      </div>
+      <div class="cc-onboarding-scroll" data-onboarding-mi-complete>
+        <h2 class="cc-sheet-title" tabindex="-1">${esc(t("已连接米家"))}</h2>
+        <p class="cc-sheet-desc" data-onboarding-mi-counts role="status">${counts ? esc(miCompletionCountsCopy(counts)) : ""}</p>
+      </div>
+      <div class="cc-sheet-footer">
+        ${haConnected ? "" : `<button type="button" class="cc-btn-secondary" id="btn-onboarding-mi-add-ha">${esc(t("再添加 Home Assistant"))}</button>`}
+        <button type="button" class="cc-btn-primary" id="btn-finish-onboarding">${esc(t("完成"))}</button>
+      </div>
+    `;
+    sheet.querySelector("#btn-close-onboarding")?.addEventListener("click", completeAndClose);
+    sheet.querySelector("#btn-finish-onboarding")?.addEventListener("click", completeAndClose);
+    sheet.querySelector("#btn-onboarding-mi-add-ha")?.addEventListener("click", () => {
+      session.miCompletion = null;
+      session.selectedMode = "homeAssistant";
+      session.addingSecondPlatform = true;
+      renderGuideFocused(host, "#onboarding-ha-url");
+    });
+    return;
+  }
   const secondPlatformTarget: Exclude<ConnectionMode, "demo"> | null =
     miConnected && !haConnected
       ? "homeAssistant"
@@ -526,6 +620,7 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
       expired: host.qrPhase === "expired",
       statusText: host.qrStatusText ?? "",
       ticket: host.qrTicket ?? null,
+      deadlineMs: host.qrWaitDeadlineMs ?? null,
     },
     ha: {
       urlDraft: session.haURLDraft,
@@ -552,6 +647,12 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
     <div class="cc-onboarding-scroll">
       <h2 class="cc-sheet-title">${esc(t("你家用哪个平台管理智能设备？"))}</h2>
       <p class="cc-sheet-desc">${esc(t("先选择家庭平台，未连接前不会自动扫描局域网或发起网络请求。"))}</p>
+      <div class="cc-field-hint" data-onboarding-tray-hint>
+        ${esc(t("在屏幕右下角的系统托盘找 MenuBarHome 图标，图标可能收在 ^ 里。"))}
+        ${host.activeGlobalHotkey ? esc(t("按 {hotkey} 打开控制中心。", { hotkey: host.activeGlobalHotkey })) : ""}
+        ${host.hotkeyRegistrationError ? `<span role="status">${esc(t("快捷键被占用"))}</span>
+          <button type="button" class="cc-inline-pill" id="btn-onboarding-change-hotkey">${esc(t("更换快捷键"))}</button>` : ""}
+      </div>
 
       <div class="cc-field" data-onboarding-step="1">
         <div
@@ -620,7 +721,6 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
 
       <div class="cc-field" data-onboarding-step="4">
         <label class="cc-onboarding-label">${esc(t("快捷操作与托盘提示"))}</label>
-        <p class="cc-field-hint cc-onboarding-tip">• ${esc(t("点击右下角系统托盘图标或按 {hotkey} 随时呼出面板。", { hotkey: hotkeyText }))}</p>
         <p class="cc-field-hint cc-onboarding-tip">• ${esc(t("点设备图标一键开关，点设备名展开精细调节。"))}</p>
         <p class="cc-field-hint cc-onboarding-tip">• ${esc(onboardingAllOffTimingCopy())}</p>
 
@@ -943,19 +1043,9 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
       });
   });
 
-  const completeAndClose = (markCompleted: boolean) => {
-    clearOnboardingSession(host);
-    if (markCompleted) {
-      host.settings.hasCompletedOnboarding = true;
-    }
-    host.saveSettings(hasConnectedMi(host) || hasConnectedHA(host));
-    host.activeSheet = "none";
-    invokeTauriVoid("set_pin_popover", { pin: host.shouldKeepPopoverPinned() });
-    host.render();
-  };
-
-  sheet.querySelector("#btn-close-onboarding")?.addEventListener("click", () => completeAndClose(true));
-  sheet.querySelector("#btn-finish-onboarding")?.addEventListener("click", () => completeAndClose(true));
-  sheet.querySelector("#btn-skip-onboarding")?.addEventListener("click", () => completeAndClose(true));
-  sheet.querySelector("#btn-onboarding-skip")?.addEventListener("click", () => completeAndClose(true));
+  sheet.querySelector("#btn-onboarding-change-hotkey")?.addEventListener("click", () => {
+    host.openSettingsSheet("general", "globalHotkey");
+  });
+  sheet.querySelectorAll("#btn-close-onboarding, #btn-finish-onboarding, #btn-skip-onboarding, #btn-onboarding-skip")
+    .forEach((button) => button.addEventListener("click", completeAndClose));
 }

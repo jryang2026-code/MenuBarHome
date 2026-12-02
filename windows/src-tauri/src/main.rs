@@ -57,7 +57,9 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
+#[cfg(test)]
+use tauri_plugin_global_shortcut::Modifiers;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -76,7 +78,7 @@ struct TrayAndHotkeyState {
 static TRAY_AND_HOTKEY_STATE: LazyLock<RwLock<TrayAndHotkeyState>> = LazyLock::new(|| {
     RwLock::new(TrayAndHotkeyState {
         active_shortcut: None,
-        shortcut_label: Some("Alt+M".to_string()),
+        shortcut_label: None,
         update_version: None,
         live_summary: None,
     })
@@ -179,7 +181,7 @@ fn refresh_tray_chrome(app: &AppHandle, shortcut_label: Option<&str>, update_ver
 /// disabling immediately unregisters the system-wide hotkey; enabling or changing unregisters
 /// any previous hotkey before registering the new one and surfaces conflicts as `Err`.
 #[tauri::command]
-fn set_global_shortcut(app: AppHandle, enabled: bool, shortcut: String) -> Result<(), String> {
+fn set_global_shortcut(app: AppHandle, enabled: bool, shortcut: String) -> Result<Option<String>, String> {
     let (old_shortcut, update_version) = {
         let guard = TRAY_AND_HOTKEY_STATE
             .read()
@@ -196,7 +198,7 @@ fn set_global_shortcut(app: AppHandle, enabled: bool, shortcut: String) -> Resul
             guard.shortcut_label = None;
         }
         refresh_tray_chrome(&app, None, update_version.as_deref());
-        return Ok(());
+        return Ok(None);
     }
 
     let (parsed, label) = parse_global_shortcut(&shortcut)?;
@@ -205,7 +207,7 @@ fn set_global_shortcut(app: AppHandle, enabled: bool, shortcut: String) -> Resul
             guard.shortcut_label = Some(label.clone());
         }
         refresh_tray_chrome(&app, Some(&label), update_version.as_deref());
-        return Ok(());
+        return Ok(Some(label));
     }
 
     if let Some(old) = old_shortcut {
@@ -226,16 +228,25 @@ fn set_global_shortcut(app: AppHandle, enabled: bool, shortcut: String) -> Resul
         guard.shortcut_label = Some(label.clone());
     }
     refresh_tray_chrome(&app, Some(&label), update_version.as_deref());
-    Ok(())
+    Ok(Some(label))
+}
+
+fn claim_startup_onboarding(is_autostart: bool, requested: &AtomicBool) -> bool {
+    !is_autostart && !requested.swap(true, Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn present_startup_onboarding(window: tauri::WebviewWindow, app: AppHandle) {
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    let is_autostart = has_autostart_arg(std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()));
+    if window.label() == "main" && claim_startup_onboarding(is_autostart, &REQUESTED) {
+        PIN_POPOVER.store(true, Ordering::SeqCst);
+        present_panel_for_user(&app, None);
+    }
 }
 
 fn main() {
     try_forward_startup_url_and_exit();
-    let default_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyM);
-    if let Ok(mut guard) = TRAY_AND_HOTKEY_STATE.write() {
-        guard.active_shortcut = Some(default_shortcut);
-        guard.shortcut_label = Some("Alt+M".to_string());
-    }
 
     tauri::Builder::default()
         .manage(HaConnections::default())
@@ -284,6 +295,7 @@ fn main() {
             finish_hide_panel,
             quit_app,
             panel_is_visible,
+            present_startup_onboarding,
             set_panel_height,
             open_settings_window,
             close_settings_window,
@@ -323,7 +335,7 @@ fn main() {
                     *guard = read_origin_store(&path);
                 }
             }
-            let _ = app.global_shortcut().register(default_shortcut);
+            let initial_shortcut = set_global_shortcut(app.handle().clone(), true, "Alt+M".into()).ok().flatten();
             load_panel_placement();
             if let Some(main_win) = app.get_webview_window("main") {
                 apply_tool_window_style(&main_win);
@@ -354,10 +366,10 @@ fn main() {
                 });
             }
 
-            let menu = build_tray_menu(app.handle(), Some("Alt+M"), None)?;
+            let menu = build_tray_menu(app.handle(), initial_shortcut.as_deref(), None)?;
 
             let mut tray_builder = TrayIconBuilder::with_id("main-tray")
-                .tooltip("MenuBarHome · 菜单栏米家 (Alt+M)")
+                .tooltip(format_tray_tooltip(initial_shortcut.as_deref(), None))
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -436,6 +448,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_onboarding_is_manual_and_one_shot() {
+        let requested = AtomicBool::new(false);
+        assert!(!claim_startup_onboarding(true, &requested));
+        assert!(claim_startup_onboarding(false, &requested));
+        assert!(!claim_startup_onboarding(false, &requested));
+    }
 
     #[test]
     fn flyout_edge_follows_taskbar_when_auto_and_corner_when_pinned() {
