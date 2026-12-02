@@ -12,6 +12,7 @@ import {
   MI_TOPOLOGY_SWR_STORAGE_KEY,
   MI_TOPOLOGY_SWR_TTL_MS,
   clearPersistedXiaomiTopologySwr,
+  cloudRefreshDue,
   cloudRefreshIntervalMs,
   loadPersistedXiaomiTopologySwr,
   miSessionFingerprint,
@@ -726,6 +727,121 @@ describe("Slice 5A: Windows sleep/display events, HA real-time push & MiCloud SW
       false,
       "system-sleep resets live push cache until next snapshot re-seeds",
     );
+    resetHostHaLivePush(app);
+  });
+
+  it("B3: incremental HA pushes do not starve full-snapshot cloudRefreshDue and sibling telemetry on a shared HA device does not confirm an in-flight read-back", async () => {
+    const sharedDeviceSnapshot = {
+      areas: [{ area_id: "living", name: "客厅" }],
+      devices: [{ id: "dev_combo", area_id: "living", name: "客厅灯温一体设备" }],
+      entities: [
+        { entity_id: "light.combo", device_id: "dev_combo", area_id: "living" },
+        { entity_id: "sensor.combo_temp", device_id: "dev_combo", area_id: "living" },
+      ],
+      states: [
+        { entity_id: "light.combo", state: "off", attributes: { friendly_name: "客厅灯", brightness: 0 } },
+        {
+          entity_id: "sensor.combo_temp",
+          state: "23.0",
+          attributes: { friendly_name: "客厅灯温度", device_class: "temperature", unit_of_measurement: "°C" },
+        },
+      ],
+    };
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        connectionMode: "homeAssistant",
+        haBaseURL: "http://127.0.0.1:8123",
+        haToken: "tok",
+        hasCompletedOnboarding: true,
+      }),
+    );
+    app = new MenuMijiaWindowsApp(element("#app"));
+    await app.initialCredentialsReady;
+    app.settings.haBaseURL = "http://127.0.0.1:8123";
+    app.settings.haToken = "tok";
+    let snapshotCalls = 0;
+    app.haInvokeOverride = async <T>() => {
+      snapshotCalls += 1;
+      return sharedDeviceSnapshot as T;
+    };
+    await app.refreshHADevices(true);
+    assert.equal(snapshotCalls, 1);
+
+    // 1. Frequent incremental sensor pushes must not advance lastCloudRefreshAt or starve full-snapshot registry refreshes.
+    const baselineRefreshAt = 10_000;
+    app.lastCloudRefreshAt = baselineRefreshAt;
+    app.lastPanelInteractionAtMs = baselineRefreshAt;
+    for (const temp of ["23.1", "23.2", "23.3"]) {
+      assert.equal(
+        handleHostHaStateChangedEvent(
+          app,
+          {
+            entity_id: "sensor.combo_temp",
+            new_state: {
+              entity_id: "sensor.combo_temp",
+              state: temp,
+              attributes: { friendly_name: "客厅灯温度", device_class: "temperature", unit_of_measurement: "°C" },
+            },
+          },
+          { coalesceMs: 0 },
+        ),
+        true,
+      );
+    }
+    assert.equal(app.lastCloudRefreshAt, baselineRefreshAt, "incremental HA push must not advance lastCloudRefreshAt");
+    assert.equal(
+      cloudRefreshDue(baselineRefreshAt + 60_000, app.lastCloudRefreshAt, false, pollingDecayInputs(app)),
+      true,
+      "periodic full-snapshot registry refresh remains due after frequent incremental pushes",
+    );
+
+    // 2. Sibling telemetry push on a shared HA device must not confirm/clear an in-flight control read-back.
+    const comboLight = app.devices.find((d) => d.kind.kind === "light")!;
+    const comboId = comboLight.id;
+    assert.equal(comboLight.kind.kind === "light" && comboLight.kind.isOn, false);
+
+    app.devices = app.devices.map((d) =>
+      d.id === comboId && d.kind.kind === "light" ? { ...d, kind: { ...d.kind, isOn: true } } : d,
+    );
+    lockOptimistic(app, comboId, 5_000, { baselineDevice: comboLight });
+    let resolveReadBack: () => void = () => {};
+    const ticket = scheduleDelayedReadBack(app, comboId, 0, () => new Promise<void>((r) => { resolveReadBack = r; }));
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(
+      handleHostHaStateChangedEvent(
+        app,
+        {
+          entity_id: "sensor.combo_temp",
+          new_state: {
+            entity_id: "sensor.combo_temp",
+            state: "23.8",
+            attributes: { friendly_name: "客厅灯温度", device_class: "temperature", unit_of_measurement: "°C" },
+          },
+        },
+        { coalesceMs: 0 },
+      ),
+      true,
+    );
+    const afterSiblingPush = app.devices.find((d) => d.id === comboId)!;
+    assert.equal(
+      afterSiblingPush.kind.kind === "light" && afterSiblingPush.kind.isOn,
+      true,
+      "sibling temperature push on shared HA device must not confirm read-back or revert optimistic light state",
+    );
+
+    // The in-flight read-back confirmation remains intact until the real full snapshot settles it.
+    await app.refreshHADevices(true);
+    const afterRealReadBack = app.devices.find((d) => d.id === comboId)!;
+    assert.equal(
+      afterRealReadBack.kind.kind === "light" && afterRealReadBack.kind.isOn,
+      false,
+      "real full read-back snapshot still authoritatively resolves the in-flight read-back",
+    );
+    resolveReadBack();
+    ticket.cancel();
     resetHostHaLivePush(app);
   });
 

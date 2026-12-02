@@ -834,7 +834,15 @@ export function flushHostHaStateChanged(hostRef: object): boolean {
 
   const previousPresentation = cloudPresentationFingerprint(host);
   const previousStructure = cloudPanelStructureFingerprint(host);
-  const merged = mergeHomeSnapshotRespectingLocks(host, home.devices, home.deviceFacets, Date.now(), affectedDeviceIds, captureByDeviceId);
+  const merged = mergeHomeSnapshotRespectingLocks(
+    host,
+    home.devices,
+    home.deviceFacets,
+    Date.now(),
+    affectedDeviceIds,
+    captureByDeviceId,
+    { confirmReadBack: false },
+  );
   host.devices = applyOrder(host.devices.map((device) => device.id), merged.devices);
   host.deviceFacets = merged.deviceFacets;
   host.scenes = [...host.scenes.filter((s) => s.sourceBackend === "xiaomiCloud" || s.accountId !== undefined), ...home.scenes];
@@ -849,7 +857,6 @@ export function flushHostHaStateChanged(hostRef: object): boolean {
     void ingestHostHASnapshotForDoorbell(host, state.snapshot.doorbellSnapshotForRings(rings) as HASnapshotLike);
   }
   host.haConnectionError = null;
-  host.lastCloudRefreshAt = Date.now();
 
   if (cloudPresentationFingerprint(host) !== previousPresentation) {
     if (host.devices.length === 0 || cloudPanelStructureFingerprint(host) !== previousStructure || !patchCloudPresentation(host)) {
