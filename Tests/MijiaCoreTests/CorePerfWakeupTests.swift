@@ -117,8 +117,10 @@ struct CorePerfWakeupTests {
         #expect(restCounter.value == 0)
 
         await firstSocket.setNextMode(.throwTransport)
-        try await provider.execute(.setSwitch(entityId: "switch.fan", isOn: true))
-        #expect(restCounter.value == 1)
+        await #expect(throws: HomeProviderError.self) {
+            try await provider.execute(.setSwitch(entityId: "switch.fan", isOn: true))
+        }
+        #expect(restCounter.value == 0)
 
         var suspended = PollingContext(panelVisible: false, systemActive: false)
         suspended.haTransportSuspended = true
@@ -127,7 +129,7 @@ struct CorePerfWakeupTests {
         #expect(!activeAfterSuspend && firstSocket.isCancelled)
 
         try await provider.execute(.setLightPower(entityId: "light.desk", isOn: false))
-        #expect(restCounter.value == 2)
+        #expect(restCounter.value == 1)
 
         await provider.setPollingContext(PollingContext(panelVisible: false, systemActive: true))
         while let ev = await iter.next() { if case .statusChanged(.connected) = ev { break } }
@@ -246,6 +248,31 @@ struct CorePerfWakeupTests {
         #expect(await retainedStore.hasRetainedTypeIndexForTesting == true)
         await retainedStore.clearRetainedTypeIndex(token: UUID())
         #expect(await retainedStore.hasRetainedTypeIndexForTesting == true)
+
+        let staleDir = FileManager.default.temporaryDirectory.appendingPathComponent("MiotStale-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: staleDir) }
+        try FileManager.default.createDirectory(at: staleDir, withIntermediateDirectories: true)
+        let staleIndexFile = staleDir.appendingPathComponent(MiotSpecStore.indexCacheFileName)
+        let v1Urn = "urn:miot-spec-v2:device:light:0000A001:stale:1"
+        let v2Urn = "urn:miot-spec-v2:device:light:0000A001:stale:2"
+        try Data(#"{"instances":[{"model":"stale.light.v1","version":1,"status":"released","type":"\#(v1Urn)"}]}"#.utf8).write(to: staleIndexFile)
+        try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: staleIndexFile.path)
+        let staleAttempts = CounterBox()
+        let staleTransport = ScriptedTransport { req in
+            let url = req.url!.absoluteString
+            if url.contains("instances?status=") {
+                if staleAttempts.next() <= 4 { throw URLError(.notConnectedToInternet) }
+                return (200, [:], #"{"instances":[{"model":"stale.light.v1","version":2,"status":"released","type":"\#(v2Urn)"}]}"#)
+            }
+            if url.contains(v1Urn) { return (200, [:], specBody.replacingOccurrences(of: "acme:1", with: "stale:1")) }
+            if url.contains(v2Urn) { return (200, [:], specBody.replacingOccurrences(of: "acme:1", with: "stale:2")) }
+            return (404, [:], "")
+        }
+        let staleStore = MiotSpecStore(transport: staleTransport, cacheDirectory: staleDir)
+        let firstResolved = try await staleStore.spec(model: "stale.light.v1", specType: nil)
+        #expect(firstResolved?.type == v1Urn)
+        let refreshedResolved = try await staleStore.spec(model: "stale.light.v1", specType: nil)
+        #expect(refreshedResolved?.type == v2Urn)
 
         for i in 1...4 {
             let urn = "urn:miot-spec-v2:device:light:0000A001:acme:\(i)"

@@ -262,7 +262,6 @@ public actor HAWebSocketProvider: HomeProvider {
     private enum WSServiceCallOutcome: Sendable {
         case succeeded
         case rejected(statusCode: Int, message: String)
-        case sendFailed
         case disconnectedOrTimedOut
         case cancelled
     }
@@ -1143,15 +1142,9 @@ public actor HAWebSocketProvider: HomeProvider {
     }
 
     private func executeViaWebSocket(
-        ws: any HAWebSocketConnection, domain: String, service: String, payload: [String: Any]
-    ) async throws -> WSServiceCallOutcome {
-        let reqId = allocateWebSocketMessageId()
+        ws: any HAWebSocketConnection, reqId: Int, text: String
+    ) async -> WSServiceCallOutcome {
         let token = UUID()
-        var frame: [String: Any] = ["id": reqId, "type": "call_service", "domain": domain, "service": service]
-        if !payload.isEmpty { frame["service_data"] = payload }
-        guard let text = String(data: try JSONSerialization.data(withJSONObject: frame), encoding: .utf8) else {
-            return .sendFailed
-        }
         let timeoutTask = Task { [weak self] in await self?.expireServiceCall(id: reqId, token: token) }
         defer { timeoutTask.cancel() }
         let sendTask = Task { [weak self] in
@@ -1160,7 +1153,7 @@ public actor HAWebSocketProvider: HomeProvider {
                 try await ws.send(text)
             } catch {
                 guard !Task.isCancelled else { return }
-                await self?.completeServiceCall(id: reqId, token: token, outcome: .sendFailed)
+                await self?.completeServiceCall(id: reqId, token: token, outcome: .disconnectedOrTimedOut)
             }
         }
         defer { sendTask.cancel() }
@@ -1212,26 +1205,23 @@ public actor HAWebSocketProvider: HomeProvider {
         }
 
         if let ws = activeWebSocket, !isShutDown, !pollingContext.haTransportSuspended {
-            let outcome = try await executeViaWebSocket(ws: ws, domain: domain, service: service, payload: payload)
-            switch outcome {
-            case .succeeded:
-                return
-            case .rejected(let statusCode, let message):
-                throw HomeProviderError.serviceCallFailed(statusCode, message)
-            case .cancelled:
-                throw CancellationError()
-            case .disconnectedOrTimedOut:
-                throw HomeProviderError.networkError(
-                    L10n.tr("连接已断开或响应超时", "Connection closed or command timed out")
-                )
-            case .sendFailed:
-                try Task.checkCancellation()
-                guard !isShutDown, !pollingContext.haTransportSuspended else {
-                    throw HomeProviderError.networkError(L10n.tr("连接已关闭", "Connection is closed"))
-                }
-                guard requestBaseURL == baseURLString, requestToken == token else { throw CancellationError() }
-                guard allowsToken(baseURLString) else {
-                    throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(baseURLString))
+            let reqId = allocateWebSocketMessageId()
+            var frame: [String: Any] = ["id": reqId, "type": "call_service", "domain": domain, "service": service]
+            if !payload.isEmpty { frame["service_data"] = payload }
+            if let data = try? JSONSerialization.data(withJSONObject: frame),
+               let text = String(data: data, encoding: .utf8) {
+                let outcome = await executeViaWebSocket(ws: ws, reqId: reqId, text: text)
+                switch outcome {
+                case .succeeded:
+                    return
+                case .rejected(let statusCode, let message):
+                    throw HomeProviderError.serviceCallFailed(statusCode, message)
+                case .cancelled:
+                    throw CancellationError()
+                case .disconnectedOrTimedOut:
+                    throw HomeProviderError.networkError(
+                        L10n.tr("连接已断开或响应超时", "Connection closed or command timed out")
+                    )
                 }
             }
         }

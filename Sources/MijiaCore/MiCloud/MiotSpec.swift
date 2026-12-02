@@ -322,14 +322,18 @@ public actor MiotSpecStore: MiotSpecSource {
             type = specType
         } else if let cached = resolvedTypeByModel[model] {
             type = cached
-        } else if let found = try await typeIndex()[model] {
-            if resolvedTypeByModel.count >= Self.maxResolvedModelsCacheSize {
-                resolvedTypeByModel.removeAll(keepingCapacity: true)
-            }
-            resolvedTypeByModel[model] = found
-            type = found
         } else {
-            return localizedFallbackSpec(model: model)
+            let (index, isFresh) = try await typeIndex()
+            guard let found = index[model] else {
+                return localizedFallbackSpec(model: model)
+            }
+            if isFresh {
+                if resolvedTypeByModel.count >= Self.maxResolvedModelsCacheSize {
+                    resolvedTypeByModel.removeAll(keepingCapacity: true)
+                }
+                resolvedTypeByModel[model] = found
+            }
+            type = found
         }
         if let loaded = try? await instance(type: type) {
             return localized(loaded, type: type, model: model)
@@ -379,13 +383,13 @@ public actor MiotSpecStore: MiotSpecSource {
         return age >= 0 && age < ttl
     }
 
-    private func typeIndex() async throws -> [String: String] {
+    private func typeIndex() async throws -> ([String: String], Bool) {
         if let typeByModel {
             scheduleTypeIndexEviction()
-            return typeByModel
+            return (typeByModel, true)
         }
         // Actor reentrancy: concurrent spec lookups would otherwise each download the 2 MB index.
-        if let indexTask { return try await indexTask.value.0 }
+        if let indexTask { return try await indexTask.value }
         let task = Task { try await self.loadTypeIndex() }
         indexTask = task
         defer { indexTask = nil }
@@ -394,7 +398,7 @@ public actor MiotSpecStore: MiotSpecSource {
             typeByModel = index
             scheduleTypeIndexEviction()
         }
-        return index
+        return (index, isFresh)
     }
 
     private func scheduleTypeIndexEviction() {
