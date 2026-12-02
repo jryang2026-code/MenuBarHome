@@ -716,6 +716,15 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       void host.startXiaomiQRLogin();
     };
     host.root.querySelector("#btn-footer-qr")?.addEventListener("click", startQrLogin);
+    host.root.querySelectorAll("[data-activity-mi-expiry-action]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (button.getAttribute("data-activity-mi-expiry-action") === "accounts") {
+          host.openSettingsSheet("connection", "miMultiAccounts");
+        } else {
+          startQrLogin();
+        }
+      });
+    });
 
     const focusConnectionTrigger = (): void => {
       host.root.querySelector<HTMLButtonElement>("#btn-connection-status")?.focus();

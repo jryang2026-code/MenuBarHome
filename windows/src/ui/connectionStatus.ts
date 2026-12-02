@@ -3,12 +3,12 @@ import { isUnrecognizedHaBaseUrl } from "../core/haTransportGate.js";
 import type { LanguagePreference } from "../core/i18n.js";
 import { hasSecondaryMiAccountsInIndex, makeMiAccount } from "../core/miAccountsStore.js";
 import type { ConnectionStatus } from "../core/models.js";
-import { isCloudLoginRefused426Reason, type MiSession } from "../core/miCloudClient.js";
+import { isCloudLoginRefused426Reason } from "../core/miCloudClient.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { tr3 } from "../core/safetyAndHealth.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { SF_ICONS } from "./appConstants.js";
-import { getHostHaLifecyclePhase, getHostMiAccountsState, isDualSourceEnabled, isHostHaEnabled, resolveEnabledMiAccountsForHost } from "./cloudRefresh.js";
+import { getHostHaLifecyclePhase, getHostMiAccountsState, isDualSourceEnabled, isHostHaEnabled, miSessionEntries, resolveEnabledMiAccountsForHost } from "./cloudRefresh.js";
 import { hasMatchingDomShape, morphMatchingDom } from "./dom.js";
 import { isVerboseConnectionFooter } from "./panelView.js";
 /** Plain-language connection state for the footer and its keyboard-reachable detail card. */
@@ -76,29 +76,6 @@ function allMiAccountsDisabled(host: MenuMijiaWindowsApp): boolean {
   const known = listed.length > 0 ? listed : host.settings.miSession !== null ? [makeMiAccount(host.settings.miSession)] : [];
   return known.length > 0 && resolveEnabledMiAccountsForHost(host, known).length === 0;
 }
-/** One Xiaomi login the footer judges on its own: the live session plus every hydrated secondary account. */
-interface MiSessionEntry {
-  /** Account id from the account list, so a merged 401 can be matched to this login; `""` for the live session. */
-  readonly id: string;
-  readonly session: MiSession;
-}
-
-function miSessionEntries(host: MenuMijiaWindowsApp): readonly MiSessionEntry[] {
-  const accounts = host.miAccountsOverride ?? getHostMiAccountsState(host)?.accounts ?? [];
-  const entries: MiSessionEntry[] = [];
-  const seen = new Set<string>();
-  const add = (id: string, session: MiSession): void => {
-    const key = `${session.userId}:${session.region}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    entries.push({ id, session });
-  };
-  // The account list first: it carries the ids `accountTokenStatuses` is keyed by.
-  for (const account of accounts) add(account.id, account.session);
-  if (host.settings.miSession !== null) add("", host.settings.miSession);
-  return entries;
-}
-
 interface MiExpirySummary {
   readonly configured: number;
   readonly expired: number;

@@ -490,7 +490,7 @@ describe("Audit #35: layoutGestures locks active gesture to initiating pointerId
     return ev;
   }
 
-  it("ignores secondary pointer events during long-press, prevents stale 450ms timer from acting on a later press, and allows a new gesture after the initiator finishes", async () => {
+  it("ignores secondary pointer events during long-press, prevents stale 650ms timer from acting on a later press, and allows a new gesture after the initiator finishes", async () => {
     const app = startDemoApp();
     await flushAsync();
 
@@ -502,7 +502,7 @@ describe("Audit #35: layoutGestures locks active gesture to initiating pointerId
     Object.defineProperty(window, "setTimeout", {
       configurable: true,
       value: (handler: TimerHandler, ms = 0) => {
-        if (ms === 450 && typeof handler === "function") {
+        if (ms === 650 && typeof handler === "function") {
           const entry = { id: ++nextId, fn: handler as () => void, ms, cleared: false };
           scheduled.push(entry);
           return entry.id;
@@ -523,6 +523,22 @@ describe("Audit #35: layoutGestures locks active gesture to initiating pointerId
       const tileA = element('[data-tile-id="light.living_ceiling"]');
       const tileB = element('[data-tile-id="light.study_desk"]');
 
+      const power = element('[data-toggle-device="light.living_ceiling"]');
+      power.dispatchEvent(pointerEvent("pointerdown"));
+      assert.equal(scheduled.length, 0, "holding a power control must preserve its click handler");
+      window.dispatchEvent(pointerEvent("pointerup"));
+
+      app.setPendingHighRisk({
+        deviceId: "light.living_ceiling",
+        actionKey: "test",
+        expiresAtMs: Date.now() + 8000,
+        sourceRevision: app.sourceRevision,
+      });
+      tileA.dispatchEvent(pointerEvent("pointerdown"));
+      assert.equal(scheduled.length, 0, "an armed confirmation must keep the card available for the second tap");
+      window.dispatchEvent(pointerEvent("pointerup"));
+      app.clearPendingHighRisk();
+
       // Pointer 1 presses tile A.
       tileA.dispatchEvent(pointerEvent("pointerdown", { pointerId: 1, clientX: 20, clientY: 30 }));
       assert.equal(scheduled.length, 1);
@@ -541,7 +557,7 @@ describe("Audit #35: layoutGestures locks active gesture to initiating pointerId
       assert.equal(timerA1.cleared, false);
       assert.equal(app.pointerIsDown, true);
 
-      // Pointer 1 releases before 450ms, clearing timerA1.
+      // Pointer 1 releases before 650ms, clearing timerA1.
       window.dispatchEvent(pointerEvent("pointerup", { pointerId: 1, clientX: 20, clientY: 30 }));
       assert.equal(timerA1.cleared, true);
       assert.equal(app.pointerIsDown, false);
@@ -560,9 +576,13 @@ describe("Audit #35: layoutGestures locks active gesture to initiating pointerId
       timerB2.fn();
       assert.equal(app.isEditingLayout, true);
       assert.equal(app.draggingId, "light.study_desk");
+      assert.match(element("[data-layout-edit-toast]").textContent ?? "", /Esc/);
 
       window.dispatchEvent(pointerEvent("pointerup", { pointerId: 2, clientX: 140, clientY: 60 }));
       assert.equal(app.draggingId, null);
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      assert.equal(app.isEditingLayout, false);
+      assert.equal(document.querySelector("[data-layout-edit-toast]"), null);
     } finally {
       Object.defineProperty(window, "setTimeout", { configurable: true, value: origSetTimeout });
       Object.defineProperty(window, "clearTimeout", { configurable: true, value: origClearTimeout });

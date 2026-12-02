@@ -617,7 +617,7 @@ describe("B9 Single-Owner Lifecycle, Lock-Screen Interception & Activity Stack U
     app.render();
 
     assert.ok(document.querySelector("[data-mi-expiry-warning]"));
-    await click(`[data-activity-dismiss="notice:miExpiringSoon:${firstExpiry}"]`);
+    await click("[data-mi-expiry-warning] [data-activity-dismiss]");
     assert.equal(document.querySelector("[data-mi-expiry-warning]"), null);
 
     app.settings.miSession = {

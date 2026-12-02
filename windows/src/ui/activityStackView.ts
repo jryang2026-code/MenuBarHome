@@ -9,7 +9,7 @@ import {
 } from "../core/doorbell.js";
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { speechLocale, t } from "../core/i18n.js";
-import { miSessionExpiryState } from "../core/miCloud/session.js";
+import { maskedMiUserId, miSessionExpiryState } from "../core/miCloud/session.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import {
   SafetyMonitor,
@@ -33,7 +33,7 @@ import type { MenuMijiaWindowsApp } from "./app.js";
 import type { ReplyBannerState } from "./appTypes.js";
 import { SF_ICONS } from "./appConstants.js";
 import { filterSafetyAlertsByGuardPrefs, loadSafetyGuardPrefs } from "./safetySettingsView.js";
-import { getHostDualSourceState, getHostMiAccountsState, haCacheIfEnabled, isDualSourceEnabled } from "./cloudRefresh.js";
+import { getHostDualSourceState, getHostMiAccountsState, haCacheIfEnabled, isDualSourceEnabled, isHostMiSessionEnabled, miSessionEntries } from "./cloudRefresh.js";
 import { withAliases } from "./panelPrefs.js";
 import { resetPanelSplitTransientState } from "./panelSplitTiles.js";
 import {
@@ -79,7 +79,6 @@ export interface ActivityFeedItem {
   readonly actionLabel?: string;
   readonly actionAttr?: string;
   readonly actionValue?: string;
-  readonly actionElementId?: string;
   readonly isMiExpiryNotice?: boolean;
 }
 
@@ -1271,36 +1270,41 @@ export function buildActivityFeed(
   const items: ActivityFeedItem[] = [];
 
   if (
-    host.settings.connectionMode === "xiaomiCloud" &&
-    host.settings.miSession &&
+    host.settings.connectionMode !== "demo" &&
+    (host.settings.connectionMode === "xiaomiCloud" || isDualSourceEnabled(host)) &&
     !host.miSessionExpired
   ) {
-    const expiry = miSessionExpiryState(host.settings.miSession, nowMs);
-    if (expiry.kind === "expiringSoon") {
-      const noticeId = `notice:miExpiringSoon:${expiry.expiresAtMs}`;
-      if (!center.dismissedActivityIds.has(noticeId)) {
-        const dateText = new Intl.DateTimeFormat(speechLocale(), {
-          month: "short",
-          day: "numeric",
-        }).format(new Date(expiry.expiresAtMs));
-        items.push({
-          id: noticeId,
-          kind: "miExpiry",
-          badge: tr3("即将过期", "即將過期", "Expiring Soon", undefined, pref),
-          title: tr3(
-            "米家登录将在 {date} 到期",
-            "米家登入將在 {date} 到期",
-            "Xiaomi Home sign-in expires {date}",
-            { date: dateText },
-            pref,
-          ),
-          subtitle: "",
-          tone: "warning",
-          actionLabel: tr3("重新扫码", "重新掃碼", "Re-scan", undefined, pref),
-          actionElementId: "btn-footer-qr",
-          isMiExpiryNotice: true,
-        });
-      }
+    const sessions = miSessionEntries(host);
+    const tokenStatuses = getHostMiAccountsState(host)?.merged?.accountTokenStatuses;
+    for (const { id, session } of sessions) {
+      if (tokenStatuses?.[id]?.kind === "expired" || !isHostMiSessionEnabled(host, session)) continue;
+      const expiry = miSessionExpiryState(session, nowMs);
+      if (expiry.kind !== "expiringSoon") continue;
+      const noticeId = `notice:miExpiringSoon:${id}:${expiry.expiresAtMs}`;
+      if (center.dismissedActivityIds.has(noticeId)) continue;
+      const dateText = new Intl.DateTimeFormat(speechLocale(), {
+        month: "short",
+        day: "numeric",
+      }).format(new Date(expiry.expiresAtMs));
+      const multipleAccounts = sessions.length > 1;
+      items.push({
+        id: noticeId,
+        kind: "miExpiry",
+        badge: tr3("即将过期", "即將過期", "Expiring Soon", undefined, pref),
+        title: tr3(
+          "米家登录将在 {date} 到期",
+          "米家登入將在 {date} 到期",
+          "Xiaomi Home sign-in expires {date}",
+          { date: dateText },
+          pref,
+        ),
+        subtitle: multipleAccounts ? maskedMiUserId(session.userId) : "",
+        tone: "warning",
+        actionLabel: multipleAccounts ? t("查看米家账号") : tr3("重新扫码", "重新掃碼", "Re-scan", undefined, pref),
+        actionAttr: "data-activity-mi-expiry-action",
+        actionValue: multipleAccounts ? "accounts" : "qr",
+        isMiExpiryNotice: true,
+      });
     }
   }
 
@@ -1524,9 +1528,7 @@ function renderSingleActivityRow(
   const toneClass = item.tone === "danger" ? " is-error" : item.tone === "warning" ? " is-warning" : "";
   const role = item.tone === "danger" ? "alert" : "status";
   const actionButton = item.actionLabel
-    ? item.actionElementId
-      ? `<button type="button" class="cc-inline-pill" id="${host.escapeHtml(item.actionElementId)}">${host.escapeHtml(item.actionLabel)}</button>`
-      : `<button type="button" class="cc-inline-pill" ${item.actionAttr}="${host.escapeHtml(item.actionValue ?? "")}">${host.escapeHtml(item.actionLabel)}</button>`
+    ? `<button type="button" class="cc-inline-pill" ${item.actionAttr}="${host.escapeHtml(item.actionValue ?? "")}">${host.escapeHtml(item.actionLabel)}</button>`
     : "";
   const stackBadgeButton = options.showStackControls && options.stackCount > 1
     ? `<button type="button" class="cc-inline-pill cc-stack-expand-pill" data-activity-toggle-expand="1" data-upper-toggle-expand="1" aria-expanded="false" title="${host.escapeHtml(tr3("展开全部 {count} 条提醒", "展開全部 {count} 條提醒", "Expand all {count} activities", { count: options.stackCount }, pref))}">+${options.stackCount - 1}</button>`

@@ -1134,10 +1134,10 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     await click("#btn-finish-onboarding");
     assert.equal(app.settings.connectionMode, "demo");
 
-    // Leaving demo with no prior real platform returns to onboarding and exits demo mode.
+    // Opening the guide from demo keeps the sample home available until a connection succeeds.
     await click('[data-connection-action="leaveDemo"]');
     assert.equal(app.activeSheet, "onboarding");
-    assert.notEqual(app.settings.connectionMode, "demo");
+    assert.equal(app.settings.connectionMode, "demo");
 
     // When a real platform existed before demo, leaving demo restores it directly.
     app.settings.connectionMode = "homeAssistant";

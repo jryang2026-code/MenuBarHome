@@ -8,7 +8,7 @@ import {
   type LayoutPrefs,
   type TileSize,
 } from "./panelPrefs.js";
-import type { PersistedSettings } from "./appTypes.js";
+import type { PendingHighRiskConfirmation, PersistedSettings } from "./appTypes.js";
 import { snapshotRoomsForHost } from "./roomOrderEditor.js";
 
 export interface LayoutGestureHost {
@@ -33,6 +33,7 @@ export interface LayoutGestureHost {
   suppressNextClick: boolean;
   pointerIsDown: boolean;
   isEditingLayout: boolean;
+  readonly pendingHighRisk: PendingHighRiskConfirmation | null;
   readonly pipeline?: {
     patchDimPreview(
       host: { readonly root: HTMLElement },
@@ -135,7 +136,9 @@ export interface LayoutGestureHost {
       const id = el.dataset.tileId as string;
       const currentPress = { pointerId, id, x: e.clientX, y: e.clientY, timer: 0, dimming: false, el };
       const powerControl = target.closest("[data-toggle-device], [data-high-risk-confirm]");
-      currentPress.timer = host.isEditingLayout || powerControl
+      const armed = host.pendingHighRisk;
+      const awaitingConfirmation = armed?.deviceId === id && armed.expiresAtMs > Date.now();
+      currentPress.timer = host.isEditingLayout || powerControl || awaitingConfirmation
         ? 0
         : window.setTimeout(() => {
             if (press !== currentPress || currentPress.dimming) return;

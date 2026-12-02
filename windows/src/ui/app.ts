@@ -1870,7 +1870,10 @@ export class MenuMijiaWindowsApp {
     // A selected home the cloud no longer returns devices for is not an empty account (#67):
     // other homes still have devices, so offer the way back to all of them.
     if (
-      (this.settings.connectionMode === "xiaomiCloud" || isDualSourceEnabled(this)) &&
+      (this.settings.connectionMode === "xiaomiCloud" ||
+        (this.settings.connectionMode === "homeAssistant" && isDualSourceEnabled(this) && isHostHaEnabled(this))) &&
+      !this.miSessionExpired &&
+      !this.hasActiveMiLoginRefused426() &&
       !this.isSyncingCloud &&
       !this.isSwitchingHome &&
       this.settings.selectedHomeId !== null &&
@@ -1931,7 +1934,7 @@ export class MenuMijiaWindowsApp {
       return `
         <div class="cc-empty-state" id="empty-ha-devices">
           <div class="cc-empty-title">Home Assistant</div>
-          <div class="cc-empty-subtitle">${t(this.isSyncingCloud ? "正在连接 Home Assistant…" : "未发现已连接的设备。请检查已保存的地址、令牌和连接授权。")}</div>
+          <div class="cc-empty-subtitle">${this.isSyncingCloud ? t("正在连接 Home Assistant…") : t("未发现已连接的设备。请检查已保存的地址、令牌和连接授权。")}</div>
           <button class="cc-btn-secondary" id="btn-empty-settings">${t("连接设置")}</button>
         </div>
       `;

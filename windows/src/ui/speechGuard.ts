@@ -17,7 +17,7 @@ import type {
   UndoStep,
 } from "./appTypes.js";
 import { isConnectionsAndDiagModalOpen } from "./connectionsAndDiagView.js";
-import { buildHostCapabilityContext, foldGrouped, isDualSourceEnabled } from "./cloudRefresh.js";
+import { buildHostCapabilityContext, foldGrouped, isDualSourceEnabled, miSessionEntries } from "./cloudRefresh.js";
 import { evaluateDeviceEntityWriteGate, evaluateQuickActionSourceWriteGate, planWritableAllOff } from "../core/miAccountControl.js";
 import { recordHabits } from "./intentExecution.js";
 import { filterByListCut } from "./listCut.js";
@@ -67,7 +67,7 @@ interface HostRuntimeGuardState {
   undoBannerTimer: number | null;
   pointerInsideBanner: boolean;
   hoverPause: UndoHoverPauseSnapshot | null;
-  lastMiExpiryKind: "valid" | "expiringSoon" | "expired";
+  lastMiExpirySignature: string;
   lastTraySummary: string | null | undefined;
   pendingUrlConfirmation: PendingUrlConfirmationEntry | null;
   urlQueue: QueuedOpenUrl[];
@@ -103,7 +103,7 @@ function hostState(host: object): HostRuntimeGuardState {
       undoBannerTimer: null,
       pointerInsideBanner: false,
       hoverPause: null,
-      lastMiExpiryKind: "valid",
+      lastMiExpirySignature: "",
       lastTraySummary: undefined,
       pendingUrlConfirmation: null,
       urlQueue: [],
@@ -395,12 +395,12 @@ export function setPendingMiVaultDeletion(pending: boolean): void {
 
 export function didMiExpiryKindChange(host: MenuMijiaWindowsApp, now = Date.now()): boolean {
   const state = hostState(host);
-  const current =
-    host.settings.connectionMode === "xiaomiCloud" && host.settings.miSession
-      ? miSessionExpiryState(host.settings.miSession, now).kind
-      : "valid";
-  if (state.lastMiExpiryKind === current) return false;
-  state.lastMiExpiryKind = current;
+  const current = host.settings.connectionMode !== "demo" &&
+    (host.settings.connectionMode === "xiaomiCloud" || isDualSourceEnabled(host))
+    ? miSessionEntries(host).map(({ id, session }) => `${id}:${miSessionExpiryState(session, now).kind}`).join("|")
+    : "";
+  if (state.lastMiExpirySignature === current) return false;
+  state.lastMiExpirySignature = current;
   return true;
 }
 

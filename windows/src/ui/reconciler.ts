@@ -136,9 +136,7 @@ function extractControlIdentityKey(el: Element): ControlIdentityKey | null {
     return `notif:${el.getAttribute("data-notif-card")}`;
   }
   if (el.hasAttribute("data-activity-card")) {
-    return el.hasAttribute("data-mi-expiry-warning")
-      ? "notif:mi-expiry"
-      : `notif:activity:${el.getAttribute("data-activity-card")}`;
+    return `notif:activity:${el.getAttribute("data-activity-card")}`;
   }
   if (el.hasAttribute("data-upper-card-id")) {
     return `notif:upper:${el.getAttribute("data-upper-card-id")}`;

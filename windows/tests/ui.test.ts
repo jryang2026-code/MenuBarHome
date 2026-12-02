@@ -1670,7 +1670,7 @@ describe("Unverified MIoT fallback controls (#154)", () => {
       await setImmediate();
       const selector = '[data-tile-id="light.living_ceiling"]';
       element(selector).dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 80 }));
-      await click("[data-start-editing]");
+      await click(".cc-menu-item[data-start-editing]");
       assert.equal(app.isEditingLayout, true);
 
       const startReorderDrag = async (): Promise<void> => {
@@ -2717,10 +2717,10 @@ describe("Air purifier support (#98)", () => {
   it("omits arc resize handles in layout edit mode and switches half/full size via context menu", async () => {
     startDemo();
     const lightSelector = '[data-tile-id="light.living_ceiling"]';
-    element(lightSelector).dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, clientX: 80, clientY: 80 }));
-    await click("[data-start-editing]");
+    await click("#btn-edit-layout");
 
     assert.equal(element(".cc-popover").classList.contains("is-editing"), true);
+    assert.ok(element("[data-layout-edit-toast]"));
     assert.equal(document.querySelectorAll(".cc-size-badge").length, 0);
     assert.equal(document.querySelectorAll(".cc-resize-handle").length, 0);
 
@@ -3444,9 +3444,12 @@ describe("只显示在线设备 (#158)", () => {
     startCached();
     const toggle = element("#btn-toggle-hide-offline");
     assert.ok(element("#btn-toggle-grid").nextElementSibling === toggle);
-    assert.equal(toggle.getAttribute("aria-label"), "只显示在线设备");
+    assert.equal(toggle.getAttribute("aria-label"), "隐藏离线设备");
     assert.equal(toggle.getAttribute("aria-pressed"), "false");
-    assert.equal(toggle.getAttribute("title"), "点击隐藏未通电/离线设备");
+    assert.equal(toggle.getAttribute("title"), "隐藏离线设备");
+    assert.equal(toggle.classList.contains("is-selected"), false);
+    const filterPath = toggle.querySelector("svg path")?.getAttribute("d");
+    assert.match(filterPath ?? "", /h14l-5.5/);
     assert.deepEqual(tileIds(), ["online-living"]);
     await click("[data-offline-drawer-toggle]");
     assert.deepEqual(tileIds(), ["offline-living", "offline-study", "online-living"]);
@@ -3456,7 +3459,8 @@ describe("只显示在线设备 (#158)", () => {
     const enabled = element("#btn-toggle-hide-offline");
     assert.equal(enabled.getAttribute("aria-pressed"), "true");
     assert.equal(enabled.classList.contains("is-selected"), true);
-    assert.equal(enabled.getAttribute("title"), "当前只显示在线设备（点击显示全部）");
+    assert.equal(enabled.getAttribute("title"), "隐藏离线设备");
+    assert.equal(enabled.querySelector("svg path")?.getAttribute("d"), filterPath);
     assert.deepEqual(tileIds(), ["online-living"]);
     assert.equal(document.querySelector("[data-offline-drawer]"), null);
     assert.match(element("#btn-all-off").textContent ?? "", /全关 1 台/);
@@ -3488,11 +3492,11 @@ describe("只显示在线设备 (#158)", () => {
     assert.equal(stored.hideOfflineDevices, false);
   });
 
-  it("follows the settings checkbox and the macOS English copy", async () => {
+  it("follows the settings checkbox and localizes the toolbar label", async () => {
     startCached({ interfaceLanguage: "en" });
     const toggle = element("#btn-toggle-hide-offline");
-    assert.equal(toggle.getAttribute("aria-label"), "Show online devices only");
-    assert.equal(toggle.getAttribute("title"), "Hide offline/unplugged devices");
+    assert.equal(toggle.getAttribute("aria-label"), "Hide offline devices");
+    assert.equal(toggle.getAttribute("title"), "Hide offline devices");
 
     await click("#btn-settings");
     const box = document.querySelector<HTMLInputElement>("#settings-hide-offline");
@@ -3503,7 +3507,7 @@ describe("只显示在线设备 (#158)", () => {
     box.dispatchEvent(new Event("change", { bubbles: true }));
     await setImmediate();
     assert.deepEqual(tileIds(), ["online-living"]);
-    assert.equal(element("#btn-toggle-hide-offline").getAttribute("title"), "Showing online devices only (click to show all)");
+    assert.equal(element("#btn-toggle-hide-offline").getAttribute("title"), "Hide offline devices");
 
     await click('[data-room="书房"]');
     assert.equal(element("#btn-show-offline").textContent, "Show Offline Devices");

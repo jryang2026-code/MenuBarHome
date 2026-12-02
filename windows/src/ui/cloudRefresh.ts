@@ -1406,6 +1406,29 @@ export function getHostMiAccountsState(host: DualSourceInspectableHost): HostMul
   return host.multiAccountState ?? null;
 }
 
+/** One Xiaomi login the host can inspect: the live session plus every hydrated secondary account. */
+interface MiSessionEntry {
+  /** Account id from the account list, so a merged 401 can be matched to this login; `""` for the live session. */
+  readonly id: string;
+  readonly session: MiSession;
+}
+
+export function miSessionEntries(host: MenuMijiaWindowsApp): readonly MiSessionEntry[] {
+  const accounts = host.miAccountsOverride ?? getHostMiAccountsState(host)?.accounts ?? [];
+  const entries: MiSessionEntry[] = [];
+  const seen = new Set<string>();
+  const add = (id: string, session: MiSession): void => {
+    const key = `${session.userId}:${session.region}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ id, session });
+  };
+  // The account list first: it carries the ids `accountTokenStatuses` is keyed by.
+  for (const account of accounts) add(account.id, account.session);
+  if (host.settings.miSession !== null) add("", host.settings.miSession);
+  return entries;
+}
+
 export function hasMultipleMiAccountsForHost(host: DualSourceInspectableHost): boolean {
   if (host.miAccountsOverride != null) return host.miAccountsOverride.length > 1;
   if ((host.multiAccountState?.accounts.length ?? 0) > 1) return true;
