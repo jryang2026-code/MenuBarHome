@@ -2163,7 +2163,7 @@ mod tests {
             send_fixture(&mut second, "auth_ok");
             let req2 = next_non_sub_request(&mut second);
             fixture_result(&mut second, &req2["id"], Value::Null);
-            let _ = second.read();
+            assert_socket_closes(&mut second);
         });
 
         let command = |entity: &str| HaServiceCall {
@@ -2450,11 +2450,9 @@ mod tests {
                 send_fixture(&mut sock, "auth_ok");
                 let req = next_non_sub_request(&mut sock);
                 fixture_result(&mut sock, &req["id"], Value::Null);
+                assert_socket_closes(&mut sock);
                 if let Some(tx) = signal {
-                    assert_socket_closes(&mut sock);
                     let _ = tx.send(());
-                } else {
-                    let _ = sock.read();
                 }
             }
         });
@@ -2499,7 +2497,7 @@ mod tests {
             send_fixture(&mut recovered, "auth_ok");
             let req = next_non_sub_request(&mut recovered);
             fixture_result(&mut recovered, &req["id"], json!([]));
-            let _ = recovered.read();
+            assert_socket_closes(&mut recovered);
         });
         tauri::async_runtime::block_on(async {
             let (tx, rx) = mpsc::channel(4);
