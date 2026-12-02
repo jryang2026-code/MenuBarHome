@@ -67,6 +67,9 @@ public struct OnboardingGuideView: View {
                 .padding(.vertical, 9)
         }
         .onAppear {
+            if route == .connectMi || route == .connectHA || route == .connectedSummary {
+                store.isKeepingOnboardingGuideOpenForDualSource = true
+            }
             launchAtLogin.refresh()
             haURLDraft = HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource)
             let initialHAToken = HAConnectionSaveGuard.loadInitialToken(from: store)
