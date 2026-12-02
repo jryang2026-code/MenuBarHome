@@ -2105,7 +2105,7 @@ public actor DualSourceHomeProvider: HomeProvider {
         }
         throw HomeProviderError.serviceCallFailed(
             501,
-            L10n.tr("未配置数据源", "No data source is configured")
+            L10n.tr("尚未连接智能家居平台", "No smart home platform connected")
         )
     }
 

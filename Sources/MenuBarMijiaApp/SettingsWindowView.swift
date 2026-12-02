@@ -1783,7 +1783,7 @@ private struct ConnectionSettingsTab: View {
         case .degraded(let reason), .blocked(let reason, _):
             return reason
         case .notConfigured:
-            return L10n.tr("未配置数据源", "No data source configured")
+            return L10n.tr("尚未连接智能家居平台", "No smart home platform connected")
         case .ok, .connecting:
             return disconnectReason ?? ""
         }
@@ -2135,8 +2135,26 @@ private struct PrivacySettingsTab: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            SettingsSection(title: L10n.tr("隐私", "Privacy")) {
+                privacyBullet(L10n.tr("诊断信息仅在本机脱敏生成并复制到剪贴板，不含设备 ID、令牌或账号信息。", "Diagnostics are redacted locally and copied to the clipboard only; no device IDs, tokens, or account info are included."))
+                privacyBullet(L10n.tr("演示模式完全离线，不发起任何网络请求。", "Demo mode is fully offline and sends no requests."))
+            }
         }
         .task { await HotkeyAndNotificationManager.shared.refreshNotificationPermission() }
+    }
+
+    private func privacyBullet(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.system(size: DesignTokens.TypeSize.caption))
+                .foregroundStyle(.green)
+                .padding(.top, 2)
+            Text(text)
+                .font(.system(size: DesignTokens.TypeSize.caption))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// In-app explanation first, system prompt second (#55).
@@ -2207,8 +2225,6 @@ private struct AboutSettingsTab: View {
             if store.hasCompletedOnboarding {
                 aboutSetupGuide
             }
-
-            aboutPrivacy
 
             aboutDiagnostics
 
@@ -2286,13 +2302,6 @@ private struct AboutSettingsTab: View {
                 }
                 .buttonStyle(PillActionButtonStyle())
             }
-        }
-    }
-
-    private var aboutPrivacy: some View {
-        SettingsSection(title: L10n.tr("隐私", "Privacy")) {
-            privacyBullet(L10n.tr("诊断信息仅在本机脱敏生成并复制到剪贴板，不含设备 ID、令牌或账号信息。", "Diagnostics are redacted locally and copied to the clipboard only; no device IDs, tokens, or account info are included."))
-            privacyBullet(L10n.tr("演示模式完全离线，不发起任何网络请求。", "Demo mode is fully offline and sends no requests."))
         }
     }
 
@@ -2377,19 +2386,6 @@ private struct AboutSettingsTab: View {
                 }
                 .buttonStyle(.plain)
             }
-        }
-    }
-
-    private func privacyBullet(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(.green)
-                .padding(.top, 2)
-            Text(text)
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
