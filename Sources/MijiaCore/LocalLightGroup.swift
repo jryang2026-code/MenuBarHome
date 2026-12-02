@@ -225,7 +225,9 @@ public struct LocalLightGroupState: Equatable, Sendable {
             if !onlineValues.isEmpty {
                 return Self.boundedAverage(onlineValues, clampedTo: range)
             }
-            return range.lowerBound + (range.upperBound - range.lowerBound) / 2
+            // Halve each bound first: provider ranges are not magnitude-checked, so a plain
+            // `upper - lower` can overflow and crash.
+            return range.lowerBound + (range.upperBound / 2 - range.lowerBound / 2)
         }()
 
         let roomIds = Set(members.map(\.roomId).filter { !$0.isEmpty })

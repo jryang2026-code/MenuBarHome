@@ -670,6 +670,13 @@ struct LocalLightGroupTests {
         let offState = LocalLightGroupState.resolve(group: group, devices: [offA, offB], markedLightIds: [])
         #expect(offState.brightnessPercent == 0)
         #expect(offState.colorTempKelvin == 4000)
+
+        // No Kelvin reading + an extreme supported range: the midpoint must not overflow.
+        let wideA = makeLight("a", name: "灯A", colorTemp: nil, minKelvin: -huge, maxKelvin: huge)
+        let wideB = makeLight("b", name: "灯B", colorTemp: nil, minKelvin: -huge, maxKelvin: huge)
+        let wideState = LocalLightGroupState.resolve(group: group, devices: [wideA, wideB], markedLightIds: [])
+        #expect(wideState.colorTempRange == -huge...huge)
+        #expect(wideState.colorTempKelvin == 0)
     }
 
     @Test("Successive group slider writes serialize per member and coalesce superseded values")
