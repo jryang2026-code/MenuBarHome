@@ -92,9 +92,9 @@ search_matches() {
     local pattern="$1"
     shift
     if has_rg; then
-        rg -n --glob '!**/node_modules/**' --glob '!**/target/**' --glob '!**/dist/**' "$pattern" "$@"
+        rg -n --glob '!**/node_modules/**' --glob '!**/target/**' --glob '!**/dist/**' --glob '!**/.build/**' --glob '!**/.work/**' "$pattern" "$@"
     else
-        grep -rnE --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist "$pattern" "$@"
+        grep -rnE --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist --exclude-dir=.build --exclude-dir=.work "$pattern" "$@"
     fi
 }
 
@@ -112,9 +112,9 @@ search_files() {
     local pattern="$1"
     shift
     if has_rg; then
-        rg -l --glob '!**/node_modules/**' --glob '!**/target/**' --glob '!**/dist/**' "$pattern" "$@"
+        rg -l --glob '!**/node_modules/**' --glob '!**/target/**' --glob '!**/dist/**' --glob '!**/.build/**' --glob '!**/.work/**' "$pattern" "$@"
     else
-        grep -rlE --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist "$pattern" "$@"
+        grep -rlE --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist --exclude-dir=.build --exclude-dir=.work "$pattern" "$@"
     fi
 }
 

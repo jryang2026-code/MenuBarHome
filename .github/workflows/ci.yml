@@ -138,15 +138,16 @@ jobs:
           path: |
             scripts/linux-check/.build
             scripts/linux-check/.work
-          key: linux-core-v2-${{ hashFiles('scripts/linux-check/Package.swift', 'scripts/linux-check/Package.resolved', 'scripts/linux-check/run.sh', 'scripts/linux-check/Shims/**') }}
+          key: linux-core-v3-${{ hashFiles('scripts/linux-check/Package.swift', 'scripts/linux-check/Package.resolved', 'scripts/linux-check/run.sh', 'scripts/linux-check/Shims/**', 'Sources/MijiaCore/**', 'Tests/MijiaCoreTests/**', 'Tests/KeychainTestSupport/**', 'Tests/PreferencesTestSupport/**', 'Tests/StateTestSupport/**') }}
           restore-keys: |
+            linux-core-v3-
             linux-core-v2-
       - name: Pin shim mtimes for the Swift cache
         run: find scripts/linux-check/Shims scripts/linux-check/Package.swift scripts/linux-check/Package.resolved -type f -exec touch -d @1577836800 {} +
       - name: Test MijiaCore on Linux
         run: bash scripts/linux-check/run.sh
       - name: Trim the Linux build cache
-        if: success() && github.ref == 'refs/heads/main'
+        if: success() && github.ref == 'refs/heads/main' && steps.linux-cache.outputs.cache-hit != 'true'
         run: find scripts/linux-check/.build -type d \( -name ModuleCache -o -name Index.noindex \) -prune -exec rm -rf {} + 2>/dev/null || true
       - name: Save the Linux build cache
         if: success() && github.ref == 'refs/heads/main' && steps.linux-cache.outputs.cache-hit != 'true'
@@ -306,8 +307,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: spm-debug-v5-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift') }}
+          key: spm-debug-v6-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**', 'scripts/ci_restore_mtimes.sh') }}
           restore-keys: |
+            spm-debug-v6-${{ runner.os }}-${{ runner.arch }}-
             spm-debug-v5-${{ runner.os }}-${{ runner.arch }}-
       - name: Reset incomplete Swift build cache
         if: steps.swift-debug-cache.outcome != 'success'
@@ -343,7 +345,7 @@ jobs:
           path: ${{ runner.temp }}/snapshot-failures
           if-no-files-found: ignore
       - name: Trim Swift build cache
-        if: success() && github.ref == 'refs/heads/main'
+        if: success() && github.ref == 'refs/heads/main' && steps.swift-debug-cache.outputs.cache-hit != 'true'
         run: |
           find .build -type d \( -name ModuleCache -o -name Index.noindex \) -prune -exec rm -rf {} + 2>/dev/null || true
           du -sh .build 2>/dev/null || true
