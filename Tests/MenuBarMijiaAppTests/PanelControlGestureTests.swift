@@ -92,14 +92,17 @@ struct PanelControlGestureTests {
     func earlyReleaseDetection() {
         let started = ContinuousClock.now
         let quick = PanelControlGestureAttempt(startedAt: started)
-        #expect(quick.releasedEarly(at: started + .milliseconds(120)))
-        #expect(!quick.releasedEarly(at: started + .milliseconds(650)))
+        #expect(quick.releasedEarly(at: started + .milliseconds(120), level: .hold))
+        #expect(!quick.releasedEarly(at: started + .milliseconds(650), level: .hold))
+        // A slide has no timer: a long press that never slid far enough still explains itself.
+        #expect(quick.releasedEarly(at: started + .seconds(2), level: .slide))
         var draggedAway = PanelControlGestureAttempt(startedAt: started)
         draggedAway.cancel()
-        #expect(!draggedAway.releasedEarly(at: started + .milliseconds(120)))
+        #expect(!draggedAway.releasedEarly(at: started + .milliseconds(120), level: .hold))
+        #expect(!draggedAway.releasedEarly(at: started + .milliseconds(120), level: .slide))
         var held = PanelControlGestureAttempt(startedAt: started)
         _ = held.completeHold(at: started + .milliseconds(650))
-        #expect(!held.releasedEarly(at: started + .milliseconds(120)))
+        #expect(!held.releasedEarly(at: started + .milliseconds(120), level: .hold))
     }
 
     @Test("A short tap on a guarded plug explains the hold, throttles repeats, and writes nothing")

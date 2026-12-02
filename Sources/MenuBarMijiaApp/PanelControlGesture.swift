@@ -28,10 +28,16 @@ struct PanelControlGestureAttempt {
         return true
     }
 
-    /// True when the pointer let go before the hold could finish and nothing else ended the attempt
-    /// (a drag-away cancel or a completed hold both mark it finished).
-    func releasedEarly(at now: ContinuousClock.Instant) -> Bool {
-        !finished && now - startedAt < Self.holdDuration
+    /// True when the pointer let go before the gesture could finish and nothing else ended the
+    /// attempt (a drag-away cancel or a completed hold or slide marks it finished). A hold past its
+    /// duration is about to complete on its own timer; a slide has no timer, so any unfinished
+    /// release counts.
+    func releasedEarly(at now: ContinuousClock.Instant, level: PanelConfirmationLevel) -> Bool {
+        guard !finished else { return false }
+        switch level {
+        case .hold: return now - startedAt < Self.holdDuration
+        case .slide: return true
+        }
     }
 
     mutating func completeSlide(progress: CGFloat) -> Bool {
@@ -279,7 +285,7 @@ private struct PanelControlPointerSurface: View {
     /// A quick click used to end silently. Explain the hold (or slide) instead; a drag-away
     /// cancel, a completed confirmation or a refused start stays quiet.
     private func release() {
-        if confirmation != nil, attempt?.releasedEarly(at: .now) == true {
+        if confirmation != nil, attempt?.releasedEarly(at: .now, level: level) == true {
             store.showPanelReleaseHint(for: device, action: action, level: level)
         }
         reset()
