@@ -1,5 +1,13 @@
 import Foundation
 
+/// Route inside `OnboardingGuideView`: three-card platform chooser, platform setup, or dual-source summary.
+public enum OnboardingRoute: String, Equatable, Sendable {
+    case choosePlatform
+    case connectMi
+    case connectHA
+    case connectedSummary
+}
+
 /// Outcome of verifying and connecting Home Assistant from the onboarding guide.
 public enum HAOnboardingConnectOutcome: Equatable, Sendable {
     case connected
@@ -87,7 +95,8 @@ extension HomeStore {
             switchBackend(target)
             return true
         }
-        switchBackend(.xiaomiCloud)
+        // Keep offline demo active until a real source connects so cancelling or skipping
+        // onboarding returns to the demo panel instead of an empty unconfigured view.
         reopenOnboarding()
         return false
     }

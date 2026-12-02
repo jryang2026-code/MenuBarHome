@@ -87,13 +87,26 @@ extension ClassicControlCenterPanel {
                         homeTitle
 
                         if store.homeBackend == .demo {
-                            Text(L10n.tr("演示预览", "Demo"))
+                            Button {
+                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                                    _ = store.leaveDemo()
+                                }
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Text(L10n.tr("演示预览", "Demo"))
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
                                 .font(.system(size: DesignTokens.TypeSize.footnote, weight: .semibold))
                                 .foregroundStyle(ClassicDesign.secondaryInk)
-                                .panelHelp(L10n.tr(
-                                    "正在使用内置虚拟设备，完全离线，不联网。可在设置里切回真实账号。",
-                                    "Using built-in virtual devices, fully offline. Switch back to a real account in Settings."
-                                ))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text(L10n.tr("演示预览，点击连接真实家庭", "Demo mode, click to connect a real home")))
+                            .panelHelp(L10n.tr(
+                                "正在使用内置虚拟设备，完全离线，不联网。点击可打开连接向导，切换为真实家庭。",
+                                "Using built-in virtual devices, fully offline. Click to open the setup guide and connect a real home."
+                            ))
                         }
                     }
 
@@ -860,41 +873,83 @@ extension ClassicControlCenterPanel {
                 }
                 .buttonStyle(ClassicPillActionButtonStyle())
             } else if case .disconnected = store.connectionStatus {
-                Text(
-                    store.isDualSourceActive
-                        ? L10n.tr("尚未连接到 Home Assistant 或米家云端", "Not connected to Home Assistant or Xiaomi Cloud")
-                        : (disconnectedEmptyBackend == .xiaomiCloud
-                            ? L10n.tr("尚未登录米家云端账号", "Not signed in to Xiaomi Cloud")
-                            : L10n.tr("尚未连接到 Home Assistant", "Not connected to Home Assistant"))
-                )
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(
-                    store.isDualSourceActive
-                        ? L10n.tr("请检查两端配置，或在设置中查看连接状态", "Check both configurations, or review connection status in Settings")
-                        : (disconnectedEmptyBackend == .xiaomiCloud
-                            ? L10n.tr("无需额外部署服务器，使用手机「米家」App 扫码即可同步设备", "Scan with the Mi Home app on your phone to sync devices without a server")
-                            : L10n.tr("点击下方按钮配置服务器地址与令牌，或切换为手机米家扫码直连", "Configure your server URL and token below, or switch to Xiaomi Cloud QR login"))
-                )
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 8) {
-                    Button(L10n.tr("打开新手引导", "Setup Guide")) {
-                        withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                            store.reopenOnboarding()
-                        }
-                    }
-                    .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+                if !store.hasConfiguredHomeSource {
+                    Text(L10n.tr("尚未连接智能家居平台", "No Smart Home Connected"))
+                        .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(L10n.tr(
+                        "用手机「米家」扫码即可直接同步，也可以连接 Home Assistant，或先体验离线演示",
+                        "Scan with the Mi Home app to sync right away, connect Home Assistant, or explore the offline demo first"
+                    ))
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    VStack(spacing: ClassicDesign.Space.s) {
+                        HStack(spacing: ClassicDesign.Space.s) {
+                            Button(L10n.tr("米家扫码", "Mi Home QR")) {
+                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                                    store.reopenOnboarding(at: .connectMi)
+                                }
+                            }
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
 
-                    Button {
-                        presentSettingsWindow()
-                    } label: {
-                        Text(L10n.tr("设置", "Settings"))
+                            Button(L10n.tr("连接 Home Assistant", "Connect HA")) {
+                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                                    store.reopenOnboarding(at: .connectHA)
+                                }
+                            }
+                            .buttonStyle(ClassicPillActionButtonStyle())
+                        }
+
+                        Button(L10n.tr("先体验演示", "Try Demo")) {
+                            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                                store.switchBackend(.demo)
+                                store.showToast(L10n.tr(
+                                    "已进入演示模式，随时可以连接真实家庭",
+                                    "Demo mode on; connect a real home any time"
+                                ))
+                            }
+                        }
+                        .buttonStyle(ClassicPillActionButtonStyle())
                     }
-                    .buttonStyle(ClassicPillActionButtonStyle())
+                    .padding(.top, 4)
+                } else {
+                    Text(
+                        store.isDualSourceActive
+                            ? L10n.tr("尚未连接到 Home Assistant 或米家云端", "Not connected to Home Assistant or Xiaomi Cloud")
+                            : (disconnectedEmptyBackend == .xiaomiCloud
+                                ? L10n.tr("尚未登录米家云端账号", "Not signed in to Xiaomi Cloud")
+                                : L10n.tr("尚未连接到 Home Assistant", "Not connected to Home Assistant"))
+                    )
+                        .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        store.isDualSourceActive
+                            ? L10n.tr("请检查两端配置，或在设置中查看连接状态", "Check both configurations, or review connection status in Settings")
+                            : (disconnectedEmptyBackend == .xiaomiCloud
+                                ? L10n.tr("无需额外部署服务器，使用手机「米家」App 扫码即可同步设备", "Scan with the Mi Home app on your phone to sync devices without a server")
+                                : L10n.tr("点击下方按钮配置服务器地址与令牌，或切换为手机米家扫码直连", "Configure your server URL and token below, or switch to Xiaomi Cloud QR login"))
+                    )
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: ClassicDesign.Space.s) {
+                        Button(L10n.tr("打开新手引导", "Setup Guide")) {
+                            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                                store.reopenOnboarding()
+                            }
+                        }
+                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+
+                        Button {
+                            presentSettingsWindow()
+                        } label: {
+                            Text(L10n.tr("设置", "Settings"))
+                        }
+                        .buttonStyle(ClassicPillActionButtonStyle())
+                    }
+                    .padding(.top, 4)
                 }
-                .padding(.top, 2)
             } else if store.hasReceivedInitialSnapshot && store.devices.isEmpty,
                       let otherCount = store.otherMiHomesDeviceCountWhenSelectedEmpty {
                 // The chosen home is empty but the account has devices elsewhere: offer the switch

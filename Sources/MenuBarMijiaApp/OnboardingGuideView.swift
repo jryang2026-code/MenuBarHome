@@ -2,14 +2,6 @@ import SwiftUI
 import AppKit
 import MijiaCore
 
-/// Route inside `OnboardingGuideView`: three-card platform chooser, platform setup, or dual-source summary.
-public enum OnboardingRoute: Equatable, Sendable {
-    case choosePlatform
-    case connectMi
-    case connectHA
-    case connectedSummary
-}
-
 /// First-run three-card platform onboarding (WP4a): Xiaomi Home, Home Assistant (manual entry),
 /// or offline Demo, with zero background/LAN probes before the user connects. Advanced features
 /// remain collapsed behind the "Advanced" disclosure until asked for.
@@ -31,7 +23,7 @@ public struct OnboardingGuideView: View {
         initialRoute: OnboardingRoute? = nil
     ) {
         self.store = store
-        self._route = State(initialValue: initialRoute ?? .choosePlatform)
+        self._route = State(initialValue: initialRoute ?? store.onboardingRoute)
         self._isAdvancedExpanded = State(initialValue: initialAdvancedExpanded)
     }
 
@@ -83,6 +75,9 @@ public struct OnboardingGuideView: View {
         .onDisappear {
             store.cancelPendingHAOnboardingVerification()
             store.isKeepingOnboardingGuideOpenForDualSource = false
+        }
+        .onChange(of: route) { _, newRoute in
+            store.onboardingRoute = newRoute
         }
         .onChange(of: store.miAccounts.count) { oldCount, newCount in
             if route == .connectMi, newCount > oldCount {
@@ -611,26 +606,50 @@ public struct OnboardingGuideView: View {
 
     // MARK: - Footer
 
+    private var hasRealHomeSource: Bool {
+        store.hasHASource
+            || store.miSessionMaskedUserId != nil
+            || !store.miAccounts.isEmpty
+            || (store.homeBackend != .demo && store.hasConnectedHomeSource)
+    }
+
     private var bottomActionRow: some View {
         HStack {
-            Text(L10n.tr("随时可在设置里搜索「初始设置引导」重新打开", "Reopen anytime: search Settings for “Setup Guide”"))
+            Text(L10n.tr(
+                "随时可在 设置 → 关于与诊断 中重新打开新手引导",
+                "Reopen anytime in Settings → About & Diagnostics"
+            ))
                 .font(.system(size: 11.5))
                 .foregroundStyle(DesignTokens.secondaryText)
 
             Spacer()
 
-            Button {
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    store.finishOnboardingGuide()
+            if hasRealHomeSource {
+                Button {
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                        store.finishOnboardingGuide()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(L10n.tr("开始使用", "Get Started"))
+                        Image(systemName: "arrow.right")
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(L10n.tr("开始使用", "Get Started"))
-                    Image(systemName: "arrow.right")
+                .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+            } else {
+                Button {
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                        store.finishOnboardingGuide()
+                    }
+                } label: {
+                    Text(store.homeBackend == .demo
+                        ? L10n.tr("返回演示", "Back to Demo")
+                        : L10n.tr("稍后设置", "Set Up Later"))
+                        .font(.system(size: 11.5, weight: .medium))
                 }
-                .font(.system(size: 11.5, weight: .semibold))
+                .buttonStyle(PillActionButtonStyle())
             }
-            .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
         }
     }
 
