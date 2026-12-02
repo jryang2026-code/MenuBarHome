@@ -817,14 +817,38 @@ export class MiCloudClient {
     if (options?.lanOnly) return values;
 
     const chunkSize = 100;
+    const chunks: MiotPropKey[][] = [];
     for (let start = 0; start < keys.length; start += chunkSize) {
-      const chunk = keys.slice(start, start + chunkSize);
-      const params = chunk.map((k) => ({ did: k.did, siid: k.siid, piid: k.piid }));
-      const result = await this.request("miotspec/prop/get", { params });
-      for (const [key, val] of MiCloudClient.parsePropValues(result)) {
-        values.set(key, val);
-      }
+      chunks.push(keys.slice(start, start + chunkSize));
     }
+    if (chunks.length === 0) return values;
+    const maxConcurrency = Math.min(3, chunks.length);
+    let nextIndex = 0;
+    let firstError: unknown = null;
+    let failed = false;
+    const runWorker = async (): Promise<void> => {
+      while (!failed) {
+        const idx = nextIndex;
+        if (idx >= chunks.length) return;
+        nextIndex += 1;
+        const chunk = chunks[idx]!;
+        const params = chunk.map((k) => ({ did: k.did, siid: k.siid, piid: k.piid }));
+        try {
+          const result = await this.request("miotspec/prop/get", { params });
+          for (const [key, val] of MiCloudClient.parsePropValues(result)) {
+            values.set(key, val);
+          }
+        } catch (err) {
+          if (!failed) {
+            failed = true;
+            firstError = err;
+          }
+          return;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: maxConcurrency }, () => runWorker()));
+    if (failed) throw firstError;
     return values;
   }
 

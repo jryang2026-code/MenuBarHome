@@ -4,7 +4,7 @@ import type { MenuMijiaWindowsApp } from "./app.js";
 import { t } from "../core/i18n.js";
 import { MiCloudClient, MiCloudError, MiotSynthesizer, isCloudLoginRefused426Error, isCloudLoginRefused426Reason, normalizeMiCloudRegion, type MiDeviceRecord, type MiRoom, type MiSession, type MiotDeviceSpec } from "../core/miCloudClient.js";
 import { discoverMiHome } from "../core/miCloud/discovery.js";
-import { HomeAssistantClient, homeAssistantIdentity, type HAInvoke } from "../core/homeAssistant.js";
+import { HAHomeSnapshot, HomeAssistantClient, homeAssistantIdentity, type HAInvoke } from "../core/homeAssistant.js";
 import { adoptPairedDevicePreferences, applyOrder, homeOptions, scopedKey, spans, tr3 } from "./panelPrefs.js";
 import { filterByListCut, foldGroupedLights, kindChips, memberGroupOwners, showsKindRow } from "./listCut.js";
 import { hasMatchingDomShape, morphMatchingDom, parseSingleElement } from "./dom.js";
@@ -45,10 +45,13 @@ import { buildPanelDeviceGridModel, renderLongTailBarHtml } from "./panelSplitTi
 import { isWorkstationLocked } from "./transport.js";
 import {
   clearCachedXiaomiTopology,
+  clearPersistedXiaomiTopologySwr,
   isPersistedMiSessionExpired,
   isXiaomiRateLimitError,
+  loadPersistedXiaomiTopologySwr,
   miSessionFingerprint,
   persistMiSessionExpired,
+  persistXiaomiTopologySwr,
   storeCachedXiaomiTopology,
   takeCachedXiaomiTopologyForPoll,
 } from "../core/pollingPolicy.js";
@@ -429,6 +432,33 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
         specs = cachedTopology.specs;
         membersByGroup = cachedTopology.membersByGroup;
       } else {
+        if (host.devices.length === 0 || host.isSwitchingHome) {
+          const swr = loadPersistedXiaomiTopologySwr(
+            session,
+            selectedHomeAtStart ?? null,
+            sourceRevisionAtStart,
+          );
+          if (swr) {
+            const swrHomes = homeOptions(swr.allRooms);
+            if (host.homes.length === 0 && swrHomes.length > 0) {
+              host.homes = swrHomes;
+            }
+            const swrHome = MiotSynthesizer.synthesize(
+              swr.rawDevices,
+              swr.rooms,
+              swr.specs,
+              new Map<string, unknown>(),
+            );
+            if (swrHome.devices.length > 0) {
+              host.groupOwnerByMemberDid = memberGroupOwners(swr.membersByGroup as Map<string, string[]>);
+              host.devices = swrHome.devices;
+              host.deviceFacets = swrHome.deviceFacets ?? {};
+              host.isSwitchingHome = false;
+              presentationChanged = true;
+              host.render();
+            }
+          }
+        }
         const discovery = await discoverMiHome(client, {
           unresolvedDids: host.unresolvedRoomDids,
           retryUnresolved: !silent,
@@ -533,7 +563,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
       const home = MiotSynthesizer.synthesize(rawDevices, rooms, specs, values);
       if (cloudSnapshotIsStale(host, session, stateToken, syncRun, selectedHomeAtStart)) return;
       if (allDevicesForCache !== null && allRoomsForCache !== null) {
-        storeCachedXiaomiTopology(host, {
+        const topology = {
           sessionFingerprint: miSessionFingerprint(session),
           sourceRevision: sourceRevisionAtStart,
           selectedHomeId: selectedHomeAtStart ?? null,
@@ -543,7 +573,9 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
           rooms,
           specs,
           membersByGroup,
-        });
+        };
+        storeCachedXiaomiTopology(host, topology);
+        persistXiaomiTopologySwr(topology);
       }
       // The setter clears only this session's own rejection key, so other accounts' records survive.
       host.miSessionExpired = false;
@@ -641,6 +673,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
           host.miLoginRefusedAccountIds.delete(accountId);
           persistMiSessionExpired(session, true);
           clearCachedXiaomiTopology(host);
+          clearPersistedXiaomiTopologySwr(session);
         } else if (isCloudLoginRefused426Error(err)) {
           // Non-destructive (#625): never delete/reject the session or stop polling; first 200 clears it.
           host.miLoginRefusedAccountIds.add(accountId);
@@ -681,6 +714,181 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
     }
   }
 
+const HA_STATE_PUSH_COALESCE_MS = 8;
+
+interface QueuedHaStatePush {
+  readonly detail: unknown;
+  readonly pollCapturedEpoch: number;
+}
+
+interface HostHaLivePushState {
+  readonly host: MenuMijiaWindowsApp;
+  readonly snapshot: HAHomeSnapshot;
+  identity: string | null;
+  sourceRevision: number;
+  generation: number | null;
+  pendingEvents: QueuedHaStatePush[];
+  coalesceTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const hostHaLivePushStates = new WeakMap<object, HostHaLivePushState>();
+
+function clearHostHaPushTimer(state: HostHaLivePushState): void {
+  if (state.coalesceTimer !== null) {
+    clearTimeout(state.coalesceTimer);
+    state.coalesceTimer = null;
+  }
+}
+
+export function resetHostHaLivePush(host: object): void {
+  const state = hostHaLivePushStates.get(host);
+  if (!state) return;
+  clearHostHaPushTimer(state);
+  state.pendingEvents = [];
+  state.identity = null;
+  state.sourceRevision = -1;
+  state.generation = null;
+  state.snapshot.reset();
+}
+
+function seedHostHaLiveSnapshot(
+  host: MenuMijiaWindowsApp,
+  identity: string,
+  sourceRevision: number,
+  rawSnapshot: unknown,
+  generation: number | null,
+): void {
+  if (isDualSourceEnabled(host)) {
+    resetHostHaLivePush(host);
+    return;
+  }
+  let state = hostHaLivePushStates.get(host);
+  if (!state) {
+    state = { host, snapshot: new HAHomeSnapshot(), identity: null, sourceRevision: -1, generation: null, pendingEvents: [], coalesceTimer: null };
+    hostHaLivePushStates.set(host, state);
+  }
+  clearHostHaPushTimer(state);
+  state.pendingEvents = [];
+  if (state.snapshot.seedFromSnapshot(rawSnapshot)) {
+    state.identity = identity;
+    state.sourceRevision = sourceRevision;
+    state.generation = generation !== null && Number.isFinite(generation) ? generation : null;
+  } else {
+    resetHostHaLivePush(host);
+  }
+}
+
+function canApplyHaLivePush(state: HostHaLivePushState): boolean {
+  const host = state.host;
+  if (isDualSourceEnabled(host)) {
+    resetHostHaLivePush(host);
+    return false;
+  }
+  if (!isHostAttachedToActiveWindow(host) || host.settings.connectionMode !== "homeAssistant" || !isHostHaEnabled(host) || getHostHaLifecyclePhase(host) !== "enabled") {
+    return false;
+  }
+  const identity = homeAssistantIdentity(host.settings.haBaseURL, host.settings.haToken);
+  return Boolean(identity && state.snapshot.isSeeded && state.identity === identity && state.sourceRevision === host.sourceRevision);
+}
+
+function extractEntityIdFromStateChange(detail: unknown): string | null {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return null;
+  const rec = detail as Record<string, unknown>;
+  if (typeof rec.entity_id === "string" && rec.entity_id) return rec.entity_id;
+  for (const key of ["new_state", "old_state"] as const) {
+    const sub = rec[key] && typeof rec[key] === "object" ? (rec[key] as Record<string, unknown>) : null;
+    if (typeof sub?.entity_id === "string" && sub.entity_id) return sub.entity_id;
+    if (typeof sub?.entityId === "string" && sub.entityId) return sub.entityId;
+  }
+  return null;
+}
+
+export function flushHostHaStateChanged(hostRef: object): boolean {
+  const state = hostHaLivePushStates.get(hostRef);
+  if (!state) return false;
+  clearHostHaPushTimer(state);
+  const batch = state.pendingEvents;
+  state.pendingEvents = [];
+  if (batch.length === 0 || !canApplyHaLivePush(state)) return false;
+
+  const host = state.host;
+  const applied = state.snapshot.applyStateChangedBatchWithContext(batch.map((item) => item.detail));
+  if (!applied) return false;
+  const { home, resolveDeviceIdsForEntity } = applied;
+
+  const affectedDeviceIds = new Set<string>();
+  const captureByDeviceId: Record<string, number> = {};
+  for (const item of batch) {
+    const eid = extractEntityIdFromStateChange(item.detail);
+    if (!eid) continue;
+    for (const devId of resolveDeviceIdsForEntity(eid)) {
+      affectedDeviceIds.add(devId);
+      const prevEpoch = captureByDeviceId[devId];
+      if (prevEpoch === undefined || item.pollCapturedEpoch > prevEpoch) captureByDeviceId[devId] = item.pollCapturedEpoch;
+    }
+  }
+  const existingIds = new Set(host.devices.map((d) => d.id));
+  for (const dev of home.devices) {
+    if (!existingIds.has(dev.id)) affectedDeviceIds.add(dev.id);
+  }
+
+  const previousPresentation = cloudPresentationFingerprint(host);
+  const previousStructure = cloudPanelStructureFingerprint(host);
+  const merged = mergeHomeSnapshotRespectingLocks(host, home.devices, home.deviceFacets, Date.now(), affectedDeviceIds, captureByDeviceId);
+  host.devices = applyOrder(host.devices.map((device) => device.id), merged.devices);
+  host.deviceFacets = merged.deviceFacets;
+  host.scenes = [...host.scenes.filter((s) => s.sourceBackend === "xiaomiCloud" || s.accountId !== undefined), ...home.scenes];
+  if (host.cameraLive.activeLiveCameraId !== null && !host.devices.some((d) => d.id === host.cameraLive.activeLiveCameraId)) {
+    host.cameraLive.closeCameraLiveView();
+  }
+  const readingPriorityById = new Map(host.devices.map((d) => [d.id, environmentReadingPriority(d.kind)]));
+  host.environmentReadings = applyOrder(host.environmentReadings.map((r) => r.id), home.environmentReadings)
+    .sort((a, b) => (readingPriorityById.get(a.id) ?? 0) - (readingPriorityById.get(b.id) ?? 0));
+  const rings = state.snapshot.takeDoorbellRings();
+  if (rings.length > 0) {
+    void ingestHostHASnapshotForDoorbell(host, state.snapshot.doorbellSnapshotForRings(rings) as HASnapshotLike);
+  }
+  host.haConnectionError = null;
+  host.lastCloudRefreshAt = Date.now();
+
+  if (cloudPresentationFingerprint(host) !== previousPresentation) {
+    if (host.devices.length === 0 || cloudPanelStructureFingerprint(host) !== previousStructure || !patchCloudPresentation(host)) {
+      host.queueBackgroundRender();
+    }
+  }
+  return true;
+}
+
+export function handleHostHaStateChangedEvent(
+  hostRef: object,
+  detail: unknown,
+  options: { readonly coalesceMs?: number } = {},
+): boolean {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return false;
+  const state = hostHaLivePushStates.get(hostRef);
+  if (!state || !canApplyHaLivePush(state)) return false;
+  const rec = detail as Record<string, unknown>;
+  if (typeof rec.generation === "number" && Number.isFinite(rec.generation)) {
+    if (state.generation !== null) {
+      if (rec.generation < state.generation) return false;
+      if (rec.generation > state.generation) {
+        resetHostHaLivePush(state.host);
+        return false;
+      }
+    } else {
+      state.generation = rec.generation;
+    }
+  }
+  state.pendingEvents.push({ detail, pollCapturedEpoch: state.host.sourceEpoch.capture().pollCapturedEpoch });
+  const delay = Math.max(0, options.coalesceMs ?? HA_STATE_PUSH_COALESCE_MS);
+  if (delay === 0) return flushHostHaStateChanged(state.host);
+  if (state.coalesceTimer === null) {
+    state.coalesceTimer = setTimeout(() => { flushHostHaStateChanged(state.host); }, delay);
+    (state.coalesceTimer as unknown as { unref?: () => void })?.unref?.();
+  }
+  return true;
+}
+
 export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false, userInitiated = false): Promise<void> {
     if (
       !isHostAttachedToActiveWindow(host) ||
@@ -718,7 +926,12 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
       }
       const haClient = new HomeAssistantClient(endpoint, token, host.haInvokeOverride ?? undefined);
       const { pollCapturedEpoch } = host.sourceEpoch.capture();
-      const home = await haClient.snapshot(userInitiated);
+      let rawSnapshot: unknown = null;
+      let snapshotGeneration: number | null = null;
+      const home = await haClient.snapshot(userInitiated, (raw, generation) => {
+        rawSnapshot = raw;
+        snapshotGeneration = generation;
+      });
       const identity = homeAssistantIdentity(endpoint, token);
       if (!identity) throw new Error("Invalid Home Assistant URL");
       if (
@@ -745,8 +958,9 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
         (scene) => scene.sourceBackend === "xiaomiCloud" || scene.accountId !== undefined,
       );
       host.scenes = [...retainedScenes, ...home.scenes];
-      if (haClient.lastRawSnapshot && typeof haClient.lastRawSnapshot === "object") {
-        void ingestHostHASnapshotForDoorbell(host, haClient.lastRawSnapshot as HASnapshotLike);
+      if (rawSnapshot && typeof rawSnapshot === "object") {
+        seedHostHaLiveSnapshot(host, identity, host.sourceRevision, rawSnapshot, snapshotGeneration);
+        void ingestHostHASnapshotForDoorbell(host, rawSnapshot as HASnapshotLike);
       }
       if (
         host.cameraLive.activeLiveCameraId !== null &&

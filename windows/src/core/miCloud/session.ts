@@ -128,8 +128,10 @@ export function stripStartPrefix(raw: string): string {
 }
 
 export function parseJsonObject(raw: string): Record<string, unknown> | null {
+  const stripped = stripStartPrefix(raw);
+  if (stripped.length === 0 || stripped[0] !== "{") return null;
   try {
-    const parsed: unknown = JSON.parse(stripStartPrefix(raw));
+    const parsed: unknown = JSON.parse(stripped);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
