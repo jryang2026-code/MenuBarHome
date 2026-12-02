@@ -337,6 +337,25 @@ CODE_ANCHORS = (
             ),
         },
     },
+    {
+        "id": "local-light-groups",
+        "macos": {
+            "checks": (
+                {
+                    "path": "Sources/MijiaCore/LocalLightGroup.swift",
+                    "symbol": "LocalLightGroup",
+                },
+                {
+                    "path": "Sources/MenuBarMijiaApp/Classic/ClassicLocalLightGroupViews.swift",
+                    "symbols": ("ClassicLocalLightGroupDrawer", "ClassicLocalLightGroupEditorSheet"),
+                },
+            ),
+        },
+        "windows": {
+            "roots": ("windows/src",),
+            "symbol": "localLightGroups",
+        },
+    },
 )
 
 

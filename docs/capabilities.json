@@ -219,6 +219,13 @@
       "windows": "supported"
     },
     {
+      "id": "local-light-groups",
+      "en": "Local Light Groups",
+      "zh": "本地灯组",
+      "macos": "supported",
+      "windows": "unsupported"
+    },
+    {
       "id": "code-signing",
       "en": "Code Signing & Integrity",
       "zh": "安装签名与更新机制",

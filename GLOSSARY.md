@@ -161,8 +161,12 @@ Windows 命令栏内等待用户点击执行的计划/确认芯片（`bare:on`/`
 _Avoid_: RecentlyUsed（最近常用）、assistantSuggestions（macOS 命令栏）
 
 **LightGroupFold（米家灯组折叠）**：
-启用 `hideGroupedLights` 时在展示层隐藏已归属 `group.*` 灯组的单灯，搜索、场景与全关仍计入成员灯。
+启用 `hideGroupedLights` 时在展示层隐藏已归属米家云端 `group.*` 灯组的单灯，搜索、场景与全关仍计入成员灯。
 _Avoid_: Room grouping（房间分组）
+
+**灯组（本地）/ local light group（`LocalLightGroup`）**：
+用户在应用内自建、仅保存于本机 `ViewPreferenceKeys.localLightGroups` 的轻量虚拟灯组（ID 前缀 `localgroup:`，成员以规范设备 ID 存 2–12 盏 `.light` 或已标灯墙壁开关，支持跨房间/跨账号/跨米家与 HA 混组）；区别于米家 App 云端创建的 `group.*` 虚拟灯组，绝不回写米家云端或 Home Assistant，也不注入 `HomeStore.devices`、`allOffTargets` 与场景目标，按组可选折叠成员卡。
+_Avoid_: 米家云端 `group.*` 灯组（`LightGroupFold`）、视觉分组文件夹（`DeviceGroup`）
 
 **RoomOrderDraft（房间排序草稿）**：
 房间与类型胶囊排序会话的内存草稿，隐式退出即合并落盘（`room_custom_order` / `kind_custom_order`），`Esc`/取消回滚。
