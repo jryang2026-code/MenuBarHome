@@ -46,6 +46,8 @@ public struct ClassicControlCenterPanel: View {
     @State var kindScrollTrigger = 0
     /// The kind-chip row stays hidden until the user taps the active 全部 pill again.
     @State var kindChipsRevealed = false
+    /// Bumped when the first-run tip is closed, so the panel re-reads the stored flag.
+    @State var firstRunTipRevision = 0
     /// Inline >8-device long-tail expansion in the All (`全部`) overview; resets on panel close.
     @State var isLongTailExpanded = false
     /// Bottom offline/unpowered drawer expansion; resets on panel close.
@@ -268,6 +270,7 @@ public struct ClassicControlCenterPanel: View {
         syncMenuBarWindowSize()
         prioritySnapshot = .capture(from: store)
         isPresented = true
+        quickDrawerState.applyFirstRunDefault(hasScenes: !store.scenes.isEmpty)
         if quickDrawerState.isExpanded {
             store.refreshRecentSuggestions()
         }
@@ -438,6 +441,10 @@ public struct ClassicControlCenterPanel: View {
         .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: quickDrawerState.isExpanded)
         .onChange(of: roomScrollTrigger) { _, value in handleAllPillReselect(value) }
         .onChange(of: store.focusedDeviceId) { _, id in revealClassicDeviceIfNeeded(id) }
+        .onChange(of: store.scenes.isEmpty) { _, isEmpty in
+            guard isPresented, quickDrawerState.applyFirstRunDefault(hasScenes: !isEmpty) else { return }
+            store.refreshRecentSuggestions()
+        }
         .onChange(of: store.expandedDeviceId) { _, id in revealClassicDeviceIfNeeded(id) }
     }
 
@@ -478,7 +485,25 @@ public struct ClassicControlCenterPanel: View {
         store.showHomeSummaryRow && !search.isSearching && !isEditingLayout && !store.homeSummary.isEmpty
     }
 
-    private var showsScrollPreface: Bool { showsHomeSummaryRow }
+    private var showsScrollPreface: Bool { showsHomeSummaryRow || showsFirstRunTip }
+
+    private var showsFirstRunTip: Bool {
+        _ = firstRunTipRevision
+        return PanelFirstRunTipPolicy.isShown(
+            dismissed: store.userDefaults.bool(forKey: PanelFirstRunTipPolicy.dismissedKey),
+            hasDevices: !store.devices.isEmpty,
+            backend: store.homeBackend,
+            isSearching: search.isSearching,
+            isEditing: isEditingLayout
+        )
+    }
+
+    private var firstRunTipText: String {
+        PanelFirstRunTipPolicy.text(
+            hotkey: store.enableGlobalHotkey ? HotkeySettingsState.shared.shortcut.displayString : nil,
+            commandExample: PanelSearch.commandExample(devices: store.devices)
+        )
+    }
 
     /// The toast the panel actually draws. A pinned blocked notice already carries the same
     /// message and Scan action, so #47's persistent expiry toast must not repeat it.
@@ -504,6 +529,13 @@ public struct ClassicControlCenterPanel: View {
     @ViewBuilder
     private var scrollPreface: some View {
         VStack(alignment: .leading, spacing: ClassicDesign.Space.s) {
+            if showsFirstRunTip {
+                ClassicFirstRunTip(text: firstRunTipText) {
+                    PanelFirstRunTipPolicy.dismiss(in: store.userDefaults)
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { firstRunTipRevision &+= 1 }
+                }
+                .transition(.opacity)
+            }
             if showsHomeSummaryRow {
                 HomeSummaryRowView(
                     summary: store.homeSummary,

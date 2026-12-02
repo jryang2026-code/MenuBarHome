@@ -122,7 +122,10 @@ extension ClassicControlCenterPanel {
                     }
                     doneEditingButton
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
-                } else if !store.allOffTargets.isEmpty {
+                } else {
+                    editLayoutButton
+                }
+                if !isEditing, !store.allOffTargets.isEmpty {
                     // The label says what will be switched off (#23); a hold confirms.
                     let copy = store.allOffHeaderCopy(scopeName: allOffScopeDisplayName)
                     VStack(alignment: .trailing, spacing: 2) {
@@ -151,6 +154,27 @@ extension ClassicControlCenterPanel {
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
                 }
             }
+        }
+    }
+
+    /// The visible way into layout editing (drag to reorder, rename, new light group). The card
+    /// context menu and the long press reach the same mode.
+    @ViewBuilder
+    var editLayoutButton: some View {
+        if !store.devices.isEmpty, !search.isSearching {
+            Button {
+                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                    store.expandedDeviceId = nil
+                    layoutUI.beginDeviceLayoutEditing()
+                }
+            } label: {
+                classicToolbarGlyph("rectangle.3.group", isOn: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(L10n.tr("编辑布局", "Edit Layout")))
+            .accessibilityHint(Text(L10n.tr("拖动排序、改名或新建灯组", "Reorder, rename, or create a light group")))
+            .panelHelp(L10n.tr("编辑布局：拖动排序、改名、新建灯组", "Edit layout: reorder, rename, create a light group"))
+            .transition(.opacity)
         }
     }
 
@@ -588,7 +612,49 @@ extension ClassicControlCenterPanel {
             }
 
             sortRoomsButton
+            kindFilterMenu
             gridToggleButtons
+        }
+    }
+
+    /// The visible way to filter by device kind. Re-tapping the selected 全部 pill still reveals
+    /// the chip row; this menu offers the same kinds without knowing that gesture.
+    @ViewBuilder
+    var kindFilterMenu: some View {
+        if displayKinds.count >= 2, !isEditingLayout, !isRoomOrdering {
+            let selectedKind: DeviceKindTag? = {
+                if case .kind(let tag) = store.listCut { return tag }
+                return nil
+            }()
+            Menu {
+                Button {
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                        _ = store.selectRoom(nil)
+                        kindChipsRevealed = false
+                    }
+                } label: {
+                    Label(L10n.tr("全部类型", "All Kinds"), systemImage: selectedKind == nil ? "checkmark" : "")
+                }
+                Divider()
+                ForEach(displayKinds, id: \.self) { tag in
+                    Button {
+                        withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                            if selectedKind != tag { store.selectKind(tag) }
+                        }
+                    } label: {
+                        Label(tag.chipTitle, systemImage: selectedKind == tag ? "checkmark" : "")
+                    }
+                }
+            } label: {
+                classicToolbarGlyph("line.3.horizontal.decrease.circle", isOn: selectedKind != nil)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel(Text(L10n.tr("按类型筛选", "Filter by kind")))
+            .accessibilityAddTraits(selectedKind != nil ? .isSelected : [])
+            .panelHelp(selectedKind.map { L10n.tr("按类型筛选：\($0.chipTitle)", "Filter by kind: \($0.chipTitle)") }
+                ?? L10n.tr("按类型筛选", "Filter by kind"))
         }
     }
 
@@ -635,12 +701,13 @@ extension ClassicControlCenterPanel {
 
             toggleChip(
                 isOn: store.hideOfflineDevices,
-                onSymbol: "wifi",
-                offSymbol: "wifi.slash",
-                onLabel: L10n.tr("只显示在线设备", "Show online devices only"),
+                // A neutral filter glyph: a struck-out Wi-Fi at rest read as "the network is down".
+                onSymbol: "eye.slash",
+                offSymbol: "eye",
+                onLabel: L10n.tr("隐藏离线设备", "Hide offline devices"),
                 help: store.hideOfflineDevices
-                    ? L10n.tr("当前只显示在线设备（点击显示全部）", "Showing online devices only (click to show all)")
-                    : L10n.tr("点击隐藏未通电/离线设备", "Hide offline/unplugged devices")
+                    ? L10n.tr("已隐藏离线设备（点击显示全部）", "Offline devices hidden (click to show all)")
+                    : L10n.tr("隐藏离线设备：只显示在线设备", "Hide offline devices: show online devices only")
             ) {
                 store.hideOfflineDevices.toggle()
             }
@@ -1193,15 +1260,24 @@ private struct ClassicActiveSummaryFilterButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(summary)
+            // A faint filter glyph and a hover well say this count is a control, not a caption.
+            HStack(spacing: 2) {
+                Text(summary)
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: DesignTokens.TypeSize.footnote, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : ClassicDesign.tertiaryInk)
+            }
                 .font(.system(size: DesignTokens.TypeSize.caption, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? Color.accentColor : (isHovered ? Color.primary : ClassicDesign.secondaryInk))
-                .padding(.horizontal, isSelected ? ClassicDesign.Space.s : 0)
-                .padding(.vertical, isSelected ? ClassicDesign.Space.xs : 0)
+                .padding(.horizontal, ClassicDesign.Space.xs)
+                .padding(.vertical, 2)
                 .background {
                     if isSelected {
                         Capsule(style: .continuous)
                             .fill(Color.accentColor.opacity(0.12))
+                    } else if isHovered {
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
                     }
                 }
                 .contentShape(Rectangle())
@@ -1217,6 +1293,6 @@ private struct ClassicActiveSummaryFilterButton: View {
         .accessibilityIdentifier("status-active-filter-button")
         .panelHelp(isSelected
             ? L10n.tr("再次点击恢复显示全部设备", "Click again to show all devices")
-            : L10n.tr("点击只看当前开启中的设备", "Click to show only active devices"))
+            : L10n.tr("只看开启中的设备", "Show only devices that are on"))
     }
 }

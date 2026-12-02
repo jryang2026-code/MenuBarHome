@@ -327,7 +327,8 @@ struct SnapshotFixture {
         UserDefaults.standard.removeObject(forKey: RoomPrefs.aliasesKey)
         UserDefaults.standard.removeObject(forKey: KindOrderPrefs.orderKey)
         UserDefaults.standard.removeObject(forKey: DeviceAliasPrefs.aliasesKey)
-        UserDefaults.standard.removeObject(forKey: PanelPrefs.quickDrawerExpandedKey)
+        // A returning user who folded the drawer: the first-run unfold is covered by unit tests.
+        UserDefaults.standard.set(false, forKey: PanelPrefs.quickDrawerExpandedKey)
         PanelQuickDrawerState.shared.reloadFromDefaults()
         UserDefaults.standard.removeObject(forKey: URLDirectControl.allowDirectControlKey)
         #if DEBUG
@@ -338,6 +339,7 @@ struct SnapshotFixture {
         // `UserDefaults(suiteName:)` reads through cfprefsd and can serve a stale cache (#309).
         let defaults = InMemoryUserDefaults()
         defaults.set(true, forKey: "has_completed_onboarding")
+        defaults.set(true, forKey: PanelFirstRunTipPolicy.dismissedKey)
         defaults.set(AppLanguagePreference.zhHans.rawValue, forKey: "app_language")
         defaults.set(TemperatureUnitPreference.celsius.rawValue, forKey: TemperatureUnitPreference.storageKey)
         defaults.set(false, forKey: "automatically_checks_for_updates")

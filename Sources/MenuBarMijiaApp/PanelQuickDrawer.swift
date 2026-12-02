@@ -3,7 +3,8 @@ import SwiftUI
 import MijiaCore
 
 /// Pure persistence helper for the unified Quick Actions + "Recently Used" fold state.
-/// Defaults to folded (`false`) so the first screen stays within ≤3 stacked layers.
+/// Defaults to folded (`false`) so the first screen stays within ≤3 stacked layers, except that a
+/// home with scenes unfolds once on first sight (`PanelQuickDrawerState.applyFirstRunDefault`).
 enum PanelQuickDrawerPrefs {
     static func load(from defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: PanelPrefs.quickDrawerExpandedKey)
@@ -68,6 +69,16 @@ final class PanelQuickDrawerState {
         isExpanded = next
         PanelQuickDrawerPrefs.save(next, to: defaults)
         return next
+    }
+
+    /// The first panel that has scenes unfolds the drawer once so they are seen. Any stored choice,
+    /// including a later fold, wins from then on. Returns whether it unfolded.
+    @discardableResult
+    func applyFirstRunDefault(hasScenes: Bool) -> Bool {
+        guard hasScenes, defaults.object(forKey: PanelPrefs.quickDrawerExpandedKey) == nil else { return false }
+        isExpanded = true
+        PanelQuickDrawerPrefs.save(true, to: defaults)
+        return true
     }
 
     func reloadFromDefaults() {
