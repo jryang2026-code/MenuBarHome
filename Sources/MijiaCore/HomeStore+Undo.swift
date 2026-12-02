@@ -426,7 +426,7 @@ extension HomeStore {
 
     public var allOffScopeName: String? {
         switch listCut {
-        case .all:
+        case .all, .active:
             return nil
         case .room(let id):
             return rooms.first { $0.id == id }?.name

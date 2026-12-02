@@ -42,6 +42,7 @@ import { structuralSensorHistoryKey, syncSensorHistoryHost } from "./sensorHisto
 import { availableQuickActions } from "../core/quickActions.js";
 import { normalizeSearch } from "../core/panelSearch.js";
 import { buildPanelDeviceGridModel, renderLongTailBarHtml } from "./panelSplitTiles.js";
+import { syncStatusSubtitleDom } from "./panelView.js";
 import { isWorkstationLocked } from "./transport.js";
 import {
   clearCachedXiaomiTopology,
@@ -1326,10 +1327,8 @@ export function patchCloudPresentation(host: MenuMijiaWindowsApp): boolean {
     }
 
     const subtitle = host.root.querySelector<HTMLElement>(".cc-subtitle");
-    if (subtitle) {
-      subtitle.textContent = host.isEditingLayout
-        ? t("拖动卡片排序 · 点右下角圆弧手柄改大小")
-        : host.classicStatusSummaryText;
+    if (subtitle && !syncStatusSubtitleDom(host, subtitle)) {
+      return false;
     }
     host.root
       .querySelector<HTMLElement>(".cc-home-badge")

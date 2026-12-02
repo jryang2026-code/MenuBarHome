@@ -103,8 +103,9 @@ public enum DeviceListCut: Equatable, Sendable {
     case all
     case room(String)
     case kind(DeviceKindTag)
+    case active
 
-    func matches(_ device: SmartDevice) -> Bool {
+    public func matches(_ device: SmartDevice) -> Bool {
         switch self {
         case .all:
             return true
@@ -112,6 +113,8 @@ public enum DeviceListCut: Equatable, Sendable {
             return device.roomId == id
         case .kind(let tag):
             return device.kind.tag == tag
+        case .active:
+            return device.isActiveDevice
         }
     }
 }

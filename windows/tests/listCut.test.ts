@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { SmartDevice } from "../src/core/models.js";
+import { isActiveDevice } from "../src/core/models.js";
 import {
   filterByListCut,
   foldGroupedLights,
@@ -144,6 +145,127 @@ describe("device list cut", () => {
     assert.equal(showsKindRow(chips, { kind: "room", roomId: "客厅", roomName: "客厅" }), true);
     assert.equal(showsKindRow(["light"], { kind: "all" }), false);
     assert.equal(showsKindRow(["light"], { kind: "deviceKind", tag: "light" }), true);
+  });
+
+  it("matches the exact active devices counted by isActiveDevice and excludes offline, sensors, covers, standby, and hidden devices", () => {
+    const lightOff: SmartDevice = {
+      ...light("light.off", "客厅"),
+      kind: { ...light("light.off", "客厅").kind, kind: "light", entityId: "light.off", isOn: false, brightnessPercent: null, colorTempKelvin: null, minKelvin: 2700, maxKelvin: 6500, currentEffect: null, availableEffects: [] },
+    };
+    const climateModeOff: SmartDevice = {
+      ...climate("climate.off_mode", "书房空调", "书房"),
+      kind: {
+        kind: "climate",
+        entityId: "climate.off_mode",
+        isOn: true,
+        hvacMode: "off",
+        availableModes: ["heat", "off"],
+        targetTemperature: 22,
+        currentTemperature: null,
+        minTemp: 16,
+        maxTemp: 30,
+        step: 1,
+        fanMode: null,
+        availableFanModes: [],
+      },
+    };
+    const openCurtain: SmartDevice = {
+      id: "cover.open",
+      name: "客厅窗帘",
+      roomId: "客厅",
+      roomName: "客厅",
+      model: "lumi.curtain",
+      isOnline: true,
+      kind: {
+        kind: "cover",
+        entityId: "cover.open",
+        subtype: "curtain",
+        positionPercent: 60,
+        positionWritable: true,
+        openDescription: null,
+        closeDescription: null,
+        pauseDescription: null,
+        batteryPercent: null,
+        faultText: null,
+        motion: "stopped",
+      },
+    };
+    const standbyTv: SmartDevice = {
+      id: "tv.standby",
+      name: "客厅电视",
+      roomId: "客厅",
+      roomName: "客厅",
+      model: "xiaomi.tv",
+      isOnline: true,
+      kind: {
+        kind: "tv",
+        mediaEntityId: "media_player.tv",
+        state: "standby",
+        isMuted: false,
+        volumePercent: 20,
+        volumeWritable: true,
+        volumePresent: true,
+        muteSwitchEntityId: null,
+        currentSource: null,
+        availableSources: [],
+        turnOnButtonId: null,
+        powerWritable: true,
+        playback: null,
+      },
+    };
+    const playingSpeaker: SmartDevice = {
+      id: "speaker.play",
+      name: "小爱音箱",
+      roomId: "书房",
+      roomName: "书房",
+      model: "xiaomi.wifispeaker",
+      isOnline: true,
+      kind: {
+        kind: "speaker",
+        mediaEntityId: "media_player.spk",
+        state: "playing",
+        isMuted: false,
+        volumePercent: 40,
+        volumeWritable: true,
+        muteSwitchEntityId: null,
+        sleepModeEntityId: null,
+        isSleepMode: false,
+        ttsActionId: null,
+        directiveActionId: null,
+        playMusicButtonId: null,
+        stopAlarmButtonId: null,
+      },
+    };
+    const hiddenActive = light("light.hidden_on", "客厅");
+    const devices = [
+      purifier,
+      heater,
+      living,
+      lightOff,
+      offline,
+      climateModeOff,
+      sensor("sensor.env", "客厅"),
+      openCurtain,
+      standbyTv,
+      playingSpeaker,
+      hiddenActive,
+    ];
+
+    const filteredWithHiddenExcluded = filterByListCut(
+      devices,
+      { kind: "active" },
+      false,
+      { hiddenIds: ["light.hidden_on"] },
+    );
+    const countedWithoutHidden = devices.filter((d) => d.id !== "light.hidden_on" && isActiveDevice(d));
+    assert.deepEqual(
+      filteredWithHiddenExcluded.map((d) => d.id),
+      countedWithoutHidden.map((d) => d.id),
+    );
+    assert.deepEqual(
+      filteredWithHiddenExcluded.map((d) => d.id),
+      ["fan.purifier", "climate.heater", "light.living", "speaker.play"],
+    );
   });
 });
 

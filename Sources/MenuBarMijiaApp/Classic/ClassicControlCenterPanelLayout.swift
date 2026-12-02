@@ -821,7 +821,7 @@ enum ClassicKindChipRowPolicy {
         switch listCut {
         case .kind: return true
         case .all: return revealed
-        case .room: return false
+        case .room, .active: return false
         }
     }
 }

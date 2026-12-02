@@ -1036,6 +1036,24 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
     "屏幕已锁定，已阻止控制操作",
     "Screen is locked; control blocked",
   ],
+  "筛选开启中的设备（{summary}）": [
+    "筛选开启中的设备（{summary}）",
+    "Filter active devices ({summary})",
+  ],
+  "点击只看当前开启中的设备": [
+    "点击只看当前开启中的设备",
+    "Click to show only active devices",
+  ],
+  "再次点击恢复显示全部设备": [
+    "再次点击恢复显示全部设备",
+    "Click again to show all devices",
+  ],
+  "当前没有开启中的设备": ["当前没有开启中的设备", "No active devices"],
+  "再点一下顶部状态或切换「全部」查看所有设备": [
+    "再点一下顶部状态或切换「全部」查看所有设备",
+    "Click the top status again or switch to All to see all devices",
+  ],
+  "显示全部设备": ["显示全部设备", "Show All Devices"],
 };
 
 /** Every catalog key, for tests and tooling. */

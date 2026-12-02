@@ -29,6 +29,7 @@ import {
 import { hasPlottableSensorMetrics } from "./sensorHistoryView.js";
 import { SF_ICONS } from "./appConstants.js";
 import type { PendingHighRiskConfirmation } from "./appTypes.js";
+import type { DeviceListCut } from "./listCut.js";
 
 export const INITIAL_ALL_OVERVIEW_LIMIT = 8;
 export const INITIAL_ALL_OVERVIEW_SLOT_BUDGET = DEFAULT_OVERVIEW_SLOT_BUDGET;
@@ -274,10 +275,7 @@ export interface PanelDeviceGridModel {
 
 export interface PanelSplitGridHost {
   readonly isEditingLayout: boolean;
-  readonly listCut:
-    | { readonly kind: "all" }
-    | { readonly kind: "room"; readonly roomId: string; readonly roomName: string }
-    | { readonly kind: "deviceKind"; readonly tag: string };
+  readonly listCut: DeviceListCut;
   readonly selectedRoom: string;
   readonly layout: LayoutPrefs;
   readonly devices: readonly SmartDevice[];

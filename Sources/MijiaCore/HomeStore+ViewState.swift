@@ -113,6 +113,10 @@ extension HomeStore {
         listCut = .kind(tag)
     }
 
+    public func toggleActiveFilter() {
+        listCut = listCut == .active ? .all : .active
+    }
+
     /// Cycles the room filter (nil = All, then each room). `order` is the display order the panel
     /// shows; ids that no longer match a room are ignored, and without `order` the provider order
     /// is used. Keeping one implementation means Tab follows the visible pills.

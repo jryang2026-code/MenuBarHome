@@ -11,7 +11,7 @@ import {
   buildSpringSurfaceKeyframes,
   buildSpringTranslateKeyframes,
 } from "./motionSpring.js";
-import { renderHomeSummaryRow, renderPanel } from "./panelView.js";
+import { renderHomeSummaryRow, renderPanel, syncStatusSubtitleDom } from "./panelView.js";
 import { syncPanelSelection } from "./panelKeyboard.js";
 import { syncSettingsSaveHint } from "./settingsEvents.js";
 import { captureSettingsDraft, restoreSettingsDraft } from "./settingsViews.js";
@@ -1444,6 +1444,8 @@ export class PanelRenderPipeline {
       quickActionKeys,
       host.settings.showHomeSummaryRow,
       getTemperatureUnit(),
+      host.isEditingLayout,
+      host.classicStatusSummaryParts.isInteractive,
       host.listCut,
       readPanelQuickDrawerExpanded(),
       host.isSyncingCloud,
@@ -1588,8 +1590,8 @@ export class PanelRenderPipeline {
     }
 
     const subtitle = existingPopover.querySelector<HTMLElement>(".cc-subtitle");
-    if (subtitle && subtitle.textContent !== host.classicStatusSummaryText) {
-      subtitle.textContent = host.classicStatusSummaryText;
+    if (subtitle && !syncStatusSubtitleDom(host, subtitle)) {
+      return false;
     }
     existingPopover
       .querySelector<HTMLElement>(".cc-home-badge")
