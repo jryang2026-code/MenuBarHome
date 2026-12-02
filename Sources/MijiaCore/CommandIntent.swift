@@ -579,25 +579,47 @@ public enum FanSpeedMatcher {
     /// Options that are modes rather than speed levels, so they never take part in rank matching.
     private static let nonLevelHints = ["auto", "自动", "sleep", "睡眠", "silent", "静音", "natural", "nature", "自然", "smart", "智能", "favorite", "favourite", "最爱"]
 
+    /// English hints count as whole words ("Airflow" does not say "low"); Chinese has no word breaks.
+    private static func namesLevel(_ option: String, hint: String) -> Bool {
+        guard hint.allSatisfy(\.isASCII) else { return option.contains(hint) }
+        return option.split(whereSeparator: { !$0.isLetter }).contains { $0 == hint }
+    }
+
     public static func match(_ raw: String, in options: [String]) -> String? {
         let wanted = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty, !options.isEmpty else { return nil }
-        if let exact = options.first(where: { $0.caseInsensitiveCompare(wanted) == .orderedSame }) { return exact }
+        if let exact = options.first(where: {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wanted) == .orderedSame
+        }) {
+            return exact
+        }
 
         let lowered = wanted.lowercased()
         guard let level = spoken.first(where: { $0.1.contains(where: { lowered == $0 || lowered.hasPrefix($0) }) })?.0 else {
             return nil
         }
-        if let named = options.first(where: { opt in optionHints[level]!.contains { opt.lowercased().contains($0) } }) {
-            return named
+        let hints = optionHints[level]!
+        if let exactHint = options.first(where: { opt in
+            hints.contains(opt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }) {
+            return exactHint
+        }
+        let otherHints = optionHints.filter { $0.key != level }.flatMap(\.value)
+        if let exclusive = options.first(where: { opt in
+            let optLower = opt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return hints.contains(where: { optLower.contains($0) })
+                && !otherHints.contains(where: { namesLevel(optLower, hint: $0) })
+        }) {
+            return exclusive
         }
         let levels = options.filter { opt in !nonLevelHints.contains { opt.lowercased().contains($0) } }
-        guard !levels.isEmpty else { return nil }
+        // A compound mode ("Auto Low") still answers when no plain level or mode does.
+        let compound = options.first(where: { opt in hints.contains { opt.lowercased().contains($0) } })
         switch level {
-        case .low: return levels.first
-        case .high: return levels.last
-        case .medium: return levels[levels.count / 2]
-        case .auto, .sleep, .favorite: return nil
+        case .low: return levels.first ?? compound
+        case .high: return levels.last ?? compound
+        case .medium: return levels.isEmpty ? compound : levels[levels.count / 2]
+        case .auto, .sleep, .favorite: return compound
         }
     }
 }

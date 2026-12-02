@@ -567,8 +567,10 @@ export function buildMediaPlayerKind(
 
   const muteSw = eids.find((eid) => eid.startsWith("switch.") && eid.includes("mute")) ?? null;
   const sleepSw = eids.find((eid) => eid.startsWith("switch.") && eid.includes("sleep_mode")) ?? null;
+  const playMusicBtn = eids.find((eid) => eid.startsWith("button.") && eid.includes("play_music")) ?? null;
+  const stopAlarmBtn = eids.find((eid) => eid.startsWith("button.") && eid.includes("stop_alarm")) ?? null;
 
-  for (const id of [mediaId, muteSw, sleepSw]) {
+  for (const id of [mediaId, muteSw, sleepSw, playMusicBtn, stopAlarmBtn]) {
     if (id) claimed.add(id);
   }
 
@@ -590,6 +592,8 @@ export function buildMediaPlayerKind(
       muteSwitchEntityId,
       sleepModeEntityId: sleepSw,
       isSleepMode,
+      playMusicButtonId: playMusicBtn,
+      stopAlarmButtonId: stopAlarmBtn,
       volumeWritable,
       ...(rawVol === null ? { volumePresent: false } : {}),
       ...(playback ? { playback } : {}),
@@ -1400,6 +1404,8 @@ export function cachedExtendedKind(k: HARow): DeviceKind {
         isSleepMode: reqBool(k.isSleepMode),
         volumeWritable: reqBool(k.volumeWritable),
         ...(k.volumePresent !== undefined ? { volumePresent: reqBool(k.volumePresent) } : {}),
+        ...(k.playMusicButtonId !== undefined ? { playMusicButtonId: nullStr(k.playMusicButtonId) } : {}),
+        ...(k.stopAlarmButtonId !== undefined ? { stopAlarmButtonId: nullStr(k.stopAlarmButtonId) } : {}),
         ...(playback ? { playback } : {}),
       };
     }

@@ -756,7 +756,16 @@ export function primaryMiotService(spec: MiotDeviceSpec): MiotService | undefine
     }
   }
   if (!primaryService && devShort.endsWith("sensor")) {
-    primaryService = spec.services.find((s) => miotShortName(s.type) === "environment");
+    const env = spec.services.find((s) => miotShortName(s.type) === "environment");
+    if (
+      env &&
+      env.properties.some((p) => {
+        const name = miotShortName(p.type);
+        return name === "temperature" || name === "relative-humidity";
+      })
+    ) {
+      primaryService = env;
+    }
   }
   if (
     !primaryService &&
@@ -1549,6 +1558,8 @@ export const MiotSynthesizer = {
         volumeWritable: exposesWrite(volume?.prop.access),
         ttsActionId: speakerActions.ttsActionId,
         directiveActionId: speakerActions.directiveActionId,
+        playMusicButtonId: speakerActions.playMusicButtonId,
+        stopAlarmButtonId: speakerActions.stopAlarmButtonId,
         ...readOnlyFlags({ volumePresent: rawVolume !== null }),
       };
     }

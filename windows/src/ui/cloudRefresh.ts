@@ -913,6 +913,8 @@ export function cloudPanelStructureFingerprint(host: MenuMijiaWindowsApp): strin
                               kind.sleepModeEntityId,
                               kind.ttsActionId,
                               kind.directiveActionId,
+                              kind.playMusicButtonId,
+                              kind.stopAlarmButtonId,
                             ]
                           : kind.kind === "tv"
                             ? [kind.volumeWritable, kind.volumePresent, kind.muteSwitchEntityId, kind.availableSources, kind.turnOnButtonId, kind.powerWritable]

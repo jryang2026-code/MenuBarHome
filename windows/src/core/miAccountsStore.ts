@@ -844,6 +844,8 @@ function extractDeviceMiotCommandDids(device: SmartDevice,
       addAddress(k.sleepModeEntityId);
       addAddress(k.ttsActionId);
       addAddress(k.directiveActionId);
+      addAddress(k.playMusicButtonId);
+      addAddress(k.stopAlarmButtonId);
       break;
     case "tv": addAddress(k.mediaEntityId);
       addAddress(k.muteSwitchEntityId);

@@ -165,6 +165,7 @@ public struct ClassicLiquidGlassSlider: View {
     public let trackFill: AnyShapeStyle
     public let isSpectrumTrack: Bool
     public let formattedValue: String
+    public let allowsRelativeStep: Bool
 
     @State private var isDragging: Bool = false
     @State private var isPointerTracking: Bool = false
@@ -178,7 +179,8 @@ public struct ClassicLiquidGlassSlider: View {
         iconColor: Color = .secondary,
         trackFill: S,
         isSpectrumTrack: Bool = false,
-        formattedValue: String
+        formattedValue: String,
+        allowsRelativeStep: Bool = true
     ) {
         self._value = value
         self.range = range
@@ -188,6 +190,7 @@ public struct ClassicLiquidGlassSlider: View {
         self.trackFill = AnyShapeStyle(trackFill)
         self.isSpectrumTrack = isSpectrumTrack
         self.formattedValue = formattedValue
+        self.allowsRelativeStep = allowsRelativeStep
     }
 
     private var normalizedProgress: CGFloat {
@@ -232,11 +235,28 @@ public struct ClassicLiquidGlassSlider: View {
         return max(span * 0.1, 0.1)
     }
 
-    private func adjust(by delta: Double) {
+    static func relativeStepValue(
+        from value: Double,
+        by delta: Double,
+        in range: ClosedRange<Double>,
+        step: Double?,
+        allowsRelativeStep: Bool
+    ) -> Double? {
         let span = range.upperBound - range.lowerBound
-        guard isEnabled, span > 0, span.isFinite, delta != 0 else { return }
+        guard allowsRelativeStep, span > 0, span.isFinite, delta != 0 else { return nil }
         let clamped = SliderStepSnap.step(from: value, by: delta, in: range, step: step)
-        guard clamped != value else { return }
+        return clamped == value ? nil : clamped
+    }
+
+    private func adjust(by delta: Double) {
+        guard isEnabled,
+              let clamped = Self.relativeStepValue(
+                  from: value,
+                  by: delta,
+                  in: range,
+                  step: step,
+                  allowsRelativeStep: allowsRelativeStep
+              ) else { return }
         value = clamped
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }

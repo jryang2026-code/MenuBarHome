@@ -168,6 +168,8 @@ describe("Wave 2 A4: Xiaomi XiaoAi speaker TTS & silent directive synthesis and 
     assert.deepEqual(resolved, {
       ttsActionId: "miot-action:sp_mini:2:1",
       directiveActionId: "miot-action:sp_mini:2:2",
+      playMusicButtonId: null,
+      stopAlarmButtonId: null,
     });
 
     const ttsWrite = MiotCommandMapper.map(

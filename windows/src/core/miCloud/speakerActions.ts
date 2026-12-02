@@ -16,6 +16,8 @@ export type SpeakerTextMode = "tts" | "directive";
 export interface ResolvedSpeakerActionIds {
   readonly ttsActionId: string | null;
   readonly directiveActionId: string | null;
+  readonly playMusicButtonId: string | null;
+  readonly stopAlarmButtonId: string | null;
 }
 
 export function normalizeSpeakerText(
@@ -122,20 +124,42 @@ function findDirectiveAction(
   return null;
 }
 
+function findZeroInputAction(
+  did: string,
+  service: MiotService | undefined,
+  actionName: string,
+): string | null {
+  if (!service) return null;
+  const action = service.actions.find((a) => miotShortName(a.type) === actionName);
+  if (!action || (action.in?.length ?? 0) !== 0) return null;
+  return makeMiotActionAddress(did, service.iid, action.iid);
+}
+
 export function resolveSpeakerActionIds(
   did: string,
   spec: MiotDeviceSpec,
 ): ResolvedSpeakerActionIds {
+  const intelligent = spec.services.find((s) => miotShortName(s.type) === "intelligent-speaker");
+  const clock = spec.services.find((s) => miotShortName(s.type) === "clock");
+  const playMusicButtonId = findZeroInputAction(did, intelligent, "play-music");
+  const stopAlarmButtonId = findZeroInputAction(did, clock, "stop-alarm");
   const candidateServices = [
     ...spec.services.filter((s) => miotShortName(s.type) === "intelligent-speaker"),
     ...spec.services.filter((s) => miotShortName(s.type) === "speaker"),
   ];
   if (candidateServices.length === 0) {
-    return { ttsActionId: null, directiveActionId: null };
+    return {
+      ttsActionId: null,
+      directiveActionId: null,
+      playMusicButtonId,
+      stopAlarmButtonId,
+    };
   }
   return {
     ttsActionId: findTtsAction(did, candidateServices),
     directiveActionId: findDirectiveAction(did, candidateServices),
+    playMusicButtonId,
+    stopAlarmButtonId,
   };
 }
 

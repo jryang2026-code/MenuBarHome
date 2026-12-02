@@ -1571,6 +1571,30 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       });
     });
 
+    host.root.querySelectorAll<HTMLElement>("[data-speakerplaymusic]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dev = host.devices.find((d) => d.id === btn.dataset.speakerplaymusic);
+        if (!dev || dev.kind.kind !== "speaker" || !dev.kind.playMusicButtonId) return;
+        void host.executeSingleCommand(
+          dev,
+          { kind: "pressButton", entityId: dev.kind.playMusicButtonId },
+          t("已触发：{action}", { action: t("播放音乐") }),
+        );
+      });
+    });
+
+    host.root.querySelectorAll<HTMLElement>("[data-speakerstopalarm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dev = host.devices.find((d) => d.id === btn.dataset.speakerstopalarm);
+        if (!dev || dev.kind.kind !== "speaker" || !dev.kind.stopAlarmButtonId) return;
+        void host.executeSingleCommand(
+          dev,
+          { kind: "pressButton", entityId: dev.kind.stopAlarmButtonId },
+          t("已触发：{action}", { action: t("停止闹钟") }),
+        );
+      });
+    });
+
     host.root.querySelectorAll<HTMLElement>("[data-cameramotion]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.cameramotion;

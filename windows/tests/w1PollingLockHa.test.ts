@@ -712,7 +712,7 @@ describe("A2: PollingPolicy cadence, 20-round topology split, 429 backoff, lock 
 });
 
 describe("A3: Home Assistant speaker black-hole fix & camera motion fallbacks (haDomains.ts)", () => {
-  it("exposes play_music, stop_alarm, and turn_on speaker buttons in 更多设置 while keeping notify excluded and mute/sleep claimed", () => {
+  it("claims play_music and stop_alarm onto SpeakerSpec while keeping turn_on in 更多设置 and notify excluded", () => {
     const home = HomeAssistantSynthesizer.synthesize({
       areas: [{ area_id: "living", name: "客厅" }],
       devices: [{ id: "speaker_dev", area_id: "living", name: "小爱音箱 Pro", model: "xiaomi.wifispeaker.lx06" }],
@@ -746,26 +746,29 @@ describe("A3: Home Assistant speaker black-hole fix & camera motion fallbacks (h
     assert.ok(speaker && speaker.kind.kind === "speaker");
     assert.equal(speaker.kind.muteSwitchEntityId, "switch.xiaoai_pro_mute");
     assert.equal(speaker.kind.sleepModeEntityId, "switch.xiaoai_pro_sleep_mode");
+    assert.equal(speaker.kind.playMusicButtonId, "button.xiaoai_pro_play_music");
+    assert.equal(speaker.kind.stopAlarmButtonId, "button.xiaoai_pro_stop_alarm");
 
     const facets = home.deviceFacets?.["speaker_dev"] ?? [];
     const facetIds = facets.map((f) => f.id);
-    assert.ok(facetIds.includes("button.xiaoai_pro_play_music"));
-    assert.ok(facetIds.includes("button.xiaoai_pro_stop_alarm"));
+    assert.equal(facetIds.includes("button.xiaoai_pro_play_music"), false, "play_music claimed on SpeakerSpec");
+    assert.equal(facetIds.includes("button.xiaoai_pro_stop_alarm"), false, "stop_alarm claimed on SpeakerSpec");
     assert.ok(facetIds.includes("button.xiaoai_pro_turn_on"));
     assert.equal(facetIds.includes("switch.xiaoai_pro_mute"), false, "mute switch remains claimed on SpeakerSpec");
     assert.equal(facetIds.includes("switch.xiaoai_pro_sleep_mode"), false, "sleep switch remains claimed on SpeakerSpec");
     assert.equal(facetIds.some((id) => id.startsWith("notify.")), false, "notify.* entities stay out of Facets");
+
+    const turnOnFacet = facets.find((f) => f.id === "button.xiaoai_pro_turn_on");
+    assert.ok(turnOnFacet);
+    assert.equal(turnOnFacet.kind, "button");
+    assert.equal(turnOnFacet.isWritable, true);
+    assert.deepEqual(turnOnFacet.target, { kind: "action", entityId: "button.xiaoai_pro_turn_on" });
 
     for (const btnId of [
       "button.xiaoai_pro_play_music",
       "button.xiaoai_pro_stop_alarm",
       "button.xiaoai_pro_turn_on",
     ]) {
-      const btnFacet = facets.find((f) => f.id === btnId);
-      assert.ok(btnFacet);
-      assert.equal(btnFacet.kind, "button");
-      assert.equal(btnFacet.isWritable, true);
-      assert.deepEqual(btnFacet.target, { kind: "action", entityId: btnId });
       assert.deepEqual(haServiceCall({ kind: "pressButton", entityId: btnId }), {
         domain: "button",
         service: "press",

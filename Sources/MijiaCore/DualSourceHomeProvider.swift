@@ -383,6 +383,7 @@ public actor DualSourceHomeProvider: HomeProvider {
     private let canonicalSourceIDs: CanonicalSourceIDBox
     private var rooms = RoomIdentityRegistry()
     private var routes: [String: DeviceMergeRoute] = [:]
+    private var latestMiCanonicalIDs: [String: String] = [:]
     private var activeCameraRoutes: [String: DeviceMergeRoute] = [:]
     /// Merged card id → recent emitted press timestamps per backend. Keeping a bounded history
     /// rather than only the latest timestamp lets a delayed poll from the slower source still
@@ -1724,6 +1725,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             haGraceActiveInLastRecompute = false
             miGraceActiveInLastRecompute = false
             miGracedAccountsInLastRecompute.removeAll()
+            latestMiCanonicalIDs.removeAll()
             cancelFallbackRecheck()
             let now = Date()
             var next = canonical
@@ -1771,6 +1773,7 @@ public actor DualSourceHomeProvider: HomeProvider {
         adoptCanonicalRegistry(result.canonical)
         rooms = result.rooms
         routes = result.routes
+        latestMiCanonicalIDs = result.miCanonicalIDs
         canonicalSourceIDs.merge(haCanonicalIDs: result.haCanonicalIDs, miCanonicalIDs: result.miCanonicalIDs)
         for (deviceID, activeRoute) in activeCameraRoutes {
             let nextRoute = result.routes[deviceID]
@@ -1923,7 +1926,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             case .xiaomiCloud:
                 await xiaomiCloud?.retryLAN(deviceId: route.sourceDeviceID)
             case .homeAssistant:
-                let miSourceIDs = Array(canonicalSourceIDs.sourceIDs(forCanonicalIDs: [deviceId], backend: .xiaomiCloud))
+                let miSourceIDs = latestMiCanonicalIDs.compactMap { $0.value == deviceId ? $0.key : nil }
                 let ha = homeAssistant
                 let mi = xiaomiCloud
                 await withTaskGroup(of: Void.self) { group in
@@ -1939,7 +1942,7 @@ public actor DualSourceHomeProvider: HomeProvider {
             }
             return
         }
-        let miSourceIDs = Array(canonicalSourceIDs.sourceIDs(forCanonicalIDs: [deviceId], backend: .xiaomiCloud))
+        let miSourceIDs = latestMiCanonicalIDs.compactMap { $0.value == deviceId ? $0.key : nil }
         let ha = homeAssistant
         let mi = xiaomiCloud
         await withTaskGroup(of: Void.self) { group in
