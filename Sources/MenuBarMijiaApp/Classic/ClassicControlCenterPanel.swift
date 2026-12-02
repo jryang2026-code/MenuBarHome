@@ -104,6 +104,11 @@ public struct ClassicControlCenterPanel: View {
                 LaunchAtLoginCoordinator.live(store: store).refresh()
                 prioritySnapshot = .capture(from: store)
                 isPresented = true
+                // A warm reopen keeps this view alive, so scenes that loaded while hidden still get
+                // the first-run unfold here.
+                if quickDrawerState.applyFirstRunDefault(hasScenes: !store.scenes.isEmpty) {
+                    store.refreshRecentSuggestions()
+                }
                 registerTransientUIHandlers()
             }
             .onAppear { handlePanelAppear() }
