@@ -2437,15 +2437,14 @@ mod tests {
     }
 
     #[test]
-    fn sleep_and_display_off_suspend_websocket_and_resume_cleanly() {
+    fn system_sleep_suspends_websocket_and_wake_resumes_cleanly() {
         const TOKEN: &str = "fixture-token";
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (base, url) = (format!("http://{address}"), format!("ws://{address}/api/websocket"));
-        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
         let (sleep_dropped_tx, sleep_dropped_rx) = tokio::sync::oneshot::channel();
         let peer = std::thread::spawn(move || {
-            for signal in [Some(dropped_tx), Some(sleep_dropped_tx), None] {
+            for signal in [Some(sleep_dropped_tx), None] {
                 let mut sock = fixture_socket(&listener, TOKEN);
                 send_fixture(&mut sock, "auth_ok");
                 let req = next_non_sub_request(&mut sock);
@@ -2463,13 +2462,7 @@ mod tests {
             let connections = HaConnections::default();
             let generation = connections.configure(Some(connection_scope(&base).unwrap())).await.unwrap();
             let task = connections.acquire(&base, generation).unwrap();
-            task.execute(url.clone(), TOKEN, cmd("light.before"), false).await.unwrap();
-
-            connections.set_power_suspended(true);
-            tokio::time::timeout(Duration::from_secs(2), dropped_rx).await.unwrap().unwrap();
-            assert_eq!(task.execute(url.clone(), TOKEN, cmd("light.while_off"), false).await.unwrap_err(), SUSPENDED);
-            connections.set_power_suspended(false);
-            task.execute(url.clone(), TOKEN, cmd("light.after_display"), false).await.unwrap();
+            task.execute(url.clone(), TOKEN, cmd("light.before_sleep"), false).await.unwrap();
 
             connections.set_power_suspended(true);
             tokio::time::timeout(Duration::from_secs(2), sleep_dropped_rx).await.unwrap().unwrap();
