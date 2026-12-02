@@ -1,3 +1,4 @@
+import { noteOnboardingMiSync } from "./onboardingGuide.js";
 import { nativeCanonicalRegistry } from "../core/canonicalDeviceRegistry.js";
 import { miSceneRows, refreshMiScenes, type MiSceneSnapshot } from "../core/miCloud/scenes.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
@@ -422,6 +423,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
       let rooms: readonly MiRoom[];
       let specs: Readonly<Record<string, MiotDeviceSpec>>;
       let membersByGroup: ReadonlyMap<string, readonly string[]>;
+      let homeCount = cachedTopology ? homeOptions(cachedTopology.allRooms).length : null;
       let allDevicesForCache: readonly MiDeviceRecord[] | null = null;
       let allRoomsForCache: readonly MiRoom[] | null = null;
 
@@ -486,6 +488,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
         const allRooms = discovery.rooms;
         const allDevices = discovery.devices;
         const nextHomes = homeOptions(allRooms);
+        if (homeRoomsError === null) homeCount = nextHomes.length;
         if (cloudSnapshotIsStale(host, session, stateToken, syncRun, selectedHomeAtStart)) return;
         if (homeRoomsError === null || nextHomes.length > 0) {
           host.homes = applyOrder(host.homes.map((home) => home.id), nextHomes);
@@ -583,6 +586,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
       host.miLoginRefusedAccountIds.delete(accountId);
       host.lastMiCloudSyncFailed = false;
       host.markCloudValuesFresh();
+      if (homeCount !== null) noteOnboardingMiSync(host, homeCount, home.devices.length);
       if (sceneSnapshot) {
         singleAccountSceneSnapshots.set(host, {
           sourceRevision: sourceRevisionAtStart,
@@ -1627,6 +1631,7 @@ async function refreshMultiAccountXiaomiDevices(
     } else {
       host.lastMiCloudSyncFailed = false;
       host.markCloudValuesFresh();
+      noteOnboardingMiSync(host, merged.homes.length, merged.home.devices.length);
       applySynthesizedSnapshotToHost(host, merged.home, merged.lightGroupOwners, pollCapturedEpoch);
       presentationChanged = cloudPresentationFingerprint(host) !== previousPresentation;
       markLiveSnapshotReady(host);
@@ -2046,6 +2051,9 @@ async function refreshDualSourceDevices(
       completePendingHaRevalidation(host, endpoint, token, accounts);
     }
     if (committedMiState) {
+      if (!outcome.miError && committedMiState.merged) {
+        noteOnboardingMiSync(host, committedMiState.merged.homes.length, committedMiState.merged.home.devices.length);
+      }
       const freshAccountIds = enabledAccounts
         .filter((acc) => committedMiState.children[acc.id]?.status.kind === "connected")
         .map((acc) => acc.id);

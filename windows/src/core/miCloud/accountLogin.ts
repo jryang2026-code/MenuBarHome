@@ -84,21 +84,26 @@ export class MiAccountLogin {
     };
   }
 
-  async waitForScan(ticket: QRLoginTicket, signal?: AbortSignal): Promise<MiSession> {
-    const deadline = Date.now() + ticket.timeout * 1000;
+  async waitForScan(
+    ticket: QRLoginTicket,
+    signal?: AbortSignal,
+    deadline = Date.now() + ticket.timeout * 1000,
+  ): Promise<MiSession> {
     let scanned: ReturnType<typeof MiAccountLogin.parseScanResult> | null = null;
     while (!scanned) {
       if (signal?.aborted) throw new Error("Cancelled");
-      if (Date.now() >= deadline) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
         throw new MiCloudError("badResponse", t("二维码已过期，请重新获取"));
       }
       try {
         const resp = await this.transport({
           url: ticket.longPollURL,
           method: "GET",
-          timeoutMs: 15_000,
+          timeoutMs: Math.min(15_000, remainingMs),
         });
         signal?.throwIfAborted();
+        if (Date.now() >= deadline) continue;
         if (resp.status === 200 && resp.body.trim().length > 0) {
           scanned = MiAccountLogin.parseScanResult(resp.body);
         } else {

@@ -82,7 +82,7 @@ function qrTicketResponse() {
 function qrScanResponse() {
   return {
     status: 200, headers: {},
-    body: JSON.stringify({ userId: "10086", ssecurity: "ss", location: "https://sts.api.io.mi.com/sts" }),
+    body: JSON.stringify({ userId: "10086", ssecurity: "c21hcnQ=", location: "https://sts.api.io.mi.com/sts" }),
   };
 }
 
@@ -693,6 +693,94 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     assert.equal(isDualSourceEnabled(app), true, "dual-source activates after the second sign-in");
   });
 
+  it("counts down to QR expiry in place and shows the selected region when folded", async () => {
+    let tick: (() => void) | undefined;
+    const clearCalls: number[] = [];
+    Object.defineProperty(window, "setInterval", {
+      value: (callback: () => void, interval: number) => {
+        if (interval === 250) tick = callback;
+        return 42;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(window, "clearInterval", {
+      value: (timer: number) => { clearCalls.push(timer); },
+      configurable: true,
+    });
+    const app = new MenuMijiaWindowsApp(el("#app"));
+    await app.initialCredentialsReady;
+    await click('[data-onboarding-mode="xiaomiCloud"]');
+    assert.match(el("[data-onboarding-mi-region-details] summary").textContent ?? "", /地区：中国大陆/);
+
+    const select = el<HTMLSelectElement>("[data-mi-region]");
+    select.value = "de";
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    assert.match(el("[data-onboarding-mi-region-details] summary").textContent ?? "", /地区：欧洲/);
+
+    const now = Date.now;
+    const startedAt = now();
+    Date.now = () => startedAt;
+    try {
+      app.isPollingQR = true;
+      app.qrWaitDeadlineMs = startedAt + 60_000;
+      app.render();
+      const countdown = el("[data-onboarding-qr-countdown]");
+      assert.match(countdown.textContent ?? "", /60 秒/);
+      assert.ok(tick);
+      Date.now = () => startedAt + 19_500;
+      tick();
+      assert.equal(el("[data-onboarding-qr-countdown]"), countdown);
+      assert.match(countdown.textContent ?? "", /41 秒/);
+      await click("#btn-onboarding-back");
+      assert.equal(document.querySelector("[data-onboarding-qr-countdown]"), null);
+      assert.ok(clearCalls.includes(42));
+    } finally {
+      Date.now = now;
+    }
+  });
+
+  it("keeps the guide open after Xiaomi login, then reports first-sync counts and offers HA", async () => {
+    let releaseHomes: ((value: unknown) => void) | undefined;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: async (command: string, args: Record<string, unknown>) => {
+          if (command !== "native_http") return null;
+          const url = String(args.url);
+          if (url.includes("/longPolling/loginUrl")) return qrTicketResponse();
+          if (url.endsWith("/poll")) return qrScanResponse();
+          if (url.endsWith("/sts")) return { status: 200, headers: { "set-cookie": "serviceToken=st; Path=/" }, body: "" };
+          if (url.endsWith("/v2/homeroom/gethome_merged")) {
+            return new Promise<unknown>((resolve) => { releaseHomes = resolve; });
+          }
+          const result = url.endsWith("/v2/home/device_list_page") ? { list: [] } : {};
+          return { status: 200, headers: {}, body: JSON.stringify({ code: 0, result }) };
+        },
+      },
+      configurable: true,
+    });
+
+    const app = new MenuMijiaWindowsApp(el("#app"));
+    await app.initialCredentialsReady;
+    await click('[data-onboarding-mode="xiaomiCloud"]');
+    await click("#btn-start-qr");
+    assert.equal(app.activeSheet, "onboarding");
+    assert.match(el("[data-onboarding-mi-complete] h2").textContent ?? "", /已连接米家/);
+    assert.equal(el("[data-onboarding-mi-counts]").textContent, "");
+    assert.ok(document.querySelector("#btn-finish-onboarding"));
+    assert.ok(releaseHomes);
+    releaseHomes({
+      status: 200, headers: {},
+      body: JSON.stringify({ code: 0, result: { homelist: [{ id: "1", name: "测试家庭", roomlist: [] }] } }),
+    });
+    await setImmediate();
+    await setImmediate();
+    assert.match(el("[data-onboarding-mi-counts]").textContent ?? "", /找到 1 个家庭 · 0 台设备/);
+    await click("#btn-onboarding-mi-add-ha");
+    assert.equal(document.querySelector("[data-onboarding-mi-complete]"), null);
+    assert.equal(document.activeElement, el("#onboarding-ha-url"));
+    assert.equal(app.settings.miSession?.userId, "10086");
+  });
+
   it("cancels a pending Xiaomi scan on every onboarding exit and ignores late confirmation", async () => {
     let poll: ((value: unknown) => void) | undefined;
     let serviceTokenRequests = 0;
@@ -1127,6 +1215,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
   it("holds the guide as a loading state until credential hydration settles, then skips it for a returning user (P2-6)", async () => {
     // Empty localStorage copy with a Mi session only in the Windows Credential Manager: exactly the
     // returning-user shape the synchronous verdict cannot see.
+    const startupCalls: string[] = [];
     const pendingVault = {
       resolve: null as ((value: string | null) => void) | null,
     };
@@ -1141,6 +1230,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: async (name: string, args: Record<string, unknown> = {}) => {
+          if (name === "present_startup_onboarding") startupCalls.push(name);
           if (name === "secure_store_get" && args.name === "mi_session") {
             return new Promise<string | null>((resolve) => {
               pendingVault.resolve = resolve;
@@ -1159,6 +1249,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     // so the user never sees the guide appear and disappear.
     assert.equal(app.activeSheet, "onboarding");
     assert.equal(app.onboardingAwaitingCredentials, true);
+    assert.deepEqual(startupCalls, []);
     assert.ok(document.querySelector("[data-onboarding-loading]"), "loading state is mounted");
     assert.equal(document.querySelector('[data-onboarding-card="homeAssistant"]'), null, "no platform cards yet");
     assert.equal(document.querySelector("#btn-skip-onboarding"), null, "no footer actions yet");
@@ -1175,6 +1266,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 
     assert.equal(app.onboardingAwaitingCredentials, false);
+    assert.deepEqual(startupCalls, []);
     assert.equal(app.activeSheet, "none", "a vault-backed Mi session must not re-show onboarding");
     assert.equal(app.settings.miSession?.userId, "10086");
     assert.equal(document.querySelector("[data-onboarding-loading]"), null);
@@ -1185,20 +1277,51 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     );
   });
 
-  it("reveals the full guide after hydration when the credential store is empty (P2-6)", async () => {
+  it("requests first-launch presentation after empty vault hydration and shows the registered shortcut", async () => {
+    const calls: string[] = [];
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      value: { invoke: async () => null },
+      value: {
+        invoke: async (command: string) => {
+          calls.push(command);
+          return command === "set_global_shortcut" ? "Ctrl+Shift+M" : null;
+        },
+      },
       configurable: true,
     });
 
     const app = new MenuMijiaWindowsApp(el("#app"));
+    await app.initialCredentialsReady;
     await setImmediate();
-    await setImmediate();
-
     assert.equal(app.onboardingAwaitingCredentials, false);
-    assert.equal(app.activeSheet, "onboarding", "a genuinely fresh install keeps the guide");
+    assert.equal(app.activeSheet, "onboarding");
     assert.ok(document.querySelector('[data-onboarding-card="homeAssistant"]'));
     assert.ok(document.querySelector("#btn-finish-onboarding"));
+    const tray = el("[data-onboarding-tray-hint]").textContent ?? "";
+    assert.match(tray, /系统托盘.*\^/);
+    assert.match(tray, /Ctrl\+Shift\+M/);
+    assert.doesNotMatch(tray, /Alt\+M/);
+    assert.equal(calls.filter((command) => command === "present_startup_onboarding").length, 1);
+  });
+
+  it("offers to change an occupied shortcut at its Settings control", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: async (command: string) => {
+          if (command === "set_global_shortcut") throw new Error("already registered");
+          return null;
+        },
+      },
+      configurable: true,
+    });
+    const app = new MenuMijiaWindowsApp(el("#app"));
+    await app.initialCredentialsReady;
+    await setImmediate();
+    assert.match(el("[data-onboarding-tray-hint]").textContent ?? "", /快捷键被占用/);
+    assert.doesNotMatch(el("[data-onboarding-tray-hint]").textContent ?? "", /Alt\+M/);
+    await click("#btn-onboarding-change-hotkey");
+    assert.equal(app.activeSheet, "settings");
+    assert.equal(app.settingsTab, "general");
+    assert.ok(el('[data-settings-anchor="globalHotkey"]').contains(el("#btn-record-hotkey")));
   });
 
   it("keeps keyboard focus on the chosen platform radio and answers arrow keys (P2-8/P2-9)", async () => {
