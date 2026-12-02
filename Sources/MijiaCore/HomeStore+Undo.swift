@@ -43,6 +43,10 @@ final class RunningBatch {
     var attemptedDeviceIds: Set<String> = []
     /// Devices this batch skipped because a newer write owns their row.
     var takenOverDeviceIds: Set<String> = []
+    /// Devices skipped before send because eligibility/policy was revoked mid-batch (#661).
+    var policyRevokedDeviceIds: Set<String> = []
+    /// Optional local-light-group hook so revoking a switch's light mark drops pending writes immediately.
+    var revokePendingDevice: ((String) -> Void)?
 
     init(task: Task<BulkWriteOutcome, Never>, writes: [String: OptimisticWrite]) {
         self.task = task
@@ -713,6 +717,8 @@ extension HomeStore {
         var attemptedDeviceIds: Set<String> = []
         /// Devices the batch skipped because a newer write owns their row.
         var takenOverDeviceIds: Set<String> = []
+        /// Devices skipped before send because eligibility/policy was revoked mid-batch (#661).
+        var policyRevokedDeviceIds: Set<String> = []
     }
 
     /// Puts the rows a bulk action showed back for the devices that refused every command, but only
@@ -754,7 +760,8 @@ extension HomeStore {
         batchId: UUID,
         writes: [String: OptimisticWrite],
         coalesceSwitchChannels: Bool = false,
-        respectScreenLock: Bool = true
+        respectScreenLock: Bool = true,
+        isDeviceStillAllowed: (@MainActor @Sendable (String) -> Bool)? = nil
     ) async -> BatchCommandOutcome? {
         typealias Item = (deviceId: String, command: DeviceCommand)
         let channelGroups: [String: [Item]] = coalesceSwitchChannels
@@ -780,8 +787,13 @@ extension HomeStore {
             }
             let candidates = members.filter {
                 if outcome.failedDeviceIds.contains($0.deviceId) { return false }
+                if batch.policyRevokedDeviceIds.contains($0.deviceId) { return false }
                 if let write = writes[$0.deviceId], !ownsRow(write) {
                     batch.takenOverDeviceIds.insert($0.deviceId)
+                    return false
+                }
+                if let isDeviceStillAllowed, !isDeviceStillAllowed($0.deviceId) {
+                    batch.policyRevokedDeviceIds.insert($0.deviceId)
                     return false
                 }
                 return true
@@ -802,16 +814,22 @@ extension HomeStore {
                 results = await withTaskGroup(of: (String, Result<Void, any Error>).self) { group in
                     for member in candidates {
                         let write = writes[member.deviceId]
+                        let deviceId = member.deviceId
                         group.addTask { [self] in
                             do {
                                 try await MiCloudProvider.$channelWriteStillAllowed.withValue({ [weak self] in
-                                    await self?.batchChannelIsCurrent(batchId: batchId, write: write) == true
+                                    await self?.batchChannelIsCurrent(
+                                        batchId: batchId,
+                                        write: write,
+                                        deviceId: deviceId,
+                                        isDeviceStillAllowed: isDeviceStillAllowed
+                                    ) == true
                                 }) {
                                     try await self.executeDeviceCommand(member.command)
                                 }
-                                return (member.deviceId, .success(()))
+                                return (deviceId, .success(()))
                             } catch {
-                                return (member.deviceId, .failure(error))
+                                return (deviceId, .failure(error))
                             }
                         }
                     }
@@ -830,12 +848,16 @@ extension HomeStore {
                 continue
             }
             guard context == controlContextID,
-                  runningBatches[batchId]?.isStopped == false else { return nil }
+                  let liveBatch = runningBatches[batchId], !liveBatch.isStopped else { return nil }
             for (id, result) in results {
                 switch result {
                 case .success: outcome.acceptedByDevice[id, default: 0] += 1
                 case .failure(let error):
                     if error is CancellationError,
+                       liveBatch.policyRevokedDeviceIds.contains(id) || isDeviceStillAllowed?(id) == false {
+                        liveBatch.policyRevokedDeviceIds.insert(id)
+                        liveBatch.attemptedDeviceIds.remove(id)
+                    } else if error is CancellationError,
                        respectScreenLock,
                        isControlBlockedByScreenLock,
                        writes[id].map(ownsRow) ?? true {
@@ -852,11 +874,22 @@ extension HomeStore {
               let batch = runningBatches[batchId], !batch.isStopped else { return nil }
         outcome.attemptedDeviceIds = batch.attemptedDeviceIds
         outcome.takenOverDeviceIds = batch.takenOverDeviceIds
+        outcome.policyRevokedDeviceIds = batch.policyRevokedDeviceIds
         return outcome
     }
 
-    private func batchChannelIsCurrent(batchId: UUID, write: OptimisticWrite?) -> Bool {
+    private func batchChannelIsCurrent(
+        batchId: UUID,
+        write: OptimisticWrite?,
+        deviceId: String,
+        isDeviceStillAllowed: (@MainActor @Sendable (String) -> Bool)?
+    ) -> Bool {
         guard let batch = runningBatches[batchId], !batch.isStopped else { return false }
+        if batch.policyRevokedDeviceIds.contains(deviceId) { return false }
+        if let isDeviceStillAllowed, !isDeviceStillAllowed(deviceId) {
+            batch.policyRevokedDeviceIds.insert(deviceId)
+            return false
+        }
         return write.map(ownsRow) ?? true
     }
 

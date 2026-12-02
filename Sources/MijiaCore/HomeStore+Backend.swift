@@ -844,6 +844,7 @@ extension HomeStore {
         guard ids.remove(deviceId) != nil else { return }
         SwitchLightMarks.save(ids, defaults: userDefaults)
         switchLightMarksRevision &+= 1
+        revokePendingLocalLightGroupWrites(for: deviceId)
     }
 
     func devicesWithAliases(_ input: [SmartDevice], overrides: [String: String]? = nil) -> [SmartDevice] {

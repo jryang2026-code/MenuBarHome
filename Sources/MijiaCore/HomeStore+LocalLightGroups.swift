@@ -498,6 +498,12 @@ extension HomeStore {
         }
     }
 
+    func revokePendingLocalLightGroupWrites(for deviceId: String) {
+        for batch in Array(runningBatches.values) {
+            batch.revokePendingDevice?(deviceId)
+        }
+    }
+
     private func executeLocalLightGroupBatch(
         actionTitle: String,
         bannerTitle: @escaping @Sendable (Int) -> String,
@@ -522,6 +528,11 @@ extension HomeStore {
                   seenPreceding.insert(entry.batchId).inserted else { return nil }
             return entry.task
         }
+        let isDeviceStillAllowed: @MainActor @Sendable (String) -> Bool = { [weak self] deviceId in
+            guard let self,
+                  let live = self.devices.first(where: { $0.id == deviceId }) else { return false }
+            return LocalLightGroup.isEligibleMember(live, markedLightIds: self.switchLightMarkedIds)
+        }
         let task = Task { () -> BulkWriteOutcome in
             defer {
                 runningBatches[bannerId] = nil
@@ -537,13 +548,15 @@ extension HomeStore {
                   runningBatches[bannerId]?.isStopped == false else { return .partial }
             guard let outcome = await runBatchCommands(
                 batch.commands, context: context, batchId: bannerId, writes: batch.writes,
-                coalesceSwitchChannels: true, respectScreenLock: true
+                coalesceSwitchChannels: true, respectScreenLock: true,
+                isDeviceStillAllowed: isDeviceStillAllowed
             ) else { return .partial }
 
             if undoBanner?.id == bannerId { undoBanner?.attemptedDeviceIds = outcome.attemptedDeviceIds }
             let failed = outcome.failedDeviceIds
             let lockBlocked = outcome.screenLockBlockedDeviceIds
-            let refused = Set(failed.union(lockBlocked).filter { outcome.acceptedByDevice[$0] == nil })
+            let policyRevoked = outcome.policyRevokedDeviceIds
+            let refused = Set(failed.union(lockBlocked).union(policyRevoked).filter { outcome.acceptedByDevice[$0] == nil })
             let dropped = refused.union(outcome.takenOverDeviceIds)
             if !dropped.isEmpty {
                 revertRefusedBatchWrites(refused, writes: batch.writes)
@@ -573,16 +586,35 @@ extension HomeStore {
                 outcome.attemptedDeviceIds.contains($0.targetId)
                     && !failed.contains($0.targetId)
                     && !lockBlocked.contains($0.targetId)
+                    && !policyRevoked.contains($0.targetId)
                     && !outcome.takenOverDeviceIds.contains($0.targetId)
             }
             if context == controlContextID, !succeededIntents.isEmpty, recordsHabits, undoBanner?.id == bannerId {
                 undoBanner?.habitReceipt = confirmManualControl(intents: succeededIntents)
             }
             if !outcome.sessionRefusedDeviceIds.isEmpty { return .refusedByMiSession }
-            if !failed.isEmpty || !lockBlocked.isEmpty || !outcome.takenOverDeviceIds.isEmpty { return .partial }
+            if !failed.isEmpty || !lockBlocked.isEmpty || !policyRevoked.isEmpty || !outcome.takenOverDeviceIds.isEmpty {
+                return .partial
+            }
             return .completed
         }
-        runningBatches[bannerId] = RunningBatch(task: task, writes: batch.writes)
+        let runningBatch = RunningBatch(task: task, writes: batch.writes)
+        runningBatch.revokePendingDevice = { [weak self] revokedId in
+            guard let self,
+                  let running = self.runningBatches[bannerId],
+                  !running.isStopped,
+                  batch.affectedDeviceIds.contains(revokedId),
+                  !running.attemptedDeviceIds.contains(revokedId),
+                  running.policyRevokedDeviceIds.insert(revokedId).inserted else { return }
+            self.revertRefusedBatchWrites([revokedId], writes: batch.writes)
+            let dropped = running.policyRevokedDeviceIds.union(running.takenOverDeviceIds)
+            let remaining = batch.affectedDeviceIds.subtracting(dropped).count
+            self.trimUndoBanner(
+                bannerId, droppedDeviceIds: dropped, restoreCommands: batch.restoreCommands,
+                remainingDeviceCount: remaining, title: bannerTitle(remaining)
+            )
+        }
+        runningBatches[bannerId] = runningBatch
         for memberId in batch.affectedDeviceIds {
             activeLocalLightGroupMemberTasks[memberId] = (bannerId, task)
         }

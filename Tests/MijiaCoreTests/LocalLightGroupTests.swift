@@ -709,4 +709,55 @@ struct LocalLightGroupTests {
             .setLightBrightness(entityId: "light.b", percent: 80),
         ])
     }
+
+    @Test("Issue #661: revoking switch light mark mid-batch skips pending switch write and trims undo")
+    func revokingSwitchLightMarkMidBatchDropsPendingSwitchWrite() async throws {
+        let l1 = makeLight("l_first", name: "客厅主灯", entityId: "light.first", isOn: false)
+        let wallSwitch = makeWallSwitch("sw_second", name: "玄关开关", entityId: "switch.second", isOn: false)
+        let (store, mock, _) = try await makeStore(devices: [l1, wallSwitch])
+        store.markSwitchAsLight(wallSwitch.id)
+        let group = try store.createLocalLightGroup(name: "玄关组", memberIds: [l1.id, wallSwitch.id]).get()
+
+        // 1. Power-on toggle: hold while light.first is in flight, then revoke switch's light mark.
+        await mock.holdNextExecute()
+        let toggleTask = store.toggleLocalLightGroupPower(group.id)
+        store.pauseUndoBannerCountdown()
+        await waitUntil { await mock.executeStarted == 1 }
+        #expect(store.devices.first(where: { $0.id == wallSwitch.id })?.isActiveOn == true)
+
+        store.unmarkSwitchAsLight(wallSwitch.id)
+        // Optimistic state and undo entry drop immediately before the light finishes.
+        #expect(store.devices.first(where: { $0.id == wallSwitch.id })?.isActiveOn == false)
+        #expect(store.undoBanner?.deviceCount == 1)
+        #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.first", isOn: false)])
+
+        await mock.releaseExecute()
+        #expect(await toggleTask?.value == .partial)
+        #expect(await mock.executedCommands == [.setLightPower(entityId: "light.first", isOn: true)])
+        #expect(store.devices.first(where: { $0.id == l1.id })?.isActiveOn == true)
+        #expect(store.devices.first(where: { $0.id == wallSwitch.id })?.isActiveOn == false)
+        #expect(store.undoBanner?.deviceCount == 1)
+        #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.first", isOn: false)])
+        #expect(store.toastNotice?.isError != true)
+
+        // 2. All-off brightness wake: revoking mid-batch also skips energizing the switch.
+        await store.undoTurnAllOff()?.value
+        store.markSwitchAsLight(wallSwitch.id)
+        let markBeforeWake = await mock.executedCommands.count
+        await mock.holdNextExecute()
+        let wakeTask = store.setLocalLightGroupBrightness(group.id, percent: 65)
+        store.pauseUndoBannerCountdown()
+        await waitUntil { await mock.executeStarted == markBeforeWake + 1 }
+
+        store.unmarkSwitchAsLight(wallSwitch.id)
+        await mock.releaseExecute()
+        #expect(await wakeTask?.value == .partial)
+        #expect(Array((await mock.executedCommands).dropFirst(markBeforeWake)) == [
+            .setLightBrightness(entityId: "light.first", percent: 65),
+        ])
+        #expect(store.devices.first(where: { $0.id == wallSwitch.id })?.isActiveOn == false)
+        #expect(store.undoBanner?.deviceCount == 1)
+        #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.first", isOn: false)])
+        #expect(store.toastNotice?.isError != true)
+    }
 }
