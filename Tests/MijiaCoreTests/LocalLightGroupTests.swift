@@ -100,6 +100,8 @@ struct LocalLightGroupTests {
         let wallMarked = makeWallSwitch("sw_marked", name: "玄关按键", entityId: "miot:sw_marked:2")
         let wallUnmarked = makeWallSwitch("sw_unmarked", name: "走廊按键", entityId: "miot:sw_unmarked:2")
         let smartPlug = makeWallSwitch("plug_1", name: "书房插座", model: "cuco.plug.cp1")
+        let namedLightSwitch = makeWallSwitch("sw_named", name: "过道灯", entityId: "miot:sw_named:2")
+        let namedLightPlug = makeWallSwitch("plug_named", name: "台灯插座灯", model: "cuco.plug.cp1")
         let fan = SmartDevice(
             id: "fan_1", name: "风扇", roomId: "living", roomName: "客厅",
             model: "dmaker.fan.p18", isOnline: true,
@@ -113,7 +115,7 @@ struct LocalLightGroupTests {
         let extraLights = (3...13).map { makeLight("l_\($0)", name: "灯\($0)") }
 
         let (store, _, defaults) = try await makeStore(
-            devices: [l1, l2, wallMarked, wallUnmarked, smartPlug, fan, cover] + extraLights
+            devices: [l1, l2, wallMarked, wallUnmarked, smartPlug, namedLightSwitch, namedLightPlug, fan, cover] + extraLights
         )
         store.markSwitchAsLight(wallMarked.id)
         // Even a stale SwitchLightMarks entry on a real plug must stay rejected.
@@ -161,6 +163,10 @@ struct LocalLightGroupTests {
         #expect(eligibleIds.contains(l2.id))
         #expect(eligibleIds.contains(wallMarked.id))
         #expect(!eligibleIds.contains(wallUnmarked.id))
+        // A wall switch already named as a light cannot be marked by hand, so it is eligible unmarked;
+        // a real plug stays out even when its name says 灯.
+        #expect(eligibleIds.contains(namedLightSwitch.id))
+        #expect(!eligibleIds.contains(namedLightPlug.id))
         #expect(!eligibleIds.contains(smartPlug.id))
         #expect(!eligibleIds.contains(fan.id))
         #expect(!eligibleIds.contains(cover.id))

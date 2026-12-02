@@ -85,11 +85,11 @@ public struct LocalLightGroup: Identifiable, Codable, Equatable, Hashable, Senda
             return spec.powerWritable || spec.brightnessWritable || spec.colorWritable
         case .plug(let spec):
             guard spec.powerWritable, !spec.switchEntityId.hasPrefix("button.") else { return false }
-            guard markedLightIds.contains(device.id) else { return false }
             if ManualControlPolicy.isMarkedSwitchLight(device, markedLightIds: markedLightIds) {
                 return true
             }
-            // Keep a previously marked wall switch eligible if the user later renamed it to include "灯".
+            // A wall switch whose name already says it drives a light ("客厅灯") counts as a light
+            // everywhere else and cannot be marked by hand, so it is eligible without a mark.
             let lowerModel = device.model.lowercased()
             return lowerModel.contains(".switch.") && !lowerModel.contains(".plug.") && device.isSwitchedLight
         default:
