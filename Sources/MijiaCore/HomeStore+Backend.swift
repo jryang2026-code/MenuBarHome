@@ -2294,8 +2294,8 @@ public struct AllOffHeaderCopy: Equatable, Sendable {
         let list = shown.joined(separator: L10n.tr("、", ", "))
         let more = targetNames.count > 5 ? L10n.tr(" 等", "…") : ""
         let tooltip = list.isEmpty
-            ? L10n.tr("按住 0.6 秒关闭这 \(count) 台", "Hold 0.6s to turn off these \(count)")
-            : L10n.tr("按住 0.6 秒关闭：\(list)\(more)", "Hold 0.6s to turn off: \(list)\(more)")
+            ? L10n.tr("按住确认关闭这 \(count) 台", "Hold to turn off these \(count)")
+            : L10n.tr("按住确认关闭：\(list)\(more)", "Hold to turn off: \(list)\(more)")
         return AllOffHeaderCopy(title: title, helper: helper, tooltip: tooltip)
     }
 }

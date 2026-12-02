@@ -136,8 +136,8 @@ extension ClassicControlCenterPanel {
                             },
                             onTap: {
                                 store.showToast(L10n.tr(
-                                    "按住 0.6 秒确认全关",
-                                    "Hold for 0.6s to confirm All Off"
+                                    "按住确认全关",
+                                    "Hold to confirm All Off"
                                 ))
                             }
                         )

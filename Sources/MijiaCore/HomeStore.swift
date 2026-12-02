@@ -5,6 +5,8 @@ public struct ToastAction: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case presentMiReauth
         case openConnectionSettings
+        /// Marks a wall switch as an ordinary light (#104) from the short-tap hold hint.
+        case markSwitchAsLight(deviceId: String)
     }
 
     public var title: String
@@ -101,6 +103,8 @@ public final class HomeStore {
     /// Monotonic generation bumped on every `selectMiHome`; snapshots stamped with an older
     /// generation are discarded so late old-home responses never overwrite the new home.
     @ObservationIgnored var miHomeGeneration: UInt64 = 0
+    /// Last short-tap hold hint, so rapid taps on a guarded control do not re-post the toast.
+    @ObservationIgnored var lastPanelReleaseHint: (deviceId: String, at: ContinuousClock.Instant)?
     @ObservationIgnored var homeSwitchTask: Task<Void, Never>?
 
     struct CachedMiHomeSnapshot {
