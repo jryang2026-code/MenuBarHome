@@ -11,17 +11,21 @@ MenuBarHome is not enrolled in the paid Apple Developer Program and does not use
 ### macOS (Gatekeeper)
 
 1. Drag `MenuBarHome.app` from the DMG into `/Applications` and double-click it. When macOS warns that it cannot verify the developer, click **Done** (or **OK**) to close the dialog.
-2. On **macOS 15 or later**, open **System Settings → Privacy & Security** and scroll down to the Security section.
+2. On **macOS 14 or later**, open **System Settings → Privacy & Security** and scroll down to the Security section.
 3. Find the message saying `MenuBarHome` was blocked, click **Open Anyway**, click **Open Anyway** again in the confirmation prompt, and authenticate with Touch ID or your password.
 4. **Alternative (Terminal):** if it still won't open or the **Open Anyway** button does not appear, remove the quarantine attribute:
    ```bash
    xattr -dr com.apple.quarantine /Applications/MenuBarHome.app
    ```
 
+Once launched, a house icon appears in the top menu bar and the setup guide opens automatically on first launch (press `⌥M` anytime to toggle the panel).
+
 ### Windows 11 (SmartScreen)
 
 1. When running the downloaded `.exe` or `.msi` installer, if you see the blue **Windows protected your PC** screen, click **More info**.
 2. Click **Run anyway** at the bottom of the dialog to continue installation.
+
+Once installed and launched, the tray icon appears in the bottom-right taskbar (often inside the `^` overflow chevron) and the setup guide opens automatically on first launch.
 
 ### Verifying download integrity (SHA-256)
 

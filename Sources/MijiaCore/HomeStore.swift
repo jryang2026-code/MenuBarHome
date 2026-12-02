@@ -835,7 +835,7 @@ public final class HomeStore {
         }
         if hasMiSource { return L10n.tr("米家云端", "Xiaomi Cloud") }
         if hasHASource { return "Home Assistant" }
-        return L10n.tr("尚未配置数据源", "No data source configured")
+        return L10n.tr("尚未连接智能家居平台", "No smart home platform connected")
     }
 
     public private(set) var toastNotice: ToastNotice?

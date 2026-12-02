@@ -407,7 +407,7 @@ extension HomeStore {
             case .failed(let message):
                 return message
             case .timedOut:
-                return L10n.tr("连接 Home Assistant 超时，未收到状态快照", "Timed out waiting for a Home Assistant snapshot")
+                return L10n.tr("连接 Home Assistant 超时，请检查地址与网络后重试", "Timed out connecting to Home Assistant; check the address and network, then retry")
             case .localNetworkPermissionDenied:
                 return L10n.tr("macOS 阻止了本地网络访问", "macOS blocked Local Network access")
             }

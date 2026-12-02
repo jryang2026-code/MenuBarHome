@@ -253,7 +253,7 @@ enum MenuBarStatusSummary {
         case .degraded(let reason), .blocked(let reason, _):
             parts.append(reason)
         case .notConfigured:
-            parts.append(L10n.tr("未配置数据源", "No data source configured"))
+            parts.append(L10n.tr("尚未连接智能家居平台", "No smart home platform connected"))
         }
 
         return parts.joined(separator: " · ")

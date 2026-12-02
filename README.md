@@ -89,12 +89,14 @@ Download `MenuBarHome-<version>.dmg` (for example, `MenuBarHome-1.5.1.dmg`) from
 
 > The project isn't enrolled in the paid Apple Developer Program, so the app isn't notarized. If macOS Gatekeeper blocks the first launch:
 > 1. Double-click `/Applications/MenuBarHome.app` and click **Done** (or **OK**) to dismiss the warning dialog.
-> 2. On macOS 15 or later, open **System Settings → Privacy & Security** and scroll down to the Security section.
+> 2. On macOS 14 or later, open **System Settings → Privacy & Security** and scroll down to the Security section.
 > 3. Click **Open Anyway** next to the message about `MenuBarHome`, click **Open Anyway** again in the confirmation dialog, and authenticate with Touch ID or your password.
 > 4. **Alternative:** if it still won't open or the **Open Anyway** button doesn't appear, clear the quarantine attribute in Terminal:
 >    ```bash
 >    xattr -dr com.apple.quarantine /Applications/MenuBarHome.app
 >    ```
+>
+> Once launched, a house icon appears in your top menu bar and **the setup guide opens automatically on first launch** (press `⌥M` anytime to toggle the panel).
 
 Verify the DMG download against `MenuBarHome-1.5.1.dmg.sha256` from the same release:
 
@@ -111,6 +113,8 @@ Download `MenuBarHome-<version>-windows-x64-setup.exe` (for example, `MenuBarHom
 > The installer isn't signed with a commercial Authenticode certificate. If Windows SmartScreen blocks it:
 > 1. When the blue **Windows protected your PC** prompt appears, click **More info**.
 > 2. Click **Run anyway** at the bottom of the dialog to continue installation.
+>
+> Once installed and launched, the tray icon appears in the bottom-right taskbar (often inside the `^` overflow chevron) and **the setup guide opens automatically on first launch**.
 
 Verify the Windows installer in PowerShell against the corresponding `.sha256` file on the release page:
 
@@ -124,12 +128,12 @@ Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64.msi
 
 ### 2. Connect your home
 
-Click the menu bar (or tray) icon to open the panel, open Settings `⚙️`, and pick one:
+First launch opens the **Setup Guide** automatically (if you skip it, you can pick a platform right from the empty panel or reopen the guide anytime under **Settings → About & Diagnostics**). Pick one of three paths:
 
-- **Mi Cloud Connect (recommended):** choose "Mi Cloud Connect", scan the QR code with the Mi Home app on your phone, and your homes, rooms, and devices sync in. CN, SG, DE, US, and RU servers are supported. On both macOS and Windows you can add more accounts and see all their devices in one panel. If your sign-in is about to expire, the panel warns you 3 days ahead, and a quick re-scan in the panel renews it.
-- **Home Assistant (including other ecosystems):** enter your instance address (for example `http://192.168.1.100:8123`; reverse-proxy subpaths work too) and a long-lived access token. Both macOS and Windows can find Home Assistant on your local network via mDNS and active `/24` fallback probing. The token is kept in the macOS Keychain or Windows Credential Manager. **Ecosystem boundary:** MenuBarHome connects directly to **Mi Home** and **Home Assistant**; devices from **Google Home, Apple HomeKit (HomeKit Device), Tuya, Aqara/Matter/Zigbee**, and other LAN TV platforms integrate cleanly through Home Assistant aggregation.<br>
-  If macOS says "Local network connection blocked by macOS", allow MenuBarHome under **System Settings → Privacy & Security → Local Network**.
-- **Demo mode:** try the whole interface with virtual devices, no account needed.
+- **Xiaomi Home (recommended, no server needed):** choose "Xiaomi Home" in the guide to load a QR code right away, then scan it in **Mi Home app → Profile → Scan (top-right)**. Your homes, rooms, and devices sync automatically. CN, SG, DE, US, and RU servers are supported (switchable before scanning), and both macOS and Windows support adding multiple Xiaomi accounts into one panel. If your sign-in is about to expire, the panel warns you 3 days ahead, and a quick re-scan renews it.
+- **Home Assistant (including other ecosystems):** choose "Home Assistant" in the guide, click **Find on LAN** to scan on demand (zero background scanning until you click) or enter your URL (for example `http://192.168.1.100:8123`; reverse-proxy subpaths work too), then follow the in-guide steps to paste an **HA Access Token (Long-Lived Access Token)**. Settings are saved only after connecting. The token is kept in the macOS Keychain or Windows Credential Manager. **Ecosystem boundary:** MenuBarHome connects directly to **Mi Home** and **Home Assistant**; devices from **Google Home, Apple HomeKit (HomeKit Device), Tuya, Aqara/Matter/Zigbee**, and other LAN TV platforms integrate cleanly through Home Assistant aggregation.<br>
+  If macOS blocks local network access, click the button in the error card to open **System Settings → Privacy & Security → Local Network** and allow MenuBarHome.
+- **Explore First (Demo mode):** try the whole interface with built-in virtual devices, completely offline with zero network requests. Click the top **Demo** badge anytime to switch to the setup guide.
 
 ---
 
@@ -260,7 +264,7 @@ The full device-by-device table, with every capability and its status, is in [do
 ### Safety and privacy
 
 - Account credentials live only in the macOS Keychain or Windows Credential Manager, never in plain config files or logs.
-- Turning on a heater, switching a plug on, starting a robot vacuum, or turning a water heater on/hotter always asks first while turning them off happens right away; **camera power (on and off) and garage doors (open and close) ask in both directions**.
+- Turning on a heater, starting a robot vacuum, or turning a water heater on/hotter always asks first while turning them off happens right away; plugs ask before turning on manually in the panel (manual off runs directly) and ask in both directions via one-line commands; **camera power (on and off) and garage doors (open and close) ask in both directions**.
 - While your computer is locked, manual control is refused by default on both macOS and Windows, so nobody can play with your devices while you're away from the desk.
 - All command parsing, device synthesis, and Recently Used counts stay 100% local on your machine — there is no remote telemetry, crash upload, or cloud AI transmission.
 - In-app updates are verified against an Ed25519 signature whose private key is kept offline.
@@ -283,7 +287,7 @@ On macOS, versions up to 1.0.6 could mirror credentials into plain `UserDefaults
 
 ### High-risk controls, lock screen, and revocation
 
-Manual controls and local commands share the same confirmation table: turning on a heater, switching a plug on, starting a vacuum, or turning a water heater on or hotter always asks for a second confirmation (on macOS, panel pointer controls also offer a 0.65 s hold or slide-to-confirm gesture, while keyboard and VoiceOver keep explicit confirmation alerts). Turning those devices off stays direct, so making the home safer never requires fighting a dialog. **Camera power (on and off) and garage doors (open and close) require confirmation in both directions**, and opening a window opener or lowering a clothes airer also asks first. Door/window, lock, and gas-alarm cards are read-only status cards and cannot be actuated here. The confirmation table is shared across platforms (`Tests/Fixtures/confirmation_golden.json`, `Sources/MijiaCore/ManualControlPolicy.swift`).
+High-risk confirmation rules follow the shared policy table: turning on a heater, starting a vacuum, or turning a water heater on or hotter always asks for a second confirmation (on macOS, panel pointer controls also offer a 0.65 s hold or slide-to-confirm gesture, while keyboard and VoiceOver keep explicit confirmation alerts), while turning them off stays direct so making the home safer never requires fighting a dialog. Plugs ask before turning on manually in the panel (manual off runs directly) and ask in both directions when controlled via one-line commands so typed commands cannot accidentally cut power to always-on gear. **Camera power (on and off) and garage doors (open and close) require confirmation in both directions**, and opening a window opener or lowering a clothes airer also asks first. Door/window, lock, and gas-alarm cards are read-only status cards and cannot be actuated here. The confirmation table is shared across platforms (`Tests/Fixtures/confirmation_golden.json`, `Sources/MijiaCore/ManualControlPolicy.swift`, `Sources/MijiaCore/ModelActionPolicy.swift`).
 
 On both macOS and Windows, **Settings → Safety & Alerts** has **Block device control while locked** (on by default); macOS also offers **Hide from screen sharing** (`NSWindow.sharingType = .none`). While the screen is locked, card/detail controls, local commands, `menumijia://` / `menubarhome://` links, and the safety notification's Turn Off Now action are refused with a notice. The toggle is persisted locally and lock state comes from system lock notifications.
 

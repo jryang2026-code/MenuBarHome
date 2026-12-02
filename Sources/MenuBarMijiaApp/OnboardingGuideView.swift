@@ -15,8 +15,6 @@ public struct OnboardingGuideView: View {
     @State private var haTokenDraft: String = ""
     @State private var haConnectError: (reason: String, impact: String, action: String, recovery: HAOnboardingRecoveryAction?)?
     @State private var haDiscoveryTask: Task<Void, Never>?
-    /// Advanced stays shut on first launch; the user opens it only when they need it.
-    @State private var isAdvancedExpanded: Bool
 
     public init(
         store: HomeStore,
@@ -26,7 +24,7 @@ public struct OnboardingGuideView: View {
         self.store = store
         self._route = State(initialValue: initialRoute ?? store.onboardingRoute)
         self._haURLDraft = State(initialValue: store.onboardingHAURLDraft ?? HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource))
-        self._isAdvancedExpanded = State(initialValue: initialAdvancedExpanded)
+        _ = initialAdvancedExpanded
     }
 
     public var body: some View {
@@ -46,7 +44,7 @@ public struct OnboardingGuideView: View {
                     case .choosePlatform:
                         platformChooserSection
                         launchAtLoginCard
-                        advancedDisclosure
+                        quickTipsCard
                     case .connectMi:
                         miConnectSection
                     case .connectHA:
@@ -54,6 +52,7 @@ public struct OnboardingGuideView: View {
                     case .connectedSummary:
                         connectedSummarySection
                         launchAtLoginCard
+                        quickTipsCard
                     }
                 }
                 .padding(.horizontal, 13)
@@ -104,7 +103,7 @@ public struct OnboardingGuideView: View {
                 withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                     route = .connectedSummary
                 }
-                announceLiveRegion(L10n.tr("已连接米家账号，可继续添加 Home Assistant 启用双源或开始使用。", "Xiaomi Home connected. You can add Home Assistant for dual-source or start using the app."))
+                announceLiveRegion(L10n.tr("已连接米家账号，可继续添加 Home Assistant 同时管理两套平台，或直接开始使用。", "Xiaomi Home connected. You can also add Home Assistant, or start using the app."))
             }
         }
     }
@@ -135,8 +134,8 @@ public struct OnboardingGuideView: View {
                     .tracking(-0.2)
 
                 Text(L10n.tr(
-                    "按需连接平台，未连接前不会发起任何后台或局域网请求",
-                    "Connect on demand; zero background or LAN requests until you connect"
+                    "按需连接你的智能家居，未连接前不扫描、不联网",
+                    "Connect on demand; no background or network requests until you connect"
                 ))
                 .font(.system(size: 11.5))
                 .foregroundStyle(DesignTokens.secondaryText)
@@ -177,8 +176,8 @@ public struct OnboardingGuideView: View {
                 title: L10n.tr("米家", "Xiaomi Home"),
                 badge: L10n.tr("推荐手机扫码", "QR Login Recommended"),
                 detail: L10n.tr(
-                    "手机「米家」扫码即可同步设备，支持多账号，稍后也可再添加 Home Assistant 组成双源。",
-                    "Scan with the Mi Home app to sync devices. Multi-account supported; add Home Assistant later for dual-source."
+                    "手机「米家」扫码即可同步设备，支持多账号，稍后也可再添加 Home Assistant 同时使用。",
+                    "Scan with the Mi Home app to sync devices. Multi-account supported; you can also add Home Assistant later."
                 ),
                 accessibilityHint: L10n.tr("打开米家扫码登录步骤", "Opens Xiaomi Home QR sign-in")
             ) {
@@ -190,10 +189,10 @@ public struct OnboardingGuideView: View {
                 icon: "server.rack",
                 tint: .accentColor,
                 title: "Home Assistant",
-                badge: L10n.tr("手动填写地址", "Manual Address"),
+                badge: L10n.tr("局域网查找 / 手动填写", "LAN Discovery / Manual"),
                 detail: L10n.tr(
-                    "填写你的服务器地址与长期访问令牌，验证快照后再保存，不主动扫描局域网。",
-                    "Enter your server URL and Long-Lived Access Token. Verified before saving with no automatic LAN scan."
+                    "填写地址并粘贴 HA 访问令牌（长期访问令牌），验证连通后再保存；仅在你点击时查找局域网设备。",
+                    "Enter your address and HA Access Token (Long-Lived Access Token). Verified before saving; LAN scan runs only when clicked."
                 ),
                 accessibilityHint: L10n.tr("打开 Home Assistant 地址与令牌填写表单", "Opens Home Assistant URL and token form")
             ) {
@@ -323,7 +322,7 @@ public struct OnboardingGuideView: View {
         return VStack(alignment: .leading, spacing: 8) {
             stepBackHeader(
                 title: store.hasEnabledMiSource
-                    ? L10n.tr("添加 Home Assistant（双源）", "Add Home Assistant (Dual-Source)")
+                    ? L10n.tr("同时添加 Home Assistant", "Also Add Home Assistant")
                     : L10n.tr("连接 Home Assistant", "Connect Home Assistant"),
                 backTitle: store.hasEnabledMiSource
                     ? L10n.tr("返回", "Back")
@@ -345,8 +344,8 @@ public struct OnboardingGuideView: View {
             }
 
             Text(L10n.tr(
-                "手动输入服务器地址并粘贴长期访问令牌；只有在收到 Home Assistant 状态快照后才会保存配置。",
-                "Enter your server URL and Long-Lived Access Token. Settings are saved only after Home Assistant returns a snapshot."
+                "输入服务器地址并粘贴 HA 访问令牌（长期访问令牌）；验证连通并拉取到设备列表后才会保存配置。",
+                "Enter your server URL and HA Access Token (Long-Lived Access Token). Settings are saved only after connecting and loading your home."
             ))
             .font(.system(size: 11.5))
             .foregroundStyle(DesignTokens.secondaryText)
@@ -394,11 +393,11 @@ public struct OnboardingGuideView: View {
             }
 
             HStack(spacing: 6) {
-                SecureField(L10n.tr("粘贴 HA 长期访问令牌", "Paste HA Long-Lived Access Token"), text: $haTokenDraft)
+                SecureField(L10n.tr("粘贴 HA 访问令牌（长期访问令牌）", "Paste HA Access Token (Long-Lived Access Token)"), text: $haTokenDraft)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
                     .font(.system(size: 11.5, design: .monospaced))
-                    .accessibilityLabel(Text(L10n.tr("Home Assistant 长期访问令牌", "Home Assistant Long-Lived Access Token")))
+                    .accessibilityLabel(Text(L10n.tr("HA 访问令牌（长期访问令牌）", "HA Access Token (Long-Lived Access Token)")))
 
                 Button {
                     submitHAOnboarding()
@@ -518,14 +517,14 @@ public struct OnboardingGuideView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.green)
                 Text(hasMi && hasHA
-                    ? L10n.tr("双源已连接（米家 + Home Assistant）", "Dual-Source Connected (Xiaomi Home + Home Assistant)")
+                    ? L10n.tr("已同时连接米家和 Home Assistant", "Xiaomi Home & Home Assistant Connected")
                     : L10n.tr("平台已连接", "Platform Connected"))
                     .font(.system(size: 12.5, weight: .semibold))
             }
 
             Text(hasMi && hasHA
-                ? L10n.tr("两套平台的设备会自动合并去重，随时可在设置里调整优先级或单端停用。", "Devices from both platforms merge automatically. Adjust priority or pause either source anytime in Settings.")
-                : L10n.tr("现在就能开始控制设备，或者顺手再添加另一个平台启用双源。", "You can start controlling devices now, or add the other platform for dual-source."))
+                ? L10n.tr("两个平台的同名设备会自动合并显示，随时可在设置里调整优先级或暂时停用其中一方。", "Duplicate devices across both platforms are merged automatically. Adjust priority or pause either platform anytime in Settings.")
+                : L10n.tr("现在就能开始控制设备，或者顺手再添加另一个平台一起管理。", "You can start controlling devices now, or add the other platform to manage both together."))
                 .font(.system(size: 11.5))
                 .foregroundStyle(DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -535,7 +534,7 @@ public struct OnboardingGuideView: View {
                     haConnectError = nil
                     withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { route = .connectHA }
                 } label: {
-                    Label(L10n.tr("再添加 Home Assistant（启用双源）", "Add Home Assistant (Dual-Source)"), systemImage: "plus.circle")
+                    Label(L10n.tr("再添加 Home Assistant", "Also Add Home Assistant"), systemImage: "plus.circle")
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 .buttonStyle(PillActionButtonStyle())
@@ -543,7 +542,7 @@ public struct OnboardingGuideView: View {
                 Button {
                     withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { route = .connectMi }
                 } label: {
-                    Label(L10n.tr("再添加米家（启用双源）", "Add Xiaomi Home (Dual-Source)"), systemImage: "plus.circle")
+                    Label(L10n.tr("再添加米家", "Also Add Xiaomi Home"), systemImage: "plus.circle")
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 .buttonStyle(PillActionButtonStyle())
@@ -638,65 +637,43 @@ public struct OnboardingGuideView: View {
         )
     }
 
-    // MARK: - Advanced (collapsed by default)
+    // MARK: - Quick Tips
 
-    private var advancedDisclosure: some View {
-        DisclosureGroup(isExpanded: $isAdvancedExpanded) {
-            VStack(alignment: .leading, spacing: 9) {
-                Text(L10n.tr(
-                    "这些功能第一次用到时再打开也不迟；下面每一行都标了在哪里配置。",
-                    "You will not need these on day one. Each row says where it lives."
-                ))
+    private var quickTipsCard: some View {
+        let shortcut = HotkeyPreferences.load(from: store.userDefaults).displayString
+        return VStack(alignment: .leading, spacing: 7) {
+            Text(L10n.tr("上手小贴士", "Quick Tips"))
+                .font(.system(size: 11.5, weight: .semibold))
+
+            quickTipRow(
+                icon: "keyboard",
+                text: L10n.tr("\(shortcut) 呼出或隐藏面板", "Press \(shortcut) to toggle the panel")
+            )
+            quickTipRow(
+                icon: "hand.tap",
+                text: L10n.tr("点图标开关、点名称展开控制", "Click the icon to toggle, click the name for controls")
+            )
+            quickTipRow(
+                icon: "magnifyingglass",
+                text: L10n.tr("搜索框可直接输入「关客厅灯」", "Type commands like “turn off living room light” in Search")
+            )
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassTile(isActive: false, cornerRadius: DesignTokens.Radius.card)
+    }
+
+    private func quickTipRow(icon: String, text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 15, alignment: .center)
+            Text(text)
                 .font(.system(size: 11))
                 .foregroundStyle(DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
-
-                advancedPointerRow(
-                    icon: "video",
-                    title: L10n.tr("摄像机直播", "Camera Live View"),
-                    detail: L10n.tr(
-                        "连上摄像头后，点设备卡片上的摄像机图标就能看直播，无需在此配置。",
-                        "Once a camera is connected, click the camera icon on its card for live view. Nothing to set up here."
-                    )
-                )
-
-                advancedPointerRow(
-                    icon: "link",
-                    title: L10n.tr("URL 直控", "URL Control"),
-                    detail: L10n.tr(
-                        "设置 → 安全与提醒；URL 直控默认每次先确认。",
-                        "Settings → Safety & Alerts. URL control asks first by default."
-                    ),
-                    actionTitle: L10n.tr("打开设置", "Open Settings")
-                ) {
-                    SettingsWindowOpener.shared.show(tab: .privacy)
-                }
-            }
-            .padding(.top, 9)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "square.stack.3d.up")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L10n.tr("进阶功能（用到再看）", "Advanced (Only When Needed)"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(L10n.tr(
-                        "摄像机与 URL 直控",
-                        "Cameras and URL control"
-                    ))
-                    .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                }
-                Spacer(minLength: 0)
-                Text(L10n.tr("默认收起", "Collapsed"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(DesignTokens.secondaryText)
-            }
         }
-        .tint(Color.accentColor)
-        .padding(11)
-        .glassTile(isActive: false, cornerRadius: DesignTokens.Radius.card)
     }
 
     // MARK: - Footer
@@ -751,36 +728,4 @@ public struct OnboardingGuideView: View {
     // MARK: - Subviews
 
     @MainActor private var launchAtLogin: LaunchAtLoginCoordinator { .live(store: store) }
-
-    private func advancedPointerRow(
-        icon: String,
-        title: String,
-        detail: String,
-        actionTitle: String? = nil,
-        action: (() -> Void)? = nil
-    ) -> some View {
-        HStack(alignment: .top, spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 16, alignment: .center)
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 6)
-
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(PillActionButtonStyle())
-            }
-        }
-    }
 }
