@@ -422,6 +422,115 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
 
     patchCloudPresentation(app);
     assert.equal(element(".cc-subtitle").textContent, expectedSubtitle);
+    assert.ok(element("#btn-filter-active"));
+  });
+
+  it("toggles active-device view filter from #btn-filter-active without persisting, preserves empty state when all turn off, and exits via click/room/kind/all", () => {
+    seedSettings({ panelTheme: "classic", hideOfflineDevices: false });
+    app = new MenuMijiaWindowsApp(element("#app"));
+    const sensorDev: SmartDevice = {
+      id: "sensor.temp",
+      name: "客厅温湿度计",
+      roomId: "room_living",
+      roomName: "客厅",
+      model: "miaomiaoc.sensor",
+      isOnline: true,
+      kind: { kind: "sensor", temperature: 24.5, humidity: 52, battery: 90 },
+    };
+    const offLight: SmartDevice = {
+      ...activeLight("l_off", "次卧吸顶灯"),
+      roomId: "room_bed",
+      roomName: "卧室",
+      kind: {
+        kind: "light",
+        entityId: "l_off",
+        isOn: false,
+        brightnessPercent: null,
+        colorTempKelvin: null,
+        minKelvin: 2700,
+        maxKelvin: 6500,
+        currentEffect: null,
+        availableEffects: [],
+      },
+    };
+    const offlineOnLight: SmartDevice = {
+      ...activeLight("l_offline", "离线灯"),
+      isOnline: false,
+    };
+    app.devices = [activeLight("l1", "客厅主灯"), offLight, offlineOnLight, sensorDev];
+    app.render();
+
+    assert.equal(app.activeDeviceCount, 1);
+    const btn = element<HTMLButtonElement>("#btn-filter-active");
+    assert.equal(btn.getAttribute("aria-pressed"), "false");
+    assert.equal(btn.classList.contains("is-active"), false);
+    assert.equal(app.presentationDevices.length, 4);
+    assert.equal(document.querySelectorAll("[data-tile-id]").length, 3);
+
+    btn.click();
+    assert.equal(app.listCut.kind, "active");
+    const activeBtn = element<HTMLButtonElement>("#btn-filter-active");
+    assert.equal(activeBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(activeBtn.classList.contains("is-active"), true);
+    assert.deepEqual(app.presentationDevices.map((d) => d.id), ["l1"]);
+    assert.deepEqual(
+      [...document.querySelectorAll<HTMLElement>("[data-tile-id]")].map((el) => el.dataset.tileId),
+      ["l1"],
+    );
+    assert.equal("listCut" in JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}"), false);
+
+    // Turning off the last active device keeps `.active` selected and shows the empty state with hint.
+    app.devices = [
+      {
+        ...activeLight("l1", "客厅主灯"),
+        kind: {
+          kind: "light",
+          entityId: "l1",
+          isOn: false,
+          brightnessPercent: null,
+          colorTempKelvin: null,
+          minKelvin: 2700,
+          maxKelvin: 6500,
+          currentEffect: null,
+          availableEffects: [],
+        },
+      },
+      offLight,
+      offlineOnLight,
+      sensorDev,
+    ];
+    app.render();
+    assert.equal(app.listCut.kind, "active");
+    assert.equal(element("#btn-filter-active").textContent, "全屋待机");
+    assert.equal(element("#btn-filter-active").getAttribute("aria-pressed"), "true");
+    assert.equal(element("#empty-active-devices .cc-empty-title").textContent, "当前没有开启中的设备");
+    assert.ok(element("#empty-active-devices .cc-empty-subtitle").textContent?.length);
+
+    const currentApp = app;
+    const currentCutKind = (): string => currentApp.listCut.kind;
+
+    // Clicking the summary button again returns to "all".
+    element<HTMLButtonElement>("#btn-filter-active").click();
+    assert.equal(currentCutKind(), "all");
+    assert.equal(app.presentationDevices.length, 4);
+
+    // Returning via "Show All Devices" empty-state button, room, kind, and 全部 pills all exit active.
+    element<HTMLButtonElement>("#btn-filter-active").click();
+    assert.equal(currentCutKind(), "active");
+    element<HTMLButtonElement>("#btn-show-all-devices").click();
+    assert.equal(currentCutKind(), "all");
+
+    element<HTMLButtonElement>("#btn-filter-active").click();
+    element<HTMLButtonElement>('.cc-room-pill[data-room="客厅"]').click();
+    assert.equal(currentCutKind(), "room");
+
+    element<HTMLButtonElement>("#btn-filter-active").click();
+    element<HTMLButtonElement>('.cc-room-pill[data-kind="light"]').click();
+    assert.equal(currentCutKind(), "deviceKind");
+
+    element<HTMLButtonElement>("#btn-filter-active").click();
+    element<HTMLButtonElement>('.cc-room-pill[data-room="全部"]').click();
+    assert.equal(currentCutKind(), "all");
   });
 
   it("highlights and expands standalone settings anchor on mount and when already open, ignoring unknown anchors", async () => {

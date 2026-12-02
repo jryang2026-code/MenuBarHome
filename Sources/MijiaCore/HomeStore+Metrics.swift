@@ -5,7 +5,7 @@ extension HomeStore {
     // MARK: - Computed Views of State
 
     public var activeDeviceCount: Int {
-        devices.filter(\.isActiveDevice).count
+        devices.filter { !hiddenDeviceIds.contains($0.id) && DeviceListCut.active.matches($0) }.count
     }
 
     public var onlineDeviceCount: Int {

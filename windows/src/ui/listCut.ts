@@ -1,5 +1,5 @@
 import { t } from "../core/i18n.js";
-import { isRetainedOffline, type DeviceKind, type SmartDevice } from "../core/models.js";
+import { isActiveDevice, isRetainedOffline, type DeviceKind, type SmartDevice } from "../core/models.js";
 import {
   applyKindOrder,
   applyRoomOrder,
@@ -12,7 +12,8 @@ export type DeviceKindTag = DeviceKind["kind"];
 export type DeviceListCut =
   | { readonly kind: "all" }
   | { readonly kind: "room"; readonly roomId: string; readonly roomName: string }
-  | { readonly kind: "deviceKind"; readonly tag: DeviceKindTag };
+  | { readonly kind: "deviceKind"; readonly tag: DeviceKindTag }
+  | { readonly kind: "active" };
 
 /** A room button: identity plus the display name, which two homes may share. */
 export interface RoomOption {
@@ -102,6 +103,7 @@ export function filterByListCut(
   const filtered = visible(devices, hideOffline, hiddenSet).filter((dev) => {
     if (cut.kind === "room") return dev.roomId === cut.roomId;
     if (cut.kind === "deviceKind") return dev.kind.kind === cut.tag;
+    if (cut.kind === "active") return isActiveDevice(dev);
     return true;
   });
   if (!roomAliases || Object.keys(roomAliases).length === 0) return filtered;

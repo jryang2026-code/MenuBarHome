@@ -679,6 +679,27 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       host.render();
     });
 
+    host.root.querySelector("#btn-show-all-devices")?.addEventListener("click", () => {
+      host.selectRoom(null);
+      host.animateEntrance = true;
+      host.expandedDeviceId = null;
+      host.render();
+    });
+
+    host.root.querySelector("#btn-filter-active")?.addEventListener("click", () => {
+      if (normalizeSearch(host.panelSearch.query)) {
+        host.panelSearch.query = "";
+        host.panelSearch.selectedDeviceId = null;
+        host.panelSearch.explicitSelection = false;
+        const searchInput = host.root.querySelector<HTMLInputElement>("#command-input");
+        if (searchInput) searchInput.value = "";
+      }
+      host.toggleActiveFilter();
+      host.animateEntrance = true;
+      host.expandedDeviceId = null;
+      host.render();
+    });
+
     host.root.querySelector("#btn-refresh")?.addEventListener("click", () => {
       if (host.settings.connectionMode === "homeAssistant" || host.settings.connectionMode === "xiaomiCloud" && host.settings.miSession) {
         void host.refreshDevices(false, true);

@@ -498,6 +498,9 @@ body {
 }
 
 .cc-subtitle {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-family: "Segoe UI Variable Small", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   font-variation-settings: "opsz" 8;
   font-variant-numeric: tabular-nums;
@@ -507,6 +510,51 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.cc-subtitle-filter {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  line-height: inherit;
+  cursor: pointer;
+  border-radius: 999px;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cc-subtitle-filter:hover:not(.is-active) {
+    color: var(--text-primary);
+  }
+}
+
+.cc-subtitle-filter:focus-visible {
+  outline: 2px solid var(--win-accent);
+  outline-offset: 1px;
+}
+
+.cc-subtitle-filter.is-active {
+  padding: 2px 8px;
+  font-weight: 600;
+  color: var(--win-accent);
+  background: color-mix(in srgb, var(--win-accent) 12%, transparent);
+}
+
+.cc-subtitle-trailing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cc-header-controls {
@@ -5664,6 +5712,7 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   .cc-liquid-thumb,
   .cc-stack-backplate, .cc-upper-stack [data-upper-card-id],
   .cc-home-summary-pill,
+  .cc-subtitle-filter,
   .cc-long-tail-pill, .cc-offline-drawer-toggle, .cc-offline-drawer-chevron { transition-duration: 0ms !important; }
 }
 

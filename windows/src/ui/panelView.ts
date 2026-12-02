@@ -56,6 +56,74 @@ export function isVerboseConnectionFooter(status: ConnectionStatusPresentation):
   return visualColumns(status.text) > (status.action ? ACTION_STATUS_COLUMNS : FULL_WIDTH_STATUS_COLUMNS);
 }
 
+export function renderStatusSubtitleHtml(host: MenuMijiaWindowsApp): string {
+  if (host.isEditingLayout) {
+    return host.escapeHtml(
+      tr3(
+        "拖动卡片调整顺序，右键卡片可改大小",
+        "拖曳卡片調整順序，右鍵卡片可改大小",
+        "Drag to reorder, right-click a card to resize",
+      ),
+    );
+  }
+  const parts = host.classicStatusSummaryParts;
+  if (!parts.isInteractive) {
+    return host.escapeHtml(parts.summary);
+  }
+  const isSelected = host.listCut.kind === "active";
+  const ariaLabel = t("筛选开启中的设备（{summary}）", { summary: parts.summary });
+  const tooltip = isSelected
+    ? t("再次点击恢复显示全部设备")
+    : t("点击只看当前开启中的设备");
+  const trailing = parts.trailing
+    ? `<span class="cc-subtitle-trailing">${host.escapeHtml(parts.trailing)}</span>`
+    : "";
+  return `<button type="button" id="btn-filter-active" class="cc-subtitle-filter${isSelected ? " is-active" : ""}" aria-pressed="${isSelected}" aria-label="${host.escapeHtml(ariaLabel)}" title="${host.escapeHtml(tooltip)}">${host.escapeHtml(parts.summary)}</button>${trailing}`;
+}
+
+export function syncStatusSubtitleDom(host: MenuMijiaWindowsApp, subtitle: HTMLElement): boolean {
+  if (host.isEditingLayout) {
+    if (subtitle.querySelector("#btn-filter-active")) return false;
+    const text = tr3(
+      "拖动卡片调整顺序，右键卡片可改大小",
+      "拖曳卡片調整順序，右鍵卡片可改大小",
+      "Drag to reorder, right-click a card to resize",
+    );
+    if (subtitle.textContent !== text) subtitle.textContent = text;
+    return true;
+  }
+  const parts = host.classicStatusSummaryParts;
+  if (!parts.isInteractive) {
+    if (subtitle.querySelector("#btn-filter-active")) return false;
+    if (subtitle.textContent !== parts.summary) subtitle.textContent = parts.summary;
+    return true;
+  }
+  const btn = subtitle.querySelector<HTMLButtonElement>("#btn-filter-active");
+  if (!btn) return false;
+  const isSelected = host.listCut.kind === "active";
+  const ariaLabel = t("筛选开启中的设备（{summary}）", { summary: parts.summary });
+  const tooltip = isSelected
+    ? t("再次点击恢复显示全部设备")
+    : t("点击只看当前开启中的设备");
+  if (btn.textContent !== parts.summary) btn.textContent = parts.summary;
+  btn.classList.toggle("is-active", isSelected);
+  btn.setAttribute("aria-pressed", String(isSelected));
+  btn.setAttribute("aria-label", ariaLabel);
+  btn.setAttribute("title", tooltip);
+  let trailingEl = subtitle.querySelector<HTMLElement>(".cc-subtitle-trailing");
+  if (parts.trailing) {
+    if (!trailingEl) {
+      trailingEl = subtitle.ownerDocument.createElement("span");
+      trailingEl.className = "cc-subtitle-trailing";
+      subtitle.append(trailingEl);
+    }
+    if (trailingEl.textContent !== parts.trailing) trailingEl.textContent = parts.trailing;
+  } else {
+    trailingEl?.remove();
+  }
+  return true;
+}
+
 export function renderPanel(host: MenuMijiaWindowsApp): void {
   syncSensorHistoryHost(host);
   const isDemo = host.settings.connectionMode === "demo";
@@ -92,7 +160,7 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
                   </button>
                   ${isDemo ? `<span class="cc-mode-pill is-demo">${t("演示预览")}</span>` : ""}
                 </div>
-                <div class="cc-subtitle">${host.escapeHtml(host.isEditingLayout ? tr3("拖动卡片调整顺序，右键卡片可改大小", "拖曳卡片調整順序，右鍵卡片可改大小", "Drag to reorder, right-click a card to resize") : host.classicStatusSummaryText)}</div>
+                <div class="cc-subtitle">${renderStatusSubtitleHtml(host)}</div>
               </div>
             </div>
 

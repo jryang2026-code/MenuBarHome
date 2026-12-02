@@ -270,7 +270,7 @@ extension ClassicControlCenterPanel {
                     ForEach(0..<line.candidateCount, id: \.self) { index in
                         statusLineContent(line, candidate: index)
                     }
-                    Text(line.summary)
+                    activeSummaryFilterButton(line.summary)
                 }
             }
         }
@@ -283,7 +283,7 @@ extension ClassicControlCenterPanel {
     @ViewBuilder
     private func statusLineContent(_ line: PanelStatusLine, candidate: Int) -> some View {
         HStack(spacing: 0) {
-            Text(line.summary)
+            activeSummaryFilterButton(line.summary)
             switch line.trailing {
             case .stale:
                 Text(" · " + L10n.tr("可能过期", "Possibly stale"))
@@ -300,6 +300,20 @@ extension ClassicControlCenterPanel {
                 .panelHelp(L10n.tr("点击定位并展开温湿度折线", "Click to locate and expand sensor chart"))
             case nil:
                 EmptyView()
+            }
+        }
+    }
+
+    private func activeSummaryFilterButton(_ summary: String) -> some View {
+        ClassicActiveSummaryFilterButton(
+            summary: summary,
+            isSelected: store.listCut == .active
+        ) {
+            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                if search.isSearching {
+                    search.clear()
+                }
+                store.toggleActiveFilter()
             }
         }
     }
@@ -831,6 +845,20 @@ extension ClassicControlCenterPanel {
                     }
                 }
                 .padding(.top, 2)
+            } else if !store.devices.isEmpty, case .active = store.listCut {
+                Text(L10n.tr("当前没有开启中的设备", "No active devices"))
+                    .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(L10n.tr("再点一下顶部状态或切换「全部」查看所有设备", "Click the top status again or switch to All to see all devices"))
+                    .font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(L10n.tr("显示全部设备", "Show All Devices")) {
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                        _ = store.selectRoom(nil)
+                    }
+                }
+                .buttonStyle(ClassicPillActionButtonStyle())
             } else if case .disconnected = store.connectionStatus {
                 Text(
                     store.isDualSourceActive
@@ -1097,5 +1125,43 @@ extension ClassicControlCenterPanel {
 
     var statusFooterLabel: String {
         PanelConnectionStatusPresentation.resolve(store: store).text
+    }
+}
+
+private struct ClassicActiveSummaryFilterButton: View {
+    @Environment(\.effectiveReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    let summary: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(summary)
+                .font(.system(size: DesignTokens.TypeSize.caption, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Color.accentColor : (isHovered ? Color.primary : ClassicDesign.secondaryInk))
+                .padding(.horizontal, isSelected ? ClassicDesign.Space.s : 0)
+                .padding(.vertical, isSelected ? ClassicDesign.Space.xs : 0)
+                .background {
+                    if isSelected {
+                        Capsule(style: .continuous)
+                            .fill(Color.accentColor.opacity(0.12))
+                    }
+                }
+                .contentShape(Rectangle())
+                .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: isSelected)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityLabel(Text(L10n.format("筛选开启中的设备（%@）", "Filter active devices (%@)", summary)))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint(Text(isSelected
+            ? L10n.tr("再次点击恢复显示全部设备", "Click again to show all devices")
+            : L10n.tr("点击只看当前开启中的设备", "Click to show only active devices")))
+        .accessibilityIdentifier("status-active-filter-button")
+        .panelHelp(isSelected
+            ? L10n.tr("再次点击恢复显示全部设备", "Click again to show all devices")
+            : L10n.tr("点击只看当前开启中的设备", "Click to show only active devices"))
     }
 }

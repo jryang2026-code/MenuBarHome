@@ -54,6 +54,7 @@ import {
   type TileSize,
   PANEL_HEIGHTS,
   chosenSize,
+  hiddenDeviceIds,
   isDevicePinned,
   moveInOrder,
   parsePanelPlacement,
@@ -266,6 +267,12 @@ export class MenuMijiaWindowsApp {
     this.isRoomBrowseMenuOpen = false;
     this.isOfflineDrawerExpanded = false;
     this.listCut = { kind: "deviceKind", tag };
+  }
+
+  public toggleActiveFilter(): void {
+    this.isRoomBrowseMenuOpen = false;
+    this.isOfflineDrawerExpanded = false;
+    this.listCut = this.listCut.kind === "active" ? { kind: "all" } : { kind: "active" };
   }
 
   public kindTagFromDataset(value: string | undefined): DeviceKindTag | null {
@@ -906,7 +913,8 @@ export class MenuMijiaWindowsApp {
   }
 
   public get activeDeviceCount(): number {
-    return this.devices.filter((d) => isActiveDevice(d)).length;
+    const hiddenSet = new Set(hiddenDeviceIds(this.layout));
+    return this.devices.filter((d) => !hiddenSet.has(d.id) && isActiveDevice(d)).length;
   }
 
   private get onlineDeviceCount(): number {
@@ -1093,7 +1101,9 @@ export class MenuMijiaWindowsApp {
   }
 
   private allOffButtonText(count: number): string {
-    if (this.listCut.kind === "all") return t("全关 {count} 台", { count });
+    if (this.listCut.kind === "all" || this.listCut.kind === "active") {
+      return t("全关 {count} 台", { count });
+    }
     const scope =
       this.listCut.kind === "room"
         ? roomDisplayName(this.layout, this.listCut.roomId, this.listCut.roomName)
@@ -1706,14 +1716,22 @@ export class MenuMijiaWindowsApp {
     this.render();
   }
 
-  public get classicStatusSummaryText(): string {
+  public get classicStatusSummaryParts(): {
+    readonly summary: string;
+    readonly trailing: string;
+    readonly isInteractive: boolean;
+  } {
     if (this.settings.connectionMode === "xiaomiCloud" && this.isSyncingCloud && this.devices.length === 0) {
-      return t("正在从小米云端同步真实设备...");
+      return {
+        summary: t("正在从小米云端同步真实设备..."),
+        trailing: "",
+        isInteractive: false,
+      };
     }
     const activeCount = this.activeDeviceCount;
     const summary = activeCount > 0 ? t("{count} 台开启", { count: activeCount }) : t("全屋待机");
     if (this.valuesAreStale) {
-      return `${summary} · ${t("可能过期")}`;
+      return { summary, trailing: ` · ${t("可能过期")}`, isInteractive: true };
     }
     const reading = this.computedEnvironmentReadings[0] ?? null;
     if (reading) {
@@ -1722,15 +1740,24 @@ export class MenuMijiaWindowsApp {
       const temp = reading.temperature !== null ? `${formatTemperatureValue(reading.temperature, undefined, 1)}°` : "";
       const hum = reading.humidity !== null ? `${Math.round(reading.humidity)}%` : "";
       const sensorPart = [place, temp, hum].filter(Boolean).join(" ");
-      return sensorPart ? `${summary} · ${sensorPart}` : summary;
+      return { summary, trailing: sensorPart ? ` · ${sensorPart}` : "", isInteractive: true };
     }
     if (this.settings.connectionMode === "demo") {
-      return `${summary} · ${t("演示预览")}`;
+      return { summary, trailing: ` · ${t("演示预览")}`, isInteractive: true };
     }
     if (this.settings.connectionMode === "homeAssistant") {
-      return this.isSyncingCloud ? `${summary} · Home Assistant` : `${summary} · ${this.onlineDeviceCount} online`;
+      return {
+        summary,
+        trailing: this.isSyncingCloud ? " · Home Assistant" : ` · ${this.onlineDeviceCount} online`,
+        isInteractive: true,
+      };
     }
-    return summary;
+    return { summary, trailing: "", isInteractive: true };
+  }
+
+  public get classicStatusSummaryText(): string {
+    const parts = this.classicStatusSummaryParts;
+    return `${parts.summary}${parts.trailing}`;
   }
 
   public get effectiveAppearance(): "light" | "dark" {
@@ -1898,7 +1925,22 @@ export class MenuMijiaWindowsApp {
       `;
     }
 
-    if (this.devices.length > 0 && this.presentationDevices.length === 0 && (this.settings.hideOfflineDevices || this.listCut.kind === "deviceKind")) {
+    if (
+      this.devices.length > 0 &&
+      this.presentationDevices.length === 0 &&
+      (this.settings.hideOfflineDevices || this.listCut.kind === "deviceKind" || this.listCut.kind === "active")
+    ) {
+      if (this.listCut.kind === "active") {
+        return `
+          <div class="cc-empty-state" id="empty-active-devices">
+            <div class="cc-empty-title">${t("当前没有开启中的设备")}</div>
+            <div class="cc-empty-subtitle">${t("再点一下顶部状态或切换「全部」查看所有设备")}</div>
+            <div class="cc-empty-actions">
+              <button class="cc-btn-secondary" id="btn-show-all-devices">${t("显示全部设备")}</button>
+            </div>
+          </div>
+        `;
+      }
       const title = this.listCut.kind === "deviceKind"
         ? (this.settings.hideOfflineDevices ? t("这一类暂无通电在线的设备") : t("这一类暂无设备"))
         : t("该房间暂无通电在线的设备");
@@ -2277,7 +2319,7 @@ export class MenuMijiaWindowsApp {
         const active = strip.querySelector<HTMLElement>(".cc-room-pill.is-active");
         if (active) {
           strip.scrollLeft =
-            this.listCut.kind === "all" && !strip.classList.contains("cc-kind-scroll")
+            (this.listCut.kind === "all" || this.listCut.kind === "active") && !strip.classList.contains("cc-kind-scroll")
               ? 0
               : active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
         }

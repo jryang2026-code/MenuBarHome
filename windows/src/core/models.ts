@@ -950,7 +950,7 @@ export function isDeviceActiveOn(device: SmartDevice): boolean {
 
 /** GLOSSARY ActiveDevice: an open cover is not switched on, so it stays out of counts and summaries. */
 export function isActiveDevice(device: SmartDevice): boolean {
-  return !isRetainedOffline(device) && device.kind.kind !== "cover" && isDeviceActiveOn(device);
+  return device.kind.kind !== "cover" && isActiveForAllOff(device);
 }
 
 /**

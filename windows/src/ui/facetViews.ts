@@ -59,6 +59,7 @@ const state: MoreSettingsState = {
 function serializeListCut(cut: DeviceListCut): string {
   if (cut.kind === "all") return "all";
   if (cut.kind === "room") return `room:${cut.roomId}`;
+  if (cut.kind === "active") return "active";
   return `kind:${cut.tag}`;
 }
 
