@@ -684,7 +684,8 @@ public enum DeviceSynthesizer {
         }
         let sortedRooms = roomDict.values.sorted {
             if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
-            return $0.name < $1.name
+            if $0.name != $1.name { return $0.name < $1.name }
+            return $0.id < $1.id
         }
 
         // Sort devices: Online first -> Kind priority -> Room order -> Name

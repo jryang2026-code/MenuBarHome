@@ -114,7 +114,10 @@ public enum MiotSynthesizer {
 
             let room = roomByDid[record.did] ?? record.splitParentDid.flatMap { roomByDid[$0] }
             let roomName = DeviceSynthesizer.normalizeRoomName(room?.name ?? "")
-            let roomId = DeviceSynthesizer.normalizedRoomId(for: roomName, fallback: room.map { "mi_room_\($0.id)" } ?? "other")
+            // Keep raw `mi_room_<id>` fallbacks until all visible devices are synthesized so we
+            // only apply fixed room ids (`ke_ting`, `shu_fang`, …) when this account's current
+            // input has a single room id for that normalized room name (ADR-0008, #649).
+            let fallbackRoomId = room.map { "mi_room_\($0.id)" } ?? "other"
             let name = DeviceSynthesizer.cleanDeviceName(record.name, roomName: roomName, model: record.model)
 
             let plans = plans(for: record, spec: spec)
@@ -127,7 +130,7 @@ public enum MiotSynthesizer {
                 let device = SmartDevice(
                     id: record.did,
                     name: name,
-                    roomId: roomId,
+                    roomId: fallbackRoomId,
                     roomName: roomName,
                     model: record.model,
                     isOnline: record.isOnline,
@@ -155,7 +158,7 @@ public enum MiotSynthesizer {
                 let device = SmartDevice(
                     id: splitPerService ? trackID(record: record, siid: service.iid) : record.did,
                     name: splitPerService ? trackName(service: service, fallback: name) : name,
-                    roomId: roomId,
+                    roomId: fallbackRoomId,
                     roomName: roomName,
                     model: record.model,
                     isOnline: record.isOnline,
@@ -193,6 +196,27 @@ public enum MiotSynthesizer {
                 if !facets.isEmpty {
                     facetsByDevice[device.id] = facets
                 }
+            }
+        }
+
+        var roomIDsByName: [String: Set<String>] = [:]
+        for device in smartDevices {
+            guard !device.roomId.isEmpty,
+                  device.roomId != "other",
+                  device.roomId != "mi_room_",
+                  !DeviceDeduplicator.isRoomUnassigned(roomName: device.roomName) else { continue }
+            let key = DeviceIdentityNormalizer.normalizedRoomName(device.roomName)
+            guard !key.isEmpty else { continue }
+            roomIDsByName[key, default: []].insert(device.roomId)
+        }
+        let ambiguousRoomNames = Set(roomIDsByName.compactMap { $0.value.count >= 2 ? $0.key : nil })
+        for i in smartDevices.indices {
+            let key = DeviceIdentityNormalizer.normalizedRoomName(smartDevices[i].roomName)
+            if !ambiguousRoomNames.contains(key) {
+                smartDevices[i].roomId = DeviceSynthesizer.normalizedRoomId(
+                    for: smartDevices[i].roomName,
+                    fallback: smartDevices[i].roomId
+                )
             }
         }
 

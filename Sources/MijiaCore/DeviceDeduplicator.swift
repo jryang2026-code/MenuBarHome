@@ -263,8 +263,25 @@ public enum DeviceDeduplicator {
 
         var updatedCanonical = canonical
         var updatedRooms = rooms
+        var ambiguousRoomNames: Set<String> = []
+        if let xiaomiCloud {
+            var roomIDsByScope: [String: Set<String>] = [:]
+            func recordMiRoom(name: String, id: String) {
+                guard !id.isEmpty, !isRoomUnassigned(roomName: name) else { return }
+                let key = DeviceIdentityNormalizer.normalizedRoomName(name)
+                guard !key.isEmpty else { return }
+                let owner = MiAccountScope.owner(of: id)
+                let scopeKey = "\(owner.map { "acct:\($0)" } ?? "single")\0\(key)"
+                roomIDsByScope[scopeKey, default: []].insert(id)
+                if roomIDsByScope[scopeKey, default: []].count >= 2 {
+                    ambiguousRoomNames.insert(key)
+                }
+            }
+            for room in xiaomiCloud.rooms { recordMiRoom(name: room.name, id: room.id) }
+            for device in xiaomiCloud.devices { recordMiRoom(name: device.roomName, id: device.roomId) }
+        }
         for source in [homeAssistant, xiaomiCloud] {
-            for room in roomIdentities(in: source) {
+            for room in roomIdentities(in: source) where !ambiguousRoomNames.contains(room.key) {
                 if updatedRooms.idsByName[room.key] == nil {
                     updatedRooms.idsByName[room.key] = room.id
                 }
@@ -357,18 +374,30 @@ public enum DeviceDeduplicator {
 
             var merged = mergedDevice(for: card)
             let roomKey = DeviceIdentityNormalizer.normalizedRoomName(merged.roomName)
-            if updatedRooms.idsByName[roomKey] == nil {
-                updatedRooms.idsByName[roomKey] = merged.roomId
-            }
-            if updatedRooms.displayNames[roomKey] == nil {
-                updatedRooms.displayNames[roomKey] = DeviceSynthesizer.normalizeRoomName(merged.roomName)
-            }
-            if let id = updatedRooms.idsByName[roomKey],
-               !hasDistinctAccountScope(id, merged.roomId) {
-                merged.roomId = id
-            }
-            if let name = updatedRooms.displayNames[roomKey] {
-                merged.roomName = name
+            if !roomKey.isEmpty, ambiguousRoomNames.contains(roomKey) {
+                let miDev = card.winner.backend == .xiaomiCloud ? card.winner.device : card.other?.device
+                if let miDev {
+                    let miRoomKey = DeviceIdentityNormalizer.normalizedRoomName(miDev.roomName)
+                    if !miRoomKey.isEmpty, ambiguousRoomNames.contains(miRoomKey) {
+                        merged.roomId = miDev.roomId
+                        merged.roomName = miDev.roomName
+                    }
+                }
+                merged.roomName = DeviceSynthesizer.normalizeRoomName(merged.roomName)
+            } else if !roomKey.isEmpty {
+                if updatedRooms.idsByName[roomKey] == nil {
+                    updatedRooms.idsByName[roomKey] = merged.roomId
+                }
+                if updatedRooms.displayNames[roomKey] == nil {
+                    updatedRooms.displayNames[roomKey] = DeviceSynthesizer.normalizeRoomName(merged.roomName)
+                }
+                if let id = updatedRooms.idsByName[roomKey],
+                   !hasDistinctAccountScope(id, merged.roomId) {
+                    merged.roomId = id
+                }
+                if let name = updatedRooms.displayNames[roomKey] {
+                    merged.roomName = name
+                }
             }
 
             let canonicalDevice = SmartDevice(
@@ -409,7 +438,9 @@ public enum DeviceDeduplicator {
         var roomNameOrder: [String: Int] = [:]
         func registerRoom(_ rawName: String) {
             let key = DeviceIdentityNormalizer.normalizedRoomName(rawName)
-            let display = updatedRooms.displayNames[key] ?? DeviceSynthesizer.normalizeRoomName(rawName)
+            let display = ambiguousRoomNames.contains(key)
+                ? DeviceSynthesizer.normalizeRoomName(rawName)
+                : (updatedRooms.displayNames[key] ?? DeviceSynthesizer.normalizeRoomName(rawName))
             guard !display.isEmpty else { return }
             if roomNameOrder[display] == nil {
                 roomNameOrder[display] = roomNameOrder.count
@@ -814,7 +845,7 @@ public enum DeviceDeduplicator {
         value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private static func isRoomUnassigned(roomName: String) -> Bool {
+    static func isRoomUnassigned(roomName: String) -> Bool {
         let name = roomName.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty || name == "全屋" || name == "默认房间" || name == "未分配"
     }
