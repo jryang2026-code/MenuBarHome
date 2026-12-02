@@ -1,6 +1,7 @@
 import { resolveLanguage, type LanguagePreference } from "../core/i18n.js";
 import type { SmartDevice } from "../core/models.js";
 import { availableQuickActions } from "../core/quickActions.js";
+import { sharedSensorHistoryStore } from "../core/sensorHistory.js";
 import { getTemperatureUnit } from "../core/temperature.js";
 import { getDomMorphEpoch, hasMatchingDomShape, inputKeepsDraft, morphMatchingDom, parseSingleElement } from "./dom.js";
 import { syncLiquidGlassSlider } from "./liquidGlassSlider.js";
@@ -1328,6 +1329,21 @@ export class PanelRenderPipeline {
   }
 
   private deviceFastStateKey(host: MenuMijiaWindowsApp, device: SmartDevice, span: number): string {
+    let sensorHistoryKey: unknown = null;
+    if (device.kind.kind === "sensor") {
+      const store = sharedSensorHistoryStore();
+      const pts24 = store.points(device.id, "24h");
+      const has7d = store.points(device.id, "7d").some((pt) => pt.isObserved);
+      sensorHistoryKey = [
+        store.connectionScope,
+        has7d,
+        pts24.map((pt) =>
+          pt.isObserved
+            ? [pt.bucketStartMs, pt.temperature, pt.humidity, pt.pm25, pt.illuminance]
+            : null,
+        ),
+      ];
+    }
     return JSON.stringify([
       device,
       host.deviceFacets[device.id] ?? null,
@@ -1336,6 +1352,7 @@ export class PanelRenderPipeline {
       span,
       host.panelSearch.selectedDeviceId === device.id,
       device.kind.kind === "light" ? [...getUnsupportedLightEffects(host, device.id)].sort() : null,
+      sensorHistoryKey,
     ]);
   }
 
@@ -1481,6 +1498,7 @@ export class PanelRenderPipeline {
     ) {
       return false;
     }
+    syncSensorHistoryHost(host);
     const snap = this.captureDeviceStateFastSnapshot(host);
     if (!snap || snap.chromeKey !== this.lastFastChromeKey || snap.topologyKey !== this.lastFastTopologyKey) {
       return false;
@@ -1537,7 +1555,6 @@ export class PanelRenderPipeline {
       }
     }
 
-    syncSensorHistoryHost(host);
     for (const patch of dirtyPatches) {
       morphMatchingDom(patch.current, patch.desired);
       this.lastTileStateKeys.set(patch.id, patch.stateKey);

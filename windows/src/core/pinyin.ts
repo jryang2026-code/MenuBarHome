@@ -1,36 +1,45 @@
 const HAN_RE = /\p{Script=Han}/u;
 
-// Ordered by CLDR `zh-u-co-pinyin` collation; each entry marks the block start of one toneless syllable.
+// Ordered by CLDR `zh-u-co-pinyin` collation using GB2312 Level-1 anchors (plus 3 Level-2 fallbacks: 岑/诶/耨).
 const PINYIN_ANCHORS_RAW =
-  "a:吖|ai:哎|an:安|ang:肮|ao:凹|ba:丷|bai:挀|ban:扳|bang:邦|bao:勹|bei:卑|ben:奔|beng:伻|bi:屄|bian:边|biao:标|bie:憋|bin:汃|bing:冫|bo:癶|bu:卜|" +
-  "ca:擦|cai:偲|can:参|cang:仓|cao:撡|ce:冊|cen:嵾|ceng:噌|cha:叉|chai:芆|chan:辿|chang:伥|chao:抄|che:车|chen:抻|cheng:阷|chi:吃|chong:充|chou:抽|chu:出|chuai:揣|chuan:巛|chuang:刅|chui:吹|chun:旾|chuo:逴|ci:呲|cong:匆|cou:凑|cu:粗|cuan:汆|cui:崔|cun:邨|cuo:搓|" +
-  "da:咑|dai:呆|dan:丹|dang:当|dao:刀|de:嘚|den:扥|deng:灯|di:氐|dian:敁|diao:刁|die:爹|ding:丁|diu:丟|dong:东|dou:吺|du:厾|duan:偳|dui:垖|dun:吨|duo:多|" +
-  "e:妸|ei:诶|en:奀|er:儿|fa:发|fan:帆|fang:匚|fei:飞|fen:分|feng:丰|fo:仏|fou:紑|fu:夫|" +
-  "ga:旮|gai:侅|gan:甘|gang:冈|gao:皋|ge:戈|gei:给|gen:根|geng:刯|gong:工|gou:勾|gu:估|gua:瓜|guai:乖|guan:关|guang:光|gui:归|gun:丨|guo:呙|" +
-  "ha:哈|hai:咍|han:佄|hang:夯|hao:茠|he:诃|hei:黒|hen:拫|heng:亨|hong:叿|hou:齁|hu:乎|hua:花|huai:怀|huan:欢|huang:巟|hui:灰|hun:昏|huo:吙|" +
-  "ji:讥|jia:加|jian:戋|jiang:江|jiao:艽|jie:阶|jin:巾|jing:坕|jiong:冂|jiu:丩|ju:凥|juan:姢|jue:噘|jun:军|" +
-  "ka:咔|kai:开|kan:刊|kang:忼|kao:尻|ke:匼|kei:尅|ken:肎|keng:劥|kong:空|kou:抠|ku:刳|kua:夸|kuai:蒯|kuan:宽|kuang:匡|kui:亏|kun:坤|kuo:扩|" +
-  "la:垃|lai:来|lan:兰|lang:啷|lao:捞|le:仂|lei:雷|leng:唥|li:哩|lian:奁|liang:良|liao:撩|lie:毟|lin:拎|ling:伶|liu:溜|long:龙|lou:瞜|lu:噜|luan:娈|lue:掠|lun:抡|luo:啰|" +
-  "ma:妈|mai:埋|man:嫚|mang:牤|mao:猫|me:嚒|mei:坆|men:椚|meng:掹|mi:咪|mian:宀|miao:喵|mie:吀|min:民|ming:名|miu:谬|mo:摸|mou:哞|mu:毪|" +
-  "na:拏|nai:腉|nan:囡|nang:囔|nao:孬|ne:疒|nei:娞|nen:恁|ni:妮|nian:拈|niang:娘|niao:鸟|nie:捏|nin:囜|ning:宁|niu:妞|nong:农|nou:羺|nu:奴|nuan:奻|nue:疟|nuo:挪|" +
-  "o:噢|ou:讴|pa:妑|pai:拍|pan:眅|pang:乓|pao:抛|pei:呸|pen:喷|peng:匉|pi:丕|pian:囨|piao:剽|pie:氕|pin:姘|ping:乒|po:钋|pou:剖|pu:仆|" +
-  "qi:七|qia:掐|qian:千|qiang:呛|qiao:悄|qie:苆|qin:亲|qing:靑|qiong:卭|qiu:恷|qu:区|quan:奍|que:炔|qun:夋|" +
-  "ran:呥|rang:穣|rao:娆|re:惹|ren:人|reng:扔|ri:日|rong:戎|rou:禸|ru:嶿|ruan:堧|rui:桵|run:闰|ruo:捼|" +
-  "sa:仨|sai:毢|san:三|sang:桒|sao:掻|se:閪|sen:森|seng:僧|sha:杀|shai:筛|shan:山|shang:伤|shao:弰|she:奢|shen:申|sheng:升|shi:尸|shou:収|shu:书|shua:刷|shuai:衰|shuan:闩|shuang:双|shui:脽|shun:吮|shuo:说|si:厶|song:忪|sou:凁|su:苏|suan:狻|sui:夊|sun:孙|suo:唆|" +
-  "ta:他|tai:囼|tan:坍|tang:汤|tao:夲|te:忑|teng:熥|ti:剔|tian:天|tiao:旫|tie:帖|ting:厅|tong:炵|tou:偷|tu:凸|tuan:湍|tui:推|tun:吞|tuo:乇|" +
-  "wa:屲|wai:歪|wan:弯|wang:尢|wei:危|wen:昷|weng:翁|wo:挝|wu:乌|" +
-  "xi:夕|xia:呷|xian:仙|xiang:乡|xiao:灱|xie:些|xin:忄|xing:星|xiong:凶|xiu:休|xu:吁|xuan:吅|xue:疶|xun:坃|" +
-  "ya:丫|yan:恹|yang:央|yao:幺|ye:倻|yi:一|yin:囙|ying:应|yo:哟|yong:佣|you:优|yu:込|yuan:囦|yue:曰|yun:晕|" +
-  "za:帀|zai:災|zan:兂|zang:匨|zao:傮|ze:则|zei:贼|zen:怎|zeng:増|zha:扎|zhai:夈|zhan:枬|zhang:张|zhao:佋|zhe:蜇|zhen:贞|zheng:凧|zhi:之|zhong:中|zhou:州|zhu:朱|zhua:抓|zhuai:跩|zhuan:专|zhuang:妆|zhui:隹|zhun:宒|zhuo:拙|zi:孜|zong:宗|zou:邹|zu:租|zuan:钻|zui:厜|zun:尊|zuo:嘬";
+  "a:阿|ai:哎|an:安|ang:肮|ao:凹|" +
+  "ba:八|bai:白|ban:扳|bang:邦|bao:包|bei:卑|ben:奔|beng:崩|bi:逼|bian:边|biao:标|bie:憋|bin:宾|bing:冰|bo:拨|bu:卜|" +
+  "ca:擦|cai:猜|can:参|cang:仓|cao:操|ce:册|cen:岑|ceng:层|cha:叉|chai:拆|chan:掺|chang:昌|chao:抄|che:车|chen:郴|cheng:称|chi:吃|chong:充|chou:抽|chu:出|chuai:揣|chuan:川|chuang:疮|chui:吹|chun:春|chuo:戳|ci:疵|cong:匆|cou:凑|cu:粗|cuan:蹿|cui:崔|cun:村|cuo:搓|" +
+  "da:搭|dai:呆|dan:丹|dang:当|dao:刀|de:得|deng:灯|di:低|dian:掂|diao:刁|die:爹|ding:丁|diu:丢|dong:东|dou:都|du:督|duan:端|dui:堆|dun:吨|duo:多|" +
+  "e:讹|ei:诶|en:恩|er:儿|" +
+  "fa:发|fan:帆|fang:方|fei:飞|fen:分|feng:丰|fou:否|fu:夫|" +
+  "ga:嘎|gai:该|gan:甘|gang:冈|gao:皋|ge:戈|gei:给|gen:根|geng:庚|gong:工|gou:勾|gu:估|gua:瓜|guai:乖|guan:关|guang:光|gui:归|gun:辊|guo:郭|" +
+  "ha:哈|hai:咳|han:酣|hang:夯|hao:毫|he:呵|hei:黑|hen:痕|heng:亨|hong:轰|hou:侯|hu:乎|hua:花|huai:怀|huan:欢|huang:荒|hui:灰|hun:昏|huo:豁|" +
+  "ji:讥|jia:加|jian:奸|jiang:江|jiao:交|jie:阶|jin:巾|jing:京|jiong:炯|jiu:纠|ju:居|juan:娟|jue:撅|jun:军|" +
+  "ka:咖|kai:开|kan:刊|kang:康|kao:考|ke:苛|ken:肯|keng:吭|kong:空|kou:抠|ku:枯|kua:夸|kuai:块|kuan:宽|kuang:匡|kui:亏|kun:坤|kuo:扩|" +
+  "la:垃|lai:来|lan:兰|lang:郎|lao:捞|le:乐|lei:雷|leng:棱|li:哩|lia:俩|lian:连|liang:良|liao:撩|lie:列|lin:拎|ling:伶|liu:溜|long:龙|lou:娄|lu:卢|luan:孪|lue:掠|lun:抡|luo:罗|" +
+  "ma:妈|mai:埋|man:蛮|mang:忙|mao:猫|me:么|mei:没|men:门|meng:萌|mi:眯|mian:眠|miao:苗|mie:灭|min:民|ming:名|miu:谬|mo:摸|mou:谋|mu:母|" +
+  "na:拿|nai:乃|nan:男|nang:囊|nao:挠|ne:呢|nei:馁|nen:嫩|neng:能|ni:妮|nian:拈|niang:娘|niao:鸟|nie:捏|nin:您|ning:宁|niu:牛|nong:农|nou:耨|nu:奴|nuan:暖|nue:疟|nuo:挪|" +
+  "o:哦|ou:欧|" +
+  "pa:趴|pai:拍|pan:潘|pang:乓|pao:抛|pei:呸|pen:喷|peng:抨|pi:批|pian:偏|piao:飘|pie:撇|pin:拼|ping:乒|po:坡|pou:剖|pu:仆|" +
+  "qi:七|qia:掐|qian:千|qiang:呛|qiao:悄|qie:且|qin:亲|qing:青|qiong:穷|qiu:丘|qu:区|quan:圈|que:炔|qun:裙|" +
+  "ran:然|rang:瓤|rao:饶|re:惹|ren:人|reng:扔|ri:日|rong:戎|rou:柔|ru:如|ruan:阮|rui:蕊|run:闰|ruo:若|" +
+  "sa:撒|sai:塞|san:三|sang:桑|sao:搔|se:色|sen:森|seng:僧|sha:杀|shai:筛|shan:山|shang:伤|shao:捎|she:奢|shen:申|sheng:升|shi:尸|shou:收|shu:书|shua:刷|shuai:衰|shuan:拴|shuang:双|shui:水|shun:吮|shuo:说|si:丝|song:松|sou:搜|su:苏|suan:酸|sui:虽|sun:孙|suo:唆|" +
+  "ta:他|tai:胎|tan:坍|tang:汤|tao:涛|te:特|teng:疼|ti:剔|tian:天|tiao:挑|tie:帖|ting:厅|tong:通|tou:偷|tu:凸|tuan:湍|tui:推|tun:吞|tuo:托|" +
+  "wa:哇|wai:歪|wan:弯|wang:汪|wei:危|wen:温|weng:翁|wo:挝|wu:乌|" +
+  "xi:夕|xia:虾|xian:仙|xiang:乡|xiao:宵|xie:些|xin:心|xing:星|xiong:凶|xiu:休|xu:吁|xuan:轩|xue:靴|xun:勋|" +
+  "ya:丫|yan:烟|yang:央|yao:妖|ye:掖|yi:一|yin:因|ying:应|yo:哟|yong:佣|you:优|yu:迂|yuan:冤|yue:曰|yun:晕|" +
+  "za:匝|zai:灾|zan:咱|zang:赃|zao:遭|ze:则|zei:贼|zen:怎|zeng:增|zha:扎|zhai:斋|zhan:沾|zhang:张|zhao:招|zhe:遮|zhen:贞|zheng:争|zhi:之|zhong:中|zhou:州|zhu:朱|zhua:抓|zhuai:拽|zhuan:专|zhuang:妆|zhui:追|zhun:谆|zhuo:拙|zi:孜|zong:宗|zou:邹|zu:租|zuan:钻|zui:嘴|zun:尊|zuo:昨";
 
 const PINYIN_EXCEPTIONS_RAW =
-  "a:嗄|ao:嚣艹|bai:呗|bao:剥|bei:陂|bin:頻|bo:泊簿啵趵|cha:刹嚓|chang:长長|chen:伧|cheng:樘|chi:郗|chuo:啜|cou:楱|cu:酢|" +
-  "di:地|dia:嗲|duo:沲|e:阏|er:佴|fan:蕃|fo:佛|gai:胲|gua:呱|guo:掴|hao:镐|hei:嗨|hu:鹄鹘|huan:還|hui:珲|huo:灬|" +
-  "jia:袷|jiao:嚼|jie:藉|jing:箐|ju:桔|jue:噱鳜|jun:隽|kan:凵|ke:课溘骒缂氪锞蚵|le:嘞|lia:俩|liang:靓|lu:偻|luo:跞|" +
-  "mian:黾|min:玟|miu:缪|mo:貉麼|mu:牟|neng:能|ng:嗯|nian:粘辗|nie:乜|pa:耙|pan:丬|pi:芘|piao:莩骠|pin:拚|pu:埔|" +
-  "qi:丌荠|qian:荨|qiao:峤|qie:茄慊|qin:覃|qiu:湫|shai:酾|shan:栅|shao:杓|shen:葚糁|sheng:晟|shui:谁|si:伺俟|" +
-  "ta:沓|tan:弹镡|tang:饧|tiao:调苕調|tou:钭|tun:囤|tuo:拓|wan:莞|wo:喔|wu:於|xi:郄歙|xian:铣|xiao:削|xu:圩|xun:窨|" +
-  "yan:剡阽|yao:铫|yi:仡荑|ying:荥|you:蝤|yuan:芫|yue:哕鑰|zai:仔|zhai:翟|zhen:溱|zhou:啁|zhua:爪|zhuang:幢|zhuo:琢|zi:茈|zui:咀";
+  "a:嗄|ao:嚣艹|bai:呗掰|bao:剥勹|bei:陂|bin:玢頻|bing:冫|bo:泊簿啵趵|ceng:噌|cha:刹嚓|chan:觇|chang:长伥長|chen:伧抻|cheng:柽樘|" +
+  "chi:郗|chuan:巛|chuo:啜踔|ci:呲|cou:楱|cu:酢|cuan:汆撺镩|da:耷哒嗒|di:地氐|dia:嗲|du:嘟|duo:沲|e:阏屙婀|er:佴|" +
+  "fan:蕃|fang:匚|fo:佛|fou:缶|ga:旮|gai:胲|gua:呱|gun:丨衮绲|guo:埚掴呙|han:顸蚶|hao:镐蒿薅嚆蚝|he:诃|hei:嗨|hu:鹄鹘|" +
+  "huan:還|huang:肓|hui:珲|huo:劐灬锪耠|jia:袷|jian:戋|jiao:嚼艽|jie:藉|jing:箐|jiong:冂迥炅扃|ju:桔|jue:噘噱鳜|jun:隽|ka:咔|" +
+  "kan:凵|kao:尻|ke:蚵|ku:刳|kuai:蒯|lang:啷|le:仂嘞|leng:塄|lian:奁|liang:靓|lie:咧|lu:偻撸噜|luan:娈|luo:跞|" +
+  "man:颟|mang:邙|meng:虻|mi:咪|mian:宀黾|miao:喵|mie:咩|min:玟|miu:缪|mo:貉麼|mou:侔哞眸|mu:牟毪|nan:囡|nang:囔|" +
+  "nao:孬呶|ne:讷疒|nen:恁|ng:嗯|nian:粘辗|nie:乜|niu:妞|o:噢|ou:讴|pa:耙|pan:丬|peng:怦|pi:丕芘|piao:剽莩骠缥|" +
+  "pie:氕|pin:拚姘|po:钋|pu:埔|qi:丌荠|qian:荨|qiao:峤|qie:茄慊|qin:覃|qiong:邛|qiu:湫|quan:悛|qun:逡|ran:蚺|" +
+  "rang:禳|rao:荛娆|rui:蕤|sa:仨挲|shai:酾|shan:栅|shao:杓|shen:葚糁|sheng:晟|shuan:闩|shui:谁氵|si:伺俟厶纟|song:忪|sou:嗖|" +
+  "suan:狻|ta:沓|tan:弹镡|tang:饧|te:忒忑|tiao:调佻苕調|tou:钭|tun:囤|tuo:拓乇|wan:莞|wang:尢|wo:喔|wu:於|xi:郄歙|" +
+  "xia:呷|xian:铣|xiao:削哓骁枭枵|xin:忄|xu:圩|xun:窨|yan:剡阽恹|yao:夭吆幺铫|yi:仡荑|ying:荥|you:蝤|yu:纡|yuan:芫鸢|yue:哕鑰|" +
+  "zai:仔|zan:簪糌|zhai:翟|zhao:钊|zhe:蜇|zhen:溱|zhou:啁|zhua:爪|zhuang:幢|zhui:隹|zhun:肫窀|zhuo:琢|zi:茈|zui:咀|" +
+  "zuo:嘬";
 
 const POLYPHONE_PHRASES_RAW =
   "重庆:chong qing|重慶:chong qing|重复:chong fu|重新:chong xin|重启:chong qi|重啟:chong qi|" +
@@ -81,13 +90,34 @@ let maxPhraseLen = 1;
 function ensureInitialized(): void {
   if (initialized) return;
   initialized = true;
+  try {
+    const candidate = new Intl.Collator("zh-u-co-pinyin");
+    if (candidate.compare("啊", "吧") < 0 && candidate.compare("吧", "擦") < 0 && candidate.compare("阿", "座") < 0) {
+      collator = candidate;
+    }
+  } catch {
+    collator = null;
+  }
+  const parsed: PinyinAnchor[] = [];
   for (const part of PINYIN_ANCHORS_RAW.split("|")) {
     const sep = part.indexOf(":");
     if (sep <= 0) continue;
     const py = part.slice(0, sep);
     const ch = part.slice(sep + 1);
-    anchors.push({ py, ch });
+    parsed.push({ py, ch });
     charMap.set(ch, py);
+  }
+  if (collator) {
+    for (let i = 0; i < parsed.length; i += 1) {
+      const cur = parsed[i]!;
+      const prev = anchors[anchors.length - 1];
+      const next = parsed[i + 1];
+      if (prev && collator.compare(prev.ch, cur.ch) >= 0) continue;
+      if (next && collator.compare(cur.ch, next.ch) >= 0) continue;
+      anchors.push(cur);
+    }
+  } else {
+    anchors.push(...parsed);
   }
   for (const part of PINYIN_EXCEPTIONS_RAW.split("|")) {
     const sep = part.indexOf(":");
@@ -101,14 +131,6 @@ function ensureInitialized(): void {
     const phrase = part.slice(0, sep);
     phraseMap.set(phrase, part.slice(sep + 1).split(" "));
     if (phrase.length > maxPhraseLen) maxPhraseLen = phrase.length;
-  }
-  try {
-    const candidate = new Intl.Collator("zh-u-co-pinyin");
-    if (candidate.compare("啊", "吧") < 0 && candidate.compare("吧", "擦") < 0 && candidate.compare("阿", "座") < 0) {
-      collator = candidate;
-    }
-  } catch {
-    collator = null;
   }
 }
 

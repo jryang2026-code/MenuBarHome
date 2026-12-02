@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 import { pinyin } from "../src/core/pinyin.js";
+import { sharedSensorHistoryStore } from "../src/core/sensorHistory.js";
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { patchCloudPresentation } from "../src/ui/cloudRefresh.js";
@@ -26,7 +28,43 @@ describe("Compact Pinyin Module", () => {
     assert.equal(pinyin("車庫門", { pattern: "first", toneType: "none" }), "c k m");
     assert.equal(pinyin("張", { toneType: "none" }), "zhang");
     assert.equal(pinyin("閱讀角", { toneType: "none" }), "yue du jiao");
+    assert.equal(pinyin("曲线灯", { toneType: "none" }), "qu xian deng");
+    assert.equal(pinyin("曲线灯", { pattern: "first", toneType: "none" }), "q x d");
+    assert.equal(pinyin("曲", { toneType: "none" }), "qu");
+    assert.equal(pinyin("取", { toneType: "none" }), "qu");
+    assert.equal(pinyin("去", { toneType: "none" }), "qu");
+    assert.equal(pinyin("雷", { toneType: "none" }), "lei");
+    assert.equal(pinyin("冷", { toneType: "none" }), "leng");
+    assert.equal(pinyin("棱", { toneType: "none" }), "leng");
+    assert.equal(pinyin("穷", { toneType: "none" }), "qiong");
+    assert.equal(pinyin("丘", { toneType: "none" }), "qiu");
+    assert.equal(pinyin("佛", { toneType: "none" }), "fo");
     assert.deepEqual(pinyin("Aqara 灯2", { toneType: "none", type: "array" }), ["A", "q", "a", "r", "a", " ", "deng", "2"]);
+  });
+
+  it("keeps PINYIN_ANCHORS_RAW strictly monotonic under Intl.Collator zh-u-co-pinyin", () => {
+    const source = readFileSync(new URL("../src/core/pinyin.ts", import.meta.url), "utf8");
+    const block = source.match(/const PINYIN_ANCHORS_RAW =([\s\S]*?);/);
+    assert.ok(block);
+    const joined = Array.from(block[1]!.matchAll(/"([^"]*)"/g), (m) => m[1]!).join("");
+    const entries = joined.split("|").map((part) => {
+      const sep = part.indexOf(":");
+      return { py: part.slice(0, sep), ch: part.slice(sep + 1) };
+    });
+    assert.ok(entries.length >= 390);
+    const collator = new Intl.Collator("zh-u-co-pinyin");
+    for (let i = 1; i < entries.length; i += 1) {
+      const prev = entries[i - 1]!;
+      const cur = entries[i]!;
+      assert.ok(
+        collator.compare(prev.ch, cur.ch) < 0,
+        `anchor order violated: ${prev.py}:${prev.ch} !< ${cur.py}:${cur.ch}`,
+      );
+      assert.ok(
+        prev.py.localeCompare(cur.py, "en") < 0,
+        `syllable alpha order violated: ${prev.py} !< ${cur.py}`,
+      );
+    }
   });
 });
 
@@ -161,5 +199,40 @@ describe("DOM Reconciler Fast-Path & Sliding Tab Indicator Cache", () => {
     app.render();
     const hasLightsOffAfter = Boolean(document.querySelector('[data-scene-cmd="quick:lightsOff"]'));
     assert.equal(hasLightsOffAfter, false);
+  });
+
+  it("refreshes sensor hover sparkline when sharedSensorHistoryStore updates without device state changing", () => {
+    app = new MenuMijiaWindowsApp(element("#app"));
+    app.isLongTailExpanded = true;
+    app.render();
+    const sensor = app.devices.find(
+      (d) =>
+        d.isOnline &&
+        d.kind.kind === "sensor" &&
+        d.kind.temperature !== null &&
+        document.querySelector(`[data-tile-id="${d.id}"]`),
+    );
+    assert.ok(sensor);
+    const selector = `[data-tile-id="${sensor.id}"] [data-sparkline-metric="temperature"] .cc-sensor-sparkline-range`;
+    const rangeBefore = element<HTMLElement>(selector).textContent ?? "";
+    assert.ok(rangeBefore.length > 0);
+    assert.equal(rangeBefore.includes("36.5"), false);
+
+    const origAbort = app.pipeline.eventScope.abort.bind(app.pipeline.eventScope);
+    let abortCalls = 0;
+    app.pipeline.eventScope.abort = () => {
+      abortCalls += 1;
+      origAbort();
+    };
+
+    sharedSensorHistoryStore().mergeCloudSamples(sensor.id, "24h", [
+      { timestamp: Date.now() - 2 * 3600_000, temperature: 36.5 },
+    ]);
+    app.render();
+
+    assert.equal(abortCalls, 0);
+    const rangeAfter = element<HTMLElement>(selector).textContent ?? "";
+    assert.notEqual(rangeAfter, rangeBefore);
+    assert.ok(rangeAfter.includes("36.5"), `expected updated sparkline range to include 36.5, got: ${rangeAfter}`);
   });
 });
