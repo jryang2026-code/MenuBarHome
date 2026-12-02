@@ -274,7 +274,7 @@ public actor MiotSpecStore: MiotSpecSource {
 
     private var typeByModel: [String: String]?
     private var resolvedTypeByModel: [String: String] = [:]
-    private var indexEvictionTask: Task<Void, Never>?
+    private var indexEvictionTask: (UUID, Task<Void, Never>)?
     private var indexTask: Task<([String: String], Bool), any Error>?
     private var specByType: [String: MiotDeviceSpec] = [:]
     private var translationsByType: [String: MiotSpecMultiLanguage] = [:]
@@ -398,21 +398,24 @@ public actor MiotSpecStore: MiotSpecSource {
     }
 
     private func scheduleTypeIndexEviction() {
-        indexEvictionTask?.cancel()
+        indexEvictionTask?.1.cancel()
         guard indexRetentionDuration > .zero else {
             typeByModel = nil
             indexEvictionTask = nil
             return
         }
+        let token = UUID()
         let retention = indexRetentionDuration
-        indexEvictionTask = Task { [weak self] in
+        let task = Task<Void, Never> { [weak self] in
             try? await Task.sleep(for: retention)
             guard !Task.isCancelled else { return }
-            await self?.clearRetainedTypeIndex()
+            await self?.clearRetainedTypeIndex(token: token)
         }
+        indexEvictionTask = (token, task)
     }
 
-    private func clearRetainedTypeIndex() {
+    func clearRetainedTypeIndex(token: UUID) {
+        guard indexEvictionTask?.0 == token else { return }
         typeByModel = nil
         indexEvictionTask = nil
     }

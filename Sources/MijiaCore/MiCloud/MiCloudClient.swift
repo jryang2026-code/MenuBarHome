@@ -406,10 +406,6 @@ public actor MiCloudClient: MiCloudAPI {
     /// Records ONLY the status code plus either the numeric JSON `code` field (when the body is a
     /// JSON object with a numeric `code`) or the body byte length — never body/message text,
     /// cookies, tokens, user ids, or request fields.
-    static func startsWithJSONObjectByte(_ data: Data) -> Bool {
-        data.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) == 0x7B
-    }
-
     static func formatHTTP426DiagnosticLog(statusCode: Int, body: Data) -> String {
         if startsWithJSONObjectByte(body),
            let decoded = try? JSONDecoder().decode(JSONValue.self, from: body),
@@ -420,6 +416,17 @@ public actor MiCloudClient: MiCloudAPI {
             return "Mi cloud HTTP \(statusCode) (code=\(formattedCode))"
         }
         return "Mi cloud HTTP \(statusCode) (bytes=\(body.count))"
+    }
+
+    static func startsWithJSONObjectByte(_ data: Data) -> Bool {
+        var slice = data[...]
+        if slice.count >= 3,
+           slice[slice.startIndex] == 0xEF,
+           slice[slice.index(after: slice.startIndex)] == 0xBB,
+           slice[slice.index(slice.startIndex, offsetBy: 2)] == 0xBF {
+            slice = slice.dropFirst(3)
+        }
+        return slice.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) == 0x7B
     }
 
     static func decodeResponse(_ body: Data, statusCode: Int, signedNonce: String) throws -> JSONValue {

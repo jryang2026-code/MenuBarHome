@@ -34,9 +34,17 @@ extension HomeStore {
     public var safetyAlertsRelyOnPolling: Bool {
         guard enableSafetyAlerts else { return false }
         guard SensorAlertKind.allCases.contains(where: { isSensorAlertEnabled($0) }) else { return false }
-        guard !devices.isEmpty else { return true }
+        guard !devices.isEmpty, !devices.allSatisfy(\.telemetryStale) else { return true }
         return devices.contains { device in
-            device.safetyObservations.contains { isSensorAlertEnabled($0.kind) }
+            if device.safetyObservations.contains(where: { isSensorAlertEnabled($0.kind) }) {
+                return true
+            }
+            if case .sensor(let spec) = device.kind,
+               !device.isOnline || device.telemetryStale
+                || (spec.observations.isEmpty && spec.temperature == nil && spec.humidity == nil) {
+                return true
+            }
+            return false
         }
     }
 

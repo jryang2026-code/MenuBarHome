@@ -146,8 +146,6 @@ struct SystemActivityMonitorTests {
         await gate.waitUntilParked()
         #expect(await gate.requestedDurations == [.seconds(600)])
 
-        // Stay awake past the DarkWake cap without interactive wake: dark-wake hold ends,
-        // while displayAsleep still keeps HA transport suspended to prevent display-off wakeups.
         clock.advance(by: .seconds(600))
         await gate.release()
 
@@ -156,7 +154,6 @@ struct SystemActivityMonitorTests {
         #expect(store.pollingContext.haTransportSuspended == true)
         #expect(store.pollingContext.systemActive == false)
 
-        // When display later wakes, HA transport resumes and queued .systemWake + .displayWake flush together.
         monitor.apply(.displayAsleep(false))
         try await awaitState {
             store.pollingContext.haTransportSuspended == false && store.pollingContext.systemActive == true

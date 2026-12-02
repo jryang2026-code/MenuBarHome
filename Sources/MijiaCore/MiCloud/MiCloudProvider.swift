@@ -998,13 +998,17 @@ public actor MiCloudProvider: HomeProvider {
             // Rooms first: they name the shared-home devices the unfiltered device list leaves out (#134).
             let outcome = try await performCloudCall { try await MiCloudDiscovery.rooms(api) }
             try ensurePollCurrent(expectedEpoch)
-            if outcome.error == nil {
-                if outcome.rooms != rooms { unresolvedRoomDids = [] }
-                rooms = outcome.rooms
-            }
+            let fetchedRooms = outcome.error == nil ? outcome.rooms : nil
             let roomsError = outcome.error
-            logger.info("Mi cloud rooms: \(self.rooms.count, privacy: .public), homes: \(Self.homeOptions(from: self.rooms).count, privacy: .public)")
-            try await refreshDeviceList(api, retryUnresolved: true, refreshScenes: false, expectedEpoch: expectedEpoch)
+            let loggedRooms = fetchedRooms ?? rooms
+            logger.info("Mi cloud rooms: \(loggedRooms.count, privacy: .public), homes: \(Self.homeOptions(from: loggedRooms).count, privacy: .public)")
+            try await refreshDeviceList(
+                api,
+                roomsOverride: fetchedRooms,
+                retryUnresolved: true,
+                refreshScenes: false,
+                expectedEpoch: expectedEpoch
+            )
             try ensurePollCurrent(expectedEpoch)
             if roomsError == nil {
                 try await refreshManualScenes(api)
@@ -1071,13 +1075,14 @@ public actor MiCloudProvider: HomeProvider {
 
     private func refreshDeviceList(
         _ api: any MiCloudAPI,
+        roomsOverride: [MiRoom]? = nil,
         retryUnresolved: Bool = false,
         refreshScenes: Bool = true,
         expectedEpoch: UInt64? = nil
     ) async throws {
         try ensurePollCurrent(expectedEpoch)
-        let currentRooms = rooms
-        let previousUnresolved = unresolvedRoomDids
+        let currentRooms = roomsOverride ?? rooms
+        let previousUnresolved = (roomsOverride != nil && roomsOverride != rooms) ? [] : unresolvedRoomDids
         let outcome = try await performCloudCall {
             try await MiCloudDiscovery.devices(
                 api,
@@ -1979,17 +1984,10 @@ public actor MiCloudProvider: HomeProvider {
         }
     }
 
-    private static let iso8601FormatterLock = NSLock()
-    nonisolated(unsafe) private static let iso8601Formatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
+    private static let iso8601Style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
     private static func iso8601String(from date: Date) -> String {
-        iso8601FormatterLock.withLock {
-            iso8601Formatter.string(from: date)
-        }
+        date.formatted(iso8601Style)
     }
 
     /// Successful reads replace cached values. A requested `door-state` that this round did not

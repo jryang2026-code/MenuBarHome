@@ -15,6 +15,7 @@ struct CorePerfWakeupTests {
     @Test("startsWithJSONObjectByte skips whitespace, accepts plain JSON objects, and skips Base64 RC4")
     func jsonObjectByteGuardAndDecodeResponse() throws {
         #expect(MiCloudClient.startsWithJSONObjectByte(Data("  \r\n\t{\"code\":0}".utf8)))
+        #expect(MiCloudClient.startsWithJSONObjectByte(Data([0xEF, 0xBB, 0xBF]) + Data(" {\"code\":-1}".utf8)))
         #expect(!MiCloudClient.startsWithJSONObjectByte(Data("aGVsbG8gd29ybGQ=".utf8)))
         #expect(!MiCloudClient.startsWithJSONObjectByte(Data("   ".utf8)))
 
@@ -25,6 +26,9 @@ struct CorePerfWakeupTests {
         #expect(decoded["ok"]?.boolValue == true)
         #expect(throws: MiCloudError.sessionExpired) {
             _ = try MiCloudClient.decodeResponse(Data(" \n {\"message\":\"token expired\"}".utf8), statusCode: 200, signedNonce: signed)
+        }
+        #expect(throws: MiCloudError.sessionExpired) {
+            _ = try MiCloudClient.decodeResponse(Data([0xEF, 0xBB, 0xBF]) + Data("{\"message\":\"token expired\"}".utf8), statusCode: 200, signedNonce: signed)
         }
     }
 
@@ -132,6 +136,72 @@ struct CorePerfWakeupTests {
         await provider.shutdown()
     }
 
+    @Test("HAWebSocketProvider never falls back to REST after post-send timeout or mid-flight suspend, and isolates reused reqIds across reconnects")
+    func haWebSocketPostSendNoDuplicateRestAndReqIdIsolation() async throws {
+        let restCounter = CounterBox(), socketCounter = CounterBox()
+        let firstSocket = ServiceCallTestSocket(), secondSocket = ServiceCallTestSocket()
+        let staleTimeoutGate = AsyncGate()
+        let timeoutCalls = CounterBox()
+        let provider = HAWebSocketProvider(baseURLString: "http://192.168.1.20:8123", token: "ha-tok", rediscover: { _ in [] }, allowsToken: { _ in true })
+        await provider.setTestSeams(
+            connectOverride: nil, reconnectSleep: { _ in },
+            webSocketFactory: { _ in socketCounter.next() == 1 ? firstSocket : secondSocket },
+            transportSleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            serviceCallTimeout: {
+                if timeoutCalls.next() == 1 {
+                    await staleTimeoutGate.wait()
+                } else {
+                    try? await Task.sleep(for: .seconds(3600))
+                }
+            },
+            restRequestOverride: { req in
+                _ = restCounter.next()
+                return (Data("[]".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+        var iter = provider.events().makeAsyncIterator()
+        while let ev = await iter.next() { if case .statusChanged(.connected) = ev { break } }
+
+        await firstSocket.setNextMode(.dropReply)
+        let inFlight = Task { try await provider.execute(.setSwitch(entityId: "button.bell", isOn: true)) }
+        await firstSocket.waitUntilCallServiceSent(count: 1)
+
+        var suspended = PollingContext(panelVisible: false, systemActive: false)
+        suspended.haTransportSuspended = true
+        await provider.setPollingContext(suspended)
+        await #expect(throws: HomeProviderError.self) { try await inFlight.value }
+        #expect(restCounter.value == 0)
+
+        await provider.setPollingContext(PollingContext(panelVisible: false, systemActive: true))
+        while let ev = await iter.next() { if case .statusChanged(.connected) = ev { break } }
+
+        let secondReplyGate = AsyncGate()
+        await secondSocket.setNextMode(.delayReply(secondReplyGate))
+        let secondCall = Task { try await provider.execute(.setSwitch(entityId: "switch.desk", isOn: true)) }
+        await secondSocket.waitUntilCallServiceSent(count: 1)
+        await staleTimeoutGate.open()
+        await secondReplyGate.open()
+        try await secondCall.value
+        #expect(restCounter.value == 0)
+
+        await secondSocket.setNextMode(.dropReply)
+        await provider.setTestSeams(
+            connectOverride: nil, reconnectSleep: { _ in },
+            webSocketFactory: { _ in secondSocket },
+            transportSleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            serviceCallTimeout: {},
+            restRequestOverride: { req in
+                _ = restCounter.next()
+                return (Data("[]".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+        await #expect(throws: HomeProviderError.self) {
+            try await provider.execute(.setSwitch(entityId: "button.bell", isOn: true))
+        }
+        #expect(restCounter.value == 0)
+        await provider.shutdown()
+    }
+
     @Test("HAWebSocketProvider stretches ping interval when closed, idle, or in Low Power Mode")
     func haWebSocketPingIntervalStretches() {
         let base = Date(timeIntervalSince1970: 1_000_000)
@@ -171,6 +241,12 @@ struct CorePerfWakeupTests {
         #expect(await store.hasRetainedTypeIndexForTesting == false)
         _ = try await store.spec(model: "acme.light.v1", specType: nil)
         #expect(indexCalls.value == 1)
+        let retainedStore = MiotSpecStore(transport: transport, cacheDirectory: dir, indexRetentionDuration: .seconds(60), maxCachedTranslations: 2)
+        _ = try await retainedStore.spec(model: "acme.light.v1", specType: nil)
+        #expect(await retainedStore.hasRetainedTypeIndexForTesting == true)
+        await retainedStore.clearRetainedTypeIndex(token: UUID())
+        #expect(await retainedStore.hasRetainedTypeIndexForTesting == true)
+
         for i in 1...4 {
             let urn = "urn:miot-spec-v2:device:light:0000A001:acme:\(i)"
             _ = try await store.spec(model: "acme.light.v\(i)", specType: urn)
@@ -180,16 +256,30 @@ struct CorePerfWakeupTests {
     }
 
     @MainActor
-    @Test("HomeStore unlocks idle polling decay when loaded home has no safety-alert sensors")
+    @Test("HomeStore preserves safety polling on SWR stale or offline sensors and unlocks decay without safety sensors")
     func pollingDecayUnlocksWithoutSafetySensors() async throws {
+        var staleLight = SmartDevice(id: "l1", name: "台灯", roomId: "r1", roomName: "书房", model: "yeelink.light.color4", isOnline: true, kind: .light(LightSpec(entityId: "light.l1", isOn: false)))
+        staleLight.telemetryStale = true
         let light = SmartDevice(id: "l1", name: "台灯", roomId: "r1", roomName: "书房", model: "yeelink.light.color4", isOnline: true, kind: .light(LightSpec(entityId: "light.l1", isOn: false)))
+        let tempSensor = SmartDevice(id: "t1", name: "温湿度", roomId: "r1", roomName: "书房", model: "lumi.sensor_ht.v1", isOnline: true, kind: .sensor(SensorSpec(temperature: 23.5, humidity: 50)))
+        let offlineSensor = SmartDevice(id: "s0", name: "水浸", roomId: "r1", roomName: "厨房", model: "lumi.sensor_wleak.aq1", isOnline: false, kind: .sensor(SensorSpec()))
         let leak = SmartDevice(id: "s1", name: "水浸", roomId: "r1", roomName: "厨房", model: "lumi.sensor_wleak.aq1", isOnline: true, kind: .sensor(SensorSpec(observations: [SensorObservation(sourceId: "s1:leak", kind: .leak, alarming: false)])))
-        let provider = MockHomeProvider(snapshot: SynthesizedHome(rooms: [RoomArea(id: "r1", name: "书房")], devices: [light], scenes: []))
+
+        let provider = MockHomeProvider(snapshot: SynthesizedHome(rooms: [RoomArea(id: "r1", name: "书房")], devices: [staleLight], scenes: []))
         let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
         try await store.waitForTestSnapshot()
-        #expect(store.enableSafetyAlerts && !store.safetyAlertsRelyOnPolling && !store.pollingContext.safetyAlertsRelyOnPolling)
-        await provider.updateSnapshot(SynthesizedHome(rooms: [RoomArea(id: "r1", name: "书房")], devices: [light, leak], scenes: []))
+        #expect(store.safetyAlertsRelyOnPolling && store.pollingContext.safetyAlertsRelyOnPolling)
+
+        await provider.updateSnapshot(SynthesizedHome(rooms: [RoomArea(id: "r1", name: "书房")], devices: [light, tempSensor], scenes: []))
         try await awaitState { store.devices.count == 2 }
+        #expect(store.enableSafetyAlerts && !store.safetyAlertsRelyOnPolling && !store.pollingContext.safetyAlertsRelyOnPolling)
+
+        await provider.updateSnapshot(SynthesizedHome(rooms: [RoomArea(id: "r1", name: "书房")], devices: [light, offlineSensor], scenes: []))
+        try await awaitState { store.devices.contains { $0.id == "s0" } }
+        #expect(store.safetyAlertsRelyOnPolling && store.pollingContext.safetyAlertsRelyOnPolling)
+
+        await provider.updateSnapshot(SynthesizedHome(rooms: [RoomArea(id: "r1", name: "书房")], devices: [light, leak], scenes: []))
+        try await awaitState { store.devices.contains { $0.id == "s1" } }
         #expect(store.safetyAlertsRelyOnPolling && store.pollingContext.safetyAlertsRelyOnPolling)
         await store.shutdown()
     }
@@ -203,12 +293,14 @@ private final class CounterBox: @unchecked Sendable {
 
 private final class ConcurrencyGate: @unchecked Sendable {
     private let lock = NSLock(); private let target: Int
-    private var inFlight = 0, released = false; private(set) var maxInFlight = 0, calls = 0
+    private var inFlight = 0, released = false, _maxInFlight = 0, _calls = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    var maxInFlight: Int { lock.withLock { _maxInFlight } }
+    var calls: Int { lock.withLock { _calls } }
     init(target: Int) { self.target = target }
     func enter() async {
         let toResume: [CheckedContinuation<Void, Never>]? = lock.withLock {
-            inFlight += 1; calls += 1; maxInFlight = max(maxInFlight, inFlight)
+            inFlight += 1; _calls += 1; _maxInFlight = max(_maxInFlight, inFlight)
             if inFlight == target { released = true; let p = waiters; waiters.removeAll(); return p }
             return released ? [] : nil
         }
@@ -241,13 +333,18 @@ private struct GatedRoomsMiCloudAPI: MiCloudAPI {
 }
 
 private actor ServiceCallTestSocket: HAWebSocketConnection {
-    enum Mode { case succeed, reject(code: String, message: String), throwTransport }
+    enum Mode { case succeed, reject(code: String, message: String), throwTransport, dropReply, delayReply(AsyncGate) }
     private var frames: [Data] = [Data(#"{"type":"auth_required"}"#.utf8), Data(#"{"type":"auth_ok"}"#.utf8)]
     private var waiter: CheckedContinuation<Data, Error>?; private var nextMode: Mode = .succeed
     private(set) var callServiceCommands: [String] = []
+    private var sendWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
     private let cancelBox = CounterBox()
     nonisolated var isCancelled: Bool { cancelBox.value > 0 }
     func setNextMode(_ mode: Mode) { nextMode = mode }
+    func waitUntilCallServiceSent(count: Int) async {
+        if callServiceCommands.count >= count { return }
+        await withCheckedContinuation { sendWaiters.append((count, $0)) }
+    }
     nonisolated func resume() {}
     nonisolated func cancel() { _ = cancelBox.next(); Task { await self.finishCancel() } }
 
@@ -259,11 +356,22 @@ private actor ServiceCallTestSocket: HAWebSocketConnection {
             enqueue(Data(#"{"id":\#(id),"type":"result","success":true,"result":\#(id == 5 ? "null" : "[]")}"#.utf8))
         } else if obj["type"] as? String == "call_service" {
             callServiceCommands.append(text)
+            let remaining = sendWaiters.filter { item in
+                if callServiceCommands.count >= item.0 { item.1.resume(); return false }
+                return true
+            }
+            sendWaiters = remaining
             let mode = nextMode; nextMode = .succeed
             switch mode {
             case .succeed: enqueue(Data(#"{"id":\#(id),"type":"result","success":true,"result":{}}"#.utf8))
             case .reject(let c, let m): enqueue(Data(#"{"id":\#(id),"type":"result","success":false,"error":{"code":"\#(c)","message":"\#(m)"}}"#.utf8))
             case .throwTransport: throw URLError(.networkConnectionLost)
+            case .dropReply: break
+            case .delayReply(let gate):
+                Task {
+                    await gate.wait()
+                    self.enqueue(Data(#"{"id":\#(id),"type":"result","success":true,"result":{}}"#.utf8))
+                }
             }
         }
     }

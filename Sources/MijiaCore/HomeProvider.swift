@@ -262,12 +262,13 @@ public actor HAWebSocketProvider: HomeProvider {
     private enum WSServiceCallOutcome: Sendable {
         case succeeded
         case rejected(statusCode: Int, message: String)
-        case transportFailed
+        case sendFailed
+        case disconnectedOrTimedOut
         case cancelled
     }
 
     private var pendingStreamRequests: [Int: CheckedContinuation<String?, Never>] = [:]
-    private var pendingServiceCalls: [Int: CheckedContinuation<WSServiceCallOutcome, Never>] = [:]
+    private var pendingServiceCalls: [Int: (UUID, CheckedContinuation<WSServiceCallOutcome, Never>)] = [:]
     private var startupReplies: [Int: [String: JSONValue]] = [:]
     private var startupWaiters: [Int: (UUID, CheckedContinuation<[String: JSONValue], Error>)] = [:]
     private var startupFailure: Error?
@@ -321,7 +322,7 @@ public actor HAWebSocketProvider: HomeProvider {
         try? await Task.sleep(for: .milliseconds(3500))
     }
     private var serviceCallTimeout: @Sendable () async -> Void = {
-        try? await Task.sleep(for: .seconds(5))
+        try? await Task.sleep(for: .seconds(30))
     }
     private var restRequestOverride: (@Sendable (URLRequest) async throws -> (Data, URLResponse))?
 
@@ -486,20 +487,20 @@ public actor HAWebSocketProvider: HomeProvider {
     private func failPendingServiceCalls() {
         let waiters = pendingServiceCalls.values
         pendingServiceCalls.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: .transportFailed)
+        for (_, waiter) in waiters {
+            waiter.resume(returning: .disconnectedOrTimedOut)
         }
     }
 
-    private func completeServiceCall(id: Int, outcome: WSServiceCallOutcome) {
-        if let waiter = pendingServiceCalls.removeValue(forKey: id) {
-            waiter.resume(returning: outcome)
-        }
+    private func completeServiceCall(id: Int, token: UUID? = nil, outcome: WSServiceCallOutcome) {
+        if let token, pendingServiceCalls[id]?.0 != token { return }
+        pendingServiceCalls.removeValue(forKey: id)?.1.resume(returning: outcome)
     }
 
-    private func expireServiceCall(id: Int) async {
+    private func expireServiceCall(id: Int, token: UUID) async {
         await serviceCallTimeout()
-        completeServiceCall(id: id, outcome: .transportFailed)
+        guard !Task.isCancelled else { return }
+        completeServiceCall(id: id, token: token, outcome: .disconnectedOrTimedOut)
     }
 
     static func pingInterval(for context: PollingContext, now: Date = Date()) -> Duration {
@@ -923,7 +924,7 @@ public actor HAWebSocketProvider: HomeProvider {
                         waiter.resume(returning: msg["result"]?["url"]?.stringValue)
                         continue
                     }
-                    if let waiter = pendingServiceCalls.removeValue(forKey: id) {
+                    if let (_, waiter) = pendingServiceCalls.removeValue(forKey: id) {
                         if msg["success"]?.boolValue == true {
                             waiter.resume(returning: .succeeded)
                         } else {
@@ -1132,8 +1133,6 @@ public actor HAWebSocketProvider: HomeProvider {
         }
     }
 
-    // MARK: - Command Execution via WebSocket call_service (REST fallback)
-
     private static func serviceCallErrorStatusCode(for code: String) -> Int {
         switch code {
         case "unauthorized": 401
@@ -1147,24 +1146,37 @@ public actor HAWebSocketProvider: HomeProvider {
         ws: any HAWebSocketConnection, domain: String, service: String, payload: [String: Any]
     ) async throws -> WSServiceCallOutcome {
         let reqId = allocateWebSocketMessageId()
+        let token = UUID()
         var frame: [String: Any] = ["id": reqId, "type": "call_service", "domain": domain, "service": service]
         if !payload.isEmpty { frame["service_data"] = payload }
         guard let text = String(data: try JSONSerialization.data(withJSONObject: frame), encoding: .utf8) else {
-            return .transportFailed
+            return .sendFailed
         }
-        let timeoutTask = Task { [weak self] in await self?.expireServiceCall(id: reqId) }
+        let timeoutTask = Task { [weak self] in await self?.expireServiceCall(id: reqId, token: token) }
         defer { timeoutTask.cancel() }
+        let sendTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                try await ws.send(text)
+            } catch {
+                guard !Task.isCancelled else { return }
+                await self?.completeServiceCall(id: reqId, token: token, outcome: .sendFailed)
+            }
+        }
+        defer { sendTask.cancel() }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
-                if Task.isCancelled { cont.resume(returning: .cancelled); return }
-                pendingServiceCalls[reqId] = cont
-                Task { [weak self] in
-                    do { try await ws.send(text) }
-                    catch { await self?.completeServiceCall(id: reqId, outcome: .transportFailed) }
+                if Task.isCancelled {
+                    sendTask.cancel()
+                    cont.resume(returning: .cancelled)
+                    return
                 }
+                pendingServiceCalls[reqId] = (token, cont)
             }
         } onCancel: {
-            Task { await self.completeServiceCall(id: reqId, outcome: .cancelled) }
+            sendTask.cancel()
+            timeoutTask.cancel()
+            Task { await self.completeServiceCall(id: reqId, token: token, outcome: .cancelled) }
         }
     }
 
@@ -1208,8 +1220,15 @@ public actor HAWebSocketProvider: HomeProvider {
                 throw HomeProviderError.serviceCallFailed(statusCode, message)
             case .cancelled:
                 throw CancellationError()
-            case .transportFailed:
+            case .disconnectedOrTimedOut:
+                throw HomeProviderError.networkError(
+                    L10n.tr("连接已断开或响应超时", "Connection closed or command timed out")
+                )
+            case .sendFailed:
                 try Task.checkCancellation()
+                guard !isShutDown, !pollingContext.haTransportSuspended else {
+                    throw HomeProviderError.networkError(L10n.tr("连接已关闭", "Connection is closed"))
+                }
                 guard requestBaseURL == baseURLString, requestToken == token else { throw CancellationError() }
                 guard allowsToken(baseURLString) else {
                     throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(baseURLString))
