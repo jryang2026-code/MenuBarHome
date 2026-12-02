@@ -1,4 +1,4 @@
-import { pinyin } from "pinyin-pro";
+import { pinyin } from "./pinyin.js";
 import { LocalIntentParser } from "./assistant.js";
 import { parseStateQuery } from "./assistant/stateQuery.js";
 import type { HomeScene, SmartDevice } from "./models.js";

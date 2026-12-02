@@ -1,5 +1,8 @@
 import { resolveLanguage, type LanguagePreference } from "../core/i18n.js";
-import { hasMatchingDomShape, inputKeepsDraft, morphMatchingDom, parseSingleElement } from "./dom.js";
+import type { SmartDevice } from "../core/models.js";
+import { availableQuickActions } from "../core/quickActions.js";
+import { getTemperatureUnit } from "../core/temperature.js";
+import { getDomMorphEpoch, hasMatchingDomShape, inputKeepsDraft, morphMatchingDom, parseSingleElement } from "./dom.js";
 import { syncLiquidGlassSlider } from "./liquidGlassSlider.js";
 import {
   APPLE_SPRINGS,
@@ -7,10 +10,20 @@ import {
   buildSpringSurfaceKeyframes,
   buildSpringTranslateKeyframes,
 } from "./motionSpring.js";
-import { renderPanel } from "./panelView.js";
+import { renderHomeSummaryRow, renderPanel } from "./panelView.js";
 import { syncPanelSelection } from "./panelKeyboard.js";
 import { syncSettingsSaveHint } from "./settingsEvents.js";
 import { captureSettingsDraft, restoreSettingsDraft } from "./settingsViews.js";
+import { buildPanelDeviceGridModel, renderLongTailBarHtml } from "./panelSplitTiles.js";
+import { scopedKey, spans } from "./panelPrefs.js";
+import { renderClassicUnifiedUpperStack } from "./activityStackView.js";
+import { resolveConnectionStatus } from "./connectionStatus.js";
+import { effectivePanelHomeTitle, isConnectionsAndDiagModalOpen } from "./connectionsAndDiagView.js";
+import { hasPendingUrlConfirmation, quickActionScopeDevices } from "./speechGuard.js";
+import { getUnsupportedLightEffects } from "./commandDispatch.js";
+import { readPanelQuickDrawerExpanded } from "./panelQuickDrawer.js";
+import { kindChips, showsKindRow } from "./listCut.js";
+import { syncSensorHistoryHost } from "./sensorHistoryView.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 
 export function prefersReducedMotion(): boolean {
@@ -487,13 +500,66 @@ function reconcileElementTree(
 
 const SLIDING_TAB_TRACK_SELECTOR = ".cc-room-scroll, .cc-kind-scroll, .cc-settings-tabs";
 
-export function syncSlidingTabIndicators(root: ParentNode): void {
+interface SlidingTrackCacheEntry {
+  key: string;
+  width: number | null;
+  dirty: boolean;
+}
+
+const slidingTrackCache = new WeakMap<HTMLElement, SlidingTrackCacheEntry>();
+const observedSlidingTracks = new WeakSet<HTMLElement>();
+let sharedTrackResizeObserver: ResizeObserver | null | undefined;
+
+function getTrackResizeObserver(): ResizeObserver | null {
+  if (sharedTrackResizeObserver !== undefined) return sharedTrackResizeObserver;
+  if (typeof ResizeObserver === "function") {
+    sharedTrackResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const cached = slidingTrackCache.get(entry.target as HTMLElement);
+        if (cached) {
+          const nextW = Math.round(entry.contentRect.width);
+          if (cached.width !== nextW) cached.dirty = true;
+        }
+      }
+    });
+  } else {
+    sharedTrackResizeObserver = null;
+  }
+  return sharedTrackResizeObserver;
+}
+
+function slidingTabSignature(el: Element): string {
+  const attr =
+    el.getAttribute("data-room-id") ??
+    el.getAttribute("data-room") ??
+    el.getAttribute("data-kind") ??
+    el.getAttribute("data-settings-tab") ??
+    "";
+  return `${attr}=${el.textContent?.trim() ?? ""}`;
+}
+
+function slidingTrackTabKey(track: HTMLElement, active: HTMLElement): string {
+  let tabSig = "";
+  const children = track.children;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i]!;
+    if (child.classList.contains("cc-tab-indicator")) continue;
+    tabSig += `|${slidingTabSignature(child)}`;
+  }
+  return `${slidingTabSignature(active)}::${tabSig}`;
+}
+
+export function syncSlidingTabIndicators(
+  root: ParentNode,
+  options?: { readonly force?: boolean },
+): void {
   const tracks: HTMLElement[] = [];
   if ("matches" in root && typeof root.matches === "function" && root.matches(SLIDING_TAB_TRACK_SELECTOR)) {
     tracks.push(root as HTMLElement);
   }
   tracks.push(...Array.from(root.querySelectorAll<HTMLElement>(SLIDING_TAB_TRACK_SELECTOR)));
   const doc = ("ownerDocument" in root ? root.ownerDocument : root) as Document | null;
+  const ro = getTrackResizeObserver();
   for (const track of new Set(tracks)) {
     if (doc && !track.querySelector(":scope > .cc-tab-indicator")) {
       const indicator = doc.createElement("span");
@@ -503,9 +569,25 @@ export function syncSlidingTabIndicators(root: ParentNode): void {
     }
     const active = track.querySelector<HTMLElement>(":scope > .is-active");
     if (!active) {
+      slidingTrackCache.delete(track);
       track.style.setProperty("--tab-x", "0px");
       track.style.setProperty("--tab-w", "0px");
       track.setAttribute("data-sliding-indicator", "none");
+      continue;
+    }
+    if (ro && !observedSlidingTracks.has(track)) {
+      observedSlidingTracks.add(track);
+      ro.observe(track);
+    }
+    const key = slidingTrackTabKey(track, active);
+    const cached = slidingTrackCache.get(track);
+    if (
+      cached &&
+      !cached.dirty &&
+      !options?.force &&
+      cached.key === key &&
+      (ro !== null || cached.width === track.clientWidth)
+    ) {
       continue;
     }
     let x = active.offsetLeft, w = active.offsetWidth;
@@ -519,6 +601,11 @@ export function syncSlidingTabIndicators(root: ParentNode): void {
     track.style.setProperty("--tab-x", `${Math.round(x * 100) / 100}px`);
     track.style.setProperty("--tab-w", `${Math.round(w * 100) / 100}px`);
     track.setAttribute("data-sliding-indicator", w > 0 ? "ready" : "pending");
+    if (w > 0) {
+      slidingTrackCache.set(track, { key, width: ro ? null : track.clientWidth, dirty: false });
+    } else {
+      slidingTrackCache.delete(track);
+    }
   }
 }
 
@@ -892,6 +979,13 @@ export class PanelRenderPipeline {
   private activeExpanderCleanups = new Map<string, () => void>();
   private rootCleanups = new Set<() => void>();
   private boundTriggerRoots = new WeakSet<HTMLElement>();
+  private lastFastChromeKey: string | null = null;
+  private lastFastTopologyKey: string | null = null;
+  private lastTileStateKeys = new Map<string, string>();
+  private lastFastHomeSummaryHtml: string | null = null;
+  private lastFastAllOffHtml: string | null = null;
+  private lastFastAllOffHelper: string | null = null;
+  private lastOwnedMorphEpoch = -1;
 
   public recordTriggerOrigin(trigger: Element | DOMRect | null | undefined): void {
     if (!trigger) return;
@@ -910,7 +1004,7 @@ export class PanelRenderPipeline {
       );
       if (target && root.contains(target)) this.recordTriggerOrigin(target);
     };
-    const ownerWin = root.ownerDocument?.defaultView, onResize = () => syncSlidingTabIndicators(root);
+    const ownerWin = root.ownerDocument?.defaultView, onResize = () => syncSlidingTabIndicators(root, { force: true });
     root.addEventListener("pointerdown", onTrigger, true);
     root.addEventListener("click", onTrigger, true);
     ownerWin?.addEventListener("resize", onResize);
@@ -1015,6 +1109,13 @@ export class PanelRenderPipeline {
     this.layerOriginRects.clear();
     this.lastTriggerCapture = null;
     this.hasRenderedOnce = false;
+    this.lastFastChromeKey = null;
+    this.lastFastTopologyKey = null;
+    this.lastTileStateKeys.clear();
+    this.lastFastHomeSummaryHtml = null;
+    this.lastFastAllOffHtml = null;
+    this.lastFastAllOffHelper = null;
+    this.lastOwnedMorphEpoch = -1;
     this.prevLayers = {
       activeSheet: null,
       expandedDeviceId: null,
@@ -1116,10 +1217,12 @@ export class PanelRenderPipeline {
 
     if (percent === null) {
       tile.classList.remove("is-dimming");
+      this.lastTileStateKeys.delete(deviceId);
       return;
     }
 
     tile.classList.add("is-dimming");
+    this.lastTileStateKeys.delete(deviceId);
     if (percent > 0) {
       if (!fillEl) {
         fillEl = tile.ownerDocument.createElement("span");
@@ -1224,6 +1327,299 @@ export class PanelRenderPipeline {
     void anim.finished.then(cleanup, cleanup);
   }
 
+  private deviceFastStateKey(host: MenuMijiaWindowsApp, device: SmartDevice, span: number): string {
+    return JSON.stringify([
+      device,
+      host.deviceFacets[device.id] ?? null,
+      host.waitingDeviceIds.has(device.id),
+      host.dimPreview?.id === device.id ? host.dimPreview.percent : null,
+      span,
+      host.panelSearch.selectedDeviceId === device.id,
+      device.kind.kind === "light" ? [...getUnsupportedLightEffects(host, device.id)].sort() : null,
+    ]);
+  }
+
+  private captureDeviceStateFastSnapshot(host: MenuMijiaWindowsApp): {
+    readonly chromeKey: string;
+    readonly topologyKey: string;
+    readonly homeSummaryHtml: string;
+    readonly allOffHtml: string;
+    readonly allOffHelper: string;
+    readonly longTailHtml: string;
+    readonly offlineSummary: string;
+    readonly renders: Array<{ readonly device: SmartDevice; readonly span: number; readonly index: number; readonly stateKey: string }>;
+  } | null {
+    if (
+      host.isEditingLayout ||
+      host.activeSheet !== "none" ||
+      host.expandedDeviceId !== null ||
+      host.cameraLive.activeLiveCameraId !== null ||
+      host.isHomeMenuOpen ||
+      host.ctxMenu !== null ||
+      host.prompt !== null ||
+      hasPendingUrlConfirmation(host) ||
+      isConnectionsAndDiagModalOpen(host) ||
+      host.isRoomBrowseMenuOpen ||
+      host.pointerIsDown ||
+      host.draggingId !== null ||
+      host.panelSearch.query.trim() !== "" ||
+      host.pendingDiffPreview !== null ||
+      host.pendingSuggestions.length > 0 ||
+      host.pendingHighRisk !== null ||
+      host.lastUndoAction !== null ||
+      host.replyBanner !== null ||
+      host.haConnectionError !== null ||
+      host.animateEntrance ||
+      this.activeGhostCleanups.size > 0 ||
+      this.activeExpanderCleanups.size > 0 ||
+      renderClassicUnifiedUpperStack(host) !== ""
+    ) {
+      return null;
+    }
+    const gridModel = buildPanelDeviceGridModel(host);
+    const longTailHtml = gridModel.showsLongTailBar
+      ? renderLongTailBarHtml(gridModel, host.isRoomBrowseMenuOpen, (v) => host.escapeHtml(v))
+      : "";
+    const renders: Array<{ readonly device: SmartDevice; readonly span: number; readonly index: number; readonly stateKey: string }> = [];
+    const topoParts: string[] = [
+      longTailHtml,
+      String(gridModel.offlineDevices.length),
+      String(gridModel.isOfflineDrawerExpanded),
+      gridModel.offlineSummary,
+    ];
+    let idx = 0;
+    for (const section of gridModel.onlineSections) {
+      const collapsed = host.layout.collapsed.includes(scopedKey(host.pageKey, section.id));
+      topoParts.push(`${section.id}:${section.title ?? ""}:${section.devices.length}:${collapsed ? 1 : 0}`);
+      if (collapsed) continue;
+      const spanMap = spans(section.devices, (d) => host.tileSize(d));
+      for (const device of section.devices) {
+        const span = spanMap.get(device.id) ?? 6;
+        topoParts.push(`${device.id}@${span}`);
+        renders.push({ device, span, index: idx++, stateKey: this.deviceFastStateKey(host, device, span) });
+      }
+    }
+    if (gridModel.isOfflineDrawerExpanded && gridModel.offlineDevices.length > 0) {
+      const offlineSpanMap = spans(gridModel.offlineDevices, (d) => host.tileSize(d));
+      for (const device of gridModel.offlineDevices) {
+        const span = offlineSpanMap.get(device.id) ?? 6;
+        topoParts.push(`off:${device.id}@${span}`);
+        renders.push({ device, span, index: idx++, stateKey: this.deviceFastStateKey(host, device, span) });
+      }
+    }
+    const kChips = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
+    const status = resolveConnectionStatus(host);
+    const allOffHtml = host.renderAllOffControl();
+    const allOffHelper = allOffHtml ? host.allOffHelperText() : "";
+    const homeSummaryHtml = renderHomeSummaryRow(host);
+    const quickActionKeys =
+      host.settings.showQuickActionsBar && host.settings.connectionMode !== "demo"
+        ? availableQuickActions(quickActionScopeDevices(host)).map((a) => `${a.id}:${a.tint}:${a.command}:${a.title}`)
+        : null;
+    const chromeKey = JSON.stringify([
+      host.settings.connectionMode,
+      host.effectiveAppearance,
+      host.settings.panelOpacity,
+      host.settings.isCompactGridMode,
+      host.settings.hideOfflineDevices,
+      host.settings.interfaceLanguage,
+      host.settings.showQuickActionsBar,
+      quickActionKeys,
+      host.settings.showHomeSummaryRow,
+      getTemperatureUnit(),
+      host.listCut,
+      readPanelQuickDrawerExpanded(),
+      host.isSyncingCloud,
+      host.availableUpdate?.version ?? "",
+      host.settings.miSession !== null,
+      host.isResolvingIntent,
+      host.cloudValuesStale,
+      host.lastMiCloudSyncFailed,
+      host.miSessionExpired,
+      host.connectionDetailsOpen,
+      effectivePanelHomeTitle(host),
+      host.roomOptions.map((r) => `${r.id}:${r.name}`),
+      kChips,
+      showsKindRow(kChips, host.listCut),
+      host.scenes.map((s) => `${s.id}:${s.name}`),
+      host.layout.hiddenDeviceIds ?? null,
+      host.layout.pinnedDeviceIds ?? null,
+      host.layout.aliases,
+      status.tone,
+      status.text,
+      status.action?.kind ?? "",
+      status.action?.label ?? "",
+      Boolean(allOffHtml),
+      Boolean(homeSummaryHtml),
+    ]);
+    return {
+      chromeKey,
+      topologyKey: topoParts.join("|"),
+      homeSummaryHtml,
+      allOffHtml,
+      allOffHelper,
+      longTailHtml,
+      offlineSummary: gridModel.offlineSummary,
+      renders,
+    };
+  }
+
+  private tryFastPatchDeviceStates(
+    host: MenuMijiaWindowsApp,
+    existingPopover: HTMLElement,
+    prev: LayerSnapshot,
+    next: LayerSnapshot,
+  ): boolean {
+    if (
+      !this.hasRenderedOnce ||
+      prev.activeSheet !== next.activeSheet ||
+      prev.expandedDeviceId !== next.expandedDeviceId ||
+      prev.isCameraOpen !== next.isCameraOpen ||
+      prev.isMenuOpen !== next.isMenuOpen ||
+      prev.isPromptOpen !== next.isPromptOpen ||
+      existingPopover.querySelector("#btn-all-off.is-holding, .cc-prompt, .cc-sheet, #conn-diag-modal") !== null
+    ) {
+      return false;
+    }
+    const snap = this.captureDeviceStateFastSnapshot(host);
+    if (!snap || snap.chromeKey !== this.lastFastChromeKey || snap.topologyKey !== this.lastFastTopologyKey) {
+      return false;
+    }
+    const domTiles = Array.from(
+      existingPopover.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])"),
+    );
+    if (domTiles.length !== snap.renders.length) return false;
+    const externalDomMutated = getDomMorphEpoch() !== this.lastOwnedMorphEpoch;
+    const dirtyPatches: Array<{ readonly current: HTMLElement; readonly desired: Element; readonly id: string; readonly stateKey: string }> = [];
+    for (let i = 0; i < snap.renders.length; i += 1) {
+      const entry = snap.renders[i]!;
+      const domTile = domTiles[i]!;
+      if ((domTile.dataset.tileId ?? "") !== entry.device.id) return false;
+      if (!externalDomMutated && this.lastTileStateKeys.get(entry.device.id) === entry.stateKey) continue;
+      const desired = parseSingleElement(host.renderDeviceTile(entry.device, entry.span, entry.index));
+      if (!desired || !hasMatchingDomShape(domTile, desired)) return false;
+      dirtyPatches.push({ current: domTile, desired, id: entry.device.id, stateKey: entry.stateKey });
+    }
+
+    let summaryPatch: { readonly current: HTMLElement; readonly desired: Element } | null = null;
+    if (externalDomMutated || snap.homeSummaryHtml !== this.lastFastHomeSummaryHtml) {
+      const currentSummary = existingPopover.querySelector<HTMLElement>("[data-home-summary-row]");
+      if (!snap.homeSummaryHtml) {
+        if (currentSummary) return false;
+      } else {
+        const desiredSummary = parseSingleElement(snap.homeSummaryHtml);
+        if (!currentSummary || !desiredSummary || !hasMatchingDomShape(currentSummary, desiredSummary)) return false;
+        summaryPatch = { current: currentSummary, desired: desiredSummary };
+      }
+    }
+
+    let allOffPatch: { readonly current: HTMLElement; readonly desired: Element } | null = null;
+    if (externalDomMutated || snap.allOffHtml !== this.lastFastAllOffHtml) {
+      const currentBtn = existingPopover.querySelector<HTMLElement>("#btn-all-off");
+      if (!snap.allOffHtml) {
+        if (currentBtn) return false;
+      } else {
+        const desiredBtn = parseSingleElement(snap.allOffHtml);
+        if (!currentBtn || !desiredBtn || !hasMatchingDomShape(currentBtn, desiredBtn)) return false;
+        allOffPatch = { current: currentBtn, desired: desiredBtn };
+      }
+    }
+
+    let longTailPatch: { readonly current: HTMLElement; readonly desired: Element } | null = null;
+    if (externalDomMutated) {
+      const currentLongTail = existingPopover.querySelector<HTMLElement>("[data-long-tail-bar]");
+      if (!snap.longTailHtml) {
+        if (currentLongTail) return false;
+      } else {
+        const desiredLongTail = parseSingleElement(snap.longTailHtml);
+        if (!currentLongTail || !desiredLongTail || !hasMatchingDomShape(currentLongTail, desiredLongTail)) return false;
+        longTailPatch = { current: currentLongTail, desired: desiredLongTail };
+      }
+    }
+
+    syncSensorHistoryHost(host);
+    for (const patch of dirtyPatches) {
+      morphMatchingDom(patch.current, patch.desired);
+      this.lastTileStateKeys.set(patch.id, patch.stateKey);
+    }
+    if (summaryPatch) morphMatchingDom(summaryPatch.current, summaryPatch.desired);
+    this.lastFastHomeSummaryHtml = snap.homeSummaryHtml;
+    if (allOffPatch) morphMatchingDom(allOffPatch.current, allOffPatch.desired);
+    this.lastFastAllOffHtml = snap.allOffHtml;
+    if (longTailPatch) morphMatchingDom(longTailPatch.current, longTailPatch.desired);
+    if (externalDomMutated) {
+      const domOfflineSummary = existingPopover.querySelector<HTMLElement>(".cc-offline-drawer-summary");
+      if (domOfflineSummary && domOfflineSummary.textContent !== snap.offlineSummary) {
+        domOfflineSummary.textContent = snap.offlineSummary;
+      }
+    }
+    if (externalDomMutated || snap.allOffHelper !== this.lastFastAllOffHelper) {
+      const stack = existingPopover.querySelector<HTMLElement>(".cc-all-off-stack");
+      const caption = stack?.querySelector<HTMLElement>(".cc-all-off-caption");
+      if (snap.allOffHelper) {
+        if (caption) caption.textContent = snap.allOffHelper;
+        else if (stack) {
+          const span = stack.ownerDocument.createElement("span");
+          span.className = "cc-all-off-caption";
+          span.textContent = snap.allOffHelper;
+          stack.append(span);
+        }
+      } else {
+        caption?.remove();
+      }
+      this.lastFastAllOffHelper = snap.allOffHelper;
+    }
+
+    const subtitle = existingPopover.querySelector<HTMLElement>(".cc-subtitle");
+    if (subtitle && subtitle.textContent !== host.classicStatusSummaryText) {
+      subtitle.textContent = host.classicStatusSummaryText;
+    }
+    existingPopover
+      .querySelector<HTMLElement>(".cc-home-badge")
+      ?.classList.toggle("is-active", host.activeDeviceCount > 0);
+    syncPanelSelection(host);
+
+    const ownerWin = (host.root.ownerDocument?.defaultView ?? window) as Window & typeof globalThis;
+    if (host.poppedDeviceId && !prefersReducedMotion() && hasActiveWebAnimations(ownerWin)) {
+      const escapedId = host.poppedDeviceId.replace(/"/g, '\\"');
+      existingPopover
+        .querySelector<HTMLElement>(`[data-tile-id="${escapedId}"]:not([data-exit-ghost]) .cc-tile-orb`)
+        ?.animate?.(buildOrbBounceKeyframes(APPLE_SPRINGS.orbBounce), {
+          duration: APPLE_SPRINGS.orbBounce.durationMs,
+          easing: SURFACE_MOTION.linearEasing,
+        });
+    }
+
+    this.lastOwnedMorphEpoch = getDomMorphEpoch();
+    host.pendingCloudRender = false;
+    host.poppedDeviceId = null;
+    this.prevLayers = next;
+    return true;
+  }
+
+  private recordFastPathBaseline(host: MenuMijiaWindowsApp): void {
+    this.lastOwnedMorphEpoch = getDomMorphEpoch();
+    const snap = this.captureDeviceStateFastSnapshot(host);
+    if (!snap) {
+      this.lastFastChromeKey = null;
+      this.lastFastTopologyKey = null;
+      this.lastTileStateKeys.clear();
+      this.lastFastHomeSummaryHtml = null;
+      this.lastFastAllOffHtml = null;
+      this.lastFastAllOffHelper = null;
+      return;
+    }
+    this.lastFastChromeKey = snap.chromeKey;
+    this.lastFastTopologyKey = snap.topologyKey;
+    this.lastFastHomeSummaryHtml = snap.homeSummaryHtml;
+    this.lastFastAllOffHtml = snap.allOffHtml;
+    this.lastFastAllOffHelper = snap.allOffHelper;
+    this.lastTileStateKeys.clear();
+    for (const entry of snap.renders) {
+      this.lastTileStateKeys.set(entry.device.id, entry.stateKey);
+    }
+  }
+
   public commitRender(host: MenuMijiaWindowsApp): void {
     if (host.panelSearch.isComposing) {
       if (
@@ -1242,6 +1638,9 @@ export class PanelRenderPipeline {
     const next = this.snapshotLayers(host);
     this.ensureRootListeners(host.root);
     const existingPopover = host.root.querySelector<HTMLElement>(":scope > .cc-popover");
+    if (existingPopover && this.tryFastPatchDeviceStates(host, existingPopover, prev, next)) {
+      return;
+    }
     const activeEl = host.root.ownerDocument.activeElement;
     const triggerSelector = selectorForTriggerElement(activeEl, host.root);
 
@@ -1580,5 +1979,6 @@ export class PanelRenderPipeline {
     host.applyDragOffset();
     host.animateEntrance = false;
     host.poppedDeviceId = null;
+    this.recordFastPathBaseline(host);
   }
 }

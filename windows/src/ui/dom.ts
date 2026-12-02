@@ -1,3 +1,10 @@
+let domMorphEpoch = 0;
+let domMorphDepth = 0;
+
+export function getDomMorphEpoch(): number {
+  return domMorphEpoch;
+}
+
 export function parseSingleElement(html: string): Element | null {
   const template = document.createElement("template");
   template.innerHTML = html.trim();
@@ -10,89 +17,106 @@ export function hasMatchingDomShape(current: Node, desired: Node): boolean {
   if (current.nodeType !== 1) return current.isEqualNode(desired);
   const currentElement = current as Element;
   const desiredElement = desired as Element;
-  if (currentElement.tagName.toUpperCase() !== desiredElement.tagName.toUpperCase()) return false;
-  if (currentElement.tagName.toUpperCase() === "SVG") return true;
-  const currentChildren = Array.from(current.childNodes);
-  const desiredChildren = Array.from(desired.childNodes);
-  if (currentChildren.length !== desiredChildren.length) return false;
-  return currentChildren.every((child, index) => hasMatchingDomShape(child, desiredChildren[index]!));
+  const currentTag = currentElement.tagName.toUpperCase();
+  if (currentTag !== desiredElement.tagName.toUpperCase()) return false;
+  if (currentTag === "SVG") return true;
+  const currentChildren = current.childNodes;
+  const desiredChildren = desired.childNodes;
+  const len = currentChildren.length;
+  if (len !== desiredChildren.length) return false;
+  for (let i = 0; i < len; i += 1) {
+    if (!hasMatchingDomShape(currentChildren[i]!, desiredChildren[i]!)) return false;
+  }
+  return true;
 }
 
 export function morphMatchingDom(current: Node, desired: Node): void {
-  if (current.nodeType === 3) {
-    if (current.nodeValue !== desired.nodeValue) current.nodeValue = desired.nodeValue;
-    return;
-  }
-  if (current.nodeType !== 1) return;
-  const currentElement = current as Element;
-  const desiredElement = desired as Element;
-  const tag = currentElement.tagName.toUpperCase();
-  const isDraftOwner =
-    currentElement === currentElement.ownerDocument.activeElement &&
-    (tag === "INPUT" || tag === "TEXTAREA") &&
-    inputKeepsDraft(currentElement as HTMLInputElement | HTMLTextAreaElement);
-  for (const attr of Array.from(currentElement.attributes)) {
-    if (attr.name === "value" && isDraftOwner) continue;
-    if (!desiredElement.hasAttribute(attr.name)) currentElement.removeAttribute(attr.name);
-  }
-  for (const attr of Array.from(desiredElement.attributes)) {
-    if (attr.name === "value" && isDraftOwner) continue;
-    if (currentElement.getAttribute(attr.name) !== attr.value) {
-      currentElement.setAttribute(attr.name, attr.value);
+  domMorphDepth += 1;
+  if (domMorphDepth === 1) domMorphEpoch += 1;
+  try {
+    if (current.nodeType === 3) {
+      if (current.nodeValue !== desired.nodeValue) current.nodeValue = desired.nodeValue;
+      return;
     }
-  }
-  if (tag === "SVG") {
-    if (currentElement.innerHTML !== desiredElement.innerHTML) {
-      currentElement.innerHTML = desiredElement.innerHTML;
+    if (current.nodeType !== 1) return;
+    const currentElement = current as Element;
+    const desiredElement = desired as Element;
+    const tag = currentElement.tagName.toUpperCase();
+    const isDraftOwner =
+      currentElement === currentElement.ownerDocument.activeElement &&
+      (tag === "INPUT" || tag === "TEXTAREA") &&
+      inputKeepsDraft(currentElement as HTMLInputElement | HTMLTextAreaElement);
+    const currentAttrs = currentElement.attributes;
+    for (let i = currentAttrs.length - 1; i >= 0; i -= 1) {
+      const attr = currentAttrs[i]!;
+      if (attr.name === "value" && isDraftOwner) continue;
+      if (!desiredElement.hasAttribute(attr.name)) currentElement.removeAttribute(attr.name);
     }
-    return;
-  }
-  if (tag === "INPUT") {
-    const currentInput = currentElement as HTMLInputElement;
-    const desiredInput = desiredElement as HTMLInputElement;
-    if (!isDraftOwner && currentInput.value !== desiredInput.value) {
-      currentInput.value = desiredInput.value;
+    const desiredAttrs = desiredElement.attributes;
+    for (let i = 0; i < desiredAttrs.length; i += 1) {
+      const attr = desiredAttrs[i]!;
+      if (attr.name === "value" && isDraftOwner) continue;
+      if (currentElement.getAttribute(attr.name) !== attr.value) {
+        currentElement.setAttribute(attr.name, attr.value);
+      }
     }
-    if (currentInput.checked !== desiredInput.checked) {
-      currentInput.checked = desiredInput.checked;
+    if (tag === "SVG") {
+      if (currentElement.innerHTML !== desiredElement.innerHTML) {
+        currentElement.innerHTML = desiredElement.innerHTML;
+      }
+      return;
     }
-    if (currentInput.disabled !== desiredInput.disabled) {
-      currentInput.disabled = desiredInput.disabled;
+    if (tag === "INPUT") {
+      const currentInput = currentElement as HTMLInputElement;
+      const desiredInput = desiredElement as HTMLInputElement;
+      if (!isDraftOwner && currentInput.value !== desiredInput.value) {
+        currentInput.value = desiredInput.value;
+      }
+      if (currentInput.checked !== desiredInput.checked) {
+        currentInput.checked = desiredInput.checked;
+      }
+      if (currentInput.disabled !== desiredInput.disabled) {
+        currentInput.disabled = desiredInput.disabled;
+      }
+    } else if (tag === "TEXTAREA") {
+      const currentText = currentElement as HTMLTextAreaElement;
+      const desiredText = desiredElement as HTMLTextAreaElement;
+      if (!isDraftOwner && currentText.value !== desiredText.value) {
+        currentText.value = desiredText.value;
+      }
+      if (currentText.disabled !== desiredText.disabled) {
+        currentText.disabled = desiredText.disabled;
+      }
+    } else if (tag === "SELECT") {
+      const currentSelect = currentElement as HTMLSelectElement;
+      const desiredSelect = desiredElement as HTMLSelectElement;
+      if (currentSelect.disabled !== desiredSelect.disabled) {
+        currentSelect.disabled = desiredSelect.disabled;
+      }
+    } else if (tag === "DETAILS") {
+      const currentDetails = currentElement as HTMLDetailsElement;
+      const desiredDetails = desiredElement as HTMLDetailsElement;
+      if (currentDetails.open !== desiredDetails.open) {
+        currentDetails.open = desiredDetails.open;
+      }
     }
-  } else if (tag === "TEXTAREA") {
-    const currentText = currentElement as HTMLTextAreaElement;
-    const desiredText = desiredElement as HTMLTextAreaElement;
-    if (!isDraftOwner && currentText.value !== desiredText.value) {
-      currentText.value = desiredText.value;
+    const currentChildren = current.childNodes;
+    const desiredChildren = desired.childNodes;
+    for (let i = 0; i < currentChildren.length; i += 1) {
+      morphMatchingDom(currentChildren[i]!, desiredChildren[i]!);
     }
-    if (currentText.disabled !== desiredText.disabled) {
-      currentText.disabled = desiredText.disabled;
+    if (tag === "SELECT") {
+      const currentSelect = currentElement as HTMLSelectElement;
+      const desiredSelect = desiredElement as HTMLSelectElement;
+      if (currentSelect.value !== desiredSelect.value) {
+        currentSelect.value = desiredSelect.value;
+      }
+      if (currentSelect.selectedIndex !== desiredSelect.selectedIndex && desiredSelect.selectedIndex >= 0) {
+        currentSelect.selectedIndex = desiredSelect.selectedIndex;
+      }
     }
-  } else if (tag === "SELECT") {
-    const currentSelect = currentElement as HTMLSelectElement;
-    const desiredSelect = desiredElement as HTMLSelectElement;
-    if (currentSelect.disabled !== desiredSelect.disabled) {
-      currentSelect.disabled = desiredSelect.disabled;
-    }
-  } else if (tag === "DETAILS") {
-    const currentDetails = currentElement as HTMLDetailsElement;
-    const desiredDetails = desiredElement as HTMLDetailsElement;
-    if (currentDetails.open !== desiredDetails.open) {
-      currentDetails.open = desiredDetails.open;
-    }
-  }
-  const currentChildren = Array.from(current.childNodes);
-  const desiredChildren = Array.from(desired.childNodes);
-  currentChildren.forEach((child, index) => morphMatchingDom(child, desiredChildren[index]!));
-  if (tag === "SELECT") {
-    const currentSelect = currentElement as HTMLSelectElement;
-    const desiredSelect = desiredElement as HTMLSelectElement;
-    if (currentSelect.value !== desiredSelect.value) {
-      currentSelect.value = desiredSelect.value;
-    }
-    if (currentSelect.selectedIndex !== desiredSelect.selectedIndex && desiredSelect.selectedIndex >= 0) {
-      currentSelect.selectedIndex = desiredSelect.selectedIndex;
-    }
+  } finally {
+    domMorphDepth -= 1;
   }
 }
 
