@@ -535,6 +535,12 @@ struct LocalLightGroupTests {
         #expect(Set(store.visibleDevices.map(\.id)) == [l1.id, l2.id, l3.id])
         store.setLocalLightGroupHideMembers(crossRoomGroup.id, hideMembers: true)
 
+        // Active-only filter shows active groups and hides groups with all members off.
+        store.toggleActiveFilter()
+        #expect(store.visibleLocalLightGroups.map(\.id) == [crossRoomGroup.id])
+        #expect(Set(store.visibleDevices.map(\.id)) == [l3.id])
+        store.toggleActiveFilter()
+
         // turnAllOff writes once per real device (3 commands), never targeting localgroup:*.
         let allOffTask = store.turnAllOff()
         store.pauseUndoBannerCountdown()

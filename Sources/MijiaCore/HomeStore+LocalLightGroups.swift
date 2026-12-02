@@ -28,6 +28,7 @@ extension HomeStore {
             case .all, .kind(.light): return true
             case .kind: return false
             case .room(let roomId): return state.sharedRoomId == roomId
+            case .active: return state.isAvailable && state.isOn
             }
         }
     }
