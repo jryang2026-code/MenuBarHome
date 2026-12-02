@@ -27,6 +27,8 @@ public enum ViewPreferenceKeys {
     public static let pinnedDeviceSources = "dual_source_pinned_sources_v1"
     /// #104: wall switches the user marked as ordinary lights («这其实是灯»).
     public static let switchesMarkedAsLights = "switches_marked_as_lights"
+    /// User-made local virtual light groups keyed by canonical device IDs.
+    public static let localLightGroups = "local_light_groups_v1"
     /// Canonical card id → orphaned source ids already merged onto it (#24), stored as flat
     /// `canonical\u{1F}orphan` strings so a relaunch reads exactly what was written. Bookkeeping only:
     /// it is not a preference and stays out of `referencedIDs`.
@@ -85,6 +87,11 @@ public enum DevicePreferenceIndex {
         if let pinned = defaults.stringArray(forKey: ViewPreferenceKeys.menuBarPinnedReadouts) {
             for token in pinned {
                 add(MenuBarPinnedReadout.extractReferencedID(token))
+            }
+        }
+        for group in LocalLightGroupStorage.load(defaults: defaults) {
+            for memberId in group.memberIds {
+                add(memberId)
             }
         }
         return ids

@@ -187,6 +187,10 @@ public final class HomeStore {
     }
     /// Member did → Mi light-group did from the current snapshot; folding reads it (#189).
     public internal(set) var lightGroupOwners: [String: String] = [:]
+    /// User-made local virtual light groups stored on this machine, keyed by canonical device IDs.
+    public internal(set) var localLightGroups: [LocalLightGroup] = []
+    /// Bumped when `SwitchLightMarks` changes so views and derived light-group states refresh.
+    var switchLightMarksRevision: UInt64 = 0
     public internal(set) var environmentReadings: [EnvironmentReading] = []
 
     public internal(set) var scenes: [HomeScene] = [] {
@@ -1195,6 +1199,7 @@ public final class HomeStore {
         self.favoriteOrder = HomePreferences.favoriteOrder.load(from: ud)
         self.hiddenDeviceIds = HomePreferences.hiddenDeviceIds.load(from: ud)
         self.allOffOverrides = HomePreferences.allOffOverrides.load(from: ud)
+        self.localLightGroups = LocalLightGroupStorage.load(defaults: ud)
 
         let initialHasHASource = !initialHAToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasExplicitOnboardingFlag = ud.object(forKey: "has_completed_onboarding") != nil

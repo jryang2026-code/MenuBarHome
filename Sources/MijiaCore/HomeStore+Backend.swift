@@ -647,8 +647,7 @@ extension HomeStore {
                 cacheCurrentMiHomeSnapshot(forKey: Self.miHomeCacheKey(for: selectedMiHomeId))
             }
             adoptPairedDevicePreferences(snapshot.preferenceAdoptions)
-            if let expandedId = expandedDeviceId,
-               devices.first(where: { $0.id == expandedId })?.isOnline != true {
+            if let expandedId = expandedDeviceId, !isExpandableTargetOnline(expandedId) {
                 expandedDeviceId = nil
             }
             reconcileReenabledScopesAfterSnapshot(snapshot)
@@ -689,6 +688,7 @@ extension HomeStore {
     func adoptPairedDevicePreferences(_ adoptions: [String: String]) {
         guard !adoptions.isEmpty else { return }
         var aliasesChanged = false
+        var localLightGroupsChanged = false
         for (canonicalID, orphanedID) in adoptions.sorted(by: { $0.key < $1.key }) {
             let outcome = DevicePreferenceMigrator.adopt(
                 canonicalID: canonicalID,
@@ -707,9 +707,13 @@ extension HomeStore {
                 }
             }
             aliasesChanged = aliasesChanged || outcome.alias
+            localLightGroupsChanged = localLightGroupsChanged || outcome.localLightGroups
         }
         if aliasesChanged {
             devices = devicesWithAliases(devices)
+        }
+        if localLightGroupsChanged {
+            localLightGroups = LocalLightGroupStorage.load(defaults: userDefaults)
         }
     }
 
@@ -812,7 +816,8 @@ extension HomeStore {
     // MARK: - Wall-switch «this is a light» marks (#104)
 
     public func isSwitchMarkedAsLight(_ deviceId: String) -> Bool {
-        SwitchLightMarks.isMarked(deviceId, defaults: userDefaults)
+        let _ = switchLightMarksRevision
+        return SwitchLightMarks.isMarked(deviceId, defaults: userDefaults)
     }
 
     /// Marks a wall switch as an ordinary light so its power control stops the high-risk
@@ -825,6 +830,7 @@ extension HomeStore {
         var ids = SwitchLightMarks.load(defaults: userDefaults)
         guard ids.insert(deviceId).inserted else { return }
         SwitchLightMarks.save(ids, defaults: userDefaults)
+        switchLightMarksRevision &+= 1
     }
 
     /// Restores the confirmation for a marked wall switch, from the device menu (#104).
@@ -832,6 +838,7 @@ extension HomeStore {
         var ids = SwitchLightMarks.load(defaults: userDefaults)
         guard ids.remove(deviceId) != nil else { return }
         SwitchLightMarks.save(ids, defaults: userDefaults)
+        switchLightMarksRevision &+= 1
     }
 
     func devicesWithAliases(_ input: [SmartDevice], overrides: [String: String]? = nil) -> [SmartDevice] {

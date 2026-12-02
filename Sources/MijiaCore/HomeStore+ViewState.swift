@@ -29,11 +29,19 @@ extension HomeStore {
     public func toggleFocusedDevice(in orderedIds: [String]? = nil) {
         let list = resolvedNavigationDevices(orderedIds)
         guard !list.isEmpty else { return }
+        let target: SmartDevice
         if let fid = focusedDeviceId, let dev = list.first(where: { $0.id == fid }) {
-            togglePrimary(dev)
+            target = dev
         } else if let first = list.first {
             focusedDeviceId = first.id
-            togglePrimary(first)
+            target = first
+        } else {
+            return
+        }
+        if target.isLocalLightGroup {
+            _ = toggleLocalLightGroupPower(target.id)
+        } else {
+            _ = togglePrimary(target)
         }
     }
 
@@ -43,13 +51,34 @@ extension HomeStore {
         var seen = Set<String>()
         return orderedIds.compactMap { id in
             guard seen.insert(id).inserted else { return nil }
-            return byId[id]
+            if let dev = byId[id] { return dev }
+            if let group = localLightGroup(id: id) {
+                return localLightGroupCardDevice(for: group)
+            }
+            return nil
         }
     }
 
     public func adjustFocusedDevice(delta: Int) {
-        guard let fid = focusedDeviceId,
-              let dev = devices.first(where: { $0.id == fid }) else { return }
+        guard let fid = focusedDeviceId else { return }
+        if let group = localLightGroup(id: fid) {
+            let state = localLightGroupState(for: group)
+            if expandedDeviceId != group.id {
+                if delta > 0 && state.isAvailable {
+                    expandedDeviceId = group.id
+                }
+                return
+            }
+            if state.supportsBrightness {
+                let current = state.brightnessPercent ?? (state.isOn ? 80 : 0)
+                let next = max(1, min(100, current + delta * 10))
+                setLocalLightGroupBrightness(group.id, percent: next)
+            } else if delta < 0 {
+                expandedDeviceId = nil
+            }
+            return
+        }
+        guard let dev = devices.first(where: { $0.id == fid }) else { return }
 
         if expandedDeviceId != dev.id {
             let isSensor: Bool
@@ -180,6 +209,10 @@ extension HomeStore {
     public func toggleExpanded(_ deviceId: String) {
         if expandedDeviceId == deviceId {
             expandedDeviceId = nil
+            return
+        }
+        if let group = localLightGroup(id: deviceId) {
+            expandedDeviceId = localLightGroupState(for: group).isAvailable ? deviceId : nil
             return
         }
         if let device = devices.first(where: { $0.id == deviceId }), !device.isOnline {

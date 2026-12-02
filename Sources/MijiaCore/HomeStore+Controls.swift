@@ -1344,6 +1344,9 @@ extension HomeStore {
     }
 
     public func hasDetailDrawer(for device: SmartDevice) -> Bool {
+        if localLightGroup(id: device.id) != nil {
+            return true
+        }
         if device.hasDetailDrawer || deviceFacets[device.id]?.isEmpty == false {
             return true
         }

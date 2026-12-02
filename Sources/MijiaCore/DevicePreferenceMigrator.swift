@@ -31,11 +31,35 @@ public enum DevicePreferenceMigrator {
         public let favorite: Bool
         public let alias: Bool
         public let tileSize: Bool
+        public let localLightGroups: Bool
         public let wroteDefaults: Bool
 
         public var changed: Bool { wroteDefaults }
 
-        static let none = Outcome(hidden: false, favorite: false, alias: false, tileSize: false, wroteDefaults: false)
+        public init(
+            hidden: Bool,
+            favorite: Bool,
+            alias: Bool,
+            tileSize: Bool,
+            localLightGroups: Bool = false,
+            wroteDefaults: Bool
+        ) {
+            self.hidden = hidden
+            self.favorite = favorite
+            self.alias = alias
+            self.tileSize = tileSize
+            self.localLightGroups = localLightGroups
+            self.wroteDefaults = wroteDefaults
+        }
+
+        static let none = Outcome(
+            hidden: false,
+            favorite: false,
+            alias: false,
+            tileSize: false,
+            localLightGroups: false,
+            wroteDefaults: false
+        )
     }
 
     public static func adopt(
@@ -54,6 +78,7 @@ public enum DevicePreferenceMigrator {
         var favorite = false
         var alias = false
         var tileSize = false
+        var localLightGroups = false
         var wroteDefaults = false
 
         // Hidden wins: the orphaned side hid this device, so the merged card must stay hidden.
@@ -114,6 +139,24 @@ public enum DevicePreferenceMigrator {
             wroteDefaults = true
         }
 
+        // Local light groups reference canonical device IDs; remap an orphaned member ID onto the
+        // winning canonical ID in place without leaving the orphan behind as a false missing member.
+        var groups = LocalLightGroupStorage.load(defaults: defaults)
+        var updatedAnyGroup = false
+        for idx in groups.indices where groups[idx].memberIds.contains(orphanedID) {
+            let remapped = groups[idx].memberIds.map { $0 == orphanedID ? canonicalID : $0 }
+            let deduplicated = LocalLightGroup.deduplicatedMemberIds(remapped)
+            if deduplicated != groups[idx].memberIds {
+                groups[idx].memberIds = deduplicated
+                updatedAnyGroup = true
+            }
+        }
+        if updatedAnyGroup {
+            LocalLightGroupStorage.save(groups, defaults: defaults)
+            localLightGroups = true
+            wroteDefaults = true
+        }
+
         // Last write. Recorded even when nothing was copied, so a canonical alias the user clears
         // later is not refilled from the orphan.
         defaults.set(adopted + [pairKey], forKey: ViewPreferenceKeys.adoptedPreferencePairs)
@@ -123,6 +166,7 @@ public enum DevicePreferenceMigrator {
             favorite: favorite,
             alias: alias,
             tileSize: tileSize,
+            localLightGroups: localLightGroups,
             wroteDefaults: wroteDefaults
         )
     }

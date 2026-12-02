@@ -650,7 +650,7 @@ extension HomeStore {
     /// Drops the devices a bulk action failed on from the banner it created, so 撤销 restores only
     /// what the devices accepted. Every device failing removes the banner instead. A banner that
     /// has already been replaced or dismissed is left alone.
-    private func trimUndoBanner(
+    func trimUndoBanner(
         _ bannerId: UUID,
         droppedDeviceIds: Set<String>,
         restoreCommands: [(deviceId: String, command: DeviceCommand)],
@@ -673,7 +673,7 @@ extension HomeStore {
     }
 
     /// `撤销未完成` wording for a bulk action some devices refused or only partly applied (#113).
-    private func showBatchWriteFailure(
+    func showBatchWriteFailure(
         actionTitle: String,
         refusedNames: [String],
         partlyAppliedNames: [String]
@@ -718,7 +718,7 @@ extension HomeStore {
     /// while the batch still owns them: applying a snapshot or an LG report to a row removes its
     /// lock entry, so an entry that is still there means no authoritative report has taken the row.
     /// An expired entry still counts, because an unreported failure leaves the fabricated row.
-    private func revertRefusedBatchWrites(
+    func revertRefusedBatchWrites(
         _ refusedDeviceIds: Set<String>,
         writes: [String: OptimisticWrite]
     ) {

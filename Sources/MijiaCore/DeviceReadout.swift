@@ -22,6 +22,15 @@ public enum DeviceReadoutDecider {
 
 extension HomeStore {
     public func readout(for deviceId: String) -> DeviceReadout {
+        if let group = localLightGroup(id: deviceId) {
+            let state = localLightGroupState(for: group)
+            let isWaiting = state.onlineMembers.contains { waitingDeviceIds.contains($0.id) }
+            let allMembersStale = !state.onlineMembers.isEmpty && state.onlineMembers.allSatisfy(\.telemetryStale)
+            return DeviceReadoutDecider.readout(
+                isWaiting: isWaiting,
+                valuesAreStale: deviceValuesAreStale || allMembersStale
+            )
+        }
         let deviceTelemetryStale = devices.first(where: { $0.id == deviceId })?.telemetryStale ?? false
         return DeviceReadoutDecider.readout(
             isWaiting: waitingDeviceIds.contains(deviceId),
@@ -37,6 +46,9 @@ extension HomeStore {
         case .possiblyStale:
             return L10n.tr("可能过期", "Possibly stale")
         case .live:
+            if let group = localLightGroup(id: device.id) {
+                return localLightGroupState(for: group).subtitle
+            }
             return device.statusSubtitle
         }
     }

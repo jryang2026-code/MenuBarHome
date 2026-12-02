@@ -150,19 +150,31 @@ extension HomeStore {
         devices.filter { passesVisibility($0) && listCut.matches($0) }
     }
 
-    /// Member device ids hidden because their own light-group card is currently on screen and the
-    /// user asked to fold grouped lights (#189). `filteredDevices` keeps the full set so all-off,
-    /// scenes, search and assistant targeting still see every member.
+    /// Member device ids hidden because their own light-group card (Mi light group #189 or user-made
+    /// local light group with `hideMembers` enabled) is currently on screen. `filteredDevices` keeps
+    /// the full set so all-off, scenes, search and assistant targeting still see every member.
     public var foldedDeviceIds: Set<String> {
-        guard hideGroupedLights, !lightGroupOwners.isEmpty else { return [] }
-        let listed = Dictionary(filteredDevices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let filtered = filteredDevices
         var folded: Set<String> = []
-        for device in filteredDevices {
-            // An offline group card cannot drive its members, so never fold them behind it.
-            guard let groupDid = lightGroupOwners[device.id],
-                  let group = listed[groupDid],
-                  group.isOnline else { continue }
-            folded.insert(device.id)
+        if hideGroupedLights, !lightGroupOwners.isEmpty {
+            let listed = Dictionary(filtered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for device in filtered {
+                // An offline group card cannot drive its members, so never fold them behind it.
+                guard let groupDid = lightGroupOwners[device.id],
+                      let group = listed[groupDid],
+                      group.isOnline else { continue }
+                folded.insert(device.id)
+            }
+        }
+        if !localLightGroups.isEmpty {
+            let filteredIds = Set(filtered.map(\.id))
+            for group in visibleLocalLightGroups where group.hideMembers {
+                let state = localLightGroupState(for: group)
+                guard state.isAvailable else { continue }
+                for member in state.members where filteredIds.contains(member.id) {
+                    folded.insert(member.id)
+                }
+            }
         }
         return folded
     }
@@ -176,6 +188,7 @@ extension HomeStore {
 
     public var kindChips: [DeviceKindTag] {
         var tags = Set(devices.filter(passesVisibility).map { $0.kind.tag })
+        if hasAnyVisibleLocalLightGroup { tags.insert(.light) }
         if case .kind(let selected) = listCut { tags.insert(selected) }
         return tags.sorted { $0.rank < $1.rank }
     }
