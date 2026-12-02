@@ -1714,9 +1714,14 @@ extension HomeStore {
     }
 
     @discardableResult
-    public func discoverHomeAssistantOnLAN(autoApplyIfDefault: Bool = false) async -> [HADiscoveredInstance] {
-        // Demo mode and explicitly disabled HA connections do not run LAN discovery probes.
-        guard homeBackend != .demo, isHAConnectionEnabled else { return [] }
+    public func discoverHomeAssistantOnLAN(
+        autoApplyIfDefault: Bool = false,
+        allowInDemo: Bool = false
+    ) async -> [HADiscoveredInstance] {
+        let canScanInDemo = allowInDemo && !autoApplyIfDefault
+        // Demo mode and explicitly disabled HA connections do not run LAN discovery probes
+        // unless the user explicitly triggers onboarding discovery while leaving demo.
+        guard (homeBackend != .demo || canScanInDemo), isHAConnectionEnabled else { return [] }
         if autoApplyIfDefault {
             guard shouldAutoDiscoverHomeAssistantOnLAN else { return discoveredHAInstances }
             lastAutoHADiscoveryAt = ContinuousClock.now
@@ -1726,7 +1731,7 @@ extension HomeStore {
         defer { isDiscoveringHA = false }
         let discoverer = haLANDiscoverer
         let found = await discoverer(serverURLString)
-        guard homeBackend != .demo, isHAConnectionEnabled else { return [] }
+        guard (homeBackend != .demo || canScanInDemo), isHAConnectionEnabled else { return [] }
         self.discoveredHAInstances = found
         // A user who typed the address by hand never went through a suggestion; the moment LAN
         // discovery identifies the instance the app is connected to, pin its id so look-alikes

@@ -168,6 +168,22 @@ struct FirstRunOnboardingTests {
         store.finishOnboardingGuide()
         #expect(store.onboardingRoute == .choosePlatform)
         #expect(store.onboardingHAURLDraft == nil)
+
+        // Explicit onboarding discovery works while leaving demo mode, while passive/default discovery stays off.
+        let discoveredInstance = HADiscoveredInstance(
+            baseURL: "http://192.0.2.25:8123",
+            locationName: "Home",
+            version: "2026.1",
+            uuid: "demo-discovery-uuid",
+            source: "bonjour"
+        )
+        store.haLANDiscoverer = { _ in [discoveredInstance] }
+        store.switchBackend(.demo)
+        #expect(await store.discoverHomeAssistantOnLAN().isEmpty)
+        #expect(await store.discoverHomeAssistantOnLAN(autoApplyIfDefault: true, allowInDemo: true).isEmpty)
+        let manualInDemo = await store.discoverHomeAssistantOnLAN(autoApplyIfDefault: false, allowInDemo: true)
+        #expect(manualInDemo == [discoveredInstance])
+        #expect(store.homeBackend == .demo)
     }
 
     @Test("Legacy users (demo-only, capability-selection-only, or existing account) migrate silently without popping onboarding")

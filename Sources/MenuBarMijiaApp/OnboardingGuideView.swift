@@ -14,6 +14,7 @@ public struct OnboardingGuideView: View {
     @State private var haURLDraft: String
     @State private var haTokenDraft: String = ""
     @State private var haConnectError: (reason: String, impact: String, action: String, recovery: HAOnboardingRecoveryAction?)?
+    @State private var haDiscoveryTask: Task<Void, Never>?
     /// Advanced stays shut on first launch; the user opens it only when they need it.
     @State private var isAdvancedExpanded: Bool
 
@@ -81,11 +82,17 @@ public struct OnboardingGuideView: View {
             haTokenDraft = initialHAToken.token
         }
         .onDisappear {
+            haDiscoveryTask?.cancel()
+            haDiscoveryTask = nil
             store.cancelPendingHAOnboardingVerification()
             store.isKeepingOnboardingGuideOpenForDualSource = false
         }
         .onChange(of: route) { _, newRoute in
             store.onboardingRoute = newRoute
+            if newRoute != .connectHA {
+                haDiscoveryTask?.cancel()
+                haDiscoveryTask = nil
+            }
         }
         .onChange(of: haURLDraft) { _, newDraft in
             if route == .connectHA {
@@ -322,6 +329,8 @@ public struct OnboardingGuideView: View {
                     ? L10n.tr("返回", "Back")
                     : L10n.tr("返回选择平台", "Choose Platform")
             ) {
+                haDiscoveryTask?.cancel()
+                haDiscoveryTask = nil
                 store.cancelPendingHAOnboardingVerification()
                 haConnectError = nil
                 store.onboardingHAURLDraft = nil
@@ -353,8 +362,13 @@ public struct OnboardingGuideView: View {
                 Button(store.isDiscoveringHA
                     ? L10n.tr("查找中…", "Finding…")
                     : L10n.tr("查找家中的 Home Assistant", "Find on LAN")) {
-                    Task {
-                        let found = await store.discoverHomeAssistantOnLAN(autoApplyIfDefault: false)
+                    haDiscoveryTask?.cancel()
+                    haDiscoveryTask = Task { @MainActor in
+                        let found = await store.discoverHomeAssistantOnLAN(
+                            autoApplyIfDefault: false,
+                            allowInDemo: true
+                        )
+                        guard !Task.isCancelled, route == .connectHA else { return }
                         if let first = found.first {
                             haURLDraft = first.baseURL
                             store.onboardingHAURLDraft = first.baseURL
