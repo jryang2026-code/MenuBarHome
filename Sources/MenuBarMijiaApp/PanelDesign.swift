@@ -160,6 +160,8 @@ enum ToastNoticeActions {
             revealPanel()
         case .openConnectionSettings:
             SettingsWindowOpener.shared.show(tab: .connection)
+        case .markSwitchAsLight(let deviceId):
+            store.markSwitchAsLightFromToast(deviceId)
         }
     }
 }
