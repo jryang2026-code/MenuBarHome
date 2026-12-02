@@ -8,11 +8,17 @@ public enum OnboardingRoute: String, Equatable, Sendable {
     case connectedSummary
 }
 
+/// In-place recovery action surfaced by `OnboardingGuideView` when HA onboarding verification fails.
+public enum HAOnboardingRecoveryAction: Equatable, Sendable {
+    case openLocalNetworkSettings
+    case plaintextHTTP(httpsSuggestion: String?)
+}
+
 /// Outcome of verifying and connecting Home Assistant from the onboarding guide.
 public enum HAOnboardingConnectOutcome: Equatable, Sendable {
     case connected
     case cancelled
-    case failed(reason: String, impact: String, action: String)
+    case failed(reason: String, impact: String, action: String, recovery: HAOnboardingRecoveryAction? = nil)
 }
 
 extension HomeStore {
@@ -314,10 +320,19 @@ extension HomeStore {
             )
         }
         guard HAPlaintextConsent.allowsToken(to: normalized, defaults: userDefaults) else {
+            let httpsSuggestion: String? = if normalized.lowercased().hasPrefix("http://") {
+                "https://" + normalized.dropFirst("http://".count)
+            } else {
+                nil
+            }
             return .failed(
                 reason: HAPlaintextConsent.waitingMessage(normalized),
                 impact: impact,
-                action: L10n.tr("请改用 https:// 或局域网地址，或在连接设置中确认后连接。", "Use an https:// or local-network address, or confirm in Connection Settings.")
+                action: L10n.tr(
+                    "请改用 https:// 或局域网地址，或到「设置 → 家居连接」确认后连接。",
+                    "Switch to https:// or a local-network address, or confirm in Settings → Connections."
+                ),
+                recovery: .plaintextHTTP(httpsSuggestion: httpsSuggestion)
             )
         }
 
@@ -333,6 +348,16 @@ extension HomeStore {
                 try await verifier(normalized, trimmedToken)
             } catch is CancellationError {
                 return .cancelled
+            } catch HAOnboardingVerifyError.localNetworkPermissionDenied {
+                return .failed(
+                    reason: L10n.tr("macOS 阻止了本地网络访问", "macOS blocked Local Network access"),
+                    impact: impact,
+                    action: L10n.tr(
+                        "请在「系统设置 → 隐私与安全性 → 本地网络」中允许 MenuBarHome，然后重试。",
+                        "Allow MenuBarHome in System Settings → Privacy & Security → Local Network, then retry."
+                    ),
+                    recovery: .openLocalNetworkSettings
+                )
             } catch {
                 return .failed(
                     reason: error.localizedDescription,
@@ -359,6 +384,7 @@ extension HomeStore {
                     self.rebuildLiveProvider()
                 }
             }
+            self.onboardingHAURLDraft = nil
             return .connected
         }
         activeHAOnboardingTask = task
@@ -374,6 +400,7 @@ extension HomeStore {
     enum HAOnboardingVerifyError: LocalizedError, Equatable {
         case failed(String)
         case timedOut
+        case localNetworkPermissionDenied
 
         var errorDescription: String? {
             switch self {
@@ -381,6 +408,8 @@ extension HomeStore {
                 return message
             case .timedOut:
                 return L10n.tr("连接 Home Assistant 超时，未收到状态快照", "Timed out waiting for a Home Assistant snapshot")
+            case .localNetworkPermissionDenied:
+                return L10n.tr("macOS 阻止了本地网络访问", "macOS blocked Local Network access")
             }
         }
     }
@@ -411,10 +440,13 @@ extension HomeStore {
                                 if !detail.isEmpty {
                                     throw HAOnboardingVerifyError.failed(detail)
                                 }
+                            case .localNetworkPermissionChanged(let blocked):
+                                if blocked.contains(.homeAssistant) {
+                                    throw HAOnboardingVerifyError.localNetworkPermissionDenied
+                                }
                             case .statusChanged(.connecting),
                                  .statusChanged(.connected),
                                  .sourceStatusesChanged,
-                                 .localNetworkPermissionChanged,
                                  .sessionExpired,
                                  .doorbellRang:
                                 break

@@ -11,9 +11,9 @@ public struct OnboardingGuideView: View {
     public let store: HomeStore
 
     @State private var route: OnboardingRoute
-    @State private var haURLDraft: String = ""
+    @State private var haURLDraft: String
     @State private var haTokenDraft: String = ""
-    @State private var haConnectError: (reason: String, impact: String, action: String)?
+    @State private var haConnectError: (reason: String, impact: String, action: String, recovery: HAOnboardingRecoveryAction?)?
     /// Advanced stays shut on first launch; the user opens it only when they need it.
     @State private var isAdvancedExpanded: Bool
 
@@ -24,6 +24,7 @@ public struct OnboardingGuideView: View {
     ) {
         self.store = store
         self._route = State(initialValue: initialRoute ?? store.onboardingRoute)
+        self._haURLDraft = State(initialValue: store.onboardingHAURLDraft ?? HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource))
         self._isAdvancedExpanded = State(initialValue: initialAdvancedExpanded)
     }
 
@@ -71,7 +72,11 @@ public struct OnboardingGuideView: View {
                 store.isKeepingOnboardingGuideOpenForDualSource = true
             }
             launchAtLogin.refresh()
-            haURLDraft = HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource)
+            if let savedDraft = store.onboardingHAURLDraft {
+                haURLDraft = savedDraft
+            } else {
+                haURLDraft = HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource)
+            }
             let initialHAToken = HAConnectionSaveGuard.loadInitialToken(from: store)
             haTokenDraft = initialHAToken.token
         }
@@ -81,6 +86,11 @@ public struct OnboardingGuideView: View {
         }
         .onChange(of: route) { _, newRoute in
             store.onboardingRoute = newRoute
+        }
+        .onChange(of: haURLDraft) { _, newDraft in
+            if route == .connectHA {
+                store.onboardingHAURLDraft = newDraft
+            }
         }
         .onChange(of: store.miAccounts.count) { oldCount, newCount in
             if route == .connectMi, newCount > oldCount {
@@ -284,7 +294,12 @@ public struct OnboardingGuideView: View {
             }
 
             // MiAccountSection carries the one unofficial-API notice; a second orange strip above it read as an error.
-            MiAccountSection(store: store)
+            MiAccountSection(
+                store: store,
+                autoStartsQRLogin: true,
+                autoStartAllowsAnyBackend: true,
+                showsCompactRegionRow: true
+            )
         }
         .padding(11)
         .glassTile(isActive: store.hasEnabledMiSource, cornerRadius: DesignTokens.Radius.card)
@@ -309,6 +324,7 @@ public struct OnboardingGuideView: View {
             ) {
                 store.cancelPendingHAOnboardingVerification()
                 haConnectError = nil
+                store.onboardingHAURLDraft = nil
                 withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                     if store.hasEnabledMiSource {
                         route = .connectedSummary
@@ -327,11 +343,31 @@ public struct OnboardingGuideView: View {
             .foregroundStyle(DesignTokens.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
 
-            TextField("http://homeassistant.local:8123", text: $haURLDraft)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .font(.system(size: 11.5, design: .monospaced))
-                .accessibilityLabel(Text(L10n.tr("Home Assistant 服务器地址", "Home Assistant server URL")))
+            HStack(spacing: 6) {
+                TextField("http://homeassistant.local:8123", text: $haURLDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .accessibilityLabel(Text(L10n.tr("Home Assistant 服务器地址", "Home Assistant server URL")))
+
+                Button(store.isDiscoveringHA
+                    ? L10n.tr("查找中…", "Finding…")
+                    : L10n.tr("查找家中的 Home Assistant", "Find on LAN")) {
+                    Task {
+                        let found = await store.discoverHomeAssistantOnLAN(autoApplyIfDefault: false)
+                        if let first = found.first {
+                            haURLDraft = first.baseURL
+                            store.onboardingHAURLDraft = first.baseURL
+                            store.showToast(L10n.tr("已发现：\(first.displaySummary)", "Found: \(first.displaySummary)"))
+                        } else {
+                            store.showToast(L10n.tr("未在局域网扫描到 Home Assistant", "No Home Assistant found on LAN"), isError: true)
+                        }
+                    }
+                }
+                .buttonStyle(PillActionButtonStyle())
+                .disabled(store.isDiscoveringHA)
+                .help(L10n.tr("仅在你点击时扫描局域网中的 Home Assistant", "Scans your local network for Home Assistant only when you click"))
+            }
 
             if HAConnectionSaveGuard.showsPlaintextWarning(forDraft: haURLDraft) {
                 Label(
@@ -361,17 +397,34 @@ public struct OnboardingGuideView: View {
                 .disabled(store.isVerifyingHAOnboarding)
             }
 
-            if canOpenSecurityPage, let securityPageURL {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L10n.tr("获取令牌步骤：", "How to get a token:"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                Text(L10n.tr(
+                    "1. 打开 HA 网页，点击左下角用户头像\n2. 进入「安全」→「长期访问令牌」→ 点击「创建令牌」\n3. 复制令牌粘贴到上方输入框并点击「验证并连接」",
+                    "1. Open Home Assistant in your browser and click your profile at bottom-left\n2. Go to Security → Long-Lived Access Tokens → Create Token\n3. Paste the token above and click Verify & Connect"
+                ))
+                .font(.system(size: 11))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
                 Button(L10n.tr("打开网页取令牌", "Open Security Page")) {
-                    NSWorkspace.shared.open(securityPageURL)
+                    if let securityPageURL {
+                        NSWorkspace.shared.open(securityPageURL)
+                    }
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(canOpenSecurityPage ? Color.accentColor : DesignTokens.secondaryText)
+                .disabled(!canOpenSecurityPage)
+                .help(canOpenSecurityPage
+                    ? L10n.tr("在浏览器中打开 Home Assistant 安全页面", "Open Home Assistant Security page in your browser")
+                    : L10n.tr("请先填写有效的 Home Assistant 地址", "Enter a valid Home Assistant URL first"))
             }
 
             if let error = haConnectError {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 5) {
                     Label(error.reason, systemImage: "exclamationmark.circle.fill")
                         .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                         .foregroundStyle(.orange)
@@ -381,12 +434,37 @@ public struct OnboardingGuideView: View {
                     Text(error.action)
                         .font(.system(size: DesignTokens.TypeSize.caption))
                         .foregroundStyle(DesignTokens.secondaryText)
+
+                    if let recovery = error.recovery {
+                        HStack(spacing: 8) {
+                            switch recovery {
+                            case .openLocalNetworkSettings:
+                                Button(L10n.tr("打开本地网络设置", "Open Local Network Settings")) {
+                                    LocalNetworkSystemSettings.open()
+                                }
+                                .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .orange))
+                            case .plaintextHTTP(let httpsSuggestion):
+                                if let httpsSuggestion {
+                                    Button(L10n.tr("改用 HTTPS", "Use HTTPS")) {
+                                        haURLDraft = httpsSuggestion
+                                        store.onboardingHAURLDraft = httpsSuggestion
+                                        haConnectError = nil
+                                    }
+                                    .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+                                }
+                                Button(L10n.tr("打开连接设置", "Open Connection Settings")) {
+                                    SettingsWindowOpener.shared.show(tab: .connection)
+                                }
+                                .buttonStyle(PillActionButtonStyle())
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(Text("\(error.reason)。\(error.impact) \(error.action)"))
+                .accessibilityElement(children: .contain)
             }
         }
         .padding(11)
@@ -408,8 +486,8 @@ public struct OnboardingGuideView: View {
                 announceLiveRegion(L10n.tr("Home Assistant 验证并连接成功。", "Home Assistant verified and connected."))
             case .cancelled:
                 break
-            case .failed(let reason, let impact, let action):
-                haConnectError = (reason, impact, action)
+            case .failed(let reason, let impact, let action, let recovery):
+                haConnectError = (reason, impact, action, recovery)
                 announceLiveRegion("\(reason)。\(impact) \(action)")
             }
         }

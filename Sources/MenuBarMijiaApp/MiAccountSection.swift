@@ -94,7 +94,9 @@ public struct MiAccountSection: View {
     @State private var showRemovalDetails = false
     @State private var regionDisclosure: RegionDisclosureState
     private let autoStartsQRLogin: Bool
+    private let autoStartAllowsAnyBackend: Bool
     private let showsRegionPicker: Bool
+    private let showsCompactRegionRow: Bool
     private let showsInlineAddAccountButton: Bool
     private let addAccountTrigger: Int
 
@@ -102,13 +104,17 @@ public struct MiAccountSection: View {
         store: HomeStore,
         previewTicket: QRLoginTicket? = nil,
         autoStartsQRLogin: Bool = false,
+        autoStartAllowsAnyBackend: Bool = false,
         showsRegionPicker: Bool = true,
+        showsCompactRegionRow: Bool = false,
         showsInlineAddAccountButton: Bool = true,
         addAccountTrigger: Int = 0
     ) {
         self.store = store
         self.autoStartsQRLogin = autoStartsQRLogin
+        self.autoStartAllowsAnyBackend = autoStartAllowsAnyBackend
         self.showsRegionPicker = showsRegionPicker
+        self.showsCompactRegionRow = showsCompactRegionRow
         self.showsInlineAddAccountButton = showsInlineAddAccountButton
         self.addAccountTrigger = addAccountTrigger
         if let previewTicket {
@@ -123,9 +129,14 @@ public struct MiAccountSection: View {
     }
 
     static func shouldAutoStartQRLogin(
-        autoStartsQRLogin: Bool, homeBackend: HomeBackend, miSessionShowsExpired: Bool
+        autoStartsQRLogin: Bool,
+        homeBackend: HomeBackend,
+        miSessionShowsExpired: Bool,
+        allowsAnyBackend: Bool = false
     ) -> Bool {
-        autoStartsQRLogin && (homeBackend == .xiaomiCloud || miSessionShowsExpired)
+        guard autoStartsQRLogin else { return false }
+        if allowsAnyBackend { return true }
+        return homeBackend == .xiaomiCloud || miSessionShowsExpired
     }
 
     static func regionDisclosureTitle(for region: MiCloudRegion) -> String {
@@ -145,6 +156,52 @@ public struct MiAccountSection: View {
         let _ = store.effectiveLanguage
         let _ = store.connectionStateGeneration
         VStack(alignment: .leading, spacing: 9) {
+            if showsCompactRegionRow && showsRegionPicker {
+                HStack(spacing: 6) {
+                    Text(L10n.format("当前地区：%@", "Current region: %@", store.miCloudRegion.label))
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Text("·")
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Button(regionDisclosure.isExpanded ? L10n.tr("收起", "Done") : L10n.tr("更改", "Change")) {
+                        regionDisclosure.isExpanded.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    Spacer(minLength: 0)
+                }
+
+                if regionDisclosure.isExpanded {
+                    HStack {
+                        Text(L10n.tr("云端服务器地区", "Cloud Region"))
+                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                        Spacer()
+                        Picker(
+                            L10n.tr("云端服务器地区", "Cloud Region"),
+                            selection: Binding(
+                                get: { store.miCloudRegion },
+                                set: { newRegion in
+                                    guard newRegion != store.miCloudRegion else { return }
+                                    store.miCloudRegion = newRegion
+                                    if isScanningPhase {
+                                        startQRLogin()
+                                    }
+                                }
+                            )
+                        ) {
+                            ForEach(MiCloudRegion.allCases) { region in
+                                Text(region.label).tag(region)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: DesignTokens.Settings.fieldWidth)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
             switch phase {
             case .idle:
                 if store.miAccounts.count > 1 {
@@ -206,7 +263,7 @@ public struct MiAccountSection: View {
 
             unofficialRiskNotice
 
-            if showsRegionPicker {
+            if showsRegionPicker && !showsCompactRegionRow {
                 DisclosureGroup(isExpanded: $regionDisclosure.isExpanded) {
                     HStack {
                         Text(L10n.tr("云端服务器地区", "Cloud Region"))
@@ -240,20 +297,25 @@ public struct MiAccountSection: View {
             guard Self.shouldAutoStartQRLogin(
                 autoStartsQRLogin: autoStartsQRLogin,
                 homeBackend: store.homeBackend,
-                miSessionShowsExpired: store.miSessionShowsExpired || store.miSessionShowsLoginRefused426
+                miSessionShowsExpired: store.miSessionShowsExpired || store.miSessionShowsLoginRefused426,
+                allowsAnyBackend: autoStartAllowsAnyBackend
             ), case .idle = phase else { return }
             startQRLogin()
         }
         .onAppear {
             regionDisclosure.applyInitialNonDefaultIfNeeded(region: store.miCloudRegion)
             regionDisclosure.expandIfNeeded(forHighlight: anchorFocus?.highlight)
-            regionDisclosure.expandIfNeeded(isScanning: isScanningPhase)
+            if !showsCompactRegionRow {
+                regionDisclosure.expandIfNeeded(isScanning: isScanningPhase)
+            }
         }
         .onChange(of: anchorFocus?.highlight) { _, highlight in
             regionDisclosure.expandIfNeeded(forHighlight: highlight)
         }
         .onChange(of: isScanningPhase) { _, isScanning in
-            regionDisclosure.expandIfNeeded(isScanning: isScanning)
+            if !showsCompactRegionRow {
+                regionDisclosure.expandIfNeeded(isScanning: isScanning)
+            }
         }
         .onChange(of: addAccountTrigger) { oldValue, newValue in
             guard newValue != oldValue else { return }
@@ -261,7 +323,7 @@ public struct MiAccountSection: View {
             startQRLogin()
         }
         .onChange(of: store.homeBackend) { _, backend in
-            if autoStartsQRLogin, backend != .xiaomiCloud,
+            if autoStartsQRLogin, !autoStartAllowsAnyBackend, backend != .xiaomiCloud,
                !store.miSessionShowsExpired, !store.miSessionShowsLoginRefused426 {
                 cancelLogin()
             }
@@ -535,7 +597,10 @@ public struct MiAccountSection: View {
                     .background(Color.white, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.inset, style: .continuous))
             }
 
-            Text(L10n.tr("使用手机「米家」App 或小米账号扫码确认登录", "Scan with the Mi Home app on your phone to confirm sign-in"))
+            Text(L10n.tr(
+                "打开米家 App → 我的 → 右上角扫一扫，扫码确认登录",
+                "Open Mi Home app → Profile → Scan (top-right) to confirm sign-in"
+            ))
                 .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                 .multilineTextAlignment(.center)
 

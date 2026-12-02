@@ -118,6 +118,58 @@ struct FirstRunOnboardingTests {
         #expect(store.hasHASource)
     }
 
+    @Test("Onboarding HA URL draft and route stay in memory across panel reload and surface in-place recovery for local network and public HTTP")
+    @MainActor
+    func onboardingDraftPersistenceAndRecoveryActions() async throws {
+        let defaults = InMemoryUserDefaults()
+        let vault = CredentialVault(storage: MemoryVaultStorage().storage)
+        let store = HomeStore(
+            credentialVault: vault,
+            miAccountsProviderFactory: Self.stubMiFactory,
+            haProviderFactory: Self.stubHAFactory,
+            defaults: defaults
+        )
+
+        // Route and URL draft survive in HomeStore memory without writing credentials or drafts to UserDefaults.
+        store.onboardingRoute = .connectHA
+        store.onboardingHAURLDraft = "http://192.0.2.10:8123"
+        #expect(defaults.object(forKey: "ha_server_url") == nil)
+        #expect(store.onboardingRoute == .connectHA)
+        #expect(store.onboardingHAURLDraft == "http://192.0.2.10:8123")
+
+        // Public plaintext HTTP is still refused by HAPlaintextConsent and surfaces an HTTPS suggestion recovery.
+        let plaintextOutcome = await store.connectHomeAssistantForOnboarding(
+            serverURL: "http://ha.example.com:8123",
+            token: "secret-token"
+        )
+        if case .failed(_, _, _, let recovery) = plaintextOutcome {
+            #expect(recovery == .plaintextHTTP(httpsSuggestion: "https://ha.example.com:8123"))
+        } else {
+            Issue.record("expected .failed with .plaintextHTTP recovery")
+        }
+        #expect(KeychainHelper.loadToken(defaults: defaults, vault: vault).isEmpty)
+
+        // Local network permission denial surfaces the openLocalNetworkSettings recovery action.
+        store.haOnboardingVerifier = { _, _ in
+            throw HomeStore.HAOnboardingVerifyError.localNetworkPermissionDenied
+        }
+        let localNetOutcome = await store.connectHomeAssistantForOnboarding(
+            serverURL: "http://192.168.1.50:8123",
+            token: "secret-token"
+        )
+        if case .failed(_, _, _, let recovery) = localNetOutcome {
+            #expect(recovery == .openLocalNetworkSettings)
+        } else {
+            Issue.record("expected .failed with .openLocalNetworkSettings recovery")
+        }
+        #expect(KeychainHelper.loadToken(defaults: defaults, vault: vault).isEmpty)
+
+        // Finishing onboarding clears both route and in-memory URL draft.
+        store.finishOnboardingGuide()
+        #expect(store.onboardingRoute == .choosePlatform)
+        #expect(store.onboardingHAURLDraft == nil)
+    }
+
     @Test("Legacy users (demo-only, capability-selection-only, or existing account) migrate silently without popping onboarding")
     @MainActor
     func legacyUsersMigrateSilentlyWithoutOnboarding() throws {
@@ -270,7 +322,7 @@ struct FirstRunOnboardingTests {
 
         store.haOnboardingVerifier = { _, _ in throw HomeProviderError.unauthorized }
         let failed = await store.connectHomeAssistantForOnboarding(serverURL: "https://new.example.local:8123", token: "bad-token")
-        if case .failed(let reason, let impact, _) = failed {
+        if case .failed(let reason, let impact, _, _) = failed {
             #expect(!reason.isEmpty && (impact.contains("双源未启用") || impact.contains("dual-source")))
         } else {
             Issue.record("expected .failed")
@@ -294,6 +346,7 @@ struct FirstRunOnboardingTests {
         store.haOnboardingVerifier = { _, _ in }
         #expect(await store.connectHomeAssistantForOnboarding(serverURL: "https://verified.example.local:8123", token: "verified-token") == .connected)
         #expect(KeychainHelper.loadToken(defaults: defaults, vault: vault) == "verified-token" && store.isHAConnectionEnabled)
+        #expect(store.onboardingHAURLDraft == nil)
 
         do {
             let connectAttempts = RequestCounter()
