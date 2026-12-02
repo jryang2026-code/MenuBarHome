@@ -1,4 +1,5 @@
 import AppKit
+import Darwin.malloc
 import Observation
 import os
 import SwiftUI
@@ -110,6 +111,9 @@ final class MenuBarPanelController: NSObject {
     /// deterministically without sleeping.
     var warmUnloadScheduler: (TimeInterval, DispatchWorkItem) -> Void = { delay, work in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+    var reclaimMemory: () -> Void = {
+        _ = malloc_zone_pressure_relief(nil, 0)
     }
     /// Duration used by the most recent frame resize pass (`nil` when applied without animation).
     var lastAppliedFrameAnimationDuration: TimeInterval?
@@ -934,10 +938,13 @@ final class MenuBarPanelController: NSObject {
 
     func dropPanelContent() {
         cancelWarmUnload()
-        panelWindow?.contentView = nil
-        panelWindow?.contentMinSize = .zero
-        panelWindow?.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        hostedPanelTheme = nil
+        autoreleasepool {
+            panelWindow?.contentView = nil
+            panelWindow?.contentMinSize = .zero
+            panelWindow?.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            hostedPanelTheme = nil
+        }
+        reclaimMemory()
     }
 
     /// Arms a 45 s grace timer after hiding so rapid re-opens stay instant, while long idle periods

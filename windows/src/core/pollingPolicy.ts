@@ -341,6 +341,131 @@ export function storeCachedXiaomiTopology(
   state.silentPollsSinceTopology = 0;
 }
 
+export const MI_TOPOLOGY_SWR_STORAGE_KEY = "menumijia.windows.miTopologySwr.v1";
+export const MI_TOPOLOGY_SWR_TTL_MS = 24 * 60 * 60 * 1000;
+const MI_TOPOLOGY_SWR_MAX_BYTES = 512 * 1024;
+
+function sanitizeMiDeviceForSwr(d: MiDeviceRecord): MiDeviceRecord {
+  return {
+    did: d.did, name: d.name, model: d.model, isOnline: d.isOnline, specType: d.specType,
+    ...(d.splitParentDid !== undefined ? { splitParentDid: d.splitParentDid } : {}),
+    ...(d.splitSiid !== undefined ? { splitSiid: d.splitSiid } : {}),
+    ...(d.parentDid !== undefined ? { parentDid: d.parentDid } : {}),
+    ...(d.pid !== undefined ? { pid: d.pid } : {}),
+    ...(d.isShared !== undefined ? { isShared: d.isShared } : {}),
+  };
+}
+
+function sanitizeMiRoomForSwr(r: MiRoom): MiRoom {
+  return {
+    id: r.id, name: r.name, dids: [...r.dids],
+    ...(r.homeId !== undefined ? { homeId: r.homeId } : {}),
+    ...(r.homeName !== undefined ? { homeName: r.homeName } : {}),
+    ...(r.isSharedHome !== undefined ? { isSharedHome: r.isSharedHome } : {}),
+  };
+}
+
+function isValidSwrDevice(v: unknown): v is MiDeviceRecord {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const r = v as Record<string, unknown>;
+  return typeof r.did === "string" && typeof r.name === "string" && typeof r.model === "string" && typeof r.isOnline === "boolean" && (r.specType === null || typeof r.specType === "string");
+}
+
+function isValidSwrRoom(v: unknown): v is MiRoom {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const r = v as Record<string, unknown>;
+  return typeof r.id === "string" && typeof r.name === "string" && Array.isArray(r.dids) && r.dids.every((d) => typeof d === "string");
+}
+
+export function persistXiaomiTopologySwr(
+  topology: CachedXiaomiTopology,
+  storage: Storage | null = defaultStorage(),
+  nowMs: number = Date.now(),
+): boolean {
+  if (!storage || topology.rawDevices.length === 0) return false;
+  try {
+    const payload = JSON.stringify({
+      v: 1, fp: topology.sessionFingerprint, savedAtMs: nowMs, selectedHomeId: topology.selectedHomeId,
+      allDevices: topology.allDevices.map(sanitizeMiDeviceForSwr), allRooms: topology.allRooms.map(sanitizeMiRoomForSwr),
+      rawDevices: topology.rawDevices.map(sanitizeMiDeviceForSwr), rooms: topology.rooms.map(sanitizeMiRoomForSwr),
+      specs: topology.specs, membersByGroup: [...topology.membersByGroup.entries()].map(([g, ms]) => [g, [...ms]]),
+      ...(topology.skippedLightGroupMembers ? { skippedLightGroupMembers: true } : {}),
+    });
+    if (payload.length > MI_TOPOLOGY_SWR_MAX_BYTES) return false;
+    storage.setItem(MI_TOPOLOGY_SWR_STORAGE_KEY, payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadPersistedXiaomiTopologySwr(
+  session: MiSession,
+  selectedHomeId: string | null,
+  sourceRevision: number,
+  storage: Storage | null = defaultStorage(),
+  nowMs: number = Date.now(),
+): CachedXiaomiTopology | null {
+  if (!storage) return null;
+  const fingerprint = miSessionFingerprint(session);
+  try {
+    const raw = storage.getItem(MI_TOPOLOGY_SWR_STORAGE_KEY);
+    if (!raw || raw[0] !== "{") return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const savedAtMs = parsed.savedAtMs;
+    if (parsed.v !== 1 || parsed.fp !== fingerprint || typeof savedAtMs !== "number" || !Number.isFinite(savedAtMs)) return null;
+    if (nowMs < savedAtMs || nowMs - savedAtMs > MI_TOPOLOGY_SWR_TTL_MS) {
+      storage.removeItem(MI_TOPOLOGY_SWR_STORAGE_KEY);
+      return null;
+    }
+    const storedHomeId = parsed.selectedHomeId === null || typeof parsed.selectedHomeId === "string" ? (parsed.selectedHomeId as string | null) : undefined;
+    if (
+      storedHomeId !== (selectedHomeId ?? null) ||
+      !Array.isArray(parsed.allDevices) || !Array.isArray(parsed.allRooms) ||
+      !Array.isArray(parsed.rawDevices) || !Array.isArray(parsed.rooms) ||
+      parsed.rawDevices.length === 0 || !parsed.specs || typeof parsed.specs !== "object" || Array.isArray(parsed.specs) ||
+      !parsed.allDevices.every(isValidSwrDevice) || !parsed.rawDevices.every(isValidSwrDevice) ||
+      !parsed.allRooms.every(isValidSwrRoom) || !parsed.rooms.every(isValidSwrRoom)
+    ) {
+      return null;
+    }
+    const membersByGroup = new Map<string, readonly string[]>();
+    if (Array.isArray(parsed.membersByGroup)) {
+      for (const entry of parsed.membersByGroup) {
+        if (Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]) && entry[1].every((m) => typeof m === "string")) {
+          membersByGroup.set(entry[0], entry[1]);
+        }
+      }
+    }
+    return {
+      sessionFingerprint: fingerprint, sourceRevision, selectedHomeId: storedHomeId,
+      allDevices: parsed.allDevices.map(sanitizeMiDeviceForSwr), allRooms: parsed.allRooms.map(sanitizeMiRoomForSwr),
+      rawDevices: parsed.rawDevices.map(sanitizeMiDeviceForSwr), rooms: parsed.rooms.map(sanitizeMiRoomForSwr),
+      specs: parsed.specs as Readonly<Record<string, MiotDeviceSpec>>, membersByGroup,
+      ...(parsed.skippedLightGroupMembers === true ? { skippedLightGroupMembers: true } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistedXiaomiTopologySwr(
+  session?: MiSession | null,
+  storage: Storage | null = defaultStorage(),
+): void {
+  if (!storage) return;
+  try {
+    if (!session) {
+      storage.removeItem(MI_TOPOLOGY_SWR_STORAGE_KEY);
+      return;
+    }
+    const raw = storage.getItem(MI_TOPOLOGY_SWR_STORAGE_KEY);
+    if (raw && raw[0] === "{" && (JSON.parse(raw) as Record<string, unknown>).fp === miSessionFingerprint(session)) {
+      storage.removeItem(MI_TOPOLOGY_SWR_STORAGE_KEY);
+    }
+  } catch {}
+}
+
 export function clearCachedXiaomiTopology(host: object): void {
   const state = hostPollStates.get(host);
   if (!state) return;

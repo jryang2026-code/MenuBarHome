@@ -698,10 +698,12 @@ export function mergeHomeSnapshotRespectingLocks(
   nowMs = Date.now(),
   onlyDeviceIds?: ReadonlySet<string>,
   capture?: number | Readonly<Record<string, number>>,
+  options?: { readonly confirmReadBack?: boolean },
 ): {
   devices: SmartDevice[];
   deviceFacets: Record<string, FacetControl[]>;
 } {
+  const confirmReadBack = options?.confirmReadBack ?? true;
   const state = ensureHostState(host);
   const incomingIds = new Set(incomingDevices.map((device) => device.id));
   for (const lockedId of [...state.locks.keys()]) {
@@ -789,9 +791,12 @@ export function mergeHomeSnapshotRespectingLocks(
     if (local.kind.kind === "cover" && incoming.kind.kind === "cover") {
       // A cover is write-only: only its own travel confirms the command, and a snapshot cannot
       // stand in for it (`standards-store-locks-timers.md` §14).
-      state.readBackInFlight.delete(incoming.id);
+      if (confirmReadBack) {
+        state.readBackInFlight.delete(incoming.id);
+      }
       if (staleFields.size === 0 && !lock.ignoreCoverMovement && coverTravelTakesOver(lock.coverOriginPosition, local.kind, incoming.kind)) {
         state.locks.delete(incoming.id);
+        state.readBackInFlight.delete(incoming.id);
         mergedDevices.push(incoming);
         adoptReadyFacets();
       } else {
@@ -804,7 +809,7 @@ export function mergeHomeSnapshotRespectingLocks(
     // A read-back this write started is the snapshot that decides whether the send landed, so it is
     // adopted even when an unrelated field has moved on since the lock was taken. A write that took
     // the row after that read-back went out invalidates the answer instead (§14).
-    const confirmation = state.readBackInFlight.get(incoming.id);
+    const confirmation = confirmReadBack ? state.readBackInFlight.get(incoming.id) : undefined;
     const readBackDecides =
       confirmation !== undefined &&
       nowMs <= confirmation.expiresAtMs &&

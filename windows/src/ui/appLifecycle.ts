@@ -21,7 +21,7 @@ import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import { setLanguage, resolveLanguage } from "../core/i18n.js";
 import { applyTemperatureUnit } from "../core/temperature.js";
 import { cloudRefreshDue, cloudRefreshIntervalMs } from "../core/pollingPolicy.js";
-import { notePanelInteraction, pollingDecayInputs } from "./pollingSchedule.js";
+import { notePanelInteraction, pollingDecayInputs, safetyAlertsRelyOnPolling } from "./pollingSchedule.js";
 import { knownWindowsSystemShortcutName, normalizeGlobalShortcut, recordShortcutFromKeyEvent, tr3 } from "./panelPrefs.js";
 import { APP_VERSION } from "./appConstants.js";
 import { invokeTauriVoid } from "./transport.js";
@@ -70,12 +70,14 @@ import {
   isConnectionRemovalPending,
   miConnectionRemovalScope,
 } from "../core/connectionRemoval.js";
-import { clearCachedXiaomiTopology, clearPersistedMiSessionExpired } from "../core/pollingPolicy.js";
+import { clearCachedXiaomiTopology, clearPersistedMiSessionExpired, clearPersistedXiaomiTopologySwr } from "../core/pollingPolicy.js";
 import {
   haCacheIfEnabled,
+  handleHostHaStateChangedEvent,
   isDualSourceEnabled,
   isHostHaEnabled,
   isHostMiSessionEnabled,
+  resetHostHaLivePush,
   resolveEnabledMiAccountsForHost,
   resolveHostMiSelectionState,
   type DualSourceInspectableHost,
@@ -335,6 +337,7 @@ export async function clearHostSessionAndDualSourceState(
       localStorage.removeItem(MI_ACCOUNTS_INDEX_STORAGE_KEY);
       // Removes the per-fingerprint rejection keys plus the two v1 migration keys.
       clearPersistedMiSessionExpired();
+      clearPersistedXiaomiTopologySwr();
       if (options.revokeAll) {
         localStorage.removeItem(DUAL_SOURCE_ENABLED_STORAGE_KEY);
         localStorage.removeItem(PINNED_DEVICE_SOURCES_STORAGE_KEY);
@@ -808,6 +811,8 @@ function isLifecycleHostAttached(host: { readonly root?: OptimisticLockRootLike 
 }
 
 export function canRefreshDevicesInBackground(host: ResumeRecoveryHost): boolean {
+  const lifecycle = hostLifecycles.get(host);
+  if (lifecycle && shouldPauseBackgroundWork(host, lifecycle)) return false;
   const dualInspectable = host as ResumeRecoveryHost & DualSourceInspectableHost & {
     readonly miAccountsStore?: import("../core/miAccountsStore.js").MiAccountsStore | null;
   };
@@ -859,6 +864,7 @@ export class ResumeRecoveryController {
   private readonly pendingTriggers = new Set<ResumeTrigger>();
   private lastRecoveryTriggeredAtMs: number | null = null;
   private sawOffline = false;
+  private systemInactive = false;
 
   constructor(
     private readonly host: ResumeRecoveryHost,
@@ -902,8 +908,18 @@ export class ResumeRecoveryController {
     }
   }
 
+  public setSystemActive(active: boolean): void {
+    if (this.disposed) return;
+    this.systemInactive = !active;
+    if (this.systemInactive) {
+      this.pendingTriggers.clear();
+      this.clearPendingTimer();
+      this.burstStartedAtMs = null;
+    }
+  }
+
   public trigger(kind: ResumeTrigger): void {
-    if (this.disposed || !isLifecycleHostAttached(this.host)) return;
+    if (this.disposed || this.systemInactive || !isLifecycleHostAttached(this.host)) return;
     if (kind === "visibility" && !this.isDocumentVisible()) {
       this.pendingTriggers.delete("visibility");
       this.pendingTriggers.delete("focus");
@@ -948,7 +964,7 @@ export class ResumeRecoveryController {
     this.pendingTriggers.clear();
     this.burstStartedAtMs = null;
 
-    if (this.disposed || !isLifecycleHostAttached(this.host)) return;
+    if (this.disposed || this.systemInactive || !isLifecycleHostAttached(this.host)) return;
     if (this.sawOffline || !this.isNavigatorOnline()) {
       triggers.delete("online");
     }
@@ -1029,6 +1045,8 @@ export class ResumeRecoveryController {
 
 interface HostLifecycleState {
   disposed: boolean;
+  systemAsleep: boolean;
+  displayAsleep: boolean;
   timerIntervalHandle: unknown | null;
   timerTimeoutHandle: unknown | null;
   timerTimeoutDueAtMs: number | null;
@@ -1040,6 +1058,19 @@ interface HostLifecycleState {
   recoveryDisposers: Array<() => void>;
 }
 
+function isHostSystemSleeping(state: HostLifecycleState): boolean {
+  return state.systemAsleep;
+}
+
+function shouldPauseBackgroundWork(
+  host: ResumeRecoveryHost,
+  state: HostLifecycleState,
+): boolean {
+  if (isHostSystemSleeping(state)) return true;
+  if (!state.displayAsleep) return false;
+  return !safetyAlertsRelyOnPolling(host);
+}
+
 const hostLifecycles = new WeakMap<object, HostLifecycleState>();
 
 function ensureLifecycleState(host: object): HostLifecycleState {
@@ -1047,6 +1078,8 @@ function ensureLifecycleState(host: object): HostLifecycleState {
   if (!state) {
     state = {
       disposed: false,
+      systemAsleep: false,
+      displayAsleep: false,
       timerIntervalHandle: null,
       timerTimeoutHandle: null,
       timerTimeoutDueAtMs: null,
@@ -1066,6 +1099,8 @@ function clearKeyListeners(state: HostLifecycleState): void {
 }
 
 function clearRecoveryListeners(state: HostLifecycleState): void {
+  state.systemAsleep = false;
+  state.displayAsleep = false;
   state.recoveryController?.dispose();
   state.recoveryController = null;
   for (const stop of state.recoveryDisposers.splice(0)) stop();
@@ -1098,6 +1133,7 @@ export function disposeAppLifecycle(host: object): void {
   clearTimerInterval(state);
   clearRecoveryListeners(state);
   clearKeyListeners(state);
+  resetHostHaLivePush(host);
 }
 
 function listen(
@@ -1165,23 +1201,69 @@ export function bindLifecycleRecovery(
     }
     controller.noteOffline();
   };
+  const onSystemSleep = () => {
+    if (state.disposed || !isLifecycleHostAttached(host)) {
+      disposeAppLifecycle(host);
+      return;
+    }
+    state.systemAsleep = true;
+    resetHostHaLivePush(host);
+    controller.setSystemActive(false);
+    state.syncTimerSchedule?.();
+  };
   const onResume = () => {
     if (state.disposed || !isLifecycleHostAttached(host)) {
       disposeAppLifecycle(host);
       return;
     }
+    state.systemAsleep = false;
+    state.displayAsleep = false;
+    controller.setSystemActive(true);
     resetLocalMiIOHealth();
     state.syncTimerSchedule?.();
     controller.trigger("resume");
+  };
+  const onDisplayPower = (event: Event) => {
+    if (state.disposed || !isLifecycleHostAttached(host)) {
+      disposeAppLifecycle(host);
+      return;
+    }
+    const detail = (event as CustomEvent<{ asleep?: unknown } | undefined>).detail;
+    const asleep = Boolean(detail?.asleep);
+    if (asleep) {
+      state.displayAsleep = true;
+      controller.setSystemActive(!shouldPauseBackgroundWork(host, state));
+      state.syncTimerSchedule?.();
+      return;
+    }
+    const wasDisplayAsleep = state.displayAsleep;
+    state.displayAsleep = false;
+    if (!isHostSystemSleeping(state)) {
+      controller.setSystemActive(true);
+      resetLocalMiIOHealth();
+      state.syncTimerSchedule?.();
+      if (wasDisplayAsleep) {
+        controller.trigger("resume");
+      }
+    }
   };
   const onNetworkChanged = () => {
     if (state.disposed || !isLifecycleHostAttached(host)) {
       disposeAppLifecycle(host);
       return;
     }
+    resetHostHaLivePush(host);
     resetLocalMiIOHealth();
     state.syncTimerSchedule?.();
     controller.trigger("network");
+  };
+  const onHaStateChanged = (event: Event) => {
+    if (state.disposed || !isLifecycleHostAttached(host)) {
+      disposeAppLifecycle(host);
+      return;
+    }
+    if (isHostSystemSleeping(state)) return;
+    handleHostHaStateChangedEvent(host, (event as CustomEvent<unknown>).detail);
   };
   const onPageHide = () => {
     if (options.onPageHide) {
@@ -1196,8 +1278,12 @@ export function bindLifecycleRecovery(
     listen(ownerWin, "focus", onFocus),
     listen(ownerWin, "online", onOnline),
     listen(ownerWin, "offline", onOffline),
+    listen(ownerWin, "menumijia:system-sleep", onSystemSleep),
+    listen(ownerWin, "menumijia:system-wake", onResume),
+    listen(ownerWin, "menumijia:display-power", onDisplayPower),
     listen(ownerWin, "menumijia:resume", onResume),
     listen(ownerWin, "menumijia:network-changed", onNetworkChanged),
+    listen(ownerWin, "menumijia:ha-state-changed", onHaStateChanged),
     listen(ownerWin, "pagehide", onPageHide),
   );
 
@@ -1356,6 +1442,8 @@ function needsFastTimerInterval(host: MenuMijiaWindowsApp, nowMs: number): boole
 }
 
 function canScheduleBackgroundCloudRefresh(host: ResumeRecoveryHost): boolean {
+  const lifecycle = hostLifecycles.get(host);
+  if (lifecycle && shouldPauseBackgroundWork(host, lifecycle)) return false;
   if (!host.isSyncingCloud) return canRefreshDevicesInBackground(host);
   return canRefreshDevicesInBackground({ ...host, isSyncingCloud: false });
 }
@@ -1367,8 +1455,9 @@ function nextHiddenWakeTargetMs(
   intervalMs: number,
 ): number | null {
   let targetMs: number | null = null;
+  const panelVisible = !state.displayAsleep && host.isPanelVisible();
   if (canScheduleBackgroundCloudRefresh(host)) {
-    const pollIntervalMs = cloudRefreshIntervalMs(nowMs, host.isPanelVisible(), pollingDecayInputs(host));
+    const pollIntervalMs = cloudRefreshIntervalMs(nowMs, panelVisible, pollingDecayInputs(host));
     const anchorMs =
       host.lastCloudRefreshAt !== null && nowMs - host.lastCloudRefreshAt < pollIntervalMs
         ? host.lastCloudRefreshAt
@@ -1435,6 +1524,10 @@ export function startTimerLoop(
       disposeAppLifecycle(host);
       return;
     }
+    if (shouldPauseBackgroundWork(host, state)) {
+      syncTimerSchedule();
+      return;
+    }
 
     if (host.pendingCloudRender && !host.hasBlockingPanelInteraction()) {
       host.render();
@@ -1454,9 +1547,10 @@ export function startTimerLoop(
       host.queueBackgroundRender();
     }
 
+    const panelVisible = !state.displayAsleep && host.isPanelVisible();
     if (
       canRefreshDevicesInBackground(host) &&
-      cloudRefreshDue(now, host.lastCloudRefreshAt, host.isPanelVisible(), pollingDecayInputs(host))
+      cloudRefreshDue(now, host.lastCloudRefreshAt, panelVisible, pollingDecayInputs(host))
     ) {
       void Promise.resolve(host.refreshDevices(true)).finally(() => {
         syncTimerSchedule();
@@ -1478,8 +1572,20 @@ export function startTimerLoop(
       disposeAppLifecycle(host);
       return;
     }
+    if (shouldPauseBackgroundWork(host, state)) {
+      if (state.timerIntervalHandle !== null) {
+        scheduler.clearInterval(state.timerIntervalHandle);
+        state.timerIntervalHandle = null;
+      }
+      if (state.timerTimeoutHandle !== null) {
+        scheduler.clearTimeout(state.timerTimeoutHandle);
+        state.timerTimeoutHandle = null;
+        state.timerTimeoutDueAtMs = null;
+      }
+      return;
+    }
     const now = scheduler.now();
-    if (needsFastTimerInterval(host, now)) {
+    if (!state.displayAsleep && needsFastTimerInterval(host, now)) {
       if (state.timerTimeoutHandle !== null) {
         scheduler.clearTimeout(state.timerTimeoutHandle);
         state.timerTimeoutHandle = null;

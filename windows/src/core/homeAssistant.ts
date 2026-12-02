@@ -1388,10 +1388,185 @@ export class HAHomeSnapshot {
   private rings: HADoorbellRing[] = [];
   private readonly doorbellTimestamps = new Map<string, string>();
 
+  get isSeeded(): boolean {
+    return this.pendingInitialResults.size === 0;
+  }
+
+  reset(): void {
+    this.areas = [];
+    this.devices = [];
+    this.entities = [];
+    this.states.clear();
+    this.rings = [];
+    this.doorbellTimestamps.clear();
+    this.pendingInitialResults.clear();
+    for (const id of [1, 2, 3, 4]) this.pendingInitialResults.add(id);
+  }
+
+  seedFromSnapshot(raw: unknown): boolean {
+    if (!isPlainObject(raw) || !Array.isArray(raw.states)) return false;
+    try {
+      const areas = raw.areas === undefined ? [] : HAHomeSnapshot.decodeAreaEntries(raw.areas);
+      const devices = raw.devices === undefined ? [] : HAHomeSnapshot.decodeDeviceEntries(raw.devices);
+      const entities = raw.entities === undefined ? [] : HAHomeSnapshot.decodeEntityEntries(raw.entities);
+      const nextStates = new Map<string, HAState>();
+      const nextDoorbellTimestamps = new Map<string, string>();
+      for (const entry of raw.states) {
+        const parsed = HAHomeSnapshot.parseState(entry);
+        if (!parsed) return false;
+        nextStates.set(parsed.entityId, parsed);
+        const ts = doorbellTimestamp(parsed);
+        if (ts !== null) nextDoorbellTimestamps.set(parsed.entityId, ts);
+      }
+      this.areas = areas;
+      this.devices = devices;
+      this.entities = entities;
+      this.states = nextStates;
+      this.rings = [];
+      this.doorbellTimestamps.clear();
+      for (const [k, v] of nextDoorbellTimestamps) this.doorbellTimestamps.set(k, v);
+      this.pendingInitialResults.clear();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  applyStateChanged(payload: unknown): SynthesizedHome | null {
+    return this.applyStateChangedBatch([payload]);
+  }
+
+  applyStateChangedBatch(payloads: readonly unknown[]): SynthesizedHome | null {
+    return this.applyStateChangedBatchWithContext(payloads)?.home ?? null;
+  }
+
+  applyStateChangedBatchWithContext(
+    payloads: readonly unknown[],
+  ): {
+    readonly home: SynthesizedHome;
+    readonly touchedEntityIds: readonly string[];
+    readonly resolveDeviceIdsForEntity: (entityId: string) => readonly string[];
+  } | null {
+    if (this.pendingInitialResults.size > 0 || payloads.length === 0) return null;
+    const touchedEntityIds: string[] = [];
+    for (const payload of payloads) {
+      if (!isPlainObject(payload)) continue;
+      const entityId = this.applyStateChangedData(payload, true);
+      if (entityId) touchedEntityIds.push(entityId);
+    }
+    if (touchedEntityIds.length === 0) return null;
+    const home = this.synthesizeCurrent();
+    const haDeviceByEntity = new Map<string, string>();
+    const entitiesByHaDevice = new Map<string, string[]>();
+    for (const ent of this.entities) {
+      const eid = typeof ent.entity_id === "string" ? ent.entity_id : null;
+      const did = typeof ent.device_id === "string" && ent.device_id ? ent.device_id : null;
+      if (eid && did) {
+        haDeviceByEntity.set(eid, did);
+        const list = entitiesByHaDevice.get(did);
+        if (list) list.push(eid);
+        else entitiesByHaDevice.set(did, [eid]);
+      }
+    }
+    const resolveDeviceIdsForEntity = (entityId: string): readonly string[] => {
+      const haDevId = haDeviceByEntity.get(entityId) ?? null;
+      const relatedEntities = new Set<string>([entityId]);
+      if (haDevId) {
+        for (const sibling of entitiesByHaDevice.get(haDevId) ?? []) relatedEntities.add(sibling);
+      }
+      const matched: string[] = [];
+      for (const dev of home.devices) {
+        const directMatch =
+          relatedEntities.has(dev.id) ||
+          (haDevId !== null && (dev.id === haDevId || dev.id === `ha:${haDevId}`));
+        const kindEntityId =
+          "entityId" in dev.kind && typeof dev.kind.entityId === "string"
+            ? dev.kind.entityId
+            : "switchEntityId" in dev.kind && typeof dev.kind.switchEntityId === "string"
+              ? dev.kind.switchEntityId
+              : null;
+        const facetMatch = (home.deviceFacets?.[dev.id] ?? []).some(
+          (f) => f.target && "entityId" in f.target && typeof f.target.entityId === "string" && relatedEntities.has(f.target.entityId),
+        );
+        if (directMatch || (kindEntityId !== null && relatedEntities.has(kindEntityId)) || facetMatch) {
+          matched.push(dev.id);
+        }
+      }
+      return matched;
+    };
+    return { home, touchedEntityIds, resolveDeviceIdsForEntity };
+  }
+
+  doorbellSnapshotForRings(rings: readonly HADoorbellRing[]): {
+    readonly areas: readonly Row[];
+    readonly devices: readonly Row[];
+    readonly entities: readonly Row[];
+    readonly states: readonly Row[];
+  } {
+    return {
+      areas: this.areas,
+      devices: this.devices,
+      entities: this.entities,
+      states: rings.map((ring) => ({
+        entity_id: ring.entityId,
+        state: ring.firedAt,
+        attributes: { device_class: "doorbell" },
+      })),
+    };
+  }
+
   takeDoorbellRings(): HADoorbellRing[] {
     const out = this.rings;
     this.rings = [];
     return out;
+  }
+
+  private applyStateChangedData(data: Row, acceptCamelCaseState = false): string | null {
+    if ("new_state" in data && data.new_state !== null && data.new_state !== undefined) {
+      const parsed = HAHomeSnapshot.parseState(data.new_state, acceptCamelCaseState);
+      if (!parsed) return null;
+      const ts = doorbellTimestamp(parsed);
+      if (ts !== null && ts !== this.doorbellTimestamps.get(parsed.entityId)) {
+        this.doorbellTimestamps.set(parsed.entityId, ts);
+        if (this.pendingInitialResults.size === 0 && this.isActiveEntity(parsed.entityId)) {
+          const ent = this.entities.find((e) => e.entity_id === parsed.entityId);
+          const deviceId = typeof ent?.device_id === "string" && ent.device_id ? ent.device_id : parsed.entityId;
+          this.rings.push({ deviceId, entityId: parsed.entityId, firedAt: ts });
+        }
+      }
+      this.states.set(parsed.entityId, parsed);
+      return parsed.entityId;
+    }
+    if (data.new_state === null) {
+      const oldState = isPlainObject(data.old_state) ? data.old_state : null;
+      const entityId =
+        typeof data.entity_id === "string"
+          ? data.entity_id
+          : typeof oldState?.entity_id === "string"
+            ? oldState.entity_id
+            : acceptCamelCaseState && typeof oldState?.entityId === "string"
+              ? oldState.entityId
+              : null;
+      if (!entityId || !this.states.delete(entityId)) {
+        return null;
+      }
+      this.doorbellTimestamps.delete(entityId);
+      return entityId;
+    }
+    return null;
+  }
+
+  private synthesizeCurrent(): SynthesizedHome {
+    return HomeAssistantSynthesizer.synthesize({
+      areas: this.areas,
+      devices: this.devices,
+      entities: this.entities,
+      states: [...this.states.values()].map((st) => ({
+        entity_id: st.entityId,
+        state: st.state,
+        attributes: st.attributes,
+      })),
+    });
   }
 
   receive(message: unknown, isRefreshStatesResult = false): SynthesizedHome | null {
@@ -1438,50 +1613,13 @@ export class HAHomeSnapshot {
       message.event.event_type === "state_changed" &&
       isPlainObject(message.event.data)
     ) {
-      const data = message.event.data;
-      if ("new_state" in data && data.new_state !== null && data.new_state !== undefined) {
-        const parsed = HAHomeSnapshot.parseState(data.new_state);
-        if (!parsed) return null;
-        const ts = doorbellTimestamp(parsed);
-        if (ts !== null && ts !== this.doorbellTimestamps.get(parsed.entityId)) {
-          this.doorbellTimestamps.set(parsed.entityId, ts);
-          if (this.pendingInitialResults.size === 0 && this.isActiveEntity(parsed.entityId)) {
-            const ent = this.entities.find((e) => e.entity_id === parsed.entityId);
-            const deviceId = typeof ent?.device_id === "string" && ent.device_id ? ent.device_id : parsed.entityId;
-            this.rings.push({ deviceId, entityId: parsed.entityId, firedAt: ts });
-          }
-        }
-        this.states.set(parsed.entityId, parsed);
-      } else if (data.new_state === null) {
-        const oldState = isPlainObject(data.old_state) ? data.old_state : null;
-        const entityId =
-          typeof data.entity_id === "string"
-            ? data.entity_id
-            : typeof oldState?.entity_id === "string"
-              ? oldState.entity_id
-              : null;
-        if (!entityId || !this.states.delete(entityId)) {
-          return null;
-        }
-        this.doorbellTimestamps.delete(entityId);
-      } else {
-        return null;
-      }
+      if (!this.applyStateChangedData(message.event.data, false)) return null;
     } else {
       return null;
     }
 
     if (this.pendingInitialResults.size > 0) return null;
-    return HomeAssistantSynthesizer.synthesize({
-      areas: this.areas,
-      devices: this.devices,
-      entities: this.entities,
-      states: [...this.states.values()].map((st) => ({
-        entity_id: st.entityId,
-        state: st.state,
-        attributes: st.attributes,
-      })),
-    });
+    return this.synthesizeCurrent();
   }
 
   private isActiveEntity(entityId: string): boolean {
@@ -1553,13 +1691,20 @@ export class HAHomeSnapshot {
     });
   }
 
-  private static parseState(value: unknown): HAState | null {
-    if (!isPlainObject(value) || typeof value.entity_id !== "string" || typeof value.state !== "string") {
+  private static parseState(value: unknown, acceptCamelCaseId = false): HAState | null {
+    if (!isPlainObject(value) || typeof value.state !== "string") {
       return null;
     }
+    const entityId =
+      typeof value.entity_id === "string"
+        ? value.entity_id
+        : acceptCamelCaseId && typeof value.entityId === "string"
+          ? value.entityId
+          : null;
+    if (!entityId) return null;
     const attributes = isPlainObject(value.attributes) ? { ...value.attributes } : {};
     return {
-      entityId: value.entity_id,
+      entityId,
       state: value.state,
       attributes,
     };
@@ -1567,7 +1712,6 @@ export class HAHomeSnapshot {
 }
 
 export class HomeAssistantClient {
-  public lastRawSnapshot: unknown = null;
   constructor(
     public readonly baseURL: string,
     private readonly token: string,
@@ -1577,7 +1721,10 @@ export class HomeAssistantClient {
       return window.__TAURI_INTERNALS__.invoke(command, args);
     },
   ) {}
-  async snapshot(userInitiated = false): Promise<SynthesizedHome> {
+  async snapshot(
+    userInitiated = false,
+    onRawSnapshot?: (raw: unknown, generation: number) => void,
+  ): Promise<SynthesizedHome> {
     const lease = acquireHaTransportLease(this.baseURL, { token: this.token });
     if (!lease) {
       throw new HaBlockedRequestError(haConnectionScope(this.baseURL) ?? "ha:");
@@ -1591,7 +1738,7 @@ export class HomeAssistantClient {
       if (!lease.isCurrent()) {
         throw new HaBlockedRequestError(lease.scope ?? "ha:");
       }
-      this.lastRawSnapshot = raw;
+      onRawSnapshot?.(raw, lease.generation);
       return HomeAssistantSynthesizer.synthesize(raw);
     } finally {
       lease.release();

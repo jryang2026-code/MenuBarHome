@@ -47,7 +47,7 @@ import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { CredentialVault, sessionWithoutPassToken } from "../core/secureStore.js";
 import { MiAccountScope, MiAccountsStore, clearAccountRateLimitBackoff, formatAccountTokenNotice, getAccountTokenStatus, hasCorruptMiAccountIndex, hasSecondaryMiAccountsInIndex, makeMiAccount, mergeMiAccountSnapshots, miAccountId, readAccountIndex, type MiAccount, type MiAccountTokenStatus } from "../core/miAccountsStore.js";
 import { cancelDelayedReadBack, type OptimisticLockHost } from "../core/optimisticLock.js";
-import { clearCachedXiaomiTopology } from "../core/pollingPolicy.js";
+import { clearCachedXiaomiTopology, clearPersistedXiaomiTopologySwr } from "../core/pollingPolicy.js";
 import { appDiagnosticsLog, renderDiagnosticsSummary, type DiagnosticsConnectionEntry, type DiagnosticsSourceCount } from "../core/diagnosticsSummary.js";
 import type { DeviceMergeRoute, DualSourceCoordinator } from "../core/dualSourceProvider.js";
 import { environmentReadingPriority, type EnvironmentReading, type FacetControl, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
@@ -671,6 +671,7 @@ export async function setMiAccountEnabledOnHost(
   const enabledAfter = filterEnabledMiAccounts(allAccounts, resolveHostMiSelectionState(host, allAccounts));
   if (enabledAfter.length === 0 || (host.settings.miSession && miAccountId(host.settings.miSession) === accountId)) {
     clearCachedXiaomiTopology(host);
+    clearPersistedXiaomiTopologySwr();
   }
   if (host.settings.selectedHomeId && MiAccountScope.isOwned(host.settings.selectedHomeId, accountId)) {
     host.settings.selectedHomeId = null;
@@ -1694,6 +1695,7 @@ export function finishAllMiAccountsSignedOutOnHost(
   host.miLoginRefusedAccountIds?.clear();
   host.cloudValuesStale = false;
   clearCachedXiaomiTopology(host);
+  clearPersistedXiaomiTopologySwr();
   clearAccountRateLimitBackoff();
   removeSignedOutMiAccountFromSelection(null);
   if (host.connDiagSession) {

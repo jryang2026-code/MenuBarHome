@@ -1,8 +1,11 @@
+import type { FacetControl, SmartDevice } from "../core/models.js";
 import type { PollingDecayInputs } from "../core/pollingPolicy.js";
 import {
   SENSOR_ALERT_KINDS,
+  inferSensorAlertKindsFromMetadata,
   loadSensorAlertPolicy,
   sensorAlertEnabledByDefault,
+  type SensorAlertKind,
 } from "../core/safetyAndHealth.js";
 import { loadSafetyGuardPrefs } from "./safetySettingsView.js";
 
@@ -15,6 +18,9 @@ import { loadSafetyGuardPrefs } from "./safetySettingsView.js";
 export interface PollingDecayHost {
   /** Epoch ms of the last panel open/close; `null`/missing keeps the closed-panel interval flat. */
   lastPanelInteractionAtMs?: number | null;
+  readonly devices?: readonly SmartDevice[];
+  readonly deviceFacets?: Readonly<Record<string, readonly FacetControl[]>>;
+  readonly layout?: { readonly pinnedDeviceIds?: readonly string[] };
 }
 
 /**
@@ -26,22 +32,94 @@ export function notePanelInteraction(host: PollingDecayHost, nowMs: number = Dat
   return nowMs;
 }
 
+function deviceMatchesEnabledSensorAlert(
+  device: SmartDevice,
+  facets: readonly FacetControl[],
+  enabledKinds: ReadonlySet<SensorAlertKind>,
+): boolean {
+  if (enabledKinds.size === 0) return false;
+  if (device.kind.kind === "sensor") {
+    if (device.kind.safetyObservations?.some((obs) => enabledKinds.has(obs.kind))) return true;
+    if (device.kind.alertKind && enabledKinds.has(device.kind.alertKind)) return true;
+    const inferred = inferSensorAlertKindsFromMetadata(
+      `${device.model} ${device.name} ${device.kind.statusText ?? ""}`,
+    );
+    if (inferred.some((kind) => enabledKinds.has(kind))) return true;
+  }
+  for (const facet of facets) {
+    const direct = inferSensorAlertKindsFromMetadata(`${facet.name} ${facet.title ?? ""}`);
+    const kinds = direct.length > 0
+      ? direct
+      : inferSensorAlertKindsFromMetadata(`${facet.serviceName} ${device.model} ${device.name}`);
+    if (kinds.some((kind) => enabledKinds.has(kind))) return true;
+  }
+  if (device.kind.kind === "generic") {
+    const meta = `${device.model} ${device.name} ${device.kind.deviceType} ${device.kind.typeTitle} ${(device.kind.alerts ?? []).join(" ")}`;
+    if (inferSensorAlertKindsFromMetadata(meta).some((kind) => enabledKinds.has(kind))) return true;
+  }
+  return false;
+}
+
+function homeHasEligibleSafetyDevice(
+  host: PollingDecayHost,
+  enabledSensorKinds: ReadonlySet<SensorAlertKind>,
+  prefs: ReturnType<typeof loadSafetyGuardPrefs>,
+): boolean {
+  const devices = host.devices ?? [];
+  if (devices.length === 0) return false;
+  const pinned = prefs.enableSafetyAlerts && prefs.favoriteOffline && (host.layout?.pinnedDeviceIds?.length ?? 0) > 0
+    ? new Set(host.layout!.pinnedDeviceIds)
+    : null;
+  for (const device of devices) {
+    if (deviceMatchesEnabledSensorAlert(device, host.deviceFacets?.[device.id] ?? [], enabledSensorKinds)) {
+      return true;
+    }
+    if (!prefs.enableSafetyAlerts) continue;
+    if (pinned?.has(device.id)) return true;
+    const k = device.kind;
+    if (prefs.longRunningPlug && k.kind === "plug" && k.powerWritable !== false) return true;
+    if (
+      prefs.longRunningClimate &&
+      ((k.kind === "climate" && k.powerWritable !== false) ||
+        (k.kind === "appliance" && k.heats && k.powerPresent && k.powerWritable))
+    ) {
+      return true;
+    }
+    if (
+      prefs.lowBattery &&
+      ((k.kind === "sensor" && k.battery !== null) ||
+        (k.kind === "cover" && k.batteryPercent !== null) ||
+        (k.kind === "vacuum" && k.battery !== null))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * An enabled alert is read out of the polled snapshots, so the poll must not slow down for being
  * idle: a leak or smoke reading that arrives four minutes late is a missed alert, not a staler
- * number (ADR-0023 §4). Every enabled safety signal counts — the sensor alert kinds have their own
- * switches below 安全与提醒's master switch, and 长通电 / 低电量 / 常用置顶离线 read the same
- * snapshots the poll refreshes.
+ * number (ADR-0023 §4). When the caller supplies the loaded device list, only a home that actually
+ * contains a device eligible for an enabled alert keeps the flat 60 s cadence; untracked callers
+ * without `devices` stay fail-safe against the enabled switches.
  */
-export function safetyAlertsRelyOnPolling(): boolean {
+export function safetyAlertsRelyOnPolling(host?: PollingDecayHost): boolean {
   const policy = loadSensorAlertPolicy();
-  if (SENSOR_ALERT_KINDS.some((kind) => policy.enabled[kind] ?? sensorAlertEnabledByDefault(kind))) {
+  const enabledSensorKinds = new Set(
+    SENSOR_ALERT_KINDS.filter((kind) => policy.enabled[kind] ?? sensorAlertEnabledByDefault(kind)),
+  );
+  const prefs = loadSafetyGuardPrefs();
+  const anyGuardAlertEnabled =
+    prefs.enableSafetyAlerts &&
+    (prefs.longRunningPlug || prefs.longRunningClimate || prefs.lowBattery || prefs.favoriteOffline);
+  if (enabledSensorKinds.size === 0 && !anyGuardAlertEnabled) {
+    return false;
+  }
+  if (!host?.devices || host.devices.length === 0) {
     return true;
   }
-  const prefs = loadSafetyGuardPrefs();
-  return prefs.enableSafetyAlerts && (
-    prefs.longRunningPlug || prefs.longRunningClimate || prefs.lowBattery || prefs.favoriteOffline
-  );
+  return homeHasEligibleSafetyDevice(host, enabledSensorKinds, prefs);
 }
 
 /**
@@ -63,7 +141,7 @@ export function trayShowsLiveReading(): boolean {
 export function pollingDecayInputs(host: PollingDecayHost): PollingDecayInputs {
   return {
     lastPanelInteractionAtMs: host.lastPanelInteractionAtMs ?? null,
-    safetyAlertsRelyOnPolling: safetyAlertsRelyOnPolling(),
+    safetyAlertsRelyOnPolling: safetyAlertsRelyOnPolling(host),
     menuBarShowsLiveReading: trayShowsLiveReading(),
   };
 }

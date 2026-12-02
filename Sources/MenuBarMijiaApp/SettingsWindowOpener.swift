@@ -1,4 +1,6 @@
 import AppKit
+import Darwin.malloc
+import MijiaCore
 import Observation
 import SwiftUI
 
@@ -66,28 +68,103 @@ extension EnvironmentValues {
     }
 }
 
-/// Opens the ⌘, Settings window from code paths that cannot read SwiftUI's environment (the local
-/// key monitor in `HotkeyAndNotificationManager`, the panel's gear button, URL and intent callbacks).
-///
-/// Public API only (#56):
-/// 1. `open` — the public `openSettings` environment action, registered by a view in a real scene.
-/// 2. The app menu's Settings… item, performed with `NSMenu.performActionForItem(at:)`, which is the
-///    documented way to run a menu item as if it were clicked. The item is found by its ⌘, key
-///    equivalent, so no localized title is matched.
-///
-/// Both are attempted because either can be inert: a view hosted outside a scene may get a no-op
-/// `openSettings`, and the app menu has no Settings item until SwiftUI builds it. Opening the same
-/// window twice is harmless — the second call just brings it forward.
+@MainActor
+final class SettingsWindowController: NSWindowController {
+    static let defaultContentSize = NSSize(width: 820, height: 660)
+    static let minimumContentSize = NSSize(width: 740, height: 560)
+    static let defaultFrameAutosaveName = "MenuBarHomeSettingsWindow"
+
+    private let onDidClose: @MainActor () -> Void
+    private var didTearDown = false
+
+    init(
+        rootView: AnyView,
+        title: String,
+        appearance: NSAppearance?,
+        frameAutosaveName: String? = SettingsWindowController.defaultFrameAutosaveName,
+        onDidClose: @escaping @MainActor () -> Void
+    ) {
+        self.onDidClose = onDidClose
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: Self.defaultContentSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = title
+        window.minSize = Self.minimumContentSize
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.appearance = appearance
+
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = [.minSize]
+        hosting.frame = NSRect(origin: .zero, size: Self.defaultContentSize)
+        hosting.autoresizingMask = [.width, .height]
+        window.contentView = hosting
+
+        super.init(window: window)
+
+        if let frameAutosaveName {
+            if !window.setFrameUsingName(frameAutosaveName) {
+                window.center()
+            }
+            window.setFrameAutosaveName(frameAutosaveName)
+        } else {
+            window.center()
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: window
+        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handleWindowWillClose(_ notification: Notification) {
+        guard !didTearDown else { return }
+        didTearDown = true
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
+        autoreleasepool {
+            window?.contentView = nil
+        }
+        onDidClose()
+    }
+}
+
 @Observable
 @MainActor
-final class SettingsWindowOpener {
+final class SettingsWindowOpener: NSObject {
     static let shared = SettingsWindowOpener()
 
-    @ObservationIgnored var open: (() -> Void)?
+    @ObservationIgnored var presentsActively = true
+    @ObservationIgnored var storeProvider: @MainActor () -> HomeStore = { HomeStore.shared }
+    @ObservationIgnored var rootViewBuilder: (@MainActor (HomeStore) -> AnyView)?
+    @ObservationIgnored var frameAutosaveName: String? = SettingsWindowController.defaultFrameAutosaveName
+    @ObservationIgnored var reclaimMemory: @MainActor () -> Void = {
+        _ = malloc_zone_pressure_relief(nil, 0)
+    }
+
+    @ObservationIgnored private(set) var windowController: SettingsWindowController?
     var requestedTab: SettingsTab?
     var requestedAnchor: SettingsAnchor?
 
-    private init() {}
+    var settingsWindow: NSWindow? { windowController?.window }
+    var hasActiveWindow: Bool { windowController != nil }
+
+    override init() {
+        super.init()
+    }
+
+    @objc func openSettingsFromMenu(_ sender: Any?) {
+        show()
+    }
 
     func show(tab: SettingsTab? = nil, anchor: SettingsAnchor? = nil) {
         if let anchor {
@@ -99,32 +176,53 @@ final class SettingsWindowOpener {
                 requestedTab = tab
             }
         }
-        // Plain `activate()` is cooperative: after ⌥M then ⌘, (no click) macOS refuses it, and the
-        // window opens behind the app the user was in.
-        NSApp?.activate(ignoringOtherApps: true)
-        // Both paths are attempted because either can be inert: this app hosts the control center in
-        // a plain `NSHostingView`, which is not part of a scene, so the `openSettings` action it sees
-        // can be a no-op; and the app menu has no Settings item until SwiftUI builds it. Calling both
-        // only ever brings the same window forward twice.
-        open?()
-        performSettingsMenuItem()
+        presentSettingsWindow()
     }
 
-    /// Runs the app menu's Settings… item. Returns whether such an item existed.
-    @discardableResult
-    func performSettingsMenuItem() -> Bool {
-        guard let mainMenu = NSApp?.mainMenu else { return false }
-        let menus = [mainMenu] + mainMenu.items.compactMap(\.submenu)
-        for menu in menus {
-            guard let index = menu.items.firstIndex(where: Self.isSettingsItem) else { continue }
-            menu.performActionForItem(at: index)
-            return true
+    func closeWindowIfOpen() {
+        windowController?.window?.close()
+    }
+
+    private func presentSettingsWindow() {
+        let store = storeProvider()
+        let appearance = MenuBarPanelController.preferredAppearance(from: store.userDefaults)
+        let title = L10n.tr("设置", "Settings")
+
+        let controller: SettingsWindowController
+        if let existing = windowController {
+            controller = existing
+            existing.window?.title = title
+            existing.window?.appearance = appearance
+        } else {
+            let rootView = rootViewBuilder?(store) ?? AnyView(SettingsWindowView(store: store))
+            controller = SettingsWindowController(
+                rootView: rootView,
+                title: title,
+                appearance: appearance,
+                frameAutosaveName: frameAutosaveName
+            ) { [weak self] in
+                self?.handleSettingsWindowClosed()
+            }
+            windowController = controller
         }
-        return false
+
+        guard let window = controller.window else { return }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        if presentsActively {
+            // Plain `activate()` is cooperative: after ⌥M then ⌘, (no click) macOS refuses it, and
+            // the window opens behind the app the user was in.
+            NSApp?.activate(ignoringOtherApps: true)
+            controller.showWindow(nil)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            window.orderFront(nil)
+        }
     }
 
-    private static func isSettingsItem(_ item: NSMenuItem) -> Bool {
-        guard !item.isSeparatorItem, item.keyEquivalent == "," else { return false }
-        return item.keyEquivalentModifierMask.contains(.command)
+    private func handleSettingsWindowClosed() {
+        windowController = nil
+        reclaimMemory()
     }
 }

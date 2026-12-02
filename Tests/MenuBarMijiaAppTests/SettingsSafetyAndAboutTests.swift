@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import PreferencesTestSupport
+import SwiftUI
 import Testing
 @testable import MenuBarMijiaApp
 @testable import MijiaCore
@@ -268,32 +270,28 @@ struct SettingsSafetyAndAboutTests {
 
     @Test("SettingsWindowOpener records target anchor and ContinueOnboardingSection respects unsaved draft cancellation")
     func openerAnchorRoutingAndUnsavedOnboardingGuard() throws {
-        let opener = SettingsWindowOpener.shared
-        let previousOpen = opener.open
-        let previousTab = opener.requestedTab
-        let previousAnchor = opener.requestedAnchor
-        defer {
-            opener.open = previousOpen
-            opener.requestedTab = previousTab
-            opener.requestedAnchor = previousAnchor
-        }
+        _ = NSApplication.shared
+        let defaults = InMemoryUserDefaults()
+        defaults.set(true, forKey: "has_completed_onboarding")
 
-        var didCallOpen = false
-        opener.open = { didCallOpen = true }
+        let store = HomeStore(provider: MockHomeProvider(snapshot: SynthesizedHome(rooms: [], devices: [])), defaults: defaults)
+        #expect(!store.isShowingOnboarding)
+
+        let opener = SettingsWindowOpener()
+        opener.presentsActively = false
+        opener.frameAutosaveName = nil
+        opener.storeProvider = { store }
+        opener.rootViewBuilder = { _ in AnyView(EmptyView()) }
+        defer { opener.closeWindowIfOpen() }
+
         opener.show(tab: .privacy, anchor: .advancedDeviceWrites)
-        #expect(didCallOpen)
+        #expect(opener.hasActiveWindow)
         #expect(opener.requestedTab == .privacy)
         #expect(opener.requestedAnchor == .advancedDeviceWrites)
 
         opener.show(tab: .general)
         #expect(opener.requestedTab == .general)
         #expect(opener.requestedAnchor == nil)
-
-        let defaults = InMemoryUserDefaults()
-        defaults.set(true, forKey: "has_completed_onboarding")
-
-        let store = HomeStore(provider: MockHomeProvider(snapshot: SynthesizedHome(rooms: [], devices: [])), defaults: defaults)
-        #expect(!store.isShowingOnboarding)
 
         let unsaved = SettingsUnsavedChanges()
         var discarded = false
