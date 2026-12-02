@@ -782,8 +782,8 @@ public struct ClassicControlCenterPanel: View {
         }
         .accessibilityElement(children: .contain)
         .panelHelp(L10n.tr(
-            "打字过滤设备，回车开关；整句话（如「书房灯月光模式」）回车按本地口令执行。⌘F 聚焦，↑↓ 选择，→ 展开，Esc 清空，再按 Esc 关闭面板",
-            "Type to filter devices, Return toggles; a whole sentence runs as a command. ⌘F focuses, ↑↓ selects, → expands, Esc clears, then closes"
+            "打字过滤设备，只有一台匹配或用 ↑↓ 选中后回车开关；整句话（如「书房灯月光模式」）回车按本机口令执行。⌘F 聚焦，→ 展开，Esc 清空，再按 Esc 关闭面板",
+            "Type to filter devices; Return toggles a single match or the one picked with ↑↓. A whole sentence runs as a local command. ⌘F focuses, → expands, Esc clears, then closes"
         ))
     }
 
@@ -793,7 +793,8 @@ public struct ClassicControlCenterPanel: View {
     }
 
     private var omnibarPlaceholder: String {
-        L10n.tr("搜索设备，或输入一句话", "Search devices, or type a command")
+        let example = PanelSearch.commandExample(devices: store.devices)
+        return L10n.tr("搜索设备，或试试「\(example)」", "Search devices, or try “\(example)”")
     }
 
     private var searchCountLabel: String {
@@ -801,19 +802,20 @@ public struct ClassicControlCenterPanel: View {
         return count == 1 ? L10n.tr("1 台", "1 device") : L10n.tr("\(count) 台", "\(count) devices")
     }
 
-    /// Return inside the field: same rules as the global key monitor (toggle, or run an instruction).
+    /// Return inside the field: same rules as the global key monitor (`PanelSearch.action`).
     private func submitSearch() {
         let results = searchResults
-        if search.isExplicitSelection, let device = search.selected(in: results) {
-            toggleSearchResult(device)
-            return
-        }
-        if PanelSearch.kind(of: search.query, devices: store.devices, scenes: store.scenes) == .command {
+        let context = PanelSearchKeyboard.searchContext(state: search, store: store, results: results)
+        switch PanelSearch.action(for: PanelSearchKey(kind: .return), context: context) {
+        case .toggleSelection:
+            if let device = search.selected(in: results) { toggleSearchResult(device) }
+        case .runCommand:
             PanelSearchKeyboard.runCommand(search.query, store: store, state: search)
-            return
+        case .selectBestMatch:
+            search.selectBestMatch(in: results)
+        default:
+            break
         }
-        guard let device = search.selected(in: results) else { return }
-        toggleSearchResult(device)
     }
 
     private func toggleSearchResult(_ device: SmartDevice) {
@@ -832,13 +834,17 @@ public struct ClassicControlCenterPanel: View {
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
                     .foregroundStyle(.primary)
                 if PanelSearch.kind(of: search.query, devices: store.devices, scenes: store.scenes) == .command {
-                    Text(L10n.tr("回车把这句交给助手执行", "Press Return to run this as a command"))
+                    Text(L10n.tr("回车按本机口令执行", "Press Return to run this as a local command"))
                         .font(.system(size: DesignTokens.TypeSize.caption))
                         .foregroundStyle(.secondary)
                 } else {
+                    let example = PanelSearch.commandExample(devices: store.devices)
                     Text(search.query.isEmpty
                         ? L10n.tr("输入设备名、房间或拼音首字母", "Type a device, room or pinyin initials")
-                        : L10n.tr("试试房间名「书房」或首字母「sfd」", "Try a room (书房) or initials (sfd)"))
+                        : L10n.tr(
+                            "试试房间名「书房」、首字母「sfd」，或口令「\(example)」",
+                            "Try a room (书房), initials (sfd), or a command like “\(example)”"
+                        ))
                         .font(.system(size: DesignTokens.TypeSize.caption))
                         .foregroundStyle(.secondary)
                 }
@@ -850,10 +856,20 @@ public struct ClassicControlCenterPanel: View {
                 uniqueKeysWithValues: results.prefix(9).enumerated().map { ($1.id, $0 + 1) }
             )
             VStack(alignment: .leading, spacing: 7) {
-                Text(L10n.tr("搜索结果", "Results"))
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 3)
+                HStack(spacing: ClassicDesign.Space.xs) {
+                    Text(L10n.tr("搜索结果", "Results"))
+                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    // Return toggles only a single or picked match, so several matches say how to pick.
+                    if results.count > 1 {
+                        Text(L10n.tr("↑↓ 选择，回车开关", "↑↓ to pick, Return to toggle"))
+                            .font(.system(size: DesignTokens.TypeSize.caption))
+                            .foregroundStyle(ClassicDesign.secondaryInk)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.leading, 3)
 
                 // The highlight is the keyboard selection, drawn as the card's own focus ring would be.
                 deviceCollectionView(

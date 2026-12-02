@@ -308,7 +308,7 @@ struct LocalizationTests {
             #expect(L10n.tr("启用全局快捷键 ⌥M（短按面板，长按语音）", "Global shortcut ⌥M (tap for dashboard, hold to speak)") == "啟用全域性快捷鍵 ⌥M（短按面板，長按語音）")
             #expect(L10n.tr("启用全局快捷键 ⌥M（打开/收起面板）", "Global shortcut ⌥M (open or close dashboard)") == "啟用全域性快捷鍵 ⌥M（開啟/收起面板）")
             #expect(L10n.tr("搜索设备，或直接说一句话", "Search devices, or say a command") == "搜尋裝置，或直接說一句話")
-            #expect(L10n.tr("搜索设备，或输入一句话", "Search devices, or type a command") == "搜尋裝置，或輸入一句話")
+            #expect(L10n.tr("搜索设备，或试试「关书房灯」", "Search devices, or try “turn off 书房 lights”") == "搜尋裝置，或試試「关书房灯」")
             #expect(L10n.tr("轻点展开或收起建议，拖动调整位置，长按开始语音输入", "Click to toggle suggestions, drag to reposition, or hold to start voice input") == "輕點展開或收起建議，拖動調整位置，長按開始語音輸入")
             #expect(L10n.tr("轻点展开或收起建议，拖动调整位置", "Click to toggle suggestions or drag to reposition") == "輕點展開或收起建議，拖動調整位置")
             #expect(L10n.tr("轻点推荐 · 拖动移位 · 长按说话", "Click for suggestions · Drag to move · Hold to speak") == "輕點推薦 · 拖動移位 · 長按說話")

@@ -228,76 +228,135 @@ public struct ClassicDeviceCardView: View {
         }
     }
 
-    // MARK: - Standard Single-Column Row (1-Click Toggle + Expand Trigger)
+    // MARK: - Standard Single-Column Row (Icon Toggles, Name Expands)
+
+    /// The same rule as the half-width tile (`SplitDeviceTileHeader`): with both a switch and a
+    /// drawer, the icon switches and the name and status open the controls. Anything else keeps
+    /// the whole row as its one action.
+    private var headerSplitPrimary: DeviceTilePrimaryKind? {
+        if case .split(let primary) = DeviceTileActionLayout.resolve(for: device, store: store) { return primary }
+        return nil
+    }
+
+    private var headerTitleBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: ClassicDesign.Space.xs) {
+                Text(device.name)
+                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+                    .foregroundStyle(nameColor)
+                    .lineLimit(1)
+
+                if let roomLabel = DeviceRoomBadge.label(roomName: device.roomName, title: device.name, showRoomBadge: showRoomBadge) {
+                    Text(roomLabel)
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(ClassicDesign.secondaryInk)
+                        .lineLimit(1)
+                }
+
+                genericReadOnlyBadge
+            }
+
+            Text(shownStatus.replacingOccurrences(of: " · ", with: L10n.tr("，", ", ")))
+                .font(.system(size: DesignTokens.TypeSize.caption, weight: device.isActiveOn ? .medium : .regular))
+                .monospacedDigit()
+                .foregroundStyle(statusColor)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var headerActionArea: some View {
+        if let primary = headerSplitPrimary {
+            HStack(spacing: ClassicDesign.Space.m) {
+                Button {
+                    guard !isEditingLayout else { return }
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                        _ = DeviceTileActionLayout.performPrimary(for: device, store: store)
+                    }
+                } label: {
+                    iconBadge
+                        .frame(minHeight: DesignTokens.minHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableCardButtonStyle())
+                .accessibilityLabel(Text(accessibilitySummary))
+                .accessibilityHint(Text(DeviceTileActionLayout.primaryHint(for: device, kind: primary)))
+                .panelHelp(DeviceTileActionLayout.primaryTooltip(for: device, kind: primary))
+                .panelControlGesture(for: device, store: store, ringAlignment: .center, ringDiameter: 38,
+                                     opensCameraLive: primary == .cameraLive, label: device.name)
+
+                Button {
+                    guard !isEditingLayout else { return }
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                        DeviceTileActionLayout.performAdjust(for: device, store: store)
+                    }
+                } label: {
+                    HStack(spacing: 0) {
+                        headerTitleBlock
+                        Spacer(minLength: ClassicDesign.Space.xs)
+                    }
+                    .frame(minHeight: DesignTokens.minHitTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(DeviceTileActionLayout.adjustAccessibilityLabel(deviceName: device.name, isExpanded: isExpanded)))
+                .panelHelp(DeviceTileActionLayout.adjustTooltip(isExpanded: isExpanded))
+            }
+        } else {
+            wholeRowButton
+        }
+    }
+
+    private var wholeRowButton: some View {
+        let canAdjust = device.isOnline && store.hasDetailDrawer(for: device)
+        return Button {
+            guard !isEditingLayout else { return }
+            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                if device.isPrimaryToggleable || (isCameraDevice && device.isOnline) {
+                    _ = DeviceTileActionLayout.performPrimary(for: device, store: store)
+                } else if canAdjust {
+                    DeviceTileActionLayout.performAdjust(for: device, store: store)
+                }
+            }
+        } label: {
+            HStack(spacing: ClassicDesign.Space.m) {
+                iconBadge
+                headerTitleBlock
+                Spacer(minLength: ClassicDesign.Space.xs)
+            }
+            .frame(minHeight: DesignTokens.minHitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableCardButtonStyle())
+        .accessibilityLabel(Text(accessibilitySummary))
+        .accessibilityHint(Text(isCameraDevice && device.isOnline
+            ? L10n.tr("打开实时画面", "Open live view")
+            : device.isPrimaryToggleable
+                ? L10n.tr("切换开关", "Toggle power")
+                : canAdjust
+                    ? L10n.tr("展开详细控制", "Expand controls")
+                    : (device.isLocalLightGroup && !device.isOnline
+                        ? LocalLightGroupPresentation.unavailableAccessibilityHint()
+                        : L10n.tr("只读状态", "Read only"))))
+        .panelHelp(isCameraDevice && device.isOnline
+            ? L10n.tr("点击打开摄像头实时小窗", "Click to open live camera window")
+            : device.isPrimaryToggleable
+                ? L10n.tr("点击直接切换开关", "Click to toggle power")
+                : canAdjust
+                    ? DeviceTileActionLayout.adjustTooltip(isExpanded: isExpanded)
+                    : (device.isLocalLightGroup && !device.isOnline
+                        ? LocalLightGroupPresentation.unavailableAccessibilityHint()
+                        : device.name))
+        .panelControlGesture(for: device, store: store, ringAlignment: .leading,
+                             ringDiameter: 38, slideAlignment: .trailing, slideWidth: 72, reserveSlideSpace: true,
+                             opensCameraLive: isCameraDevice, label: device.name)
+    }
 
     private var headerRow: some View {
         let canAdjust = device.isOnline && store.hasDetailDrawer(for: device)
+        let isSplit = headerSplitPrimary != nil
         return HStack(spacing: ClassicDesign.Space.xs) {
-            Button {
-                guard !isEditingLayout else { return }
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    if device.isPrimaryToggleable || (isCameraDevice && device.isOnline) {
-                        _ = DeviceTileActionLayout.performPrimary(for: device, store: store)
-                    } else if canAdjust {
-                        DeviceTileActionLayout.performAdjust(for: device, store: store)
-                    }
-                }
-            } label: {
-                HStack(spacing: ClassicDesign.Space.m) {
-                    iconBadge
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: ClassicDesign.Space.xs) {
-                            Text(device.name)
-                                .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                                .foregroundStyle(nameColor)
-                                .lineLimit(1)
-
-                            if let roomLabel = DeviceRoomBadge.label(roomName: device.roomName, title: device.name, showRoomBadge: showRoomBadge) {
-                                Text(roomLabel)
-                                    .font(.system(size: DesignTokens.TypeSize.caption))
-                                    .foregroundStyle(ClassicDesign.secondaryInk)
-                                    .lineLimit(1)
-                            }
-
-                            genericReadOnlyBadge
-                        }
-
-                        Text(shownStatus.replacingOccurrences(of: " · ", with: L10n.tr("，", ", ")))
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: device.isActiveOn ? .medium : .regular))
-                            .monospacedDigit()
-                            .foregroundStyle(statusColor)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: ClassicDesign.Space.xs)
-                }
-                .frame(minHeight: DesignTokens.minHitTarget)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableCardButtonStyle())
-            .accessibilityLabel(Text(accessibilitySummary))
-            .accessibilityHint(Text(isCameraDevice && device.isOnline
-                ? L10n.tr("打开实时画面", "Open live view")
-                : device.isPrimaryToggleable
-                    ? L10n.tr("切换开关", "Toggle power")
-                    : canAdjust
-                        ? L10n.tr("展开详细控制", "Expand controls")
-                        : (device.isLocalLightGroup && !device.isOnline
-                            ? LocalLightGroupPresentation.unavailableAccessibilityHint()
-                            : L10n.tr("只读状态", "Read only"))))
-            .panelHelp(isCameraDevice && device.isOnline
-                ? L10n.tr("点击打开摄像头实时小窗", "Click to open live camera window")
-                : device.isPrimaryToggleable
-                    ? L10n.tr("点击直接切换开关", "Click to toggle power")
-                    : canAdjust
-                        ? DeviceTileActionLayout.adjustTooltip(isExpanded: isExpanded)
-                        : (device.isLocalLightGroup && !device.isOnline
-                            ? LocalLightGroupPresentation.unavailableAccessibilityHint()
-                            : device.name))
-            .panelControlGesture(for: device, store: store, ringAlignment: .leading,
-                                 ringDiameter: 38, slideAlignment: .trailing, slideWidth: 72, reserveSlideSpace: true,
-                                 opensCameraLive: isCameraDevice, label: device.name)
+            headerActionArea
 
             // Quick Index Pill + Favorite Star + Drawer Chevron
             HStack(spacing: 0) {
@@ -352,12 +411,12 @@ public struct ClassicDeviceCardView: View {
                             .foregroundStyle(isExpanded ? ClassicDesign.secondaryInk : ClassicDesign.tertiaryInk)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
                             .frame(width: ClassicDesign.iconButton, height: ClassicDesign.iconButton)
-                            // Shown by intent; kept in the layout so the row never shifts and the
-                            // button stays reachable by keyboard and VoiceOver.
-                            .opacity(isHovered || isExpanded || isKeyboardFocused ? 1 : 0)
+                            // Always drawn, in low-contrast ink, so a row that opens says so before hover.
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // The name area is already the expand button in a split row; one spoken entry is enough.
+                    .accessibilityHidden(isSplit)
                     .accessibilityLabel(Text(DeviceTileActionLayout.adjustAccessibilityLabel(deviceName: device.name, isExpanded: isExpanded)))
                     .panelHelp(DeviceTileActionLayout.adjustTooltip(isExpanded: isExpanded))
                 }

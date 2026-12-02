@@ -348,7 +348,7 @@ extension HomeStore {
                 setAssistantState(.done(plan.reply))
                 return plan
             }
-            setAssistantState(.failed(plan.reply.isEmpty ? L10n.tr("没有找到可执行的设备操作", "No matching device actions found") : plan.reply))
+            setAssistantState(.failed(plan.reply.isEmpty ? noMatchingActionReply : plan.reply))
             return plan
         }
 
@@ -972,5 +972,16 @@ extension HomeStore {
         case .idle, .thinking:
             break
         }
+    }
+}
+
+extension HomeStore {
+    /// The parser found nothing to run. Name a sentence shape that works in this home.
+    var noMatchingActionReply: String {
+        let example = PanelSearch.commandExample(devices: devices)
+        return L10n.tr(
+            "没有找到可执行的设备操作，可以这样说：「\(example)」",
+            "No matching device actions found. Try “\(example)”"
+        )
     }
 }
