@@ -88,6 +88,9 @@ public enum PanelSearchAction: Equatable, Sendable {
     case clearQuery
     case moveSelection(Int)
     case toggleSelection
+    /// Return with several matches and no pick yet: highlight the best match instead of switching
+    /// it, so a Return meant as "search" never toggles a device. The next Return acts on it.
+    case selectBestMatch
     case expandSelection
     /// Hand the query to the assistant (local parser first, then the model with its usual consent
     /// and demo-mode guards).
@@ -107,6 +110,8 @@ public struct PanelSearchContext: Equatable, Sendable {
     /// The user moved the selection with ↑↓ or a click, so Return acts on it even for a command query.
     public var hasExplicitSelection: Bool
     public var queryKind: PanelQueryKind
+    /// How many devices match. Return toggles an unpicked best match only when it is the only one.
+    public var resultCount: Int
 
     public init(
         query: String,
@@ -114,7 +119,8 @@ public struct PanelSearchContext: Equatable, Sendable {
         isFieldFocused: Bool,
         hasSelection: Bool,
         hasExplicitSelection: Bool = false,
-        queryKind: PanelQueryKind = .filter
+        queryKind: PanelQueryKind = .filter,
+        resultCount: Int = 1
     ) {
         self.query = query
         self.isSearching = isSearching
@@ -122,6 +128,7 @@ public struct PanelSearchContext: Equatable, Sendable {
         self.hasSelection = hasSelection
         self.hasExplicitSelection = hasExplicitSelection
         self.queryKind = queryKind
+        self.resultCount = resultCount
     }
 }
 
@@ -309,6 +316,17 @@ public enum PanelSearch {
         return .filter
     }
 
+    /// A command the user can copy, built from a room that really has a light (「关客厅灯」), so the
+    /// placeholder and the hints show what a local instruction looks like in this home.
+    public static func commandExample(devices: [SmartDevice]) -> String {
+        let room = devices.first { device in
+            IntentDeviceCategory(device) == .light
+                && !device.roomName.trimmingCharacters(in: .whitespaces).isEmpty
+        }?.roomName.trimmingCharacters(in: .whitespaces)
+        guard let room else { return L10n.tr("关客厅灯", "turn off living room lights") }
+        return L10n.tr("关\(room)灯", "turn off \(room) lights")
+    }
+
     private static let zhCommandPrefixes = [
         "打开", "开启", "关闭", "关掉", "关上", "熄灭", "请", "帮我", "帮忙", "把", "将",
         "调", "设", "切", "执行", "启动", "运行", "全关", "全开"
@@ -380,7 +398,8 @@ public enum PanelSearch {
             // A device the user picked wins; otherwise an instruction runs as an instruction.
             if context.hasExplicitSelection, context.hasSelection { return .toggleSelection }
             if context.queryKind == .command { return .runCommand }
-            return context.hasSelection ? .toggleSelection : .ignore
+            guard context.hasSelection else { return .ignore }
+            return context.resultCount == 1 ? .toggleSelection : .selectBestMatch
 
         case .right:
             guard searching, hasQuery, context.hasSelection else { return .ignore }

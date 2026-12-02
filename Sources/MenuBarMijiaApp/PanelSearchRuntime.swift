@@ -103,6 +103,13 @@ final class PanelSearchState {
         }
     }
 
+    /// Return with several matches: pick the best one explicitly, so the next Return switches it.
+    func selectBestMatch(in results: [SmartDevice]) {
+        guard let first = results.first else { return }
+        selectionId = first.id
+        isExplicitSelection = true
+    }
+
     /// ↑/↓ through the results, wrapping at both ends.
     func moveSelection(_ delta: Int, in results: [SmartDevice]) {
         guard !results.isEmpty else { return }
@@ -171,16 +178,7 @@ enum PanelSearchKeyboard {
         if isOtherFieldFocused, !state.isFieldFocused { return false }
 
         let results = state.isSearching ? state.results(store: store) : []
-        let context = PanelSearchContext(
-            query: state.query,
-            isSearching: state.isSearching,
-            isFieldFocused: state.isFieldFocused,
-            hasSelection: state.selected(in: results) != nil,
-            hasExplicitSelection: state.isExplicitSelection,
-            queryKind: state.isSearching
-                ? PanelSearch.kind(of: state.query, devices: store.devices, scenes: store.scenes)
-                : .filter
-        )
+        let context = searchContext(state: state, store: store, results: results)
 
         switch PanelSearch.action(for: key, context: context) {
         case .ignore:
@@ -218,6 +216,10 @@ enum PanelSearchKeyboard {
             if device.isOnline { SoundFeedback.playSuccess() }
             return true
 
+        case .selectBestMatch:
+            state.selectBestMatch(in: results)
+            return true
+
         case .expandSelection:
             guard let device = state.selected(in: results) else { return false }
             withAnimation(AppleMotion.resolve(.snappy)) { store.toggleExpanded(device.id) }
@@ -227,6 +229,21 @@ enum PanelSearchKeyboard {
             runCommand(state.query, store: store, state: state)
             return true
         }
+    }
+
+    /// The one context both the key monitor and the field's own Return build, so they agree.
+    static func searchContext(state: PanelSearchState, store: HomeStore, results: [SmartDevice]) -> PanelSearchContext {
+        PanelSearchContext(
+            query: state.query,
+            isSearching: state.isSearching,
+            isFieldFocused: state.isFieldFocused,
+            hasSelection: state.selected(in: results) != nil,
+            hasExplicitSelection: state.isExplicitSelection,
+            queryKind: state.isSearching
+                ? PanelSearch.kind(of: state.query, devices: store.devices, scenes: store.scenes)
+                : .filter,
+            resultCount: results.count
+        )
     }
 
     /// Return on an instruction: the pre-typed query goes through the same path as the assistant bar,

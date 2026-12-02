@@ -195,7 +195,8 @@ struct PanelSearchTests {
         isFieldFocused: Bool = false,
         hasSelection: Bool = false,
         hasExplicitSelection: Bool = false,
-        queryKind: PanelQueryKind = .filter
+        queryKind: PanelQueryKind = .filter,
+        resultCount: Int = 1
     ) -> PanelSearchAction {
         PanelSearch.action(for: key, context: PanelSearchContext(
             query: query,
@@ -203,7 +204,8 @@ struct PanelSearchTests {
             isFieldFocused: isFieldFocused,
             hasSelection: hasSelection,
             hasExplicitSelection: hasExplicitSelection,
-            queryKind: queryKind
+            queryKind: queryKind,
+            resultCount: resultCount
         ))
     }
 
@@ -265,6 +267,36 @@ struct PanelSearchTests {
         #expect(action(.init(kind: .return), query: "zzz", hasSelection: false) == .ignore)
         // No query: Return keeps the panel's existing "toggle focused device" behaviour.
         #expect(action(.init(kind: .return)) == .ignore)
+    }
+
+    @Test("Return with several matches highlights the best one before it toggles anything")
+    func returnWithSeveralMatchesOnlyHighlights() {
+        // 「客厅」 meant as "search": three matches and no pick, so nothing switches.
+        #expect(action(.init(kind: .return), query: "书房", hasSelection: true, resultCount: 3) == .selectBestMatch)
+        // After ↑↓ (or that first Return) the pick is explicit and Return switches it.
+        #expect(
+            action(.init(kind: .return), query: "书房", hasSelection: true, hasExplicitSelection: true, resultCount: 3)
+                == .toggleSelection
+        )
+        #expect(action(.init(kind: .return), query: "sfd", hasSelection: true, resultCount: 1) == .toggleSelection)
+        #expect(
+            action(.init(kind: .return), query: "打开客厅灯", hasSelection: true, queryKind: .command, resultCount: 3)
+                == .runCommand
+        )
+    }
+
+    @Test("The command example names a real room with a light, and reads as a command")
+    func commandExampleUsesRealRoom() {
+        L10n.$overrideLanguage.withValue(.zhHans) {
+            let example = PanelSearch.commandExample(devices: [Self.studySensor, Self.studyLight])
+            #expect(example == "关书房灯")
+            #expect(PanelSearch.kind(of: example, devices: Self.devices, scenes: []) == .command)
+            #expect(PanelSearch.commandExample(devices: [Self.studySensor]) == "关客厅灯")
+            #expect(PanelSearch.commandExample(devices: []) == "关客厅灯")
+        }
+        L10n.$overrideLanguage.withValue(.en) {
+            #expect(PanelSearch.commandExample(devices: [Self.studyLight]) == "turn off 书房 lights")
+        }
     }
 
     @Test("Right arrow expands the highlighted device")
