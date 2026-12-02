@@ -614,22 +614,86 @@ struct LocalLightGroupTests {
         #expect(dualStore.localLightGroupState(for: saved).totalPresentCount == 2)
         #expect(dualStore.localLightGroupState(for: saved).missingMemberCount == 0)
 
-        // 3. Dual-history migration adopts an orphaned member ID onto the winning canonical ID
-        //    and HomeStore.adoptPairedDevicePreferences reloads localLightGroups in memory.
+        // 3. Dual-history migration adopts an orphaned marked wall switch's group membership AND
+        //    SwitchLightMarks onto the winning canonical ID, reloading store state live.
         let adoptDefaults = InMemoryUserDefaults()
-        let orphanGroup = LocalLightGroup(name: "书房组", memberIds: ["orphan_mi_1", "stable_2"])
+        SwitchLightMarks.save(["orphan_sw_1"], defaults: adoptDefaults)
+        let orphanGroup = LocalLightGroup(name: "书房组", memberIds: ["orphan_sw_1", "stable_2"])
         LocalLightGroupStorage.save([orphanGroup], defaults: adoptDefaults)
-        let (adoptStore, _, _) = try await makeStore(
-            devices: [
-                makeLight("ha_canonical_1", name: "书房主灯", isOn: true),
-                makeLight("stable_2", name: "书房台灯", isOn: false),
-            ],
+        let adoptedSwitch = makeWallSwitch("ha_canonical_sw", name: "书房按键", entityId: "switch.ha_study", isOn: false)
+        let stableLight = makeLight("stable_2", name: "书房台灯", entityId: "light.stable_2", isOn: false)
+        let (adoptStore, adoptMock, _) = try await makeStore(
+            devices: [adoptedSwitch, stableLight],
             defaults: adoptDefaults
         )
-        adoptStore.adoptPairedDevicePreferences(["ha_canonical_1": "orphan_mi_1"])
+        adoptStore.adoptPairedDevicePreferences(["ha_canonical_sw": "orphan_sw_1"])
         let adoptedGroup = try #require(adoptStore.localLightGroups.first)
-        #expect(adoptedGroup.memberIds == ["ha_canonical_1", "stable_2"])
-        #expect(adoptStore.localLightGroupState(for: adoptedGroup).missingMemberCount == 0)
-        #expect(LocalLightGroupStorage.load(defaults: adoptDefaults).first?.memberIds == ["ha_canonical_1", "stable_2"])
+        #expect(adoptedGroup.memberIds == ["ha_canonical_sw", "stable_2"])
+        #expect(adoptStore.isSwitchMarkedAsLight("ha_canonical_sw"))
+        let adoptedState = adoptStore.localLightGroupState(for: adoptedGroup)
+        #expect(adoptedState.missingMemberCount == 0)
+        #expect(adoptedState.ineligibleMemberIds.isEmpty)
+        #expect(adoptedState.totalPresentCount == 2)
+        #expect(LocalLightGroupStorage.load(defaults: adoptDefaults).first?.memberIds == ["ha_canonical_sw", "stable_2"])
+
+        let adoptToggle = adoptStore.toggleLocalLightGroupPower(adoptedGroup.id)
+        adoptStore.pauseUndoBannerCountdown()
+        #expect(await adoptToggle?.value == .completed)
+        #expect(await adoptMock.executedCommands == [
+            .setSwitch(entityId: "switch.ha_study", isOn: true),
+            .setLightPower(entityId: "light.stable_2", isOn: true),
+        ])
+    }
+
+    // MARK: - Telemetry Overflow Safety & Slider Serialization
+
+    @Test("Malformed extreme brightness and color-temp telemetry never overflows group aggregation")
+    func malformedTelemetryDoesNotOverflow() {
+        let huge = 8_000_000_000_000_000_000
+        let onA = makeLight("a", name: "灯A", isOn: true, brightness: Int.max, colorTemp: huge, minKelvin: 2700, maxKelvin: 6500)
+        let onB = makeLight("b", name: "灯B", isOn: true, brightness: Int.max, colorTemp: huge, minKelvin: 3000, maxKelvin: 5000)
+        let group = LocalLightGroup(name: "异常遥测组", memberIds: ["a", "b"])
+
+        let onState = LocalLightGroupState.resolve(group: group, devices: [onA, onB], markedLightIds: [])
+        #expect(onState.brightnessPercent == 100)
+        #expect(onState.colorTempRange == 3000...5000)
+        #expect(onState.colorTempKelvin == 5000)
+
+        let offA = makeLight("a", name: "灯A", isOn: false, brightness: Int.min, colorTemp: Int.min, minKelvin: 2700, maxKelvin: 6500)
+        let offB = makeLight("b", name: "灯B", isOn: false, brightness: Int.min, colorTemp: huge, minKelvin: 3000, maxKelvin: 5000)
+        let offState = LocalLightGroupState.resolve(group: group, devices: [offA, offB], markedLightIds: [])
+        #expect(offState.brightnessPercent == 0)
+        #expect(offState.colorTempKelvin == 4000)
+    }
+
+    @Test("Successive group slider writes serialize per member and coalesce superseded values")
+    func successiveGroupSliderWritesSerializeAndCoalesce() async throws {
+        let lA = makeLight("la", name: "主灯A", entityId: "light.a", isOn: true, brightness: 30)
+        let lB = makeLight("lb", name: "主灯B", entityId: "light.b", isOn: true, brightness: 30)
+        let (store, mock, _) = try await makeStore(devices: [lA, lB])
+        let group = try store.createLocalLightGroup(name: "客厅双灯", memberIds: [lA.id, lB.id]).get()
+
+        await mock.holdNextExecute()
+        let first = store.setLocalLightGroupBrightness(group.id, percent: 40)
+        await waitUntil { await mock.executeStarted == 1 }
+
+        // Queue two newer slider writes while the first write to light.a is still in flight.
+        let second = store.setLocalLightGroupBrightness(group.id, percent: 60)
+        let third = store.setLocalLightGroupBrightness(group.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+        // Yield to confirm neither queued batch sends concurrently before the in-flight write finishes.
+        await Task.yield()
+        #expect(await mock.executeStarted == 1)
+
+        await mock.releaseExecute()
+        _ = await first?.value
+        _ = await second?.value
+        let thirdOutcome = await third?.value
+        #expect(thirdOutcome == .completed)
+        #expect(await mock.executedCommands == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+            .setLightBrightness(entityId: "light.a", percent: 80),
+            .setLightBrightness(entityId: "light.b", percent: 80),
+        ])
     }
 }

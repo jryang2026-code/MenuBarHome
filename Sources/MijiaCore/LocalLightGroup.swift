@@ -195,14 +195,14 @@ public struct LocalLightGroupState: Equatable, Sendable {
             guard supportsBrightness else { return nil }
             let onValues = dimmableOn.compactMap(\.brightnessPercent)
             if !onValues.isEmpty {
-                return Int((Double(onValues.reduce(0, +)) / Double(onValues.count)).rounded())
+                return Self.boundedAverage(onValues, clampedTo: 0...100)
             }
             if !dimmableOn.isEmpty {
                 return 80
             }
             let onlineValues = dimmableOnline.compactMap(\.brightnessPercent)
             if !onlineValues.isEmpty {
-                return Int((Double(onlineValues.reduce(0, +)) / Double(onlineValues.count)).rounded())
+                return Self.boundedAverage(onlineValues, clampedTo: 0...100)
             }
             return 0
         }()
@@ -218,18 +218,14 @@ public struct LocalLightGroupState: Equatable, Sendable {
         let colorTempKelvin: Int? = {
             guard let range = colorTempRange else { return nil }
             let onValues = ctOn.compactMap(\.colorTempKelvin)
-            let raw: Int
             if !onValues.isEmpty {
-                raw = Int((Double(onValues.reduce(0, +)) / Double(onValues.count)).rounded())
-            } else {
-                let onlineValues = ctOnline.compactMap(\.colorTempKelvin)
-                if !onlineValues.isEmpty {
-                    raw = Int((Double(onlineValues.reduce(0, +)) / Double(onlineValues.count)).rounded())
-                } else {
-                    raw = (range.lowerBound + range.upperBound) / 2
-                }
+                return Self.boundedAverage(onValues, clampedTo: range)
             }
-            return min(max(raw, range.lowerBound), range.upperBound)
+            let onlineValues = ctOnline.compactMap(\.colorTempKelvin)
+            if !onlineValues.isEmpty {
+                return Self.boundedAverage(onlineValues, clampedTo: range)
+            }
+            return range.lowerBound + (range.upperBound - range.lowerBound) / 2
         }()
 
         let roomIds = Set(members.map(\.roomId).filter { !$0.isEmpty })
@@ -254,6 +250,20 @@ public struct LocalLightGroupState: Equatable, Sendable {
             sharedRoomId: sharedRoomId,
             sharedRoomName: sharedRoomName
         )
+    }
+
+    /// Clamps each reading to `range` and accumulates in `Double` so malformed telemetry cannot overflow `Int`.
+    private static func boundedAverage(_ values: [Int], clampedTo range: ClosedRange<Int>) -> Int {
+        guard !values.isEmpty else { return range.lowerBound }
+        var total = 0.0
+        for value in values {
+            let clamped = min(max(value, range.lowerBound), range.upperBound)
+            total += Double(clamped)
+        }
+        let average = (total / Double(values.count)).rounded()
+        guard average.isFinite else { return range.lowerBound }
+        let bounded = min(max(average, Double(range.lowerBound)), Double(range.upperBound))
+        return Int(bounded)
     }
 
     /// Display-only `SmartDevice` card projection for panel grid layout, sizing, and rendering.

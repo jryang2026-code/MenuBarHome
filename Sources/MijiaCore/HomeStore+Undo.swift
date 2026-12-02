@@ -69,6 +69,7 @@ extension HomeStore {
         debounceTasks.removeAll()
         for flight in activeSliderWrites.values { flight.task.cancel() }
         activeSliderWrites.removeAll()
+        activeLocalLightGroupMemberTasks.removeAll()
         debouncedWrites.removeAll()
         manualWriteSessions.removeAll()
         // The cover drag answer and reported facet/device baselines belong to the connection that recorded them (§13).

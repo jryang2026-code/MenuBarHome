@@ -994,6 +994,9 @@ public final class HomeStore {
     /// Bulk actions whose commands are still being sent, keyed by the banner they created.
     /// 撤销 stops the entry here and waits on its task before restoring (`HomeStore+Undo.swift`).
     var runningBatches: [UUID: RunningBatch] = [:]
+    /// Latest in-flight local-light-group batch per member device ID so successive group writes
+    /// serialize strictly in order and superseded intermediate values coalesce away.
+    @ObservationIgnored var activeLocalLightGroupMemberTasks: [String: (batchId: UUID, task: Task<BulkWriteOutcome, Never>)] = [:]
     /// Undo tasks currently suspended on an in-flight batch. Tests wait on this instead of yielding.
     var undoInFlightWaiters = 0
     private var toastTimerTask: Task<Void, Never>?

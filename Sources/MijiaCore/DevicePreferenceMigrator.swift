@@ -31,6 +31,7 @@ public enum DevicePreferenceMigrator {
         public let favorite: Bool
         public let alias: Bool
         public let tileSize: Bool
+        public let switchLightMarks: Bool
         public let localLightGroups: Bool
         public let wroteDefaults: Bool
 
@@ -41,6 +42,7 @@ public enum DevicePreferenceMigrator {
             favorite: Bool,
             alias: Bool,
             tileSize: Bool,
+            switchLightMarks: Bool = false,
             localLightGroups: Bool = false,
             wroteDefaults: Bool
         ) {
@@ -48,6 +50,7 @@ public enum DevicePreferenceMigrator {
             self.favorite = favorite
             self.alias = alias
             self.tileSize = tileSize
+            self.switchLightMarks = switchLightMarks
             self.localLightGroups = localLightGroups
             self.wroteDefaults = wroteDefaults
         }
@@ -57,6 +60,7 @@ public enum DevicePreferenceMigrator {
             favorite: false,
             alias: false,
             tileSize: false,
+            switchLightMarks: false,
             localLightGroups: false,
             wroteDefaults: false
         )
@@ -78,6 +82,7 @@ public enum DevicePreferenceMigrator {
         var favorite = false
         var alias = false
         var tileSize = false
+        var switchLightMarks = false
         var localLightGroups = false
         var wroteDefaults = false
 
@@ -139,6 +144,17 @@ public enum DevicePreferenceMigrator {
             wroteDefaults = true
         }
 
+        // Preserve wall-switch light marks (#104) onto the winning canonical ID so marked switches
+        // remain eligible in local light groups and keep their confirmation bypass after adoption.
+        var markedSwitches = SwitchLightMarks.load(defaults: defaults)
+        if markedSwitches.contains(orphanedID) {
+            switchLightMarks = true
+            if markedSwitches.insert(canonicalID).inserted {
+                SwitchLightMarks.save(markedSwitches, defaults: defaults)
+                wroteDefaults = true
+            }
+        }
+
         // Local light groups reference canonical device IDs; remap an orphaned member ID onto the
         // winning canonical ID in place without leaving the orphan behind as a false missing member.
         var groups = LocalLightGroupStorage.load(defaults: defaults)
@@ -166,6 +182,7 @@ public enum DevicePreferenceMigrator {
             favorite: favorite,
             alias: alias,
             tileSize: tileSize,
+            switchLightMarks: switchLightMarks,
             localLightGroups: localLightGroups,
             wroteDefaults: wroteDefaults
         )

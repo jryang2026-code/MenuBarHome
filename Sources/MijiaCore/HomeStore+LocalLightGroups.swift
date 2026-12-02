@@ -516,8 +516,25 @@ extension HomeStore {
 
         let context = controlContextID
         let deviceNames = Dictionary(devices.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var seenPreceding: Set<UUID> = []
+        let precedingTasks: [Task<BulkWriteOutcome, Never>] = batch.affectedDeviceIds.compactMap { memberId in
+            guard let entry = activeLocalLightGroupMemberTasks[memberId],
+                  seenPreceding.insert(entry.batchId).inserted else { return nil }
+            return entry.task
+        }
         let task = Task { () -> BulkWriteOutcome in
-            defer { runningBatches[bannerId] = nil }
+            defer {
+                runningBatches[bannerId] = nil
+                for memberId in batch.affectedDeviceIds
+                where activeLocalLightGroupMemberTasks[memberId]?.batchId == bannerId {
+                    activeLocalLightGroupMemberTasks.removeValue(forKey: memberId)
+                }
+            }
+            for preceding in precedingTasks {
+                _ = await preceding.value
+            }
+            guard context == controlContextID,
+                  runningBatches[bannerId]?.isStopped == false else { return .partial }
             guard let outcome = await runBatchCommands(
                 batch.commands, context: context, batchId: bannerId, writes: batch.writes,
                 coalesceSwitchChannels: true, respectScreenLock: true
@@ -566,6 +583,9 @@ extension HomeStore {
             return .completed
         }
         runningBatches[bannerId] = RunningBatch(task: task, writes: batch.writes)
+        for memberId in batch.affectedDeviceIds {
+            activeLocalLightGroupMemberTasks[memberId] = (bannerId, task)
+        }
         return task
     }
 }

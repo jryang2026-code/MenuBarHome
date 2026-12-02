@@ -688,6 +688,7 @@ extension HomeStore {
     func adoptPairedDevicePreferences(_ adoptions: [String: String]) {
         guard !adoptions.isEmpty else { return }
         var aliasesChanged = false
+        var switchLightMarksChanged = false
         var localLightGroupsChanged = false
         for (canonicalID, orphanedID) in adoptions.sorted(by: { $0.key < $1.key }) {
             let outcome = DevicePreferenceMigrator.adopt(
@@ -707,10 +708,14 @@ extension HomeStore {
                 }
             }
             aliasesChanged = aliasesChanged || outcome.alias
+            switchLightMarksChanged = switchLightMarksChanged || outcome.switchLightMarks
             localLightGroupsChanged = localLightGroupsChanged || outcome.localLightGroups
         }
         if aliasesChanged {
             devices = devicesWithAliases(devices)
+        }
+        if switchLightMarksChanged {
+            switchLightMarksRevision &+= 1
         }
         if localLightGroupsChanged {
             localLightGroups = LocalLightGroupStorage.load(defaults: userDefaults)
