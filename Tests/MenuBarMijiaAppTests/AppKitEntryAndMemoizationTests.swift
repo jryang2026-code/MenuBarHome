@@ -81,7 +81,7 @@ struct AppKitEntryAndMemoizationTests {
         #expect(reclaimCalls == 2)
     }
 
-    @Test("§17 WindowCloseGuard blocks performClose on cancel/failed save and tears down once allowed")
+    @Test("§17 WindowCloseGuard blocks window close on cancel/failed save and tears down once allowed")
     func settingsWindowCloseGuardPreservesUnsavedChangesAndTearsDownAfterApproval() async throws {
         _ = NSApplication.shared
         let (store, _) = try await makeStore()
@@ -109,16 +109,24 @@ struct AppKitEntryAndMemoizationTests {
         window.contentView?.layoutSubtreeIfNeeded()
         #expect(window.delegate is WindowCloseGuard.Delegate)
 
+        // Avoid `NSWindow.performClose`: its close-button flash spins a nested RunLoop that causes
+        // `swift_task_asyncMainDrainQueue` in `swiftpm-testing-helper` to exit(0) mid-suite.
+        func attemptClose(_ window: NSWindow) {
+            if window.delegate?.windowShouldClose?(window) ?? true {
+                window.close()
+            }
+        }
+
         choice = .cancel
-        window.performClose(nil)
+        attemptClose(window)
         #expect(opener.hasActiveWindow && window.contentView != nil && !discarded && reclaimCalls == 0)
 
         choice = .save
-        window.performClose(nil)
+        attemptClose(window)
         #expect(opener.hasActiveWindow && window.contentView != nil && reclaimCalls == 0)
 
         choice = .discard
-        window.performClose(nil)
+        attemptClose(window)
         #expect(discarded && window.contentView == nil && !opener.hasActiveWindow && reclaimCalls == 1)
     }
 
