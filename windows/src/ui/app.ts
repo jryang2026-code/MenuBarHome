@@ -1,3 +1,4 @@
+import { clearOnboardingSession } from "./onboardingGuide.js";
 import {
   diagnoseEmptyPanel,
   suggestedActionForEmptyPanelReason,
@@ -121,7 +122,7 @@ import { getHostApplyCommand, getUnsupportedLightEffects, markCloudValuesFresh, 
 import { getSpeakerDrawerItemState } from "./detailDrawers.js";
 import { disposeTvMediaEvents } from "./tvMediaDrawer.js";
 import { activeRoomOptions } from "./roomOrderEditor.js";
-import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveEnabledMiAccountsForHost } from "./cloudRefresh.js";
+import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveEnabledMiAccountsForHost, setHostDualSourceEnabled } from "./cloudRefresh.js";
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
 import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin } from "../core/miAccountControl.js";
 import { isUnrecognizedHaBaseUrl, subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
@@ -438,6 +439,7 @@ export class MenuMijiaWindowsApp {
   public qrTicket: QRLoginTicket | null = null;
   public qrStatusText = t("点击下方按钮获取安全二维码，用手机「米家 App → 扫一扫」即可同步真实全屋设备。");
   public isPollingQR = false;
+  private qrLoginAbort: AbortController | null = null;
   /** Explicit QR-login outcome for the views (Nit-5, #293); never derived from translated copy. */
   public qrPhase: QrLoginPhase = "idle";
   /** Deadline of the current QR wait; the only signal the UI needs to call a code expired. */
@@ -790,8 +792,8 @@ export class MenuMijiaWindowsApp {
 
 
 
-  public saveSettings(forceSubmitEndpoints = false): void {
-    saveSettings(this, forceSubmitEndpoints);
+  public saveSettings(forceSubmitEndpoints = false, onboardingProof?: string): void {
+    saveSettings(this, forceSubmitEndpoints, onboardingProof);
   }
 
   public applyInterfaceLanguage(): void {
@@ -845,6 +847,8 @@ export class MenuMijiaWindowsApp {
 
   /** Idempotently cancels lifecycle intervals, recovery timers, and global window listeners. */
   public dispose(): void {
+    clearOnboardingSession(this);
+    this.cancelXiaomiQRLogin();
     disposeAppLifecycle(this);
     releaseActivityWindowLifecycle(this);
     clearSettingsHighlight(this.root);
@@ -1591,9 +1595,24 @@ export class MenuMijiaWindowsApp {
     return false;
   }
 
-  public async startXiaomiQRLogin(): Promise<void> {
+  public cancelXiaomiQRLogin(): void {
+    if (!this.qrLoginAbort) return;
+    this.qrLoginAbort.abort();
+    this.qrLoginAbort = null;
+    this.isPollingQR = false;
+    this.qrTicket = null;
+    this.qrPhase = "idle";
+    this.qrWaitDeadlineMs = null;
+    this.qrStatusText = t("点击下方按钮获取安全二维码，用手机「米家 App → 扫一扫」即可同步真实全屋设备。");
+    invokeTauriVoid("set_pin_popover", { pin: this.shouldKeepPopoverPinned() });
+  }
+
+  public async startXiaomiQRLogin(options: { enableDualSource?: boolean } = {}): Promise<void> {
     if (this.isPollingQR) return;
     const sourceRevAtStart = this.sourceRevision;
+    const abort = new AbortController();
+    this.qrLoginAbort = abort;
+    const isCurrent = () => !abort.signal.aborted && this.sourceRevision === sourceRevAtStart;
     const requestedRegion = normalizeMiCloudRegion(this.settings.miCloudRegion);
     this.isPollingQR = true;
     this.qrPhase = "requesting";
@@ -1603,9 +1622,9 @@ export class MenuMijiaWindowsApp {
     this.render();
 
     try {
-      const login = new MiAccountLogin(this.transport, this.settings.miCloudRegion);
+      const login = new MiAccountLogin((request) => this.transport({ ...request, signal: abort.signal }), requestedRegion);
       const ticket = await login.start();
-      if (this.sourceRevision !== sourceRevAtStart) return;
+      if (!isCurrent()) return;
       this.qrTicket = ticket;
       this.qrPhase = "waiting";
       // `waitForScan` gives up at this same deadline, so comparing against it tells an expired code
@@ -1614,16 +1633,15 @@ export class MenuMijiaWindowsApp {
       this.qrStatusText = t("请打开手机「米家 App → 我的 → 右上角扫一扫」确认登录");
       this.render();
 
-      const session = await login.waitForScan(ticket);
-      if (this.sourceRevision !== sourceRevAtStart) return;
+      const session = await login.waitForScan(ticket, abort.signal);
+      if (!isCurrent()) return;
+      this.qrLoginAbort = null;
       switchSource(this, "qr-login-success");
       // The account-level passToken is never persisted (#27).
       const cleanScanned = sessionWithoutPassToken(session);
       const scannedAccountId = miAccountId(cleanScanned);
       const miStore = this.miAccountsStore;
-      if (miStore && miStore.getAccounts().some((acc) => acc.id === scannedAccountId)) {
-        await miStore.upsertAccount(cleanScanned);
-      }
+      const refreshExistingAccount = miStore?.getAccounts().some((acc) => acc.id === scannedAccountId);
       queueMiAccountReenableFromLogin(scannedAccountId);
       this.settings.miSession = cleanScanned;
       this.miSessionExpired = false;
@@ -1632,7 +1650,9 @@ export class MenuMijiaWindowsApp {
       const regionSwitched = this.settings.miCloudRegion !== requestedRegion;
       const regionLabel = miCloudRegionLabel(this.settings.miCloudRegion);
       this.settings.connectionMode = "xiaomiCloud";
+      this.settings.preDemoConnectionMode = null;
       this.settings.hasCompletedOnboarding = true;
+      if (options.enableDualSource) setHostDualSourceEnabled(this, true, { persist: true });
       // Clear fake demo devices immediately upon real Xiaomi login
       this.devices = [];
       this.scenes = [];
@@ -1662,9 +1682,15 @@ export class MenuMijiaWindowsApp {
       };
       this.render();
 
-      await this.refreshDevices(false);
+      const applied = this.sourceEpoch.capture();
+      if (miStore && refreshExistingAccount) {
+        await miStore.upsertAccount(cleanScanned).catch((error: unknown) => {
+          appDiagnosticsLog.record({ error, category: "xiaomiCloud" });
+        });
+      }
+      if (applied.isCurrent()) await this.refreshDevices(false);
     } catch (err) {
-      if (this.sourceRevision === sourceRevAtStart) {
+      if (isCurrent()) {
         const msg = err instanceof Error ? err.message : String(err);
         const deadline = this.qrWaitDeadlineMs;
         this.qrPhase = deadline !== null && Date.now() >= deadline ? "expired" : "failed";
@@ -1672,8 +1698,10 @@ export class MenuMijiaWindowsApp {
         this.qrStatusText = t("扫码未完成：{message}", { message: msg });
       }
     } finally {
-      if (this.sourceRevision === sourceRevAtStart) {
+      if (isCurrent()) {
+        this.qrLoginAbort = null;
         this.isPollingQR = false;
+        this.qrTicket = null;
         invokeTauriVoid("set_pin_popover", { pin: this.shouldKeepPopoverPinned() });
         this.render();
       }
@@ -2363,7 +2391,14 @@ export class MenuMijiaWindowsApp {
       clearDismissTimer();
       this.pipeline.clearTransientState();
       const hadPendingHighRisk = this.pendingHighRisk !== null;
+      const hadOnboarding = this.activeSheet === "onboarding";
+      if (hadOnboarding) {
+        clearOnboardingSession(this);
+        this.activeSheet = "none";
+        invokeTauriVoid("set_pin_popover", { pin: this.shouldKeepPopoverPinned() });
+      }
       const hadTransientSplit =
+        hadOnboarding ||
         hadPendingHighRisk ||
         this.isLongTailExpanded ||
         this.isOfflineDrawerExpanded ||

@@ -917,10 +917,15 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
     "专属连接钥匙无效或已过期。设备还未同步。请检查令牌并重新连接。",
     "Access key is invalid or expired. Devices have not synced yet. Check the token and reconnect.",
   ],
-  "明文 HTTP 连接已被拒绝。设备还未同步。请改用 HTTPS 或在提示中允许此地址。": [
-    "明文 HTTP 连接已被拒绝。设备还未同步。请改用 HTTPS 或在提示中允许此地址。",
-    "Plaintext HTTP connection was declined. Devices have not synced yet. Switch to HTTPS or approve this address.",
+  "未授权的网络来源。你拒绝了连接此地址，可重试并在提示中允许。": [
+    "未授权的网络来源。你拒绝了连接此地址，可重试并在提示中允许。",
+    "Network origin was not approved. You declined the connection to this address. Retry to approve it.",
   ],
+  "公网明文 HTTP 连接已被拦截。请改用 HTTPS，或在警告提示中允许此地址。": [
+    "公网明文 HTTP 连接已被拦截。请改用 HTTPS，或在警告提示中允许此地址。",
+    "Unencrypted HTTP over the public internet was blocked. Use HTTPS or approve this address in the warning dialog.",
+  ],
+  "取消扫码": ["取消扫码", "Cancel scan"],
   "连接超时。设备还未同步。请确认家庭服务器已开机并在同一网络，然后重试。": [
     "连接超时。设备还未同步。请确认家庭服务器已开机并在同一网络，然后重试。",
     "The connection timed out. Devices have not synced yet. Confirm the server is running on the same network, then retry.",

@@ -697,12 +697,12 @@ pub(crate) fn confirmation_message(origin: &str, plaintext_warning: bool) -> Str
 }
 
 #[cfg(test)]
-pub(crate) fn user_confirms_origin(_origin: &str, _plaintext_warning: bool) -> bool {
+fn user_confirms_origin(_owner: isize, _origin: &str, _plaintext_warning: bool) -> bool {
     false
 }
 
 #[cfg(all(windows, not(test)))]
-pub(crate) fn user_confirms_origin(origin: &str, plaintext_warning: bool) -> bool {
+fn user_confirms_origin(owner: isize, origin: &str, plaintext_warning: bool) -> bool {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     let text = confirmation_message(origin, plaintext_warning);
@@ -723,7 +723,7 @@ pub(crate) fn user_confirms_origin(origin: &str, plaintext_warning: bool) -> boo
     const IDYES: i32 = 6;
     unsafe {
         MessageBoxW(
-            std::ptr::null_mut(),
+            owner as *mut std::ffi::c_void,
             text_wide.as_ptr(),
             title_wide.as_ptr(),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
@@ -731,9 +731,54 @@ pub(crate) fn user_confirms_origin(origin: &str, plaintext_warning: bool) -> boo
     }
 }
 
+fn confirm_origin_for_window<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>, origin: &str, plaintext_warning: bool,
+) -> bool {
+    #[cfg(all(windows, not(test)))]
+    let owner = match window.hwnd() {
+        Ok(hwnd) => hwnd.0 as isize,
+        Err(_) => return false,
+    };
+    #[cfg(test)]
+    let owner = { let _ = window; 0 };
+    user_confirms_origin(owner, origin, plaintext_warning)
+}
+
+type VerifiedOrigin = (String, String, std::time::Instant);
+static VERIFIED_ONBOARDING_ORIGIN: std::sync::Mutex<Option<VerifiedOrigin>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) fn confirm_onboarding_origin<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>, base_url: &str,
+) -> Result<String, String> {
+    let current = allowed_origins_snapshot()?;
+    let confirmed = decide_service_origins(&current, base_url, |origin, warning| {
+        confirm_origin_for_window(window, origin, warning)
+    })?;
+    confirmed.into_iter().next().ok_or_else(|| "Invalid Home Assistant URL".into())
+}
+
+pub(crate) fn remember_verified_onboarding_origin(origin: String, proof: String) {
+    if let Ok(mut pending) = VERIFIED_ONBOARDING_ORIGIN.lock() {
+        *pending = Some((origin, proof, std::time::Instant::now()));
+    }
+}
+
 #[tauri::command]
-pub(crate) fn set_service_endpoints(ha_url: String) -> Result<(), String> {
-    authorize_service_endpoints(&ha_url, user_confirms_origin)
+pub(crate) fn set_service_endpoints<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>, ha_url: String, onboarding_proof: Option<String>,
+) -> Result<(), String> {
+    let verified = onboarding_proof.and_then(|proof| {
+        let mut pending = VERIFIED_ONBOARDING_ORIGIN.lock().ok()?;
+        if !pending.as_ref().is_some_and(|(_, candidate, _)| candidate == &proof) {
+            return None;
+        }
+        pending.take().filter(|(_, _, time)| time.elapsed() < Duration::from_secs(15))
+    });
+    authorize_service_endpoints(&ha_url, |origin, warning| {
+        verified.as_ref().is_some_and(|(approved, _, _)| approved == origin)
+            || confirm_origin_for_window(&window, origin, warning)
+    })
 }
 
 #[cfg(test)]

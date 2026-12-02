@@ -91,11 +91,11 @@ export interface SettingsEventsHost extends SourceSwitchHost {
   refreshDevices(silent?: boolean): Promise<void>;
   refreshHADevices(silent?: boolean): Promise<void>;
   render(): void;
-  saveSettings(force?: boolean): void;
+  saveSettings(force?: boolean, onboardingProof?: string): void;
   shouldKeepPopoverPinned(): boolean;
   signOutXiaomiAccount(): void;
   startUpdateInstall(): Promise<void>;
-  startXiaomiQRLogin(): Promise<void>;
+  startXiaomiQRLogin(options?: { enableDualSource?: boolean }): Promise<void>;
   escapeHtml?(value: string): string;
   /** False while startup credential hydration is still reading the vault. */
   readonly timerCredentialsReady?: boolean;

@@ -590,8 +590,14 @@ fn endpoint(base_url: &str, token: &str) -> Result<String, String> {
     if token.trim().is_empty() {
         return Err("Home Assistant token is required".into());
     }
+    websocket_endpoint(base_url, |origin| Ok(crate::allowed_origins_snapshot()?.contains(origin)))
+}
+
+fn websocket_endpoint(
+    base_url: &str, approved: impl FnOnce(&str) -> Result<bool, String>,
+) -> Result<String, String> {
     let (origin, ws_path) = crate::network::parse_ha_endpoint_parts(base_url, false)?;
-    if !crate::allowed_origins_snapshot()?.contains(&origin) {
+    if !approved(&origin)? {
         return Err("Home Assistant endpoint has not been approved".into());
     }
     let mut url = reqwest::Url::parse(base_url.trim()).map_err(|_| "Invalid Home Assistant URL")?;
@@ -1408,6 +1414,47 @@ fn validate_call(command: &HaServiceCall) -> Result<(), String> {
         return Err("Home Assistant service data is not allowed".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn ha_verify_onboarding(
+    window: tauri::WebviewWindow,
+    connections: tauri::State<'_, HaConnections>,
+    base_url: String,
+    token: String,
+    proof: String,
+) -> Result<HaSnapshot, String> {
+    if token.trim().is_empty() || proof.len() != 36 {
+        return Err("Home Assistant token and verification proof are required".into());
+    }
+    let candidate = base_url.clone();
+    let approved = tauri::async_runtime::spawn_blocking(move || {
+        crate::network::confirm_onboarding_origin(&window, &candidate)
+    }).await.map_err(|error| error.to_string())??;
+    let url = websocket_endpoint(&base_url, |origin| Ok(origin == approved))?;
+
+    // The candidate gets a read-only task with no live registration or event sink.
+    let cancel = CancellationToken::new();
+    let _cancel_on_exit = cancel.clone().drop_guard();
+    let connection = Arc::new(HaConnection {
+        scope: connection_scope(&base_url)?,
+        generation: 0,
+        cancel: cancel.clone(),
+        tasks: Arc::default(),
+        websocket: Mutex::default(),
+        registry_cache: Arc::default(),
+        network_epoch: connections.network_epoch.clone(),
+        power_suspended: connections.power_suspended.clone(),
+        state_events: None,
+    });
+    let task = HaTask {
+        _running: connection.tasks.clone().try_read_owned().map_err(|_| STALE)?,
+        connection,
+        cancel,
+    };
+    let snapshot = task.snapshot(url, &token, true).await?;
+    crate::network::remember_verified_onboarding_origin(approved, proof);
+    Ok(snapshot)
 }
 
 #[tauri::command]

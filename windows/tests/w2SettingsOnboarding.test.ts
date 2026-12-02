@@ -82,6 +82,7 @@ describe("Wave 2 · A16 Multi-Step Onboarding Guide", () => {
       value: {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           invoked.push({ cmd, args });
+          if (cmd === "ha_verify_onboarding") return { areas: [], devices: [], entities: [], states: [] };
           return undefined;
         },
       },

@@ -3,6 +3,7 @@ import { haConnectionScope, mapNativeHaTransportError } from "../core/haTranspor
 
 export function createTransport(): HttpTransport {
   return async (req: HttpRequest): Promise<HttpResponse> => {
+    req.signal?.throwIfAborted();
     if (window.__TAURI_INTERNALS__?.invoke) {
       if (req.haConnection) {
         // `ha_http` is a read-only bridge: the native command carries no method/body/redirect
@@ -37,7 +38,7 @@ export function createTransport(): HttpTransport {
       method: req.method ?? "GET",
       headers: req.headers,
       body: req.body,
-      ...(req.haConnection ? { signal: req.haConnection.signal } : {}),
+      signal: req.haConnection?.signal ?? req.signal,
     });
     const headers: Record<string, string> = {};
     response.headers.forEach((value, key) => {

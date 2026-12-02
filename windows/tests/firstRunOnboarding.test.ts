@@ -30,7 +30,6 @@ import {
 } from "../src/core/miAccountControl.js";
 import { makeMiAccount } from "../src/core/miAccountsStore.js";
 import { serializeMiSession } from "../src/core/secureStore.js";
-import { homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { getHostHaLifecyclePhase, getHostMiAccountsStore, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, resolveHostMiSelectionState, setHostDualSourceEnabled } from "../src/ui/cloudRefresh.js";
@@ -66,6 +65,25 @@ function readStoredMigrationComplete(): boolean | null {
   if (!raw) return null;
   const parsed = JSON.parse(raw) as { migrationComplete?: unknown };
   return typeof parsed.migrationComplete === "boolean" ? parsed.migrationComplete : null;
+}
+
+function qrTicketResponse() {
+  return {
+    status: 200, headers: {},
+    body: JSON.stringify({
+      qr: "https://account.xiaomi.com/image",
+      loginUrl: "https://account.xiaomi.com/login",
+      lp: "https://account.xiaomi.com/poll",
+      timeout: 60,
+    }),
+  };
+}
+
+function qrScanResponse() {
+  return {
+    status: 200, headers: {},
+    body: JSON.stringify({ userId: "10086", ssecurity: "ss", location: "https://sts.api.io.mi.com/sts" }),
+  };
 }
 
 describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and legacy migration", () => {
@@ -576,7 +594,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     assert.ok(document.querySelector('[data-onboarding-card="homeAssistant"]'));
     assert.ok(document.querySelector('[data-onboarding-card="demo"]'));
 
-    const forbidden = new Set(["native_http", "ha_snapshot", "set_service_endpoints", "discover_home_assistant"]);
+    const forbidden = new Set(["native_http", "ha_verify_onboarding", "ha_snapshot", "set_service_endpoints", "discover_home_assistant"]);
     assert.deepEqual(
       tauriCalls.filter((c) => forbidden.has(c.name)),
       [],
@@ -602,11 +620,13 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
 
   it("preserves HA draft on verification error and enables dual-source via setHostDualSourceEnabled when adding Mi as second platform", async () => {
     let failNext = true;
+    const savedTokens: string[] = [];
     const haFixture = JSON.parse(readFileSync(resolve(process.cwd(), "..", "Tests/Fixtures/ha_snapshot.json"), "utf8")) as unknown;
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
-        invoke: async (name: string) => {
-          if (name === "ha_snapshot") {
+        invoke: async (name: string, args: Record<string, unknown>) => {
+          if (name === "secure_store_set" && args.name === "ha_token") savedTokens.push(String(args.value));
+          if (name === "ha_verify_onboarding" || name === "ha_snapshot") {
             if (failNext) throw new Error("401 Unauthorized");
             return haFixture;
           }
@@ -634,54 +654,96 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     assert.match(el("[data-onboarding-ha-error]").textContent ?? "", /专属连接钥匙无效或已过期.*设备还未同步/);
     assert.equal(el<HTMLInputElement>("#onboarding-ha-url").value, "http://192.168.1.50:8123", "draft URL kept on error");
     assert.equal(el<HTMLInputElement>("#onboarding-ha-token").value, "bad-token-123", "draft token kept on error");
+    assert.equal(app.settings.haToken, "");
+    assert.equal(loadSettings().settings.haBaseURL, "");
+    assert.deepEqual(savedTokens, []);
+    assert.equal(loadSettings().settings.hasCompletedOnboarding, false);
 
     failNext = false;
     await click("#btn-onboarding-connect-ha");
     await setImmediate();
     assert.ok(document.querySelector("[data-onboarding-ha-verified]"));
 
+    assert.equal(loadSettings().settings.haBaseURL, "http://192.168.1.50:8123");
+    assert.deepEqual(savedTokens, ["bad-token-123"]);
     const addSecond = el("#btn-onboarding-add-second-platform");
     assert.equal(addSecond.dataset.secondPlatform, "xiaomiCloud");
     await click("#btn-onboarding-add-second-platform");
     assert.ok(document.querySelector("#btn-start-qr"), "navigates to Mi QR step for second platform");
     assert.equal(isDualSourceEnabled(app), false, "does not enable dual-source before connecting second platform");
-    let qrStarted = false;
-    const miSession = {
-      userId: "10086",
-      cUserId: "c10086",
-      passToken: "pt-secret",
-      serviceToken: "st-secret",
-      ssecurity: "ss-secret",
-      region: "cn",
-    };
-    app.startXiaomiQRLogin = async () => {
-      qrStarted = true;
-    };
+    const originalInvoke = window.__TAURI_INTERNALS__!.invoke;
+    let poll: ((value: unknown) => void) | undefined;
+    window.__TAURI_INTERNALS__!.invoke = (async (command: string, args: Record<string, unknown>) => {
+      if (command === "native_http") {
+        const url = String(args.url);
+        if (url.includes("/longPolling/loginUrl")) return qrTicketResponse();
+        if (url.endsWith("/poll")) return new Promise<unknown>((resolve) => { poll = resolve; });
+        if (url.endsWith("/sts")) return { status: 200, headers: { "set-cookie": "serviceToken=st; Path=/" }, body: "" };
+      }
+      return originalInvoke(command, args);
+    }) as typeof originalInvoke;
     await click("#btn-start-qr");
-    assert.equal(qrStarted, true);
-    assert.equal(app.dualSourceEnabledOverride, true, "clears prior dualSourceEnabledOverride");
-    assert.equal(app.settings.dualSourceEnabled, true);
-    // Nit-4 (#293 comment): an abandoned scan must not seal the dual choice in storage.
-    assert.equal(
-      localStorage.getItem(DUAL_SOURCE_ENABLED_STORAGE_KEY),
-      null,
-      "the in-memory switch is enough until a Mi session actually arrives",
-    );
+    assert.ok(poll);
+    assert.equal(app.settings.dualSourceEnabled, false, "dual-source waits for successful sign-in");
+    assert.equal(localStorage.getItem(DUAL_SOURCE_ENABLED_STORAGE_KEY), null);
 
-    app.startXiaomiQRLogin = async () => {
-      app.settings.miSession = miSession;
-    };
-    await click("#btn-start-qr");
+    poll(qrScanResponse());
     await setImmediate();
-    assert.equal(
-      localStorage.getItem(DUAL_SOURCE_ENABLED_STORAGE_KEY),
-      "1",
-      "a completed scan persists the dual-source choice",
-    );
-    assert.equal(isDualSourceEnabled(app), true, "dual-source activates immediately once second platform session arrives");
+    assert.equal(localStorage.getItem(DUAL_SOURCE_ENABLED_STORAGE_KEY), "1");
+    assert.equal(isDualSourceEnabled(app), true, "dual-source activates after the second sign-in");
   });
 
-  it("verifies HA token via dual-source refresh when adding HA on top of connected Mi, rolling back on bad token", async () => {
+  it("cancels a pending Xiaomi scan on every onboarding exit and ignores late confirmation", async () => {
+    let poll: ((value: unknown) => void) | undefined;
+    let serviceTokenRequests = 0;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: async (command: string, args: Record<string, unknown>) => {
+          if (command !== "native_http") return null;
+          const url = String(args.url);
+          if (url.includes("/longPolling/loginUrl")) return qrTicketResponse();
+          if (url.endsWith("/poll")) return new Promise<unknown>((resolve) => { poll = resolve; });
+          serviceTokenRequests++;
+          return null;
+        },
+      },
+      configurable: true,
+    });
+
+    const app = new MenuMijiaWindowsApp(el("#app"));
+    await setImmediate();
+    const actions = {
+      button: () => el("#btn-onboarding-cancel-qr").click(),
+      back: () => el("#btn-onboarding-back").click(),
+      skip: () => el("#btn-onboarding-skip").click(),
+      close: () => el("#btn-close-onboarding").click(),
+      region: () => {
+        const select = el<HTMLSelectElement>("[data-mi-region]");
+        select.value = "us";
+        select.dispatchEvent(new window.Event("change", { bubbles: true }));
+      },
+      hide: () => window.dispatchEvent(new window.CustomEvent("menumijia:panel-dismiss", { detail: { seq: 1 } })),
+      escape: () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })),
+    };
+    for (const [label, dismiss] of Object.entries(actions)) {
+      app.activeSheet = "onboarding";
+      app.render();
+      await click('[data-onboarding-mode="xiaomiCloud"]');
+      poll = undefined;
+      await click("#btn-start-qr");
+      const completePoll = poll as ((value: unknown) => void) | undefined;
+      assert.ok(completePoll, label);
+      dismiss();
+      assert.equal(app.isPollingQR, false, label);
+      assert.equal(app.qrTicket, null, label);
+      completePoll(qrScanResponse());
+      await setImmediate();
+      assert.equal(serviceTokenRequests, 0, label);
+      assert.equal(app.settings.miSession, null, label);
+    }
+  });
+
+  it("preserves the existing Mi connection when HA verification fails and enables dual-source after success", async () => {
     let failHa = true;
     const haFixture = JSON.parse(readFileSync(resolve(process.cwd(), "..", "Tests/Fixtures/ha_snapshot.json"), "utf8")) as {
       states?: unknown[];
@@ -734,7 +796,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: async (name: string) => {
-          if (name === "ha_snapshot") {
+          if (name === "ha_snapshot" || name === "ha_verify_onboarding") {
             if (failHa) throw new Error("401 Unauthorized");
             return haFixture;
           }
@@ -776,11 +838,11 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     assert.match(el("[data-onboarding-ha-error]").textContent ?? "", /专属连接钥匙无效或已过期.*设备还未同步/);
     assert.equal(isDualSourceEnabled(app), false, "failed dual-source HA verify must keep dual-source disabled");
     assert.notEqual(localStorage.getItem(DUAL_SOURCE_ENABLED_STORAGE_KEY), "1");
-    assert.equal(app.settings.haToken, "", "failed dual-source HA verify rolls back stored HA token");
+    assert.equal(app.settings.haToken, "", "failed dual-source HA verify never stores the HA token");
     assert.equal(el<HTMLInputElement>("#onboarding-ha-url").value, "http://192.168.1.50:8123", "draft URL preserved");
     assert.equal(el<HTMLInputElement>("#onboarding-ha-token").value, "invalid-ha-token", "draft token preserved");
 
-    // Retry with valid token: succeeds via dual-source refresh and persists dual-source with "1".
+    // Retry with a valid token: the verified snapshot enables dual-source.
     failHa = false;
     typeInput("#onboarding-ha-token", "valid-ha-token");
     await click("#btn-onboarding-connect-ha");
@@ -802,7 +864,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: async (name: string) => {
-          if (name === "ha_snapshot") {
+          if (name === "ha_verify_onboarding") {
             return await new Promise((resolve) => {
               resolvers.push(resolve);
             });
@@ -840,7 +902,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: async (name: string) => {
-          if (name === "ha_snapshot") throw new Error("401 Unauthorized");
+          if (name === "ha_verify_onboarding") throw new Error("401 Unauthorized");
           return null;
         },
       },
@@ -883,7 +945,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: async (name: string) => {
-          if (name === "ha_snapshot") {
+          if (name === "ha_verify_onboarding") {
             return await new Promise((resolve) => {
               pending.push(resolve);
             });
@@ -1183,6 +1245,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     });
     const app = new MenuMijiaWindowsApp(el("#app"));
     await setImmediate();
+    assert.equal(app.activeSheet, "onboarding");
     await setImmediate();
 
     // The announcer lives outside the sheet, so a rebuild cannot replace it before it speaks.
@@ -1204,15 +1267,17 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     typeInput("#onboarding-ha-url", "http://192.168.1.50:8123");
     typeInput("#onboarding-ha-token", "ha-token");
     const refreshGate = { release: null as (() => void) | null };
-    app.refreshHADevices = async () => {
-      await new Promise<void>((resolve) => {
-        refreshGate.release = resolve;
-      });
-      app.settings.cachedHAHome = {
-        identity: homeAssistantIdentity(app.settings.haBaseURL, app.settings.haToken),
-        home: { devices: [], scenes: [], rooms: [], environmentReadings: [], deviceFacets: {} },
-      } as never;
-    };
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: async (name: string) => {
+          if (name === "ha_verify_onboarding") {
+            await new Promise<void>((resolve) => { refreshGate.release = resolve; });
+          }
+          return { areas: [], devices: [], entities: [], states: [] };
+        },
+      },
+      configurable: true,
+    });
     await click("#btn-onboarding-connect-ha");
     await setImmediate();
     assert.match(announcer()?.textContent ?? "", /正在连接并验证 Home Assistant/, "pending state is announced");
@@ -1229,7 +1294,7 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
         invoke: async (name: string) => {
-          if (name === "ha_snapshot") throw new Error(nextError);
+          if (name === "ha_verify_onboarding") throw new Error(nextError);
           return null;
         },
       },
@@ -1294,6 +1359,40 @@ describe("P4a-W / WP4a · First-run 3-card onboarding, on-demand LAN gate, and l
     const authError = el("[data-onboarding-ha-error]").textContent ?? "";
     assert.doesNotMatch(authError, /安全连接或 WebSocket 握手/);
     assert.match(authError, /无法访问此地址/);
+  });
+
+  it("distinguishes declined HTTPS and LAN origins from public HTTP in all three languages", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          if (cmd === "ha_verify_onboarding") throw `未授权的网络来源：${args.baseUrl}`;
+          return null;
+        },
+      },
+      configurable: true,
+    });
+    const app = new MenuMijiaWindowsApp(el("#app"));
+    await setImmediate();
+    await click('[data-onboarding-mode="homeAssistant"]');
+    typeInput("#onboarding-ha-token", "draft");
+    for (const [language, declined, blocked] of [
+      ["zh-Hans", /未授权的网络来源/, /公网明文 HTTP/],
+      ["zh-Hant", /未授權的網路來源/, /公網明文 HTTP/],
+      ["en", /Network origin was not approved/, /Unencrypted HTTP over the public internet/],
+    ] as const) {
+      app.settings.interfaceLanguage = language;
+      app.applyInterfaceLanguage();
+      for (const [url, expected] of [
+        ["https://home.example", declined],
+        ["http://homeassistant.local:8123", declined],
+        ["http://home.example:8123", blocked],
+      ] as const) {
+        typeInput("#onboarding-ha-url", url);
+        await click("#btn-onboarding-connect-ha");
+        assert.match(el("[data-onboarding-ha-error]").textContent ?? "", expected);
+      }
+    }
+    assert.equal(app.settings.haToken, "");
   });
 
   it("warns about plaintext HA only for public hosts, matching the shared LAN corpus (P2-10)", async () => {
