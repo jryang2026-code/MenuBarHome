@@ -259,7 +259,15 @@ public actor HAWebSocketProvider: HomeProvider {
     private var nextWebSocketMessageId: Int = 5
     private var pendingRefreshStateIds: [Int: ContinuousClock.Instant] = [:]
     private var initialPollCapturedEpochs: [Int: ContinuousClock.Instant] = [:]
+    private enum WSServiceCallOutcome: Sendable {
+        case succeeded
+        case rejected(statusCode: Int, message: String)
+        case disconnectedOrTimedOut
+        case cancelled
+    }
+
     private var pendingStreamRequests: [Int: CheckedContinuation<String?, Never>] = [:]
+    private var pendingServiceCalls: [Int: (UUID, CheckedContinuation<WSServiceCallOutcome, Never>)] = [:]
     private var startupReplies: [Int: [String: JSONValue]] = [:]
     private var startupWaiters: [Int: (UUID, CheckedContinuation<[String: JSONValue], Error>)] = [:]
     private var startupFailure: Error?
@@ -312,13 +320,19 @@ public actor HAWebSocketProvider: HomeProvider {
     private var streamRequestTimeout: @Sendable () async -> Void = {
         try? await Task.sleep(for: .milliseconds(3500))
     }
+    private var serviceCallTimeout: @Sendable () async -> Void = {
+        try? await Task.sleep(for: .seconds(30))
+    }
+    private var restRequestOverride: (@Sendable (URLRequest) async throws -> (Data, URLResponse))?
 
     func setTestSeams(
         connectOverride: (@Sendable () async throws -> ConnectTestOutcome)?,
         reconnectSleep: (@Sendable (Duration) async throws -> Void)? = nil,
         webSocketFactory: (@Sendable (URL) -> any HAWebSocketConnection)? = nil,
         streamRequestTimeout: (@Sendable () async -> Void)? = nil,
-        transportSleep: (@Sendable (Duration) async throws -> Void)? = nil
+        transportSleep: (@Sendable (Duration) async throws -> Void)? = nil,
+        serviceCallTimeout: (@Sendable () async -> Void)? = nil,
+        restRequestOverride: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil
     ) {
         self.connectOverride = connectOverride
         if let reconnectSleep {
@@ -329,6 +343,10 @@ public actor HAWebSocketProvider: HomeProvider {
         if let streamRequestTimeout {
             self.streamRequestTimeout = streamRequestTimeout
         }
+        if let serviceCallTimeout {
+            self.serviceCallTimeout = serviceCallTimeout
+        }
+        self.restRequestOverride = restRequestOverride
     }
 
     public init(
@@ -421,21 +439,25 @@ public actor HAWebSocketProvider: HomeProvider {
     public func setPollingContext(_ context: PollingContext) async {
         guard !isShutDown else { return }
         let becameVisible = context.panelVisible && !pollingContext.panelVisible
+        let visibilityChanged = context.panelVisible != pollingContext.panelVisible
+        let lowPowerChanged = context.lowPower != pollingContext.lowPower
         let becameActive = context.systemActive && !pollingContext.systemActive
         let resumed = !context.haTransportSuspended && pollingContext.haTransportSuspended
         let topologyChanged = context.haTransportRevision != pollingContext.haTransportRevision
         pollingContext = context
         if context.haTransportSuspended {
-            stopPingLoop()
-            if activeWebSocket == nil {
-                stopConnectionLoop()
-            }
+            stopConnectionLoop()
+            invalidateSession()
         } else if topologyChanged || ((resumed || becameActive || becameVisible) && activeWebSocket == nil && handshakingWebSocket == nil) {
             if emitEvent != nil { restartLoop() }
         } else if !context.systemActive {
             stopPingLoop()
-        } else if (resumed || becameActive), let ws = activeWebSocket {
-            startPingLoop(ws: ws, probeImmediately: true)
+        } else if let ws = activeWebSocket {
+            if resumed || becameActive {
+                startPingLoop(ws: ws, probeImmediately: true)
+            } else if visibilityChanged || lowPowerChanged {
+                startPingLoop(ws: ws, probeImmediately: false)
+            }
         }
         if (becameVisible || becameActive), hasPendingCoalescedSynthesis {
             flushPendingCoalescedSynthesis()
@@ -458,6 +480,40 @@ public actor HAWebSocketProvider: HomeProvider {
         for waiter in waiters {
             waiter.resume(returning: nil)
         }
+        failPendingServiceCalls()
+    }
+
+    private func failPendingServiceCalls() {
+        let waiters = pendingServiceCalls.values
+        pendingServiceCalls.removeAll()
+        for (_, waiter) in waiters {
+            waiter.resume(returning: .disconnectedOrTimedOut)
+        }
+    }
+
+    private func completeServiceCall(id: Int, token: UUID? = nil, outcome: WSServiceCallOutcome) {
+        if let token, pendingServiceCalls[id]?.0 != token { return }
+        pendingServiceCalls.removeValue(forKey: id)?.1.resume(returning: outcome)
+    }
+
+    private func expireServiceCall(id: Int, token: UUID) async {
+        await serviceCallTimeout()
+        guard !Task.isCancelled else { return }
+        completeServiceCall(id: id, token: token, outcome: .disconnectedOrTimedOut)
+    }
+
+    static func pingInterval(for context: PollingContext, now: Date = Date()) -> Duration {
+        if context.panelVisible { return .seconds(25) }
+        if context.lowPower { return .seconds(120) }
+        if let lastInteraction = context.lastPanelInteractionAt,
+           Duration.seconds(now.timeIntervalSince(lastInteraction)) >= PollingPolicy.idleThreshold {
+            return .seconds(120)
+        }
+        return .seconds(60)
+    }
+
+    private func currentPingInterval() -> Duration {
+        Self.pingInterval(for: pollingContext)
     }
 
     private func allocateWebSocketMessageId() -> Int {
@@ -510,7 +566,8 @@ public actor HAWebSocketProvider: HomeProvider {
             if probeImmediately { await self?.sendWebSocketPing(ws: ws) }
             while !Task.isCancelled {
                 do {
-                    try await transportSleep(.seconds(25))
+                    let interval = await self?.currentPingInterval() ?? .seconds(60)
+                    try await transportSleep(interval)
                     try Task.checkCancellation()
                     await self?.sendWebSocketPing(ws: ws)
                 } catch { break }
@@ -866,6 +923,19 @@ public actor HAWebSocketProvider: HomeProvider {
                         waiter.resume(returning: msg["result"]?["url"]?.stringValue)
                         continue
                     }
+                    if let (_, waiter) = pendingServiceCalls.removeValue(forKey: id) {
+                        if msg["success"]?.boolValue == true {
+                            waiter.resume(returning: .succeeded)
+                        } else {
+                            let code = msg["error"]?["code"]?.stringValue ?? ""
+                            let message = msg["error"]?["message"]?.stringValue ?? code
+                            waiter.resume(returning: .rejected(
+                                statusCode: Self.serviceCallErrorStatusCode(for: code),
+                                message: message
+                            ))
+                        }
+                        continue
+                    }
                     let initialCapturedEpoch = initialPollCapturedEpochs.removeValue(forKey: id)
                     let isInitialStates = id == legacyInitialStatesID
                     let isStartup = (1...Self.compressedSubscriptionID).contains(id)
@@ -1062,7 +1132,46 @@ public actor HAWebSocketProvider: HomeProvider {
         }
     }
 
-    // MARK: - Command Execution via REST Service Endpoint
+    private static func serviceCallErrorStatusCode(for code: String) -> Int {
+        switch code {
+        case "unauthorized": 401
+        case "not_found", "unknown_command": 404
+        case "invalid_format", "service_validation_error": 400
+        default: 500
+        }
+    }
+
+    private func executeViaWebSocket(
+        ws: any HAWebSocketConnection, reqId: Int, text: String
+    ) async -> WSServiceCallOutcome {
+        let token = UUID()
+        let timeoutTask = Task { [weak self] in await self?.expireServiceCall(id: reqId, token: token) }
+        defer { timeoutTask.cancel() }
+        let sendTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                try await ws.send(text)
+            } catch {
+                guard !Task.isCancelled else { return }
+                await self?.completeServiceCall(id: reqId, token: token, outcome: .disconnectedOrTimedOut)
+            }
+        }
+        defer { sendTask.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if Task.isCancelled {
+                    sendTask.cancel()
+                    cont.resume(returning: .cancelled)
+                    return
+                }
+                pendingServiceCalls[reqId] = (token, cont)
+            }
+        } onCancel: {
+            sendTask.cancel()
+            timeoutTask.cancel()
+            Task { await self.completeServiceCall(id: reqId, token: token, outcome: .cancelled) }
+        }
+    }
 
     public func execute(_ command: DeviceCommand) async throws {
         switch command {
@@ -1095,16 +1204,44 @@ public actor HAWebSocketProvider: HomeProvider {
             throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(baseURLString))
         }
 
+        if let ws = activeWebSocket, !isShutDown, !pollingContext.haTransportSuspended {
+            let reqId = allocateWebSocketMessageId()
+            var frame: [String: Any] = ["id": reqId, "type": "call_service", "domain": domain, "service": service]
+            if !payload.isEmpty { frame["service_data"] = payload }
+            if let data = try? JSONSerialization.data(withJSONObject: frame),
+               let text = String(data: data, encoding: .utf8) {
+                let outcome = await executeViaWebSocket(ws: ws, reqId: reqId, text: text)
+                switch outcome {
+                case .succeeded:
+                    return
+                case .rejected(let statusCode, let message):
+                    throw HomeProviderError.serviceCallFailed(statusCode, message)
+                case .cancelled:
+                    throw CancellationError()
+                case .disconnectedOrTimedOut:
+                    throw HomeProviderError.networkError(
+                        L10n.tr("连接已断开或响应超时", "Connection closed or command timed out")
+                    )
+                }
+            }
+        }
+
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        guard let activeSession = ensureSession() else {
-            throw HomeProviderError.networkError(L10n.tr("连接已关闭", "Connection is closed"))
+        let data: Data
+        let response: URLResponse
+        if let restRequestOverride {
+            (data, response) = try await restRequestOverride(req)
+        } else {
+            guard let activeSession = ensureSession() else {
+                throw HomeProviderError.networkError(L10n.tr("连接已关闭", "Connection is closed"))
+            }
+            (data, response) = try await activeSession.data(for: req)
         }
-        let (data, response) = try await activeSession.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw HomeProviderError.networkError(L10n.tr("无 HTTP 响应", "No HTTP response"))
         }

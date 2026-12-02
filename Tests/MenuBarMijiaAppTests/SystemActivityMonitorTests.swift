@@ -115,7 +115,7 @@ struct SystemActivityMonitorTests {
 
     // MARK: - DarkWake Cap
 
-    @Test("DarkWake cap resumes HA transport after 10 minutes without interactive wake")
+    @Test("DarkWake cap clears dark-wake hold after 10 minutes while display sleep keeps HA transport suspended until display wakes")
     @MainActor
     func darkWakeCapResumesTransportWhenElapsed() async throws {
         let clock = VirtualWakeClock()
@@ -134,6 +134,7 @@ struct SystemActivityMonitorTests {
         defer { monitor.stop() }
 
         monitor.apply(.displayAsleep(true))
+        #expect(store.pollingContext.haTransportSuspended == true)
         monitor.apply(.asleep(true))
         #expect(store.pollingContext.haTransportSuspended == true)
 
@@ -145,18 +146,43 @@ struct SystemActivityMonitorTests {
         await gate.waitUntilParked()
         #expect(await gate.requestedDurations == [.seconds(600)])
 
-        // Stay awake past the DarkWake cap without interactive wake.
         clock.advance(by: .seconds(600))
         await gate.release()
 
-        try await awaitState { store.pollingContext.haTransportSuspended == false }
+        await waitUntil { monitor.isWaitingForInteractiveWakeForTesting == false }
         #expect(monitor.isWaitingForInteractiveWakeForTesting == false)
+        #expect(store.pollingContext.haTransportSuspended == true)
         #expect(store.pollingContext.systemActive == false)
 
-        // When display later wakes, the queued .systemWake + .displayWake flush together.
         monitor.apply(.displayAsleep(false))
-        try await awaitState { store.pollingContext.systemActive == true }
+        try await awaitState {
+            store.pollingContext.haTransportSuspended == false && store.pollingContext.systemActive == true
+        }
         await waitUntil { await resumeCalls.value >= 1 }
+    }
+
+    @Test("displayAsleep, locked, and sessionInactive each suspend HA transport and resume on recovery")
+    @MainActor
+    func displayLockAndSessionSuspendHATransport() async throws {
+        let (store, _) = try await makeStore()
+        defer { store.stop() }
+        let monitor = SystemActivityMonitor()
+        monitor.start(with: store, observeSystemEvents: false)
+        defer { monitor.stop() }
+
+        #expect(store.pollingContext.haTransportSuspended == false)
+        for (suspend, resume) in [
+            (SystemActivityMonitor.Change.displayAsleep(true), SystemActivityMonitor.Change.displayAsleep(false)),
+            (.locked(true), .locked(false)),
+            (.sessionInactive(true), .sessionInactive(false)),
+        ] {
+            monitor.apply(suspend)
+            #expect(store.pollingContext.haTransportSuspended == true)
+            #expect(store.pollingContext.systemActive == false)
+            monitor.apply(resume)
+            #expect(store.pollingContext.haTransportSuspended == false)
+            #expect(store.pollingContext.systemActive == true)
+        }
     }
 
     @Test("DarkWake cap resumes full system activity on headless Mac when displayAsleep was not flagged")

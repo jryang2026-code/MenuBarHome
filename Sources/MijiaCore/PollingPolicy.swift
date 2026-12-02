@@ -15,7 +15,8 @@ public struct PollingContext: Equatable, Sendable, CustomStringConvertible {
     public var lastPanelInteractionAt: Date?
     /// An enabled safety alert reads its sensor through this poll (ADR-0023 §4). A closed panel then
     /// keeps 60 s no matter how long the user has been away: a leak or a smoke reading that arrives
-    /// four minutes late is a missed alert, not a staler number.
+    /// four minutes late is a missed alert, not a staler number. False once a loaded home reports no
+    /// sensors matching an enabled alert kind.
     public var safetyAlertsRelyOnPolling: Bool
     /// The menu-bar label renders a polled reading (temperature, watts, active count). Stretching the
     /// interval would make the label the user keeps on screen show a 2–5 minute old number.

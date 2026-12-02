@@ -2,6 +2,23 @@
 
 ## 未发布
 
+## [1.5.1] - 2026-12-02
+
+### 修复
+
+- **锁屏与全关更安全**（[#638](https://github.com/jryang2026-code/MenuBarHome/pull/638)，[#639](https://github.com/jryang2026-code/MenuBarHome/pull/639)）：macOS 批量操作和延后执行的多通道写入在 Mac 锁屏后立即停止，不再在锁屏状态下继续下发；Windows「全关」的设备范围、米家音量 / 档位 / 数值 / 风扇模式的写入目标与关闭确认规则对齐 macOS。
+- **多家庭与双源设备不再串台**（[#640](https://github.com/jryang2026-code/MenuBarHome/pull/640)，[#645](https://github.com/jryang2026-code/MenuBarHome/pull/645)，[#647](https://github.com/jryang2026-code/MenuBarHome/pull/647)）：米家账号下其他家庭的同型号设备不会再被错误合并到当前家庭的 Home Assistant 卡片；Windows 双源融合在设备状态过期时的选源与置顶规则对齐 macOS，同一账号下多个同名房间不再互相串房；macOS Home Assistant 局域网重试使用最新的米家设备标识。
+- **凭据写入不丢数据**（[#642](https://github.com/jryang2026-code/MenuBarHome/pull/642)）：macOS 保存或补充米家 / Home Assistant 凭据时先重读钥匙串最新内容再合并，多个窗口或旧版凭据迁移同时写入时不会互相覆盖；钥匙串不可读时拒绝写入。
+- **本地口令更准**（[#644](https://github.com/jryang2026-code/MenuBarHome/pull/644)，[#631](https://github.com/jryang2026-code/MenuBarHome/pull/631)）：「主卧」「次卧」等卧室说法不再误命中另一间卧室（如「主卧」不再命中「小卧室」）；风扇风速按整词匹配（如「Airflow」不再被当成低档）；Windows 用口令打开空调时沿用原模式，不再一律切到制冷；中文回执补全「将」字并统一摇头文案。
+- **Windows 细节对齐 macOS**（[#641](https://github.com/jryang2026-code/MenuBarHome/pull/641)，[#646](https://github.com/jryang2026-code/MenuBarHome/pull/646)，[#635](https://github.com/jryang2026-code/MenuBarHome/pull/635)，[#633](https://github.com/jryang2026-code/MenuBarHome/pull/633)）：无法识别的 Home Assistant 地址显示「地址无法识别」，不再误报为已关闭；环境传感器需有温度或湿度读数才按环境卡显示；小爱音箱抽屉新增「放歌」「停闹钟」按钮；米家云持续读取失败时米家独占设备保留并标为离线，不再从面板消失；1.4.x 留下的无法播放的自定义流地址自动忽略并改用 Home Assistant 代理画面（修复已知问题 [#623](https://github.com/jryang2026-code/MenuBarHome/issues/623)）。
+- **停用记录损坏时可手动恢复**（[#634](https://github.com/jryang2026-code/MenuBarHome/pull/634)）：连接停用记录损坏后，可在设置里明确启用某一个连接来恢复，其余连接保持停用；凭据读不全时仍拒绝恢复。
+- **面板与摄像机细节**（[#632](https://github.com/jryang2026-code/MenuBarHome/pull/632)，[#645](https://github.com/jryang2026-code/MenuBarHome/pull/645)）：macOS 直接打字搜索不再丢失第一个字母；撤销横幅与提示条加底衬，不再透出底下卡片文字；批量口令预览只显示会变化的状态；切换摄像机时不再显示上一台的旧画面；位置未知的窗帘不再按相对步进调节。
+
+### 内部
+
+- **安装包更小**（[#643](https://github.com/jryang2026-code/MenuBarHome/pull/643)）：macOS 发布包改用体积优化编译与 ULMO 压缩，DMG 约从 14.5 MB 降至 7.7 MB，仍为通用二进制，旧版应用内更新不受影响。
+- CI 前端测试并行化、文档改动按需运行与依赖更新（[#628](https://github.com/jryang2026-code/MenuBarHome/pull/628)，[#630](https://github.com/jryang2026-code/MenuBarHome/pull/630)，[#636](https://github.com/jryang2026-code/MenuBarHome/pull/636)，[#609](https://github.com/jryang2026-code/MenuBarHome/pull/609)）。
+
 ## [1.5.0] - 2026-11-30
 
 ### 升级说明

@@ -85,7 +85,7 @@ brew install --cask jryang2026-code/tap/menubarhome
 
 **macOS · DMG**
 
-Download `MenuBarHome-<version>.dmg` (for example, `MenuBarHome-1.5.0.dmg`) from [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest) and drag `MenuBarHome.app` into Applications.
+Download `MenuBarHome-<version>.dmg` (for example, `MenuBarHome-1.5.1.dmg`) from [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest) and drag `MenuBarHome.app` into Applications.
 
 > The project isn't enrolled in the paid Apple Developer Program, so the app isn't notarized. If macOS Gatekeeper blocks the first launch:
 > 1. Double-click `/Applications/MenuBarHome.app` and click **Done** (or **OK**) to dismiss the warning dialog.
@@ -96,17 +96,17 @@ Download `MenuBarHome-<version>.dmg` (for example, `MenuBarHome-1.5.0.dmg`) from
 >    xattr -dr com.apple.quarantine /Applications/MenuBarHome.app
 >    ```
 
-Verify the DMG download against `MenuBarHome-1.5.0.dmg.sha256` from the same release:
+Verify the DMG download against `MenuBarHome-1.5.1.dmg.sha256` from the same release:
 
 ```bash
-shasum -a 256 MenuBarHome-1.5.0.dmg
+shasum -a 256 MenuBarHome-1.5.1.dmg
 # Or verify automatically if the .sha256 file is in the same directory:
-shasum -a 256 -c MenuBarHome-1.5.0.dmg.sha256
+shasum -a 256 -c MenuBarHome-1.5.1.dmg.sha256
 ```
 
 **Windows 11**
 
-Download `MenuBarHome-<version>-windows-x64-setup.exe` (for example, `MenuBarHome-1.5.0-windows-x64-setup.exe`) or `MenuBarHome-<version>-windows-x64.msi` (for example, `MenuBarHome-1.5.0-windows-x64.msi`) from [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest).
+Download `MenuBarHome-<version>-windows-x64-setup.exe` (for example, `MenuBarHome-1.5.1-windows-x64-setup.exe`) or `MenuBarHome-<version>-windows-x64.msi` (for example, `MenuBarHome-1.5.1-windows-x64.msi`) from [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest).
 
 > The installer isn't signed with a commercial Authenticode certificate. If Windows SmartScreen blocks it:
 > 1. When the blue **Windows protected your PC** prompt appears, click **More info**.
@@ -115,11 +115,11 @@ Download `MenuBarHome-<version>-windows-x64-setup.exe` (for example, `MenuBarHom
 Verify the Windows installer in PowerShell against the corresponding `.sha256` file on the release page:
 
 ```powershell
-# For the EXE installer (compare with MenuBarHome-1.5.0-windows-x64-setup.exe.sha256)
-Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64-setup.exe
+# For the EXE installer (compare with MenuBarHome-1.5.1-windows-x64-setup.exe.sha256)
+Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64-setup.exe
 
-# For the MSI installer (compare with MenuBarHome-1.5.0-windows-x64.msi.sha256)
-Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64.msi
+# For the MSI installer (compare with MenuBarHome-1.5.1-windows-x64.msi.sha256)
+Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64.msi
 ```
 
 ### 2. Connect your home

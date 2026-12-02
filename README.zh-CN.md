@@ -85,7 +85,7 @@ brew install --cask jryang2026-code/tap/menubarhome
 
 **macOS · 下载 DMG**
 
-从 [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest) 下载 `MenuBarHome-<版本>.dmg`（例如 `MenuBarHome-1.5.0.dmg`），打开后将 `MenuBarHome.app` 拖进「应用程序」。
+从 [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest) 下载 `MenuBarHome-<版本>.dmg`（例如 `MenuBarHome-1.5.1.dmg`），打开后将 `MenuBarHome.app` 拖进「应用程序」。
 
 > 本项目没有加入付费的 Apple 开发者计划，安装包未经 Apple 公证。首次打开如果被 macOS Gatekeeper 拦截，按以下步骤放行：
 > 1. 双击打开 `/Applications/MenuBarHome.app`，弹出「无法验证开发者」或拦截提示时先点 **「完成」**（或 **「好」**）关闭弹窗。
@@ -96,17 +96,17 @@ brew install --cask jryang2026-code/tap/menubarhome
 >    xattr -dr com.apple.quarantine /Applications/MenuBarHome.app
 >    ```
 
-校验 DMG 下载完整性（将输出哈希对照 Release 中的 `MenuBarHome-1.5.0.dmg.sha256`）：
+校验 DMG 下载完整性（将输出哈希对照 Release 中的 `MenuBarHome-1.5.1.dmg.sha256`）：
 
 ```bash
-shasum -a 256 MenuBarHome-1.5.0.dmg
+shasum -a 256 MenuBarHome-1.5.1.dmg
 # 若同时下载了同名 .sha256 文件到同一目录，也可直接校验：
-shasum -a 256 -c MenuBarHome-1.5.0.dmg.sha256
+shasum -a 256 -c MenuBarHome-1.5.1.dmg.sha256
 ```
 
 **Windows 11**
 
-从 [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest) 下载 `MenuBarHome-<版本>-windows-x64-setup.exe`（例如 `MenuBarHome-1.5.0-windows-x64-setup.exe`）或 `MenuBarHome-<版本>-windows-x64.msi`（例如 `MenuBarHome-1.5.0-windows-x64.msi`）。
+从 [GitHub Releases](https://github.com/jryang2026-code/MenuBarHome/releases/latest) 下载 `MenuBarHome-<版本>-windows-x64-setup.exe`（例如 `MenuBarHome-1.5.1-windows-x64-setup.exe`）或 `MenuBarHome-<版本>-windows-x64.msi`（例如 `MenuBarHome-1.5.1-windows-x64.msi`）。
 
 > 安装包没有商业代码签名证书。如果触发 Windows SmartScreen 拦截，按以下步骤放行：
 > 1. 弹出蓝色 **「Windows 已保护你的电脑」** 提示框时，点击文字下方的 **「更多信息」**。
@@ -115,11 +115,11 @@ shasum -a 256 -c MenuBarHome-1.5.0.dmg.sha256
 校验 Windows 安装包完整性（在 PowerShell 中运行，并将输出哈希与 Release 中的 `.sha256` 文件对照）：
 
 ```powershell
-# 核对 EXE（对应 MenuBarHome-1.5.0-windows-x64-setup.exe.sha256）
-Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64-setup.exe
+# 核对 EXE（对应 MenuBarHome-1.5.1-windows-x64-setup.exe.sha256）
+Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64-setup.exe
 
-# 若下载的是 MSI（对应 MenuBarHome-1.5.0-windows-x64.msi.sha256）
-Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64.msi
+# 若下载的是 MSI（对应 MenuBarHome-1.5.1-windows-x64.msi.sha256）
+Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64.msi
 ```
 
 ### 2. 连接你的家
