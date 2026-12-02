@@ -7,6 +7,7 @@ import { defaultSafetyStorage, saveSensorAlertPolicy } from "../src/core/safetyA
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import {
+  buildActivityFeed,
   classicStackForcedExpanded,
   collectUpperStackCards,
   getHostActivityCenter,
@@ -15,6 +16,8 @@ import {
 import { patchCloudPresentation } from "../src/ui/cloudRefresh.js";
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
 import { isVerboseConnectionFooter } from "../src/ui/panelView.js";
+import { didMiExpiryKindChange } from "../src/ui/speechGuard.js";
+import { MI_SESSION_WARNING_LEAD_MS } from "../src/core/miCloud/session.js";
 import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
 let dom: Window;
 let app: MenuMijiaWindowsApp | null = null;
@@ -106,6 +109,37 @@ afterEach(async () => {
 });
 
 describe("WP5b-1 · activity alert tiering", () => {
+  it("warns for each expiring Xiaomi account and notices when a secondary enters the warning window", () => {
+    const host = startDemo();
+    useHA(host);
+    useDualSource(host, { ha: "connected", mi: "connected" });
+    const now = Date.now();
+    const expiresAt = now + MI_SESSION_WARNING_LEAD_MS;
+    const session = { cUserId: "", ssecurity: "x", serviceToken: "y", passToken: "", region: "cn" };
+    const primary = makeMiAccount({ ...session, userId: "100001", expiresAt });
+    const secondary = makeMiAccount({ ...session, userId: "200002", expiresAt });
+    host.settings.miSession = primary.session;
+    host.miAccountsOverride = [primary, secondary];
+    const feed = (at: number) => buildActivityFeed(host, at).filter((item) => item.kind === "miExpiry");
+
+    assert.equal(didMiExpiryKindChange(host, now - 1), true);
+    assert.deepEqual(feed(now - 1), []);
+    assert.equal(didMiExpiryKindChange(host, now), true);
+    assert.equal(didMiExpiryKindChange(host, now + 1), false);
+    const warnings = feed(now);
+    assert.deepEqual(warnings.map((item) => item.subtitle), ["10****01", "20****02"]);
+    assert.equal(new Set(warnings.map((item) => item.id)).size, 2);
+
+    host.settings.miSession = { ...primary.session, expiresAt: expiresAt + MI_SESSION_WARNING_LEAD_MS };
+    host.miAccountsOverride = [makeMiAccount(host.settings.miSession), secondary];
+    assert.deepEqual(feed(now + 1).map((item) => item.subtitle), ["20****02"]);
+    host.render();
+    click('[data-activity-mi-expiry-action="accounts"]');
+    assert.equal(host.activeSheet, "settings");
+    assert.equal(host.settingsTab, "connection");
+    assert.ok(el('[data-settings-highlighted="miMultiAccounts"]'));
+  });
+
   it("pins smoke and long-run while offline and low battery fold into the ordinary capsule", () => {
     const host = startDemo();
     recordSafetyAlerts(host, [offline(1), battery, smoke, longrun]);

@@ -234,7 +234,6 @@ function mapHaErrorToPlainLanguage(rawError: string, endpoint: string): string {
 function switchConnectionModeInOnboarding(
   host: OnboardingRenderViewHost,
   mode: ConnectionMode,
-  options: { readonly allowNetworkRefresh?: boolean } = {},
 ): void {
   if (host.cameraLive.activeLiveCameraId !== null) {
     host.cameraLive.closeCameraLiveView();
@@ -263,7 +262,7 @@ function switchConnectionModeInOnboarding(
   } else if (mode === "xiaomiCloud") {
     host.devices = structuredClone(host.settings.cachedXiaomiDevices);
     host.scenes = [];
-    if (options.allowNetworkRefresh && host.settings.miSession) {
+    if (host.settings.miSession) {
       void host.refreshDevices(false);
     }
   } else if (mode === "homeAssistant") {
@@ -273,7 +272,7 @@ function switchConnectionModeInOnboarding(
     host.scenes = cache ? structuredClone(cache.home.scenes) : [];
     host.environmentReadings = cache ? structuredClone(cache.home.environmentReadings) : [];
     host.deviceFacets = cache ? structuredClone(cache.home.deviceFacets ?? {}) : {};
-    if (options.allowNetworkRefresh && isHostHaEnabled(inspectable) && hasConnectedHA(host)) {
+    if (isHostHaEnabled(inspectable) && hasConnectedHA(host)) {
       void host.refreshHADevices(false);
     }
   }
@@ -284,18 +283,18 @@ function switchConnectionModeInOnboarding(
 export function leaveDemoHome(host: OnboardingRenderViewHost): void {
   const prior = host.settings.preDemoConnectionMode;
   if (prior === "xiaomiCloud" && hasConnectedMi(host)) {
-    switchConnectionModeInOnboarding(host, "xiaomiCloud", { allowNetworkRefresh: true });
+    switchConnectionModeInOnboarding(host, "xiaomiCloud");
     host.render();
     return;
   }
   if (prior === "homeAssistant" && hasConnectedHA(host)) {
-    switchConnectionModeInOnboarding(host, "homeAssistant", { allowNetworkRefresh: true });
+    switchConnectionModeInOnboarding(host, "homeAssistant");
     host.render();
     return;
   }
-  switchConnectionModeInOnboarding(host, "xiaomiCloud", { allowNetworkRefresh: false });
   clearOnboardingSession(host);
   host.activeSheet = "onboarding";
+  ensureSession(host).selectedMode = null;
   invokeTauriVoid("set_pin_popover", { pin: true });
   host.render();
 }

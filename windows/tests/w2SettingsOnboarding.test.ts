@@ -76,6 +76,27 @@ afterEach(async () => {
 });
 
 describe("Wave 2 · A16 Multi-Step Onboarding Guide", () => {
+  for (const exit of ["#btn-skip-onboarding", "#btn-close-onboarding"]) {
+    it(`returns to the demo home after leaving the connection guide via ${exit}`, async () => {
+      const app = startDemoApp();
+      const demoDevices = app.devices.map((device) => device.id);
+      assert.ok(demoDevices.length > 0);
+
+      await click('[data-connection-action="leaveDemo"]');
+      assert.equal(app.activeSheet, "onboarding");
+      assert.equal(app.settings.connectionMode, "demo");
+      assert.equal(document.querySelector('[data-onboarding-mode][aria-checked="true"]'), null);
+
+      await click('[data-onboarding-mode="homeAssistant"]');
+      await click(exit);
+      assert.equal(app.activeSheet, "none");
+      assert.equal(app.settings.connectionMode, "demo");
+      assert.deepEqual(app.devices.map((device) => device.id), demoDevices);
+      assert.equal(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}").connectionMode, "demo");
+      assert.ok(document.querySelector('.cc-header .cc-mode-pill.is-demo'));
+    });
+  }
+
   it("supports Xiaomi QR / Home Assistant / Demo switching, launch-at-login, and reopen from Settings", async () => {
     const invoked: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
     Object.defineProperty(window, "__TAURI_INTERNALS__", {

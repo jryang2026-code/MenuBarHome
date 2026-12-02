@@ -136,7 +136,12 @@ describe("Windows empty-panel diagnosis UI", () => {
     instance.render();
 
     assert.equal(document.querySelector<HTMLElement>("#empty-mi-diagnosis")?.dataset.emptyReason, "homesWithoutDevices");
-    const btn = document.querySelector<HTMLElement>("#btn-empty-copy-diagnostics");
+    assert.deepEqual(
+      [...document.querySelectorAll("#empty-mi-diagnosis .cc-empty-actions button")].map((button) => button.id),
+      ["btn-empty-confirm-mi-home", "btn-empty-switch-region", "btn-empty-copy-diagnostics"],
+    );
+    assert.equal(document.querySelector("#empty-mi-diagnosis .cc-btn-primary")?.id, "btn-empty-confirm-mi-home");
+    const btn = document.querySelector<HTMLElement>("#btn-empty-copy-diagnostics.cc-btn-secondary");
     assert.ok(btn, "expected copy-diagnostics button");
     let copiedText = "";
     Object.defineProperty(navigator, "clipboard", {
@@ -165,7 +170,30 @@ describe("Windows empty-panel diagnosis UI", () => {
     instance.lastMiCloudSyncFailed = true;
     instance.render();
     assert.equal(document.querySelector<HTMLElement>("#empty-mi-diagnosis")?.dataset.emptyReason, "syncFailed");
-    assert.ok(document.querySelector("#btn-empty-copy-diagnostics"));
+    assert.ok(document.querySelector("#btn-empty-resync.cc-btn-primary"));
+    assert.ok(document.querySelector("#btn-empty-copy-diagnostics.cc-btn-secondary"));
+  });
+
+  it("localizes the Home Assistant empty fallback and connecting status", async () => {
+    const instance = await createCloudApp();
+    instance.settings.connectionMode = "homeAssistant";
+    instance.settings.haBaseURL = "http://localhost:8123";
+    instance.settings.haToken = "test-token";
+    for (const [language, empty, connecting, settings] of [
+      ["zh-Hans", "未发现已连接的设备", "正在连接 Home Assistant…", "连接设置"],
+      ["zh-Hant", "未找到已連線的裝置", "正在連線 Home Assistant…", "連線設定"],
+      ["en", "No connected devices found", "Connecting to Home Assistant…", "Connection Settings"],
+    ] as const) {
+      instance.settings.interfaceLanguage = language;
+      setLanguage(language);
+      instance.isSyncingCloud = false;
+      instance.render();
+      assert.ok(document.querySelector("#empty-ha-devices .cc-empty-subtitle")?.textContent?.startsWith(empty));
+      assert.equal(document.querySelector("#empty-ha-devices #btn-empty-settings")?.textContent, settings);
+      instance.isSyncingCloud = true;
+      instance.render();
+      assert.equal(document.querySelector("#empty-ha-devices .cc-empty-subtitle")?.textContent, connecting);
+    }
   });
 
   it("renders diagnosis in dual-source Home Assistant mode when 0 devices are shown", async () => {

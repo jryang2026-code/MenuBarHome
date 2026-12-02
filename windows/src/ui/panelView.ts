@@ -168,7 +168,7 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
               ${
                 host.isEditingLayout
                   ? `<button type="button" class="cc-edit-done-chip" data-done-editing="true">${host.escapeHtml(trText("完成", "Done"))}</button>`
-                  : ""
+                  : `<button type="button" class="cc-circle-btn is-small" id="btn-edit-layout" data-start-editing title="${t("编辑布局")}" aria-label="${t("编辑布局")}">${SF_ICONS.pencil}</button>`
               }
               ${allOffStack}
             </div>
@@ -192,14 +192,15 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
               >
                 ${host.settings.isCompactGridMode ? SF_ICONS.grid2x2 : SF_ICONS.grid1x2}
               </button>`;
+  const offlineToggleLabel = t("隐藏离线设备");
   const offlineToggleBtnHtml = `<button
                 class="cc-circle-btn is-small ${host.settings.hideOfflineDevices ? "is-selected" : ""}"
                 id="btn-toggle-hide-offline"
-                title="${host.settings.hideOfflineDevices ? t("当前只显示在线设备（点击显示全部）") : t("点击隐藏未通电/离线设备")}"
-                aria-label="${t("只显示在线设备")}"
+                title="${offlineToggleLabel}"
+                aria-label="${offlineToggleLabel}"
                 aria-pressed="${host.settings.hideOfflineDevices}"
               >
-                ${host.settings.hideOfflineDevices ? SF_ICONS.wifi : SF_ICONS.wifiSlash}
+                ${SF_ICONS.filter}
               </button>`;
   const controlsHtml = `
           <div class="cc-assistant-section">
@@ -262,9 +263,13 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
           </div>
           ${kindBarHtml ? `<div class="cc-kind-bar" role="toolbar" aria-label="${host.escapeHtml(tr3("设备类型筛选", "設備類型篩選", "Filter by device type"))}"><div class="cc-room-scroll cc-kind-scroll"><span class="cc-tab-indicator" aria-hidden="true"></span>${kindBarHtml}</div></div>` : ""}
           ${renderHomeSummaryRow(host)}`;
+  const layoutEditToast = host.showsLayoutEditHint
+    ? `<div class="cc-layout-edit-toast" role="status" data-layout-edit-toast>${host.escapeHtml(t("已进入布局编辑，按 Esc 或点完成退出。"))}</div>`
+    : "";
   const scrollAreaHtml = `
         <main class="cc-scroll-area" aria-label="${t("设备列表")}">
           ${renderEditLayoutToolbar(host)}
+          ${layoutEditToast}
           ${host.renderDeviceGrid()}
           ${renderHiddenDevicesTray(host)}
         </main>`;

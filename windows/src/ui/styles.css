@@ -4684,6 +4684,24 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   outline-offset: -2px;
 }
 
+.cc-layout-edit-toast {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 12px;
+  bottom: 55px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin-inline: auto;
+  padding: 7px 12px;
+  border: 1px solid var(--win-control-stroke);
+  border-radius: var(--r-control);
+  background: rgb(var(--win-surface-rgb));
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+  color: var(--text-primary);
+  font-size: 12px;
+  pointer-events: none;
+}
+
 .cc-popover.is-editing .cc-tile {
   cursor: grab;
   overflow: visible;

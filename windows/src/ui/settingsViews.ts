@@ -60,6 +60,7 @@ export function normalizeSettingsTab(raw: unknown): SettingsTab {
 export type SettingsAnchor =
   | "globalHotkey"
   | "miAccount"
+  | "miMultiAccounts"
   | "miCloudRegion"
   | "copyDiagnostics"
   | "softwareUpdate";
@@ -67,6 +68,7 @@ export type SettingsAnchor =
 const VALID_SETTINGS_ANCHORS = new Set<SettingsAnchor>([
   "globalHotkey",
   "miAccount",
+  "miMultiAccounts",
   "miCloudRegion",
   "copyDiagnostics",
   "softwareUpdate",
