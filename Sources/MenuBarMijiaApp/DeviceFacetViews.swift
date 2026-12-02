@@ -42,6 +42,7 @@ struct DetailSliderControl: View {
     var iconColor: Color = .secondary
     var trackColors: [Color]
     let formattedValue: String
+    var allowsRelativeStep: Bool = true
     let onChange: (Double) -> Void
 
     var body: some View {
@@ -61,7 +62,8 @@ struct DetailSliderControl: View {
             iconName: iconName,
             iconColor: iconColor,
             trackFill: trackFill,
-            formattedValue: formattedValue
+            formattedValue: formattedValue,
+            allowsRelativeStep: allowsRelativeStep
         )
     }
 }

@@ -298,4 +298,321 @@ struct CredentialVaultTests {
         #expect(staleVault.lookup("mi_session_x") == .value(Data("mi".utf8)))
         #expect(staleVault.lookup("assistant_api_key") == .missing)
     }
+
+    @Test("setAll merges over fresh storage so concurrent updates from another vault survive")
+    func setAllPreservesConcurrentWritesFromAnotherVault() throws {
+        let seeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("t1".utf8),
+            "mi_session": Data("s1".utf8),
+        ]))
+        let storage = MemoryVaultStorage(blob: seeded)
+        let vaultA = CredentialVault(storage: storage.storage)
+        let vaultB = CredentialVault(storage: storage.storage)
+
+        #expect(vaultA.lookup("ha_access_token") == .value(Data("t1".utf8)))
+        #expect(vaultB.setAll(["ha_access_token": Data("t2".utf8)]))
+
+        #expect(vaultA.setAll(["mi_session": Data("s2".utf8)]))
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("t2".utf8),
+            "mi_session": Data("s2".utf8),
+        ])
+        #expect(vaultA.lookup("ha_access_token") == .value(Data("t2".utf8)))
+        #expect(vaultA.lookup("mi_session") == .value(Data("s2".utf8)))
+    }
+
+    @Test("setAll does not resurrect a token cleared by another vault or removed from storage")
+    func setAllDoesNotResurrectTokenClearedByAnotherVault() throws {
+        let seeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("t1".utf8),
+        ]))
+        let storage = MemoryVaultStorage(blob: seeded)
+        let vaultA = CredentialVault(storage: storage.storage)
+        let vaultB = CredentialVault(storage: storage.storage)
+
+        // Vault B caches the old token before A clears it.
+        #expect(vaultB.lookup("ha_access_token") == .value(Data("t1".utf8)))
+        #expect(vaultA.setAll(["ha_access_token": nil]))
+
+        #expect(vaultB.setAll(["mi_session": Data("s1".utf8)]))
+        #expect(storage.storedItems == ["mi_session": Data("s1".utf8)])
+        #expect(vaultB.lookup("ha_access_token") == .missing)
+        #expect(vaultB.lookup("mi_session") == .value(Data("s1".utf8)))
+
+        // When the backing item itself disappears (.notFound) after load, a stale write starts from empty.
+        let disappearingStorage = MemoryVaultStorage(blob: seeded)
+        let staleVault = CredentialVault(storage: disappearingStorage.storage)
+        #expect(staleVault.lookup("ha_access_token") == .value(Data("t1".utf8)))
+        disappearingStorage.readResult = .notFound
+        #expect(staleVault.setAll(["mi_session": Data("s2".utf8)]))
+        #expect(disappearingStorage.storedItems == ["mi_session": Data("s2".utf8)])
+        #expect(staleVault.lookup("ha_access_token") == .missing)
+    }
+
+    @Test("setAll skips writing and refreshes in-memory state when unchanged relative to fresh storage")
+    func setAllSkipsWriteAndRefreshesMemoryWhenUnchangedRelativeToFreshRead() throws {
+        let seeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("t1".utf8),
+        ]))
+        let storage = MemoryVaultStorage(blob: seeded)
+        let vaultA = CredentialVault(storage: storage.storage)
+        let vaultB = CredentialVault(storage: storage.storage)
+
+        #expect(vaultA.lookup("ha_access_token") == .value(Data("t1".utf8)))
+        #expect(vaultB.setAll([
+            "ha_access_token": Data("t2".utf8),
+            "mi_session": Data("s1".utf8),
+        ]))
+        let readsBefore = storage.reads
+        let writesBefore = storage.writes
+
+        #expect(vaultA.setAll(["ha_access_token": Data("t2".utf8)]))
+        #expect(storage.writes == writesBefore)
+        #expect(storage.reads == readsBefore + 1)
+        #expect(vaultA.lookup("ha_access_token") == .value(Data("t2".utf8)))
+        #expect(vaultA.lookup("mi_session") == .value(Data("s1".utf8)))
+        #expect(storage.reads == readsBefore + 1)
+    }
+
+    @Test("Stale setAll and insertIfMissing fail closed when fresh storage is unavailable or corrupt")
+    func staleWriteFailsClosedWhenStorageBecomesUnavailableOrCorrupt() throws {
+        let seeded = try #require(CredentialVault.encode([
+            "ha_access_token": Data("t1".utf8),
+        ]))
+        let failures: [CredentialVault.Storage.ReadResult] = [
+            .unavailable,
+            .found(Data("not-a-vault".utf8)),
+            .found(Data(#"{"version":2,"items":{}}"#.utf8)),
+        ]
+        for failure in failures {
+            let setStorage = MemoryVaultStorage(blob: seeded)
+            let setLegacy = MemoryLegacyItems(["legacy_account": Data("old".utf8)])
+            let setVault = CredentialVault(storage: setStorage.storage, legacy: setLegacy.legacy)
+            #expect(setVault.lookup("ha_access_token") == .value(Data("t1".utf8)))
+            #expect(setVault.isLoaded)
+
+            setStorage.readResult = failure
+            #expect(!setVault.setAll(["mi_session": Data("s1".utf8)]))
+            #expect(!setVault.isLoaded)
+            #expect(setVault.lookup("ha_access_token") == .unavailable)
+            #expect(setStorage.writes == 0)
+            #expect(setStorage.rawBlob == seeded)
+            #expect(setLegacy.deletedAccounts.isEmpty)
+
+            let insertStorage = MemoryVaultStorage(blob: seeded)
+            let insertLegacy = MemoryLegacyItems(["legacy_account": Data("old".utf8)])
+            let insertVault = CredentialVault(storage: insertStorage.storage, legacy: insertLegacy.legacy)
+            #expect(insertVault.lookup("ha_access_token") == .value(Data("t1".utf8)))
+            #expect(insertVault.isLoaded)
+
+            insertStorage.readResult = failure
+            #expect(!insertVault.insertIfMissing(Data("s1".utf8), for: "mi_session"))
+            #expect(!insertVault.isLoaded)
+            #expect(insertVault.lookup("ha_access_token") == .unavailable)
+            #expect(insertStorage.writes == 0)
+            #expect(insertStorage.rawBlob == seeded)
+            #expect(insertLegacy.deletedAccounts.isEmpty)
+        }
+    }
+
+    @Test("insertIfMissing checks fresh storage before inserting and refreshes in-memory state")
+    func insertIfMissingDecidesAgainstFreshStorage() throws {
+        let seeded = try #require(CredentialVault.encode(["other": Data("o".utf8)]))
+        let storage = MemoryVaultStorage(blob: seeded)
+        let vaultA = CredentialVault(storage: storage.storage)
+        let vaultB = CredentialVault(storage: storage.storage)
+
+        // Vault B caches a snapshot where key "k" is missing before A inserts it.
+        #expect(vaultB.lookup("k") == .missing)
+        #expect(vaultA.insertIfMissing(Data("from-a".utf8), for: "k"))
+        let readsBefore = storage.reads
+        let writesBefore = storage.writes
+
+        #expect(vaultB.insertIfMissing(Data("from-b".utf8), for: "k"))
+        #expect(storage.writes == writesBefore)
+        #expect(storage.reads == readsBefore + 1)
+        #expect(storage.storedItems == [
+            "other": Data("o".utf8),
+            "k": Data("from-a".utf8),
+        ])
+        #expect(vaultB.lookup("k") == .value(Data("from-a".utf8)))
+        #expect(storage.reads == readsBefore + 1)
+
+        // Symmetric case: vault C remembers "k" as present, A removes it and adds "n"; C inserts against fresh storage.
+        let vaultC = CredentialVault(storage: storage.storage)
+        #expect(vaultC.lookup("k") == .value(Data("from-a".utf8)))
+        #expect(vaultA.setAll(["k": nil, "n": Data("from-a-2".utf8)]))
+
+        #expect(vaultC.insertIfMissing(Data("from-c".utf8), for: "k"))
+        #expect(storage.storedItems == [
+            "other": Data("o".utf8),
+            "k": Data("from-c".utf8),
+            "n": Data("from-a-2".utf8),
+        ])
+        #expect(vaultC.lookup("k") == .value(Data("from-c".utf8)))
+        #expect(vaultC.lookup("n") == .value(Data("from-a-2".utf8)))
+    }
+
+    @Test("Failed legacy adoption write preserves legacy items until a subsequent setAll commits")
+    func failedLegacyAdoptionWritePreservesLegacyAcrossSetAll() {
+        let storage = MemoryVaultStorage()
+        storage.writeSucceeds = false
+        let initialLegacy = [
+            "ha_access_token": Data("t".utf8),
+            "mi_session": Data("s".utf8),
+        ]
+        let legacy = MemoryLegacyItems(initialLegacy)
+        let vault = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+
+        #expect(vault.lookup("ha_access_token") == .value(Data("t".utf8)))
+        #expect(vault.lookup("mi_session") == .value(Data("s".utf8)))
+        #expect(!vault.isLoaded)
+        #expect(storage.rawBlob == nil)
+        #expect(legacy.deletedAccounts.isEmpty)
+
+        // A second failing write loses nothing and deletes no legacy items.
+        #expect(!vault.setAll(["assistant": Data("x".utf8)]))
+        #expect(storage.rawBlob == nil)
+        #expect(legacy.deletedAccounts.isEmpty)
+        #expect(legacy.remaining == initialLegacy)
+        #expect(vault.lookup("ha_access_token") == .value(Data("t".utf8)))
+        #expect(vault.lookup("mi_session") == .value(Data("s".utf8)))
+
+        storage.writeSucceeds = true
+        #expect(vault.setAll(["assistant": Data("x".utf8)]))
+        #expect(vault.isLoaded)
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("t".utf8),
+            "mi_session": Data("s".utf8),
+            "assistant": Data("x".utf8),
+        ])
+        #expect(legacy.remaining.isEmpty)
+        #expect(Set(legacy.deletedAccounts) == Set(initialLegacy.keys))
+    }
+
+    @Test("Failed legacy adoption write preserves legacy items until a subsequent insertIfMissing commits")
+    func failedLegacyAdoptionWritePreservesLegacyAcrossInsertIfMissing() {
+        let storage = MemoryVaultStorage()
+        storage.writeSucceeds = false
+        let initialLegacy = [
+            "ha_access_token": Data("t".utf8),
+            "mi_session": Data("s".utf8),
+        ]
+        let legacy = MemoryLegacyItems(initialLegacy)
+        let vault = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+
+        #expect(vault.lookup("ha_access_token") == .value(Data("t".utf8)))
+        #expect(vault.lookup("mi_session") == .value(Data("s".utf8)))
+        #expect(!vault.isLoaded)
+
+        // A second failing write loses nothing and deletes no legacy items.
+        #expect(!vault.insertIfMissing(Data("x".utf8), for: "assistant"))
+        #expect(storage.rawBlob == nil)
+        #expect(legacy.deletedAccounts.isEmpty)
+        #expect(legacy.remaining == initialLegacy)
+        #expect(vault.lookup("ha_access_token") == .value(Data("t".utf8)))
+        #expect(vault.lookup("mi_session") == .value(Data("s".utf8)))
+
+        storage.writeSucceeds = true
+        // A no-op insert for an already-present legacy key keeps pending legacy adoption intact.
+        #expect(vault.insertIfMissing(Data("other".utf8), for: "ha_access_token"))
+        #expect(storage.rawBlob == nil)
+        #expect(legacy.deletedAccounts.isEmpty)
+        #expect(!vault.isLoaded)
+
+        #expect(vault.insertIfMissing(Data("x".utf8), for: "assistant"))
+        #expect(vault.isLoaded)
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("t".utf8),
+            "mi_session": Data("s".utf8),
+            "assistant": Data("x".utf8),
+        ])
+        #expect(legacy.remaining.isEmpty)
+        #expect(Set(legacy.deletedAccounts) == Set(initialLegacy.keys))
+    }
+
+    @Test("Failed legacy adoption write preserves legacy items until a subsequent mutateSlot commits")
+    func failedLegacyAdoptionWritePreservesLegacyAcrossMutateSlot() {
+        let storage = MemoryVaultStorage()
+        storage.writeSucceeds = false
+        let initialLegacy = [
+            "ha_access_token": Data("t".utf8),
+            "mi_session": Data("s".utf8),
+        ]
+        let legacy = MemoryLegacyItems(initialLegacy)
+        let vault = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+
+        #expect(vault.lookup("ha_access_token") == .value(Data("t".utf8)))
+        #expect(vault.lookup("mi_session") == .value(Data("s".utf8)))
+        #expect(!vault.isLoaded)
+
+        // A second failing write loses nothing and deletes no legacy items.
+        #expect(vault.mutateSlot("assistant") { _ in .replace(Data("x".utf8)) } == .writeFailed)
+        #expect(storage.rawBlob == nil)
+        #expect(legacy.deletedAccounts.isEmpty)
+        #expect(legacy.remaining == initialLegacy)
+        #expect(vault.lookup("ha_access_token") == .value(Data("t".utf8)))
+        #expect(vault.lookup("mi_session") == .value(Data("s".utf8)))
+
+        storage.writeSucceeds = true
+        // `.keep` leaves pending legacy adoption intact until a real write commits.
+        #expect(vault.mutateSlot("ha_access_token") { _ in .keep } == .unchanged)
+        #expect(storage.rawBlob == nil)
+        #expect(legacy.deletedAccounts.isEmpty)
+        #expect(!vault.isLoaded)
+
+        #expect(vault.mutateSlot("assistant") { _ in .replace(Data("x".utf8)) } == .updated)
+        #expect(vault.isLoaded)
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("t".utf8),
+            "mi_session": Data("s".utf8),
+            "assistant": Data("x".utf8),
+        ])
+        #expect(legacy.remaining.isEmpty)
+        #expect(Set(legacy.deletedAccounts) == Set(initialLegacy.keys))
+    }
+
+    @Test("Pending legacy adoption yields to a vault another instance wrote", arguments: 0..<3)
+    func pendingLegacyAdoptionMergesOverVaultWrittenByAnotherInstance(write: Int) throws {
+        let storage = MemoryVaultStorage()
+        storage.writeSucceeds = false
+        let legacy = MemoryLegacyItems(["ha_access_token": Data("old".utf8)])
+        let stale = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+        #expect(stale.lookup("ha_access_token") == .value(Data("old".utf8)))
+
+        storage.writeSucceeds = true
+        let other = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+        try #require(other.setAll(["ha_access_token": Data("new".utf8), "other": Data("keep".utf8)]))
+
+        switch write {
+        case 0: #expect(stale.setAll(["assistant": Data("x".utf8)]))
+        case 1: #expect(stale.insertIfMissing(Data("x".utf8), for: "assistant"))
+        default: #expect(stale.mutateSlot("assistant") { _ in .replace(Data("x".utf8)) } == .updated)
+        }
+        #expect(storage.storedItems == [
+            "ha_access_token": Data("new".utf8),
+            "other": Data("keep".utf8),
+            "assistant": Data("x".utf8),
+        ])
+        #expect(stale.lookup("ha_access_token") == .value(Data("new".utf8)))
+    }
+
+    @Test("Pending legacy adoption writes and deletes nothing while the vault cannot be read")
+    func pendingLegacyAdoptionFailsClosedWhenVaultIsUnreadable() {
+        for failure in [CredentialVault.Storage.ReadResult.unavailable, .found(Data("not-a-vault".utf8))] {
+            let storage = MemoryVaultStorage()
+            storage.writeSucceeds = false
+            let legacy = MemoryLegacyItems(["ha_access_token": Data("old".utf8)])
+            let vault = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
+            #expect(vault.lookup("ha_access_token") == .value(Data("old".utf8)))
+
+            storage.writeSucceeds = true
+            storage.readResult = failure
+            #expect(!vault.setAll(["assistant": Data("x".utf8)]))
+            #expect(!vault.insertIfMissing(Data("x".utf8), for: "assistant"))
+            #expect(vault.mutateSlot("assistant") { _ in .replace(Data("x".utf8)) } == .unavailable)
+            #expect(storage.rawBlob == nil)
+            #expect(legacy.deletedAccounts.isEmpty)
+        }
+    }
 }

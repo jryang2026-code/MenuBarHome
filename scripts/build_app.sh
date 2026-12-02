@@ -65,10 +65,18 @@ SWIFT_ARCH_ARGS=()
 for arch in "${TARGET_ARCHS[@]}"; do
     SWIFT_ARCH_ARGS+=(--arch "$arch")
 done
+SWIFT_BUILD_ARGS=(
+    -c release
+    --product MenuBarMijiaApp
+    -Xswiftc -Osize
+    -Xlinker -dead_strip
+    -Xlinker -no_exported_symbols
+    "${SWIFT_ARCH_ARGS[@]}"
+)
 echo "▶ 正在编译 MenuBarMijiaApp $VERSION (Release: ${TARGET_ARCHS[*]})..."
-swift build -c release --product MenuBarMijiaApp "${SWIFT_ARCH_ARGS[@]}"
+swift build "${SWIFT_BUILD_ARGS[@]}"
 
-BIN_PATH="$(swift build -c release --product MenuBarMijiaApp "${SWIFT_ARCH_ARGS[@]}" --show-bin-path)/MenuBarMijiaApp"
+BIN_PATH="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)/MenuBarMijiaApp"
 BUILT_ARCHS="$(lipo -archs "$BIN_PATH" 2>/dev/null || true)"
 for arch in "${TARGET_ARCHS[@]}"; do
     if ! printf '%s' "$BUILT_ARCHS" | grep -qw "$arch"; then
@@ -92,8 +100,6 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
 cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
-cp "$ROOT/Resources/AppIcon/AppIcon-Dark.icns" "$APP_DIR/Contents/Resources/AppIcon-Dark.icns"
-cp "$ROOT/Resources/AppIcon/AppIcon-Light.icns" "$APP_DIR/Contents/Resources/AppIcon-Light.icns"
 cp "$ROOT/Resources/AppIcon/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
 RESOURCE_BUNDLE="$(dirname "$BIN_PATH")/MenuBarMijia_MijiaCore.bundle"
 if [ ! -d "$RESOURCE_BUNDLE" ]; then
@@ -104,7 +110,7 @@ cp -R "$RESOURCE_BUNDLE" "$APP_DIR/Contents/Resources/MenuBarMijia_MijiaCore.bun
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/MenuBarMijiaApp"
 chmod +x "$APP_DIR/Contents/MacOS/MenuBarMijiaApp"
-strip -S -x "$APP_DIR/Contents/MacOS/MenuBarMijiaApp"
+strip "$APP_DIR/Contents/MacOS/MenuBarMijiaApp"
 SYMBOL_TABLE=""
 for arch in "${TARGET_ARCHS[@]}"; do
     if ! arch_syms="$(nm -arch "$arch" -ap "$APP_DIR/Contents/MacOS/MenuBarMijiaApp")"; then

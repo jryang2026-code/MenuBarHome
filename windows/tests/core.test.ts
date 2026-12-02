@@ -29,6 +29,7 @@ import {
   isLocalNetworkEndpoint,
   isLocalNetworkURL,
   IntentValidator,
+  matchFanSpeed,
   parseAssistantEndpoint,
   partitionHabitReceipt,
 } from "../src/core/assistant.js";
@@ -1617,6 +1618,11 @@ describe("LocalIntentParser and DelayPhrase", () => {
       devices: SmartDevice[];
       intentCases: GoldenIntentCase[];
       catalogCases: Array<{ name: string; devices: SmartDevice[]; cases: GoldenIntentCase[] }>;
+      fanSpeedMatchCases?: Array<{
+        raw: string;
+        options: string[];
+        expected: string | null;
+      }>;
       commandValidationCases: Array<{
         name: string;
         intent: { targetId: string; kind: string; value: boolean | number | string };
@@ -1713,6 +1719,14 @@ describe("LocalIntentParser and DelayPhrase", () => {
       if (item.expectedFanPercent !== undefined) {
         assert.deepEqual(cmds, [{ kind: "setFanPercentage", entityId: item.expectedEntityId, percent: item.expectedFanPercent }], item.name);
       }
+    }
+
+    for (const item of corpus.fanSpeedMatchCases ?? []) {
+      assert.equal(
+        matchFanSpeed(item.raw, item.options),
+        item.expected,
+        `matchFanSpeed(${item.raw}, ${JSON.stringify(item.options)})`,
+      );
     }
   });
 
@@ -4202,11 +4216,75 @@ describe("Home Assistant snapshot boundary", () => {
     const intent = { targetId: device.id, operation: { kind: "power" as const, isOn: true } };
     const original = IntentValidator.commandsForIntent(intent, device)[0];
     assert.ok(original);
-    assert.deepEqual(original, { kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "cool" });
+    assert.deepEqual(original, { kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "heat" });
     const command = homeAssistantCommand(original, home.devices);
     assert.deepEqual(command, { kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "heat" });
+    assert.deepEqual(
+      homeAssistantCommand({ kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "cool" }, home.devices),
+      { kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "heat" },
+    );
     assert.deepEqual(haServiceCall(command), { domain: "climate", service: "set_hvac_mode", entity_id: "climate.study", data: { hvac_mode: "heat" } });
     assert.deepEqual(haServiceCall({ kind: "setClimatePower", entityId: "climate.study", isOn: false, resumeMode: "heat" }), { domain: "climate", service: "set_hvac_mode", entity_id: "climate.study", data: { hvac_mode: "off" } });
+  });
+  it("MBH-04: climate power-on command picks current mode, else first non-off available mode, else heat", () => {
+    const makeClimate = (hvacMode: string, availableModes: readonly string[]): SmartDevice => ({
+      id: "dev_climate",
+      name: "书房空调",
+      roomId: "study",
+      roomName: "书房",
+      model: "test.climate",
+      isOnline: true,
+      kind: {
+        kind: "climate",
+        entityId: "climate.study",
+        isOn: hvacMode !== "off",
+        hvacMode,
+        availableModes,
+        targetTemperature: 24,
+        currentTemperature: 22,
+        minTemp: 16,
+        maxTemp: 30,
+        step: 1,
+        fanMode: null,
+        availableFanModes: [],
+        swingMode: null,
+        availableSwingModes: [],
+      },
+    });
+    const turnOn = { targetId: "dev_climate", operation: { kind: "power" as const, isOn: true } };
+
+    // Heat-only climate turned on by a command resumes heat
+    assert.deepEqual(
+      IntentValidator.commandsForIntent(turnOn, makeClimate("off", ["off", "heat"])),
+      [{ kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "heat" }],
+    );
+    // Climate currently in a non-off mode keeps it
+    assert.deepEqual(
+      IntentValidator.commandsForIntent(turnOn, makeClimate("dry", ["off", "cool", "heat", "dry"])),
+      [{ kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "dry" }],
+    );
+    // Off climate with [off, cool, heat] resumes cool
+    assert.deepEqual(
+      IntentValidator.commandsForIntent(turnOn, makeClimate("off", ["off", "cool", "heat"])),
+      [{ kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "cool" }],
+    );
+    // Empty availableModes list falls back to heat
+    assert.deepEqual(
+      IntentValidator.commandsForIntent(turnOn, makeClimate("off", [])),
+      [{ kind: "setClimatePower", entityId: "climate.study", isOn: true, resumeMode: "heat" }],
+    );
+    // Turning off still maps to set_hvac_mode: off
+    const turnOffCmd = IntentValidator.commandsForIntent(
+      { targetId: "dev_climate", operation: { kind: "power" as const, isOn: false } },
+      makeClimate("heat", ["off", "heat"]),
+    )[0];
+    assert.ok(turnOffCmd);
+    assert.deepEqual(haServiceCall(turnOffCmd), {
+      domain: "climate",
+      service: "set_hvac_mode",
+      entity_id: "climate.study",
+      data: { hvac_mode: "off" },
+    });
   });
   it("keeps purifier PM2.5 and air quality sensor values separate", () => {
     const purifier = HomeAssistantSynthesizer.synthesize(regressions).devices.find((device) => device.id === "dev_airp_1");

@@ -172,6 +172,8 @@ export interface SpeakerSpec {
   volumePresent?: boolean;
   readonly ttsActionId?: string | null;
   readonly directiveActionId?: string | null;
+  readonly playMusicButtonId?: string | null;
+  readonly stopAlarmButtonId?: string | null;
   readonly playback?: MediaPlaybackState | null;
 }
 
@@ -670,6 +672,8 @@ export function deviceAcceptsControlWrites(device: SmartDevice): boolean {
         kind.sleepModeEntityId !== null ||
         Boolean(kind.ttsActionId) ||
         Boolean(kind.directiveActionId) ||
+        Boolean(kind.playMusicButtonId) ||
+        Boolean(kind.stopAlarmButtonId) ||
         Boolean(kind.playback && (kind.playback.canPlayPause || kind.playback.canSeek || kind.playback.canSkipTrack))
       );
     case "tv":
@@ -761,6 +765,8 @@ export function hasDetailDrawer(device: SmartDevice, facets: readonly FacetContr
         kind.sleepModeEntityId !== null ||
         Boolean(kind.ttsActionId) ||
         Boolean(kind.directiveActionId) ||
+        Boolean(kind.playMusicButtonId) ||
+        Boolean(kind.stopAlarmButtonId) ||
         Boolean(kind.playback)
       );
     case "tv":

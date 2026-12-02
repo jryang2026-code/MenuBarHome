@@ -975,6 +975,310 @@ struct CameraLiveLifecycleTests {
             #expect(!text.contains("AVAudioSession"))
         }
     }
+
+    @Test("Stale snapshot frame from previous camera does not replace active camera image (MBH-14)", .timeLimit(.minutes(1)))
+    func staleSnapshotFrameDoesNotReplaceSwitchedCameraImage() async throws {
+        _ = NSApplication.shared
+        let urlA = try #require(URL(string: "http://192.0.2.10:8123/api/camera_proxy/camera.a"))
+        let urlB = try #require(URL(string: "http://192.0.2.10:8123/api/camera_proxy/camera.b"))
+        let camA = Self.makeCameraDevice(id: "cam-snap-a")
+        let camB = Self.makeCameraDevice(id: "cam-snap-b")
+        let imageA = NSImage(size: NSSize(width: 12, height: 12))
+        let imageB = NSImage(size: NSSize(width: 24, height: 24))
+        let imageB2 = NSImage(size: NSSize(width: 36, height: 36))
+
+        let provider = MultiCameraLifecycleProvider(streamsByDeviceID: [
+            camA.id: .snapshot(urlA),
+            camB.id: .snapshot(urlB),
+        ])
+        let defaults = InMemoryUserDefaults()
+        let store = HomeStore(provider: provider, defaults: defaults)
+        store.devices = [camA, camB]
+
+        let controller = CameraLivePanelController()
+        controller.presentsActively = false
+        controller.frameDefaults = defaults
+        controller.install(with: store)
+
+        let gateA = CameraFrameGate()
+        let gateBSecond = CameraFrameGate()
+        var bFetchCount = 0
+        defer {
+            gateA.release()
+            gateBSecond.release()
+            controller.fetchSnapshotFrameOverride = nil
+            controller.closePanel()
+        }
+
+        controller.fetchSnapshotFrameOverride = { url in
+            if url == urlA {
+                await gateA.park()
+                return imageA
+            }
+            bFetchCount += 1
+            if bFetchCount == 1 {
+                return imageB
+            }
+            await gateBSecond.park()
+            return imageB2
+        }
+
+        controller.present(device: camA)
+        await gateA.waitUntilEntered()
+        let taskA = try #require(controller.snapshotLoopTask)
+
+        controller.present(device: camB)
+        try await awaitState { controller.activeDeviceId == camB.id && controller.snapshotImage === imageB }
+        #expect(controller.snapshotImage === imageB)
+
+        gateA.release()
+        await taskA.value
+        #expect(controller.activeDeviceId == camB.id)
+        #expect(controller.snapshotImage === imageB, "late snapshot from camera A must not replace camera B's frame")
+    }
+
+    @Test("Stale MJPEG frame from previous camera does not replace active camera image (MBH-14)", .timeLimit(.minutes(1)))
+    func staleMJPEGFrameDoesNotReplaceSwitchedCameraImage() async throws {
+        let urlA = try #require(URL(string: "http://192.0.2.10:8123/api/stream.mjpeg?src=a"))
+        let urlB = try #require(URL(string: "http://192.0.2.10:8123/api/stream.mjpeg?src=b"))
+        let camA = Self.makeCameraDevice(id: "cam-mjpeg-a")
+        let camB = Self.makeCameraDevice(id: "cam-mjpeg-b")
+        let imageA = NSImage(size: NSSize(width: 14, height: 14))
+        let imageAQueued = NSImage(size: NSSize(width: 18, height: 18))
+        let imageB = NSImage(size: NSSize(width: 28, height: 28))
+        let imageBNext = NSImage(size: NSSize(width: 32, height: 32))
+
+        let provider = MultiCameraLifecycleProvider(streamsByDeviceID: [
+            camA.id: .mjpeg(urlA),
+            camB.id: .mjpeg(urlB),
+        ])
+        let defaults = InMemoryUserDefaults()
+        let store = HomeStore(provider: provider, defaults: defaults)
+        store.devices = [camA, camB]
+
+        let controller = CameraLivePanelController()
+        controller.presentsActively = false
+        controller.frameDefaults = defaults
+        controller.install(with: store)
+
+        let gateA = CameraFrameGate()
+        let gateB = CameraFrameGate()
+        var capturedHandleFrameA: (@MainActor (NSImage) -> Void)?
+        var capturedHandleFrameB: (@MainActor (NSImage) -> Void)?
+        defer {
+            gateA.release()
+            gateB.release()
+            controller.consumeMJPEGOverride = nil
+            controller.closePanel()
+        }
+
+        controller.consumeMJPEGOverride = { url, onFrame in
+            if url == urlA {
+                capturedHandleFrameA = onFrame
+                await gateA.park()
+                onFrame(imageA)
+            } else {
+                capturedHandleFrameB = onFrame
+                onFrame(imageB)
+                await gateB.park()
+            }
+        }
+
+        controller.present(device: camA)
+        await gateA.waitUntilEntered()
+        let taskA = try #require(controller.snapshotLoopTask)
+
+        controller.present(device: camB)
+        try await awaitState { controller.activeDeviceId == camB.id && controller.snapshotImage === imageB }
+        #expect(controller.snapshotImage === imageB)
+
+        // Late frame inside A's cancelled stream task must be ignored.
+        gateA.release()
+        await taskA.value
+        #expect(controller.snapshotImage === imageB, "late MJPEG frame from cancelled camera A task must not replace camera B")
+
+        // Late frame dispatched from an unstructured delegate task (where Task.isCancelled is false) must also be ignored.
+        let staleCallback = try #require(capturedHandleFrameA)
+        await Task { @MainActor in
+            staleCallback(imageAQueued)
+        }.value
+        #expect(controller.snapshotImage === imageB, "late MJPEG delegate callback from camera A must not replace camera B")
+
+        // Normal updates for the active camera B still apply.
+        let activeCallback = try #require(capturedHandleFrameB)
+        activeCallback(imageBNext)
+        #expect(controller.snapshotImage === imageBNext)
+    }
+
+    @Test("Stale closeReleaseTask completion does not clear a newer closePanel release task (MBH-14)", .timeLimit(.minutes(1)))
+    func staleCloseReleaseDoesNotClearNewerCloseTask() async throws {
+        let camA = Self.makeCameraDevice(id: "cam-close-a")
+        let provider = MultiCameraLifecycleProvider(
+            streamsByDeviceID: [camA.id: .demo(deviceId: camA.id)],
+            parkStopDeviceIDs: [camA.id]
+        )
+        let defaults = InMemoryUserDefaults()
+        let store = HomeStore(provider: provider, defaults: defaults)
+        store.devices = [camA]
+
+        let controller = CameraLivePanelController()
+        controller.presentsActively = false
+        controller.frameDefaults = defaults
+        controller.install(with: store)
+        defer {
+            Task {
+                await provider.releaseAllStops()
+            }
+            controller.closePanel()
+        }
+
+        controller.present(device: camA)
+        controller.closePanel()
+        let closeTask1 = try #require(controller.closeReleaseTask)
+        await provider.waitForStopCount(1, deviceID: camA.id)
+
+        // Reopen and close again so a newer closeReleaseTask is parked while closeTask1 is still in flight.
+        controller.present(device: camA)
+        controller.closePanel()
+        let closeTask2 = try #require(controller.closeReleaseTask)
+        await provider.waitForStopCount(2, deviceID: camA.id)
+        controller.activeDeviceId = nil
+        #expect(controller.closeReleaseTask != nil)
+        #expect(controller.needsAsyncTerminationCleanup == true)
+
+        // Releasing the earlier closeTask1 stop must not clear closeTask2.
+        await provider.releaseNextStop(for: camA.id)
+        await closeTask1.value
+        #expect(controller.closeReleaseTask != nil, "older closeReleaseTask must not nil out a newer closeReleaseTask")
+        #expect(controller.needsAsyncTerminationCleanup == true)
+
+        await provider.releaseNextStop(for: camA.id)
+        await closeTask2.value
+        #expect(controller.closeReleaseTask == nil)
+    }
+}
+
+@MainActor
+private final class CameraFrameGate {
+    private var entered = false
+    private var enterWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
+    private var parkWaiter: CheckedContinuation<Void, Never>?
+
+    func park() async {
+        entered = true
+        if let waiter = enterWaiter {
+            enterWaiter = nil
+            waiter.resume()
+        }
+        if released { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if released {
+                cont.resume()
+            } else {
+                parkWaiter = cont
+            }
+        }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if entered {
+                cont.resume()
+            } else {
+                enterWaiter = cont
+            }
+        }
+    }
+
+    func release() {
+        released = true
+        if let waiter = parkWaiter {
+            parkWaiter = nil
+            waiter.resume()
+        }
+    }
+}
+
+private actor MultiCameraLifecycleProvider: HomeProvider {
+    private let streamsByDeviceID: [String: CameraStreamSource]
+    private let parkStopDeviceIDs: Set<String>
+    private var stopCounts: [String: Int] = [:]
+    private var stopCountWaiters: [String: [(target: Int, cont: CheckedContinuation<Void, Never>)]] = [:]
+    private var stopParkContinuations: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var releasedAll = false
+
+    init(
+        streamsByDeviceID: [String: CameraStreamSource],
+        parkStopDeviceIDs: Set<String> = []
+    ) {
+        self.streamsByDeviceID = streamsByDeviceID
+        self.parkStopDeviceIDs = parkStopDeviceIDs
+    }
+
+    nonisolated func events() -> AsyncStream<HomeProviderEvent> {
+        AsyncStream { $0.finish() }
+    }
+
+    func execute(_ command: DeviceCommand) async throws {}
+    func refreshNow() async {}
+
+    func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
+        streamsByDeviceID[device.id] ?? .demo(deviceId: device.id)
+    }
+
+    func stopCameraStream(for device: SmartDevice) async {
+        let count = (stopCounts[device.id] ?? 0) + 1
+        stopCounts[device.id] = count
+        if let waiters = stopCountWaiters[device.id] {
+            var remaining: [(target: Int, cont: CheckedContinuation<Void, Never>)] = []
+            for entry in waiters {
+                if count >= entry.target {
+                    entry.cont.resume()
+                } else {
+                    remaining.append(entry)
+                }
+            }
+            stopCountWaiters[device.id] = remaining
+        }
+        if parkStopDeviceIDs.contains(device.id), !releasedAll {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                if releasedAll {
+                    cont.resume()
+                } else {
+                    stopParkContinuations[device.id, default: []].append(cont)
+                }
+            }
+        }
+    }
+
+    func waitForStopCount(_ target: Int, deviceID: String) async {
+        if (stopCounts[deviceID] ?? 0) >= target { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if (stopCounts[deviceID] ?? 0) >= target {
+                cont.resume()
+            } else {
+                stopCountWaiters[deviceID, default: []].append((target, cont))
+            }
+        }
+    }
+
+    func releaseNextStop(for deviceID: String) {
+        guard var list = stopParkContinuations[deviceID], !list.isEmpty else { return }
+        let first = list.removeFirst()
+        stopParkContinuations[deviceID] = list
+        first.resume()
+    }
+
+    func releaseAllStops() {
+        releasedAll = true
+        let pending = stopParkContinuations.values.flatMap { $0 }
+        stopParkContinuations.removeAll()
+        for cont in pending {
+            cont.resume()
+        }
+    }
 }
 
 private extension MockCameraLifecycleProvider {

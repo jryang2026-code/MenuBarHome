@@ -196,13 +196,16 @@ public final class CredentialVault: @unchecked Sendable {
     }
 
     /// Atomically applies multiple account updates in a single vault persistence write.
+    /// Re-reads the backing vault before merging so concurrent writes from another instance survive.
     /// If the write fails, none of the accounts change in memory or on disk.
     @discardableResult
     func setAll(_ updates: [String: Data?]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let writable = itemsForWriteUnlocked(retryingUnavailable: true) else { return false }
-        var items = writable.items
+        var pendingLegacyDelete: Set<String> = []
+        guard var items = loadLatestItemsForWriteUnlocked(completedLegacyAccounts: &pendingLegacyDelete) else {
+            return false
+        }
         var changed = false
         for (account, data) in updates {
             if items[account] != data {
@@ -210,9 +213,12 @@ public final class CredentialVault: @unchecked Sendable {
                 changed = true
             }
         }
-        if !changed && writable.legacyAccounts.isEmpty { return true }
+        if !changed && pendingLegacyDelete.isEmpty {
+            state = .loaded(items)
+            return true
+        }
         guard persist(items) else { return false }
-        for legacyAccount in writable.legacyAccounts {
+        for legacyAccount in pendingLegacyDelete {
             legacy.delete(legacyAccount)
         }
         return true
@@ -304,12 +310,20 @@ public final class CredentialVault: @unchecked Sendable {
     func insertIfMissing(_ data: Data, for account: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard let writable = itemsForWriteUnlocked(retryingUnavailable: false) else { return false }
-        var items = writable.items
-        guard items[account] == nil else { return true }
+        var pendingLegacyDelete: Set<String> = []
+        guard var items = loadLatestItemsForWriteUnlocked(
+            retryingUnavailable: false,
+            completedLegacyAccounts: &pendingLegacyDelete
+        ) else {
+            return false
+        }
+        guard items[account] == nil else {
+            if pendingLegacyDelete.isEmpty { state = .loaded(items) }
+            return true
+        }
         items[account] = data
         guard persist(items) else { return false }
-        for legacyAccount in writable.legacyAccounts { legacy.delete(legacyAccount) }
+        for legacyAccount in pendingLegacyDelete { legacy.delete(legacyAccount) }
         return true
     }
 
@@ -341,11 +355,29 @@ public final class CredentialVault: @unchecked Sendable {
         }
     }
 
-    private func loadLatestItemsForWriteUnlocked(completedLegacyAccounts: inout Set<String>) -> [String: Data]? {
+    private func loadLatestItemsForWriteUnlocked(
+        retryingUnavailable: Bool = true,
+        completedLegacyAccounts: inout Set<String>
+    ) -> [String: Data]? {
         let wasLoaded: Bool = if case .loaded = state { true } else { false }
-        guard let writable = itemsForWriteUnlocked(retryingUnavailable: true) else { return nil }
+        guard let writable = itemsForWriteUnlocked(retryingUnavailable: retryingUnavailable) else { return nil }
         completedLegacyAccounts = writable.legacyAccounts
-        guard wasLoaded, completedLegacyAccounts.isEmpty else { return writable.items }
+        if !completedLegacyAccounts.isEmpty {
+            // Another instance may have written the vault since this one read the legacy items. The
+            // legacy snapshot is the base only while there is still no vault.
+            switch storage.read() {
+            case .found(let blob):
+                completedLegacyAccounts = []
+                guard let fresh = Self.decode(blob) else { state = .unavailable; return nil }
+                state = .loaded(fresh)
+                return fresh
+            case .notFound:
+                return writable.items
+            case .unavailable:
+                return nil
+            }
+        }
+        guard wasLoaded else { return writable.items }
         switch storage.read() {
         case .found(let blob):
             guard let fresh = Self.decode(blob) else { state = .unavailable; return nil }
@@ -438,8 +470,14 @@ public final class CredentialVault: @unchecked Sendable {
             state = .partialLegacy(items: items, unreadable: unreadable, allLegacyAccounts: Set(accounts))
             return
         }
-        state = .loaded(items)
-        guard !items.isEmpty, persist(items) else { return }
+        guard !items.isEmpty else {
+            state = .loaded([:])
+            return
+        }
+        guard persist(items) else {
+            state = .partialLegacy(items: items, unreadable: [], allLegacyAccounts: Set(accounts))
+            return
+        }
         for account in items.keys {
             legacy.delete(account)
         }

@@ -9,6 +9,13 @@ struct GoldenCorpusTests {
         let commandValidationCases: [CommandValidationCase]
         /// Extra device catalogs whose names collide with category words or whose power is read-only.
         let catalogCases: [CatalogCase]
+        let fanSpeedMatchCases: [FanSpeedMatchCase]?
+    }
+
+    private struct FanSpeedMatchCase: Decodable {
+        let raw: String
+        let options: [String]
+        let expected: String?
     }
 
     private struct CatalogCase: Decodable {
@@ -816,6 +823,11 @@ struct GoldenCorpusTests {
             if let percent = item.expectedFanPercent, let entityId = item.expectedEntityId {
                 #expect(effect?.command == .setFanPercentage(entityId: entityId, percent: percent), "\(item.name)")
             }
+        }
+
+        for item in corpus.fanSpeedMatchCases ?? [] {
+            let matched = FanSpeedMatcher.match(item.raw, in: item.options)
+            #expect(matched == item.expected, "FanSpeedMatcher(\(item.raw), \(item.options))")
         }
     }
 

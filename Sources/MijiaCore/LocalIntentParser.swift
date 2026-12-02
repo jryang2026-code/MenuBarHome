@@ -108,6 +108,10 @@ public enum LocalIntentParser {
         "卫生间": ["卫生间", "浴室"], "浴室": ["浴室", "卫生间"]
     ]
 
+    /// Bedroom words name different rooms that contain each other's text (小卧室 contains 卧室), so as an
+    /// alias they match a whole room name only. 浴室 and 卫生间 name the same room and stay substrings.
+    private static let wholeNameRoomAliases: Set<String> = ["卧室", "主卧", "次卧", "小卧室"]
+
     private static let fillers: Set<String> = [
         "请", "帮我", "帮忙", "麻烦", "给我", "把", "将", "给", "一下", "一点", "一些",
         "吧", "了", "的", "呢", "啊", "呀", "都", "里", "模式",
@@ -712,7 +716,9 @@ public enum LocalIntentParser {
         let aliases = roomAliases[normWord] ?? [normWord]
         let matched = devices.filter { dev in
             let room = toSimplifiedChinese(dev.roomName)
-            return aliases.contains { room.contains($0) }
+            return aliases.contains { alias in
+                alias == normWord || !wholeNameRoomAliases.contains(alias) ? room.contains(alias) : room == alias
+            }
         }
         guard !matched.isEmpty else { return [] }
         let resolved = disambiguateRoomDevices(matched, panelRoom: panelRoom)
@@ -871,19 +877,24 @@ public enum LocalIntentParser {
 
     // MARK: - English Command Parser (Word-Boundary Tokenized)
 
-    private static let englishRoomAliases: [String: [String]] = [
-        "master bedroom": ["主卧", "卧室", "master bedroom", "master"],
-        "second bedroom": ["次卧", "小卧室", "second bedroom", "guest"],
-        "guest room": ["次卧", "小卧室", "guest room"],
-        "living room": ["客厅", "living room", "living"],
-        "dining room": ["餐厅", "dining room", "dining"],
-        "study room": ["书房", "study"],
-        "study": ["书房", "study"],
-        "bedroom": ["卧室", "主卧", "bedroom"],
-        "kitchen": ["厨房", "kitchen"],
-        "balcony": ["阳台", "balcony"],
-        "bathroom": ["卫生间", "浴室", "bathroom", "bath"],
-        "entryway": ["玄关", "entryway", "entry"]
+    private struct EnglishRoomAlias {
+        let substring: [String]
+        let exact: [String]
+    }
+
+    private static let englishRoomAliases: [String: EnglishRoomAlias] = [
+        "master bedroom": EnglishRoomAlias(substring: ["主卧", "master bedroom"], exact: ["卧室", "master"]),
+        "second bedroom": EnglishRoomAlias(substring: ["次卧", "小卧室", "second bedroom"], exact: ["guest"]),
+        "guest room": EnglishRoomAlias(substring: ["次卧", "小卧室", "guest room"], exact: []),
+        "living room": EnglishRoomAlias(substring: ["客厅", "living room"], exact: ["living"]),
+        "dining room": EnglishRoomAlias(substring: ["餐厅", "dining room"], exact: ["dining"]),
+        "study room": EnglishRoomAlias(substring: ["书房", "study room", "study"], exact: []),
+        "study": EnglishRoomAlias(substring: ["书房", "study"], exact: []),
+        "bedroom": EnglishRoomAlias(substring: ["卧室", "bedroom"], exact: ["主卧"]),
+        "kitchen": EnglishRoomAlias(substring: ["厨房", "kitchen"], exact: []),
+        "balcony": EnglishRoomAlias(substring: ["阳台", "balcony"], exact: []),
+        "bathroom": EnglishRoomAlias(substring: ["卫生间", "浴室", "bathroom"], exact: ["bath"]),
+        "entryway": EnglishRoomAlias(substring: ["玄关", "entryway"], exact: ["entry"])
     ]
 
     private static let englishScopeWords: [String] = [
@@ -1080,10 +1091,16 @@ public enum LocalIntentParser {
 
         var roomDeviceIds: Set<String> = []
         for key in matchedRoomKeys {
-            let aliases = englishRoomAliases[key] ?? [key]
-            let matched = devices.filter { dev in
-                let rLower = dev.roomName.lowercased()
-                return aliases.contains { rLower == $0.lowercased() || rLower.contains($0.lowercased()) }
+            let normKey = toSimplifiedChinese(key).lowercased()
+            let alias = englishRoomAliases[key] ?? EnglishRoomAlias(substring: [normKey], exact: [])
+            let exact = devices.filter { dev in
+                let rNorm = toSimplifiedChinese(dev.roomName).lowercased()
+                return alias.substring.contains { rNorm == $0 }
+            }
+            let matched = !exact.isEmpty ? exact : devices.filter { dev in
+                let rNorm = toSimplifiedChinese(dev.roomName).lowercased()
+                return alias.substring.contains { rNorm.contains($0) }
+                    || alias.exact.contains { rNorm == $0 }
             }
             if !matched.isEmpty {
                 let resolved = disambiguateRoomDevices(matched, panelRoom: panelRoom)

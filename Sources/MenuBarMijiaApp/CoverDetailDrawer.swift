@@ -12,7 +12,6 @@ struct CoverDetailDrawer: View {
     let statusColor: Color
 
     var body: some View {
-        let position = Double(spec.positionPercent ?? 0)
         VStack(alignment: .leading, spacing: 8) {
             if let motion = spec.motion.localizedLabel(for: spec.subtype) {
                 Text(motion)
@@ -26,7 +25,7 @@ struct CoverDetailDrawer: View {
             }
             if spec.positionWritable {
                 CoverPositionPanelSlider(
-                    device: device, store: store, value: position, accent: accent,
+                    device: device, store: store, positionPercent: spec.positionPercent, accent: accent,
                     statusColor: statusColor,
                     iconName: spec.subtype == .clothesAirer ? "hanger" : "window.vertical.open",
                     label: L10n.tr("开合位置", "Position")
@@ -77,12 +76,16 @@ struct CoverDetailDrawer: View {
         default: return description
         }
     }
+
+    static func allowsSliderRelativeStep(positionPercent: Int?, draft: Int?) -> Bool {
+        draft != nil || positionPercent != nil
+    }
 }
 
 private struct CoverPositionPanelSlider: View {
     let device: SmartDevice
     let store: HomeStore
-    let value: Double
+    let positionPercent: Int?
     let accent: Color
     let statusColor: Color
     let iconName: String
@@ -92,11 +95,15 @@ private struct CoverPositionPanelSlider: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            let shown = draft.map(Double.init) ?? value
+            let shown = draft.map(Double.init) ?? Double(positionPercent ?? 0)
             DetailSliderControl(
                 value: shown, range: 0...100, step: 1, iconName: iconName,
                 iconColor: statusColor, trackColors: [accent.opacity(0.55), accent.opacity(0.92)],
-                formattedValue: "\(Int(shown))%"
+                formattedValue: "\(Int(shown))%",
+                allowsRelativeStep: CoverDetailDrawer.allowsSliderRelativeStep(
+                    positionPercent: positionPercent,
+                    draft: draft
+                )
             ) { next in
                 let target = Int(next.rounded())
                 if store.panelConfirmationLevel(for: device, action: .coverPosition(target)) != nil {

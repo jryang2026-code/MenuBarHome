@@ -96,7 +96,7 @@ echo "▶ [2/5] 制作 DMG（含「应用程序」快捷方式，拖进去就装
 rm -rf "$DIST" && mkdir -p "$DIST/stage"
 cp -R "$APP" "$DIST/stage/"
 ln -s /Applications "$DIST/stage/Applications"
-hdiutil create -volname "MenuBarHome $VERSION" -srcfolder "$DIST/stage" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "MenuBarHome $VERSION" -srcfolder "$DIST/stage" -ov -format ULMO "$DMG" >/dev/null
 rm -rf "$DIST/stage"
 
 if [ "${SKIP_NOTARIZE:-0}" = "1" ]; then
@@ -134,7 +134,7 @@ for file in "$APP/Contents/MacOS/MenuBarMijiaApp"; do
     fi
 done
 
-# UDZO DMG 是压缩镜像，直接 grep DMG 文件无法检出内部路径泄漏；挂载后直接校验镜像内实际分发的 .app。
+# ULMO DMG 是压缩镜像，直接 grep DMG 文件无法检出内部路径泄漏；挂载后直接校验镜像内实际分发的 .app。
 DMG_MNT="$(mktemp -d "${TMPDIR:-/tmp}/mmb-release-dmg.XXXXXX")"
 detach_dmg() {
     if [ -n "${DMG_MNT:-}" ] && [ -d "$DMG_MNT" ]; then
