@@ -324,6 +324,18 @@ public enum RoomPrefs {
     }
 }
 
+enum LocalLightGroupEditorTarget: Identifiable, Equatable {
+    case create(preselectedMemberId: String? = nil)
+    case edit(String)
+
+    var id: String {
+        switch self {
+        case .create(let preselected): return "create:\(preselected ?? "")"
+        case .edit(let groupId): return "edit:\(groupId)"
+        }
+    }
+}
+
 /// Panel-wide UI requests raised from deep inside cards (context menus cannot host text input).
 @MainActor
 @Observable
@@ -333,6 +345,8 @@ final class LayoutUIState {
     var renamingDeviceId: String?
     /// Non-nil while renaming that room (local display name only).
     var renamingRoomId: String?
+    /// Non-nil while creating or editing a user-made local light group.
+    var editingLocalLightGroup: LocalLightGroupEditorTarget?
     var isEditingLayoutRequested = false
     var editMode: PanelEditMode = .none
     /// The reorder session's in-memory order and aliases; `nil` outside `roomOrder`. Dragging writes

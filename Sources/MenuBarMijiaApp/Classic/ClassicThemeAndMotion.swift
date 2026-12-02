@@ -166,6 +166,7 @@ public struct ClassicLiquidGlassSlider: View {
     public let isSpectrumTrack: Bool
     public let formattedValue: String
     public let allowsRelativeStep: Bool
+    public let accessibilityLabel: String?
 
     @State private var isDragging: Bool = false
     @State private var isPointerTracking: Bool = false
@@ -180,7 +181,8 @@ public struct ClassicLiquidGlassSlider: View {
         trackFill: S,
         isSpectrumTrack: Bool = false,
         formattedValue: String,
-        allowsRelativeStep: Bool = true
+        allowsRelativeStep: Bool = true,
+        accessibilityLabel: String? = nil
     ) {
         self._value = value
         self.range = range
@@ -191,6 +193,7 @@ public struct ClassicLiquidGlassSlider: View {
         self.isSpectrumTrack = isSpectrumTrack
         self.formattedValue = formattedValue
         self.allowsRelativeStep = allowsRelativeStep
+        self.accessibilityLabel = accessibilityLabel
     }
 
     private var normalizedProgress: CGFloat {
@@ -208,7 +211,7 @@ public struct ClassicLiquidGlassSlider: View {
         classicBody
         // #41: VoiceOver can read and adjust the custom drag slider; keyboard users can too.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(L10n.tr("调节滑块", "Adjustment slider")))
+        .accessibilityLabel(Text(accessibilityLabel ?? L10n.tr("调节滑块", "Adjustment slider")))
         .accessibilityValue(Text(formattedValue))
         .accessibilityAdjustableAction { direction in
             switch direction {

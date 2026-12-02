@@ -225,10 +225,28 @@ struct DeviceCardContextMenuItems: View {
             Label(L10n.tr("卡片大小（本页）", "Card Size (this page)"), systemImage: "square.resize")
         }
 
-        Button {
-            LayoutUIState.shared.renamingDeviceId = device.id
-        } label: {
-            Label(L10n.tr("重命名…", "Rename…"), systemImage: "pencil")
+        if device.isLocalLightGroup {
+            Button {
+                LayoutUIState.shared.editingLocalLightGroup = .edit(device.id)
+            } label: {
+                Label(L10n.tr("编辑灯组…", "Edit Light Group…"), systemImage: "pencil")
+            }
+        } else {
+            Button {
+                LayoutUIState.shared.renamingDeviceId = device.id
+            } label: {
+                Label(L10n.tr("重命名…", "Rename…"), systemImage: "pencil")
+            }
+
+            let eligibleMembers = store.eligibleLocalLightGroupMembers()
+            if eligibleMembers.count >= LocalLightGroup.minMembers,
+               eligibleMembers.contains(where: { $0.id == device.id }) {
+                Button {
+                    LayoutUIState.shared.editingLocalLightGroup = .create(preselectedMemberId: device.id)
+                } label: {
+                    Label(L10n.tr("新建灯组…", "New Light Group…"), systemImage: "lightbulb.2")
+                }
+            }
         }
 
         // #104: marking lives exclusively in the primary-power confirmation dialog; the context
@@ -284,7 +302,7 @@ struct DeviceCardContextMenuItems: View {
             }
         }
 
-        if store.hasDetailDrawer(for: device) {
+        if store.hasDetailDrawer(for: device), (!device.isLocalLightGroup || device.isOnline) {
             Button {
                 withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                     store.toggleExpanded(device.id)
@@ -320,14 +338,16 @@ struct DeviceCardContextMenuItems: View {
             }
         }
 
-        Divider()
+        if !device.isLocalLightGroup {
+            Divider()
 
-        Button(role: .destructive) {
-            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                store.hideDevice(device.id)
+            Button(role: .destructive) {
+                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                    store.hideDevice(device.id)
+                }
+            } label: {
+                Label(L10n.tr("隐藏此设备", "Hide Device"), systemImage: "eye.slash")
             }
-        } label: {
-            Label(L10n.tr("隐藏此设备", "Hide Device"), systemImage: "eye.slash")
         }
     }
 }

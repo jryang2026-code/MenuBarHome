@@ -332,7 +332,7 @@ enum PanelKeyRouter {
     static func afterSearch(_ key: Key, _ context: Context) -> Action {
         if context.isPanelWindow, context.hasActivePrompt {
             if key.code == kVK_Escape { return .dismissPrompt }
-            if key.code == kVK_Return || key.code == kVK_UpArrow || key.code == kVK_DownArrow { return .passThrough }
+            return .passThrough
         }
 
         if context.globalHotkeyEnabled, !context.isRecordingHotkey, key.matchesGlobalHotkey {

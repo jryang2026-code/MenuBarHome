@@ -175,7 +175,17 @@ extension HomeStore {
     }
 
     public func moveFavorite(deviceId: String, direction: Int) {
-        let visibleIds = favoriteDevices.map(\.id)
+        let visibleGroupFavs = visibleLocalLightGroups
+            .filter { favoriteDeviceIds.contains($0.id) }
+            .map { localLightGroupCardDevice(for: $0) }
+        let combinedFavs = favoriteDevices + visibleGroupFavs
+        let orderIndex = Dictionary(favoriteOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let visibleIds = combinedFavs.enumerated().sorted { lhs, rhs in
+            let ia = orderIndex[lhs.element.id] ?? Int.max
+            let ib = orderIndex[rhs.element.id] ?? Int.max
+            if ia != ib { return ia < ib }
+            return lhs.offset < rhs.offset
+        }.map(\.element.id)
         guard let visibleIdx = visibleIds.firstIndex(of: deviceId) else { return }
         let targetVisibleIdx = visibleIdx + direction
         guard visibleIds.indices.contains(targetVisibleIdx) else { return }
@@ -186,7 +196,7 @@ extension HomeStore {
         for id in favoriteOrder where favoriteDeviceIds.contains(id) && seen.insert(id).inserted {
             allIds.append(id)
         }
-        for id in devices.map(\.id) where favoriteDeviceIds.contains(id) && seen.insert(id).inserted {
+        for id in (devices.map(\.id) + localLightGroups.map(\.id)) where favoriteDeviceIds.contains(id) && seen.insert(id).inserted {
             allIds.append(id)
         }
         guard allIds.contains(deviceId), allIds.contains(neighborId) else { return }

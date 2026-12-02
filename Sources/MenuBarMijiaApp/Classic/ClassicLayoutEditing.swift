@@ -30,7 +30,8 @@ struct ClassicLayoutEditable: ViewModifier {
     let deviceId: String
     let isDragging: Bool
     let dragOffset: CGSize
-    /// #145: edit mode shows a pencil badge that opens the shared device rename prompt.
+    var isLocalLightGroup: Bool = false
+    /// #145: edit mode shows a pencil badge that opens the shared device rename prompt (or light group editor).
     var onRename: (() -> Void)? = nil
 
     // Per-card phase so neighbouring cards do not swing in sync.
@@ -50,9 +51,15 @@ struct ClassicLayoutEditable: ViewModifier {
                             .classicAdaptiveGlass(in: Circle(), interactive: true)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(L10n.tr("重命名设备", "Rename Device")))
-                    .accessibilityHint(Text(L10n.tr("打开重命名输入框", "Opens the rename prompt")))
-                    .panelHelp(L10n.tr("重命名设备（仅在编辑状态显示）", "Rename device (shown while editing)"))
+                    .accessibilityLabel(Text(isLocalLightGroup
+                        ? L10n.tr("编辑灯组", "Edit Light Group")
+                        : L10n.tr("重命名设备", "Rename Device")))
+                    .accessibilityHint(Text(isLocalLightGroup
+                        ? L10n.tr("打开灯组编辑弹窗", "Opens the light group editor")
+                        : L10n.tr("打开重命名输入框", "Opens the rename prompt")))
+                    .panelHelp(isLocalLightGroup
+                        ? L10n.tr("编辑灯组（仅在编辑状态显示）", "Edit light group (shown while editing)")
+                        : L10n.tr("重命名设备（仅在编辑状态显示）", "Rename device (shown while editing)"))
                     .padding(6)
                     .transition(.scale(scale: 0.86).combined(with: .opacity))
                 }

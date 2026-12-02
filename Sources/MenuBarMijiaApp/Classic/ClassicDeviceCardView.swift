@@ -40,7 +40,7 @@ public struct ClassicDeviceCardView: View {
     }
 
     public static func showsAllOffMenuOption(for device: SmartDevice) -> Bool {
-        !device.kind.isGenericDevice && !device.kind.isCover && !device.kind.isCamera
+        !device.isLocalLightGroup && !device.kind.isGenericDevice && !device.kind.isCover && !device.kind.isCamera
     }
 
     private var panelLayout: PanelLayoutStore { PanelLayoutStore.shared(for: store.userDefaults) }
@@ -95,6 +95,14 @@ public struct ClassicDeviceCardView: View {
 
     /// One spoken sentence for the whole card: name, power state and the detail subtitle (#41).
     private var accessibilitySummary: String {
+        if device.isLocalLightGroup {
+            let groupState = store.localLightGroup(id: device.id).map { store.localLightGroupState(for: $0) }
+            return LocalLightGroupPresentation.cardAccessibilitySummary(
+                for: device,
+                state: groupState,
+                readout: store.readout(for: device.id)
+            )
+        }
         switch store.readout(for: device.id) {
         case .waiting:
             return L10n.tr("\(device.name)，等待中", "\(device.name), waiting")
@@ -275,14 +283,18 @@ public struct ClassicDeviceCardView: View {
                     ? L10n.tr("切换开关", "Toggle power")
                     : canAdjust
                         ? L10n.tr("展开详细控制", "Expand controls")
-                        : L10n.tr("只读状态", "Read only")))
+                        : (device.isLocalLightGroup && !device.isOnline
+                            ? LocalLightGroupPresentation.unavailableAccessibilityHint()
+                            : L10n.tr("只读状态", "Read only"))))
             .panelHelp(isCameraDevice && device.isOnline
                 ? L10n.tr("点击打开摄像头实时小窗", "Click to open live camera window")
                 : device.isPrimaryToggleable
                     ? L10n.tr("点击直接切换开关", "Click to toggle power")
                     : canAdjust
                         ? DeviceTileActionLayout.adjustTooltip(isExpanded: isExpanded)
-                        : device.name)
+                        : (device.isLocalLightGroup && !device.isOnline
+                            ? LocalLightGroupPresentation.unavailableAccessibilityHint()
+                            : device.name))
             .panelControlGesture(for: device, store: store, ringAlignment: .leading,
                                  ringDiameter: 38, slideAlignment: .trailing, slideWidth: 72, reserveSlideSpace: true,
                                  opensCameraLive: isCameraDevice, label: device.name)
@@ -383,6 +395,9 @@ public struct ClassicDeviceCardView: View {
     }
 
     private var resolvedSymbolName: String {
+        if device.isLocalLightGroup {
+            return (device.isActiveOn && device.isOnline) ? "lightbulb.2.fill" : "lightbulb.2"
+        }
         if case .vacuum = device.kind {
             return "circle.dotted.circle.fill"
         }
@@ -393,23 +408,33 @@ public struct ClassicDeviceCardView: View {
 
     @ViewBuilder
     private var detailDrawer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if device.hasDetailDrawer {
-                detailControls
-            } else if case .generic(let spec) = device.kind, !spec.alerts.isEmpty {
-                GenericDetailDrawer(
-                    device: device,
-                    store: store,
-                    spec: spec,
-                    statusColor: statusColor
-                )
-            }
-            DeviceFacetSection(
-                device: device,
+        if device.isLocalLightGroup, let group = store.localLightGroup(id: device.id) {
+            ClassicLocalLightGroupDrawer(
+                group: group,
+                state: store.localLightGroupState(for: group),
                 store: store,
                 accent: accent,
                 statusColor: statusColor
             )
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                if device.hasDetailDrawer {
+                    detailControls
+                } else if case .generic(let spec) = device.kind, !spec.alerts.isEmpty {
+                    GenericDetailDrawer(
+                        device: device,
+                        store: store,
+                        spec: spec,
+                        statusColor: statusColor
+                    )
+                }
+                DeviceFacetSection(
+                    device: device,
+                    store: store,
+                    accent: accent,
+                    statusColor: statusColor
+                )
+            }
         }
     }
 

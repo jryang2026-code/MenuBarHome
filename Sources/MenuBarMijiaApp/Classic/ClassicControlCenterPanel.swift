@@ -156,6 +156,7 @@ public struct ClassicControlCenterPanel: View {
             groupPromptOverlay
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onChange(of: store.devices.map(\.id)) { _, _ in pruneStalePrompts() }
+                .onChange(of: store.localLightGroups.map(\.id)) { _, _ in pruneStalePrompts() }
 
             if store.isShowingMiReauth {
                 miReauthOverlay
@@ -193,6 +194,7 @@ public struct ClassicControlCenterPanel: View {
         }
         .animation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion), value: layoutUI.renamingDeviceId)
         .animation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion), value: layoutUI.renamingRoomId)
+        .animation(AppleMotion.resolve(.surface, reduceMotion: reduceMotion), value: layoutUI.editingLocalLightGroup)
         // #41: the context menu's "Edit Layout" replaces the 0.6 s long-press for keyboard/VoiceOver users.
         .onChange(of: layoutUI.isEditingLayoutRequested) { _, requested in
             guard requested else { return }
@@ -240,6 +242,7 @@ public struct ClassicControlCenterPanel: View {
 
     private var hasVisibleOfflineDevices: Bool {
         store.visibleDevices.contains { !$0.isOnline }
+            || visibleLocalLightGroupCards.contains { !$0.isOnline }
     }
 
     private var isOfflineDrawerStateActive: Bool {
@@ -317,7 +320,8 @@ public struct ClassicControlCenterPanel: View {
         }
         layoutUI.pruneStalePrompts(
             deviceIds: Set(store.devices.map(\.id)),
-            roomIds: Set(store.rooms.map(\.id))
+            roomIds: Set(store.rooms.map(\.id)),
+            localLightGroupIds: Set(store.localLightGroups.map(\.id))
         )
     }
 
@@ -534,10 +538,14 @@ public struct ClassicControlCenterPanel: View {
                         if showsScrollPreface {
                             scrollPreface
                         }
+                        if isEditingLayout, !isSearching {
+                            editModeLocalLightGroupBar
+                                .padding(.bottom, ClassicDesign.Space.m)
+                        }
                         VStack(alignment: .leading, spacing: ClassicDesign.Space.m) {
                             if isSearching {
                                 searchResultsList(results: activeSearchResults)
-                            } else if store.visibleDevices.isEmpty {
+                            } else if store.visibleDevices.isEmpty && store.visibleLocalLightGroups.isEmpty {
                                 emptyStateView
                             } else if let layoutState {
                                 ForEach(layoutState.sections) { section in

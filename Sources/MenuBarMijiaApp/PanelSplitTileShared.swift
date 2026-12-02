@@ -61,6 +61,11 @@ public enum DeviceTileActionLayout: Equatable, Sendable {
             }
             return wakeTask
         }
+        if device.isLocalLightGroup {
+            guard device.isOnline, let task = store.toggleLocalLightGroupPower(device.id) else { return nil }
+            SoundFeedback.playSuccess()
+            return Task { await task.value == .completed }
+        }
         guard device.isPrimaryToggleable else { return nil }
         let task = store.togglePrimary(device)
         if task != nil, device.isOnline {
@@ -323,8 +328,9 @@ public struct PanelPrioritySnapshot: Equatable, Sendable {
 
     @MainActor
     public static func capture(from store: HomeStore) -> PanelPrioritySnapshot {
+        let groupCards = store.localLightGroups.map { store.localLightGroupCardDevice(for: $0) }
         let activeMap = Dictionary(
-            store.devices.map { ($0.id, store.presentsAsActive($0)) },
+            (store.devices + groupCards).map { ($0.id, store.presentsAsActive($0)) },
             uniquingKeysWith: { first, _ in first }
         )
         return PanelPrioritySnapshot(
@@ -342,7 +348,8 @@ public struct PanelPrioritySnapshot: Equatable, Sendable {
         }
         var updated = activeByDeviceId
         var changed = false
-        for device in store.devices where updated[device.id] == nil {
+        let groupCards = store.localLightGroups.map { store.localLightGroupCardDevice(for: $0) }
+        for device in (store.devices + groupCards) where updated[device.id] == nil {
             updated[device.id] = store.presentsAsActive(device)
             changed = true
         }

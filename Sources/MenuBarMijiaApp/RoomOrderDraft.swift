@@ -313,24 +313,32 @@ extension LayoutUIState {
     /// Esc never falls through to "clear first responder" / "hide panel" behind a typing field.
     @discardableResult
     func dismissActivePrompt() -> Bool {
-        guard renamingDeviceId != nil || renamingRoomId != nil
+        guard renamingDeviceId != nil || renamingRoomId != nil || editingLocalLightGroup != nil
         else { return false }
         renamingDeviceId = nil
         renamingRoomId = nil
+        editingLocalLightGroup = nil
         return true
     }
 
     var hasActivePrompt: Bool {
-        renamingDeviceId != nil || renamingRoomId != nil
+        renamingDeviceId != nil || renamingRoomId != nil || editingLocalLightGroup != nil
     }
 
-    /// Drops any open prompt whose target device or room vanished from the current snapshot.
-    func pruneStalePrompts(deviceIds: Set<String>, roomIds: Set<String>) {
+    /// Drops any open prompt whose target device, room, or local light group vanished.
+    func pruneStalePrompts(
+        deviceIds: Set<String>,
+        roomIds: Set<String>,
+        localLightGroupIds: Set<String> = []
+    ) {
         if let devId = renamingDeviceId, !deviceIds.contains(devId) {
             renamingDeviceId = nil
         }
         if let roomId = renamingRoomId, !roomIds.contains(roomId) {
             renamingRoomId = nil
+        }
+        if case .edit(let groupId) = editingLocalLightGroup, !localLightGroupIds.contains(groupId) {
+            editingLocalLightGroup = nil
         }
     }
 
@@ -345,6 +353,7 @@ extension LayoutUIState {
         focusedRoomId = nil
         renamingDeviceId = nil
         renamingRoomId = nil
+        editingLocalLightGroup = nil
         isEditingLayoutRequested = false
     }
     #endif

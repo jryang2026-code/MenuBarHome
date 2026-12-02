@@ -587,6 +587,7 @@ private struct GeneralSettingsTab: View {
     @AppStorage(PanelPrefs.climatePanelKey) private var climatePanelModule: Bool = true
     @AppStorage(SoundFeedback.storageKey) private var soundFeedbackEnabled = false
     @AppStorage(TemperatureUnitPreference.storageKey) private var temperatureUnitRaw = TemperatureUnitPreference.system.rawValue
+    @State private var editingLocalLightGroup: LocalLightGroupEditorTarget?
 
     private var hotkey: HotkeySettingsState { .shared }
     @MainActor private var launchAtLogin: LaunchAtLoginCoordinator { .live(store: store) }
@@ -804,6 +805,63 @@ private struct GeneralSettingsTab: View {
                 }
             }
 
+            SettingsSection(title: L10n.tr("本地灯组", "Local Light Groups")) {
+                let canCreate = store.eligibleLocalLightGroupMembers().count >= LocalLightGroup.minMembers
+                HStack(spacing: 12) {
+                    Text(L10n.tr(
+                        "合并多盏灯统一开关、调亮度和调色温，仅保存在本机",
+                        "Combine lights for shared power, brightness, and color temperature on this Mac"
+                    ))
+                    .font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        editingLocalLightGroup = .create()
+                    } label: {
+                        Label(L10n.tr("新建灯组", "New Light Group"), systemImage: "plus")
+                    }
+                    .buttonStyle(PillActionButtonStyle(isSelected: canCreate))
+                    .disabled(!canCreate)
+                    .panelHelp(canCreate
+                        ? L10n.tr("将多盏灯合并为一张灯组卡统一控制", "Group multiple lights into one control card")
+                        : L10n.tr("至少需要 2 盏可控灯光才能新建灯组", "At least 2 eligible lights are required to create a group"))
+                }
+
+                if !store.localLightGroups.isEmpty {
+                    Divider().overlay(Color.primary.opacity(0.06))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(store.localLightGroups) { group in
+                            let state = store.localLightGroupState(for: group)
+                            HStack(spacing: 8) {
+                                Image(systemName: state.isOn ? "lightbulb.2.fill" : "lightbulb.2")
+                                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                                    .foregroundStyle(state.isOn ? DesignTokens.Orb.light : DesignTokens.secondaryText)
+                                    .frame(width: 18)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(group.name)
+                                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                                    Text(state.subtitle)
+                                        .font(.system(size: DesignTokens.TypeSize.caption))
+                                        .foregroundStyle(DesignTokens.secondaryText)
+                                }
+
+                                Spacer()
+
+                                Button(L10n.tr("编辑", "Edit")) {
+                                    editingLocalLightGroup = .edit(group.id)
+                                }
+                                .buttonStyle(PillActionButtonStyle())
+                            }
+                        }
+                    }
+                }
+            }
+
             SettingsSection(title: L10n.tr("高级显示", "Advanced Display")) {
                 DisclosureGroup(isExpanded: $advancedDisplay.isExpanded) {
                     VStack(alignment: .leading, spacing: DesignTokens.Settings.rowSpacing) {
@@ -890,6 +948,11 @@ private struct GeneralSettingsTab: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin.refresh()
+        }
+        .sheet(item: $editingLocalLightGroup) { target in
+            ClassicLocalLightGroupEditorSheet(store: store, target: target, inPanel: false) {
+                editingLocalLightGroup = nil
+            }
         }
     }
 }

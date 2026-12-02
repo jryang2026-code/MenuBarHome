@@ -74,6 +74,10 @@ final class PanelQuickIndexState {
         // longer list, which is exactly the folded-stack / collapsed-group device this seam avoids.
         guard order.deviceIds.indices.contains(index) else { return }
         let deviceId = order.deviceIds[index]
+        if let group = store.visibleLocalLightGroups.first(where: { $0.id == deviceId }) {
+            _ = store.toggleLocalLightGroupPower(group.id)
+            return
+        }
         // A device that left the visible list since the last draw is not the card under the badge.
         guard let device = store.visibleDevices.first(where: { $0.id == deviceId }) else { return }
         _ = store.togglePrimary(device)

@@ -162,6 +162,7 @@ enum PanelSearchKeyboard {
         // The Settings window and every other window keep their own typing.
         guard MenuBarPanelController.shared.isPanelWindow(NSApp.keyWindow) else { return false }
         guard !store.showsFullOnboardingGuide else { return false }
+        guard !LayoutUIState.shared.hasActivePrompt else { return false }
         guard let key = key(for: event) else { return false }
 
         state.placeCaretAtEndIfNeeded(in: NSApp.keyWindow?.firstResponder)

@@ -10,8 +10,41 @@ extension ClassicControlCenterPanel {
             deviceId: device.id,
             isDragging: draggingId == device.id,
             dragOffset: dragOffset(for: device.id),
-            onRename: { layoutUI.renamingDeviceId = device.id }
+            isLocalLightGroup: device.isLocalLightGroup,
+            onRename: {
+                if device.isLocalLightGroup {
+                    layoutUI.editingLocalLightGroup = .edit(device.id)
+                } else {
+                    layoutUI.renamingDeviceId = device.id
+                }
+            }
         )
+    }
+
+    var editModeLocalLightGroupBar: some View {
+        let canCreate = store.eligibleLocalLightGroupMembers().count >= LocalLightGroup.minMembers
+        return HStack(spacing: ClassicDesign.Space.s) {
+            Button {
+                layoutUI.editingLocalLightGroup = .create()
+            } label: {
+                Label(L10n.tr("新建灯组", "New Light Group"), systemImage: "plus")
+            }
+            .buttonStyle(ClassicPillActionButtonStyle(isSelected: canCreate))
+            .disabled(!canCreate)
+            .accessibilityLabel(Text(L10n.tr("新建本地灯组", "Create local light group")))
+            .panelHelp(canCreate
+                ? L10n.tr("将多盏灯合并为一张灯组卡统一控制", "Group multiple lights into one control card")
+                : L10n.tr("至少需要 2 盏可控灯光才能新建灯组", "At least 2 eligible lights are required to create a group"))
+
+            Spacer(minLength: ClassicDesign.Space.s)
+
+            if !store.localLightGroups.isEmpty {
+                Text(L10n.format("%@ 个灯组", "%@ groups", "\(store.localLightGroups.count)"))
+                    .font(.system(size: DesignTokens.TypeSize.caption))
+                    .monospacedDigit()
+                    .foregroundStyle(ClassicDesign.secondaryInk)
+            }
+        }
     }
 
     // MARK: - Room Strip (#146)
@@ -211,8 +244,31 @@ extension ClassicControlCenterPanel {
         let offlineDevices: [SmartDevice]
     }
 
+    var visibleLocalLightGroupCards: [SmartDevice] {
+        store.visibleLocalLightGroups.map { store.localLightGroupCardDevice(for: $0) }
+    }
+
+    var combinedVisibleDevices: [SmartDevice] {
+        LocalLightGroupPresentation.mergeVisibleDevices(
+            groupCards: visibleLocalLightGroupCards,
+            devices: store.visibleDevices
+        )
+    }
+
+    private func orderedFavorites(from pool: [SmartDevice]) -> [SmartDevice] {
+        let favs = pool.filter { store.favoriteDeviceIds.contains($0.id) }
+        guard !store.favoriteOrder.isEmpty else { return favs }
+        let orderIndex = Dictionary(store.favoriteOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return favs.enumerated().sorted { lhs, rhs in
+            let ia = orderIndex[lhs.element.id] ?? Int.max
+            let ib = orderIndex[rhs.element.id] ?? Int.max
+            if ia != ib { return ia < ib }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
     var classicRoomBrowseOptions: [PanelRoomBrowseOption] {
-        let visibleByRoom = Dictionary(grouping: store.visibleDevices, by: \.roomId)
+        let visibleByRoom = Dictionary(grouping: combinedVisibleDevices, by: \.roomId)
         return displayRooms.compactMap { room in
             guard let members = visibleByRoom[room.id], !members.isEmpty else { return nil }
             return PanelRoomBrowseOption(
@@ -230,17 +286,19 @@ extension ClassicControlCenterPanel {
 
     func buildPartitionedPageSections() -> PartitionedPageSections {
         let order = currentOrder
+        let visiblePool = combinedVisibleDevices
+        let allFavorites = orderedFavorites(from: visiblePool)
         if isEditingLayout {
             var editSections: [PageSection] = []
             let editPool: [SmartDevice]
             if store.selectedRoomId == nil {
-                if !store.favoriteDevices.isEmpty {
-                    let orderedFavs = DeviceLayoutPrefs.apply(order: order, to: store.favoriteDevices)
+                if !allFavorites.isEmpty {
+                    let orderedFavs = DeviceLayoutPrefs.apply(order: order, to: allFavorites)
                     editSections.append(PageSection(id: "fav", title: L10n.tr("常用控制", "Favorites"), devices: orderedFavs))
                 }
-                editPool = store.nonFavoriteDevices
+                editPool = visiblePool.filter { !store.favoriteDeviceIds.contains($0.id) }
             } else {
-                editPool = store.visibleDevices
+                editPool = visiblePool
             }
             appendClassicRestSections(
                 from: editPool,
@@ -263,12 +321,12 @@ extension ClassicControlCenterPanel {
             )
         }
 
-        let partition = PanelDeviceOrganizer.partition(store.visibleDevices, customOrder: order)
+        let partition = PanelDeviceOrganizer.partition(visiblePool, customOrder: order)
         var sections: [PageSection] = []
         let pool: [SmartDevice]
         if store.selectedRoomId == nil {
             let onlineIdSet = Set(partition.online.map(\.id))
-            let starredRaw = store.favoriteDevices.filter { onlineIdSet.contains($0.id) }
+            let starredRaw = allFavorites.filter { onlineIdSet.contains($0.id) }
             let starredIds = Set(starredRaw.map(\.id))
             let favDevices = PanelDeviceOrganizer.prioritizeOnline(
                 starredRaw,
@@ -498,6 +556,14 @@ extension ClassicControlCenterPanel {
                     withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { layoutUI.renamingRoomId = nil }
                 }
             }
+        } else if let target = layoutUI.editingLocalLightGroup {
+            promptBackdrop {
+                ClassicLocalLightGroupEditorSheet(store: store, target: target, inPanel: true) {
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                        layoutUI.editingLocalLightGroup = nil
+                    }
+                }
+            }
         }
     }
 
@@ -517,6 +583,7 @@ extension ClassicControlCenterPanel {
                         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                             layoutUI.renamingDeviceId = nil
                             layoutUI.renamingRoomId = nil
+                            layoutUI.editingLocalLightGroup = nil
                         }
                     }
                 }
@@ -638,6 +705,7 @@ extension ClassicControlCenterPanel {
     func moveDevice(_ dragged: String, relativeTo target: String, after: Bool) {
         var order = currentOrder
         for id in store.devices.map(\.id) where !order.contains(id) { order.append(id) }
+        for id in store.localLightGroups.map(\.id) where !order.contains(id) { order.append(id) }
         guard order.contains(dragged), order.contains(target) else { return }
         order.removeAll { $0 == dragged }
         guard let t = order.firstIndex(of: target) else { return }
@@ -737,7 +805,7 @@ extension ClassicControlCenterPanel {
             : devices
         let ordered = source.map { dev -> SmartDevice in
             var d = dev
-            if let alias = aliases[dev.id] {
+            if !dev.isLocalLightGroup, let alias = aliases[dev.id] {
                 d.name = alias
             }
             if let roomAlias = RoomPrefs.alias(for: dev.roomId, in: currentRoomAliases) {
