@@ -46,6 +46,14 @@ struct HAHomeSnapshot {
         return HARemoteProfile.infer(platform: entity?.platform, manufacturer: device?.manufacturer, model: device?.model, identifiers: device?.identifiers, entityId: entityId, friendlyName: friendly)
     }
 
+    func climateCapabilities(for entityId: String) -> HAClimateCapabilities? {
+        guard entityId.hasPrefix("climate."), let attributes = states[entityId]?.attributes else { return nil }
+        return HAClimateCapabilities(
+            supportedFeatures: attributes["supported_features"]?.intValue,
+            hvacModes: attributes["hvac_modes"]?.stringArrayValue ?? []
+        )
+    }
+
     static func isSupportedSmartHomeDomain(_ entityId: String) -> Bool {
         guard let dotIndex = entityId.firstIndex(of: ".") else { return false }
         return supportedSmartHomeDomains.contains(String(entityId[..<dotIndex]))

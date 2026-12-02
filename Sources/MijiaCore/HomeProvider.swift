@@ -234,6 +234,28 @@ private final class URLSessionHAWebSocketConnection: HAWebSocketConnection, @unc
     }
 }
 
+/// Cached Home Assistant climate attributes used to choose between `climate.turn_off`
+/// and `climate.set_hvac_mode: off` (#648).
+public struct HAClimateCapabilities: Equatable, Sendable {
+    /// Home Assistant `ClimateEntityFeature.TURN_OFF` bit.
+    public static let turnOffFeatureBit = 128
+
+    public var supportedFeatures: Int?
+    public var hvacModes: [String]
+
+    public init(supportedFeatures: Int? = nil, hvacModes: [String] = []) {
+        self.supportedFeatures = supportedFeatures
+        self.hvacModes = hvacModes
+    }
+
+    /// When `supported_features` lacks 128 and `hvac_modes` contains `off`, send `set_hvac_mode: off`;
+    /// otherwise keep `turn_off`.
+    public var usesSetHvacModeForTurnOff: Bool {
+        guard let supportedFeatures, supportedFeatures >= 0 else { return false }
+        return (supportedFeatures & Self.turnOffFeatureBit) == 0 && hvacModes.contains("off")
+    }
+}
+
 public actor HAWebSocketProvider: HomeProvider {
     private static let compressedSubscriptionID = 4
 
@@ -1194,7 +1216,16 @@ public actor HAWebSocketProvider: HomeProvider {
         let requestBaseURL = baseURLString
         let requestToken = token
         let remoteProfile: HARemoteProfile? = if case .remoteSendKey(let eid, _) = command { snapshot.remoteProfile(for: eid) } else { nil }
-        let (domain, service, payload) = Self.mapCommandToService(command, remoteProfile: remoteProfile)
+        let climateCapabilities: HAClimateCapabilities? = if case .setClimatePower(let eid, false, _) = command, eid.hasPrefix("climate.") {
+            snapshot.climateCapabilities(for: eid)
+        } else {
+            nil
+        }
+        let (domain, service, payload) = Self.mapCommandToService(
+            command,
+            remoteProfile: remoteProfile,
+            climateCapabilities: climateCapabilities
+        )
         guard let url = URL(string: "\(requestBaseURL)/api/services/\(domain)/\(service)") else {
             throw HomeProviderError.invalidURL(requestBaseURL)
         }
@@ -1346,7 +1377,11 @@ public actor HAWebSocketProvider: HomeProvider {
         return resolved
     }
 
-    public static func mapCommandToService(_ command: DeviceCommand, remoteProfile: HARemoteProfile? = nil) -> (domain: String, service: String, payload: [String: Any]) {
+    public static func mapCommandToService(
+        _ command: DeviceCommand,
+        remoteProfile: HARemoteProfile? = nil,
+        climateCapabilities: HAClimateCapabilities? = nil
+    ) -> (domain: String, service: String, payload: [String: Any]) {
         switch command {
         case .setLightPower(let eid, let isOn):
             return ("light", isOn ? "turn_on" : "turn_off", ["entity_id": eid])
@@ -1374,6 +1409,12 @@ public actor HAWebSocketProvider: HomeProvider {
                 return ("climate", "set_hvac_mode", [
                     "entity_id": eid,
                     "hvac_mode": fallbackMode == "off" ? "cool" : fallbackMode
+                ])
+            } else if eid.hasPrefix("climate."),
+                      climateCapabilities?.usesSetHvacModeForTurnOff == true {
+                return ("climate", "set_hvac_mode", [
+                    "entity_id": eid,
+                    "hvac_mode": "off"
                 ])
             } else {
                 return ("climate", "turn_off", ["entity_id": eid])
