@@ -276,6 +276,36 @@ struct AmbiguousMiRoomTests {
         #expect(crossRoom.home.rooms.filter { $0.name == "书房" }.map(\.id) == ["ha_study"])
     }
 
+    @Test("HA winner in a differently named room still takes the ambiguous Mi room (#649 Codex P2)")
+    func haWinnerWithDifferentRoomNameUsesAmbiguousMiRoom() {
+        let mi1 = Self.makeLight(id: "100001", name: "一号客厅灯", roomId: "mi_room_r1", roomName: "客厅", entityId: "miot:100001:2")
+        let mi2 = Self.makeLight(id: "200001", name: "二号客厅灯", roomId: "mi_room_r2", roomName: "客厅", entityId: "miot:200001:2")
+        let ha1 = Self.makeLight(id: "ha-1", name: "一号客厅灯", roomId: "ha_living", roomName: "Living Room")
+        let ha2 = Self.makeLight(id: "ha-2", name: "二号客厅灯", roomId: "ha_living", roomName: "Living Room")
+        let result = DeviceDeduplicator.merge(
+            homeAssistant: Self.makeHome(
+                rooms: [RoomArea(id: "ha_living", name: "Living Room")],
+                devices: [ha1, ha2],
+                identities: [
+                    ha1.id: Self.makeIdentity(did: "100001", name: ha1.name, roomName: "Living Room"),
+                    ha2.id: Self.makeIdentity(did: "200001", name: ha2.name, roomName: "Living Room"),
+                ]
+            ),
+            xiaomiCloud: Self.makeHome(
+                rooms: [RoomArea(id: "mi_room_r1", name: "客厅"), RoomArea(id: "mi_room_r2", name: "客厅")],
+                devices: [mi1, mi2],
+                identities: [
+                    mi1.id: Self.makeIdentity(did: "100001", name: mi1.name, roomName: "客厅"),
+                    mi2.id: Self.makeIdentity(did: "200001", name: mi2.name, roomName: "客厅"),
+                ]
+            )
+        )
+        #expect(result.routes["ha-1"]?.backend == .homeAssistant)
+        #expect(result.home.devices.first(where: { $0.id == "ha-1" })?.roomId == "mi_room_r1")
+        #expect(result.home.devices.first(where: { $0.id == "ha-2" })?.roomId == "mi_room_r2")
+        #expect(result.home.devices.first(where: { $0.id == "ha-1" })?.roomName == "客厅")
+    }
+
     @Test("Persisted registry entries stay untouched during ambiguity and reversed/switched inputs are deterministic (#649)")
     func registryPreservedReversedInputAndHomeSwitchesStayStable() throws {
         let mi1 = Self.makeLight(id: "100001", name: "一号客厅灯", roomId: "mi_room_r1", roomName: "客厅", entityId: "miot:100001:2")

@@ -662,4 +662,33 @@ describe("MBH-07: ambiguous same-named Mi rooms within one account scope", () =>
     assert.equal(res.home.devices.find((d) => d.id === "ha-paired")?.roomId, "ha_living");
     assert.deepEqual(res.home.rooms.filter((r) => r.name === "书房").map((r) => [r.id, r.deviceCount]), [["ha_study", 1]]);
   });
+
+  it("moves an HA winner in a differently named room into its ambiguous Mi room", () => {
+    const room = (id: string, name: string) => ({ id, name, deviceCount: 1 });
+    const lamp = (id: string, entityId: string, roomId: string, roomName: string) => ({
+      ...makeLamp(id, entityId, "fresh", { roomId, roomName, highScore: entityId.startsWith("light.") }), name: `灯${id}`,
+    });
+    const ha1 = { ...lamp("ha-1", "light.one", "ha_living", "Living Room"), name: "灯100001" };
+    const ha2 = { ...lamp("ha-2", "light.two", "ha_living", "Living Room"), name: "灯200001" };
+    const mi1 = lamp("100001", "miot:100001:2", "room_h1_living", "客厅");
+    const mi2 = lamp("200001", "miot:200001:2", "room_h2_living", "客厅");
+    const res = DeviceDeduplicator.merge({
+      homeAssistant: {
+        home: { devices: [ha1, ha2], rooms: [room("ha_living", "Living Room")], environmentReadings: [], scenes: [] },
+        identities: { "ha-1": idOf("100001", ha1.name, "Living Room"), "ha-2": idOf("200001", ha2.name, "Living Room") },
+      },
+      xiaomiCloud: {
+        home: {
+          devices: [mi1, mi2],
+          rooms: [room("room_h1_living", "客厅"), room("room_h2_living", "客厅")],
+          environmentReadings: [],
+          scenes: [],
+        },
+        identities: Object.fromEntries([mi1, mi2].map((d) => [d.id, idOf(d.id, d.name, d.roomName)])),
+      },
+    });
+    assert.equal(res.home.devices.find((d) => d.id === "ha-1")?.sourceBackend, "homeAssistant");
+    assert.equal(res.home.devices.find((d) => d.id === "ha-1")?.roomId, "room_h1_living");
+    assert.equal(res.home.devices.find((d) => d.id === "ha-2")?.roomId, "room_h2_living");
+  });
 });

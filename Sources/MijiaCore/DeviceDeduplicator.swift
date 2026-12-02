@@ -373,16 +373,14 @@ public enum DeviceDeduplicator {
             }
 
             var merged = mergedDevice(for: card)
+            let miDev = card.winner.backend == .xiaomiCloud ? card.winner.device : card.other?.device
+            let miRoomKey = miDev.map { DeviceIdentityNormalizer.normalizedRoomName($0.roomName) } ?? ""
+            if let miDev, !miRoomKey.isEmpty, ambiguousRoomNames.contains(miRoomKey) {
+                merged.roomId = miDev.roomId
+                merged.roomName = miDev.roomName
+            }
             let roomKey = DeviceIdentityNormalizer.normalizedRoomName(merged.roomName)
             if !roomKey.isEmpty, ambiguousRoomNames.contains(roomKey) {
-                let miDev = card.winner.backend == .xiaomiCloud ? card.winner.device : card.other?.device
-                if let miDev {
-                    let miRoomKey = DeviceIdentityNormalizer.normalizedRoomName(miDev.roomName)
-                    if !miRoomKey.isEmpty, ambiguousRoomNames.contains(miRoomKey) {
-                        merged.roomId = miDev.roomId
-                        merged.roomName = miDev.roomName
-                    }
-                }
                 merged.roomName = DeviceSynthesizer.normalizeRoomName(merged.roomName)
             } else if !roomKey.isEmpty {
                 if updatedRooms.idsByName[roomKey] == nil {
