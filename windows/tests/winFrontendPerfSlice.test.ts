@@ -20,12 +20,15 @@ import {
 import { pollingDecayInputs, safetyAlertsRelyOnPolling } from "../src/ui/pollingSchedule.js";
 import {
   bindLifecycleRecovery,
+  canRefreshDevicesInBackground,
   disposeAppLifecycle,
   startTimerLoop,
   type LifecycleEventTarget,
   type LifecycleScheduler,
   type ResumeRecoveryHost,
 } from "../src/ui/appLifecycle.js";
+import { getHostActivityCenter } from "../src/ui/activityStackView.js";
+import { saveSensorAlertPolicy } from "../src/core/safetyAndHealth.js";
 import { flushHostHaStateChanged, handleHostHaStateChangedEvent, resetHostHaLivePush } from "../src/ui/cloudRefresh.js";
 import { finishAllMiAccountsSignedOutOnHost } from "../src/ui/connectionsAndDiagView.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
@@ -249,7 +252,308 @@ describe("Slice 5A: Windows sleep/display events, HA real-time push & MiCloud SW
     disposeAppLifecycle(host);
   });
 
-  it("B1+B2: wires HAHomeSnapshot push with per-entity optimistic lock isolation, dual-source guard, multi-camera doorbell mapping, generation pinning & display-off reset", async () => {
+  it("A3: preserves safety polling, tickSafetyAndHealth, away-mode lock sampling, and HA live push during display-off when safetyAlertsRelyOnPolling is true, while system-sleep pauses all of them", async () => {
+    const scheduler = new FakeScheduler();
+    const win = new FakeEventTarget();
+    const doc = new FakeEventTarget();
+    let refreshCount = 0;
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        connectionMode: "xiaomiCloud",
+        hasCompletedOnboarding: true,
+      }),
+    );
+    app = new MenuMijiaWindowsApp(element("#app"));
+    await app.initialCredentialsReady;
+    app.settings.miSession = MI_SESSION;
+    app.devices = [
+      {
+        id: "smoke_1",
+        name: "厨房烟雾报警器",
+        roomId: "kitchen",
+        roomName: "厨房",
+        model: "lumi.sensor_smoke.v1",
+        isOnline: true,
+        kind: {
+          kind: "sensor",
+          temperature: null,
+          humidity: null,
+          battery: 92,
+          statusText: "烟雾告警",
+          alertKind: "smoke",
+          safetyObservations: [{ entityId: "smoke_1:alarm", kind: "smoke", alarming: true }],
+        },
+      },
+    ];
+    app.lastCloudRefreshAt = scheduler.now();
+    app.lastPanelInteractionAtMs = scheduler.now();
+    app.isPanelVisible = () => true;
+    app.refreshDevices = async () => {
+      refreshCount += 1;
+      app!.lastCloudRefreshAt = scheduler.now();
+      app!.cloudValuesStale = false;
+    };
+
+    assert.equal(safetyAlertsRelyOnPolling(app), true);
+    startTimerLoop(app, { scheduler, intervalMs: 1000 });
+    bindLifecycleRecovery(app, {
+      window: win,
+      document: doc,
+      scheduler,
+      isDocumentVisible: () => false,
+      isWindowFocused: () => false,
+    });
+    const center = getHostActivityCenter(app);
+    center.hasObservedNonEmptyDevices = true;
+
+    // Display turns off (PC stays awake): safety monitoring stays on hidden 60s cadence (not 1s fast interval, not 0 timers).
+    win.dispatch("menumijia:display-power", { asleep: true });
+    assert.equal(canRefreshDevicesInBackground(app), true);
+    assert.equal(scheduler.activeTimers, 1);
+
+    scheduler.advance(30_000);
+    assert.equal(refreshCount, 0, "display-off drops from 1s visible fast timer to hidden 60s safety cadence");
+    assert.equal(center.lastEvaluatedAtMs, 0);
+
+    scheduler.advance(30_000);
+    assert.equal(refreshCount, 1, "safety polling refreshes during display-off");
+    assert.equal(center.lastEvaluatedAtMs, 70_000, "tickSafetyAndHealth runs during display-off");
+    assert.ok(
+      center.recentSafetyAlerts.some((entry) => entry.alert.deviceId === "smoke_1"),
+      "smoke alert is evaluated and recorded while display is off",
+    );
+
+    // Actual OS suspension cancels all timers & blocks polling even when safety alerts are enabled.
+    const evaluatedBeforeSleep = center.lastEvaluatedAtMs;
+    win.dispatch("menumijia:system-sleep");
+    assert.equal(scheduler.activeTimers, 0);
+    assert.equal(canRefreshDevicesInBackground(app), false);
+    scheduler.advance(10 * 60_000);
+    assert.equal(refreshCount, 1, "no refreshes during actual system sleep");
+    assert.equal(center.lastEvaluatedAtMs, evaluatedBeforeSleep, "no safety ticks during actual system sleep");
+
+    // System wake restores timers and triggers recovery refresh.
+    app.cloudValuesStale = true;
+    win.dispatch("menumijia:system-wake");
+    assert.equal(scheduler.activeTimers, 2);
+    scheduler.advance(500);
+    assert.equal(scheduler.activeTimers, 1);
+    assert.equal(refreshCount, 2, "system-wake triggers recovery refresh");
+    app.dispose();
+    app = null;
+
+    // Away-mode monitoring (`onlyWhenAway: true` + lock sampling) stays active on display-off.
+    localStorage.clear();
+    saveSensorAlertPolicy({ enabled: { contact: true }, onlyWhenAway: true }, localStorage);
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        connectionMode: "xiaomiCloud",
+        hasCompletedOnboarding: true,
+      }),
+    );
+    const prevTauriInternals = window.__TAURI_INTERNALS__;
+    let lockChecks = 0;
+    window.__TAURI_INTERNALS__ = {
+      invoke: async <T>(cmd: string): Promise<T> => {
+        if (cmd === "is_workstation_locked") {
+          lockChecks += 1;
+          return true as T;
+        }
+        return null as T;
+      },
+    };
+    try {
+      const awayScheduler = new FakeScheduler();
+      const awayWin = new FakeEventTarget();
+      const awayDoc = new FakeEventTarget();
+      app = new MenuMijiaWindowsApp(element("#app"));
+      await app.initialCredentialsReady;
+      app.settings.miSession = MI_SESSION;
+      app.devices = [
+        {
+          id: "door_1",
+          name: "入户门窗传感器",
+          roomId: "entry",
+          roomName: "玄关",
+          model: "lumi.sensor_magnet.v2",
+          isOnline: true,
+          kind: {
+            kind: "sensor",
+            temperature: null,
+            humidity: null,
+            battery: 88,
+            statusText: "已关闭",
+            alertKind: "contact",
+            safetyObservations: [{ entityId: "door_1:contact", kind: "contact", alarming: false }],
+          },
+        },
+      ];
+      app.lastCloudRefreshAt = awayScheduler.now();
+      app.lastPanelInteractionAtMs = awayScheduler.now();
+      app.isPanelVisible = () => false;
+      app.refreshDevices = async () => {
+        app!.lastCloudRefreshAt = awayScheduler.now();
+      };
+      assert.equal(safetyAlertsRelyOnPolling(app), true);
+
+      startTimerLoop(app, { scheduler: awayScheduler, intervalMs: 1000 });
+      bindLifecycleRecovery(app, {
+        window: awayWin,
+        document: awayDoc,
+        scheduler: awayScheduler,
+        isDocumentVisible: () => false,
+        isWindowFocused: () => false,
+      });
+      const awayCenter = getHostActivityCenter(app);
+      awayCenter.hasObservedNonEmptyDevices = true;
+
+      awayWin.dispatch("menumijia:display-power", { asleep: true });
+      assert.equal(awayScheduler.activeTimers, 1);
+
+      awayScheduler.advance(10_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.ok(lockChecks >= 1, "away-mode lock sampling runs during display-off");
+      assert.equal(awayCenter.lastSampledLockState, true);
+
+      // Door opens while workstation is locked & display is off: next tick records away-only contact alert.
+      app.devices = [
+        {
+          ...app.devices[0]!,
+          kind: {
+            kind: "sensor",
+            temperature: null,
+            humidity: null,
+            battery: 88,
+            statusText: "已打开",
+            alertKind: "contact",
+            safetyObservations: [{ entityId: "door_1:contact", kind: "contact", alarming: true }],
+          },
+        },
+      ];
+      awayScheduler.advance(10_000);
+      assert.ok(
+        awayCenter.recentSafetyAlerts.some((entry) => entry.alert.deviceId === "door_1"),
+        "away-mode contact alert fires while display is off",
+      );
+      app.dispose();
+      app = null;
+    } finally {
+      if (prevTauriInternals === undefined) {
+        delete window.__TAURI_INTERNALS__;
+      } else {
+        window.__TAURI_INTERNALS__ = prevTauriInternals;
+      }
+    }
+
+    // Home Assistant leak sensor: display-off keeps HA live push + tickSafetyAndHealth active, while system-sleep pauses & resets both.
+    localStorage.clear();
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        connectionMode: "homeAssistant",
+        haBaseURL: "http://127.0.0.1:8123",
+        haToken: "tok",
+        hasCompletedOnboarding: true,
+      }),
+    );
+    const leakRawSnapshot = {
+      areas: [{ area_id: "kitchen", name: "厨房" }],
+      devices: [{ id: "dev_leak", area_id: "kitchen", name: "厨房水浸传感器" }],
+      entities: [{ entity_id: "binary_sensor.kitchen_leak", device_id: "dev_leak", area_id: "kitchen" }],
+      states: [
+        {
+          entity_id: "binary_sensor.kitchen_leak",
+          state: "off",
+          attributes: { friendly_name: "厨房水浸传感器", device_class: "moisture" },
+        },
+      ],
+    };
+    const haScheduler = new FakeScheduler();
+    const haWin = new FakeEventTarget();
+    const haDoc = new FakeEventTarget();
+    let haRefreshCalls = 0;
+    app = new MenuMijiaWindowsApp(element("#app"));
+    await app.initialCredentialsReady;
+    app.settings.haBaseURL = "http://127.0.0.1:8123";
+    app.settings.haToken = "tok";
+    app.haInvokeOverride = async <T>() => {
+      haRefreshCalls += 1;
+      return leakRawSnapshot as T;
+    };
+    await app.refreshHADevices(true);
+    assert.equal(safetyAlertsRelyOnPolling(app), true);
+
+    app.lastCloudRefreshAt = haScheduler.now();
+    app.lastPanelInteractionAtMs = haScheduler.now();
+    app.isPanelVisible = () => false;
+    startTimerLoop(app, { scheduler: haScheduler, intervalMs: 1000 });
+    bindLifecycleRecovery(app, {
+      window: haWin,
+      document: haDoc,
+      scheduler: haScheduler,
+      isDocumentVisible: () => false,
+      isWindowFocused: () => false,
+    });
+    const haCenter = getHostActivityCenter(app);
+    haCenter.hasObservedNonEmptyDevices = true;
+
+    haWin.dispatch("menumijia:display-power", { asleep: true });
+    assert.equal(haScheduler.activeTimers, 1);
+
+    // HA WS live push arrives while display is off -> updates device state and is evaluated by tickSafetyAndHealth.
+    haWin.dispatch("menumijia:ha-state-changed", {
+      entity_id: "binary_sensor.kitchen_leak",
+      new_state: {
+        entity_id: "binary_sensor.kitchen_leak",
+        state: "on",
+        attributes: { friendly_name: "厨房水浸传感器", device_class: "moisture" },
+      },
+    });
+    assert.equal(flushHostHaStateChanged(app), true, "HA live push stays active during display-off");
+    const leakDev = app.devices.find((d) => d.kind.kind === "sensor");
+    assert.equal(
+      leakDev?.kind.kind === "sensor" && leakDev.kind.safetyObservations?.some((obs) => obs.kind === "leak" && obs.alarming),
+      true,
+    );
+    app.lastCloudRefreshAt = haScheduler.now();
+    haScheduler.advance(60_000);
+    assert.ok(
+      haCenter.recentSafetyAlerts.some((entry) => entry.alert.deviceId === leakDev!.id),
+      "leak alert pushed via HA live event is evaluated while display is off",
+    );
+
+    // System sleep pauses timers and resets/discards HA live push even with leak sensor enabled.
+    const callsBeforeSleep = haRefreshCalls;
+    haWin.dispatch("menumijia:system-sleep");
+    assert.equal(haScheduler.activeTimers, 0);
+    haWin.dispatch("menumijia:ha-state-changed", {
+      entity_id: "binary_sensor.kitchen_leak",
+      new_state: {
+        entity_id: "binary_sensor.kitchen_leak",
+        state: "off",
+        attributes: { friendly_name: "厨房水浸传感器", device_class: "moisture" },
+      },
+    });
+    assert.equal(flushHostHaStateChanged(app), false, "system-sleep resets & discards HA live push");
+    haScheduler.advance(10 * 60_000);
+    assert.equal(haRefreshCalls, callsBeforeSleep);
+
+    app.cloudValuesStale = true;
+    haWin.dispatch("menumijia:system-wake");
+    assert.equal(haScheduler.activeTimers, 2);
+    haScheduler.advance(500);
+    assert.equal(haScheduler.activeTimers, 1);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.ok(haRefreshCalls > callsBeforeSleep, "system-wake refreshes HA and re-seeds snapshot");
+    resetHostHaLivePush(app);
+  });
+
+  it("B1+B2: wires HAHomeSnapshot push with per-entity optimistic lock isolation, dual-source guard, multi-camera doorbell mapping, generation pinning & sleep reset", async () => {
     const rawSnapshot = {
       areas: [{ area_id: "living", name: "客厅" }],
       devices: [
@@ -396,15 +700,31 @@ describe("Slice 5A: Windows sleep/display events, HA real-time push & MiCloud SW
     app.dualSourceEnabledOverride = null;
     await app.refreshHADevices(true);
     window.dispatchEvent(new window.CustomEvent("menumijia:display-power", { detail: { asleep: true } }));
+    window.dispatchEvent(
+      new window.CustomEvent("menumijia:ha-state-changed", {
+        detail: {
+          entity_id: "light.living",
+          new_state: { entity_id: "light.living", state: "on", attributes: { friendly_name: "客厅吸顶灯" } },
+          generation: capturedGen,
+        },
+      }),
+    );
+    assert.equal(
+      flushHostHaStateChanged(app),
+      true,
+      "display-off preserves HA live push cache while Rust WS remains connected",
+    );
     window.dispatchEvent(new window.CustomEvent("menumijia:display-power", { detail: { asleep: false } }));
+    window.dispatchEvent(new window.CustomEvent("menumijia:system-sleep"));
+    window.dispatchEvent(new window.CustomEvent("menumijia:system-wake"));
     assert.equal(
       handleHostHaStateChangedEvent(app, {
         entity_id: "light.living",
-        new_state: { entity_id: "light.living", state: "on", attributes: {} },
+        new_state: { entity_id: "light.living", state: "off", attributes: {} },
         generation: capturedGen,
       }),
       false,
-      "display-off resets live push cache until next snapshot re-seeds",
+      "system-sleep resets live push cache until next snapshot re-seeds",
     );
     resetHostHaLivePush(app);
   });
