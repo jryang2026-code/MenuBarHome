@@ -341,8 +341,10 @@ final class SystemActivityMonitor {
         publishAndFlushResumeIfActive()
     }
 
-    private var transportSuspended: Bool { asleep || waitingForInteractiveWake }
-    private var isSystemActive: Bool { !(transportSuspended || displayAsleep || locked || sessionInactive) }
+    private var transportSuspended: Bool {
+        asleep || waitingForInteractiveWake || displayAsleep || locked || sessionInactive
+    }
+    private var isSystemActive: Bool { !transportSuspended }
 
     private func publishTransportState(systemActive: Bool? = nil) {
         let wakeRestart = !transportSuspended && pendingTransportRestart

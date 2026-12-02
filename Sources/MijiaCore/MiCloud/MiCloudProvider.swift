@@ -970,8 +970,27 @@ public actor MiCloudProvider: HomeProvider {
 
     // MARK: Discovery & Polling
 
+    private func seedTopologyFromCache(for session: MiSession) async -> Bool {
+        guard let cached = topologyCache?.load(for: session), !cached.devices.isEmpty else {
+            return false
+        }
+        devices = cached.devices
+        rooms = cached.rooms
+        manualScenes = cached.manualScenes
+        groupMembersByGroup = cached.groupMembersByGroup
+        lastSavedTopology = cached
+        didSeedLANBindingsFromCache = true
+        reconcileLANEndpoints(devices, seededDiscoveredIPs: cached.discoveredLANIPsByDid)
+        await loadMissingSpecs()
+        return true
+    }
+
     private func discover(_ api: any MiCloudAPI, expectedEpoch: UInt64? = nil) async throws {
         try ensurePollCurrent(expectedEpoch)
+        if devices.isEmpty, !hasLiveTopologyRefresh, let session, await seedTopologyFromCache(for: session) {
+            try ensurePollCurrent(expectedEpoch)
+            emitSnapshot(closesAwayGap: false, markAllTelemetryStale: true)
+        }
         if !devices.isEmpty && !isCloudAllowed {
             return
         }
@@ -1006,18 +1025,7 @@ public actor MiCloudProvider: HomeProvider {
             throw MiCloudError.sessionExpired
         } catch {
             try ensurePollCurrent(expectedEpoch)
-            if devices.isEmpty,
-               localClient != nil,
-               let session,
-               let cached = topologyCache?.load(for: session),
-               !cached.devices.isEmpty {
-                devices = cached.devices
-                rooms = cached.rooms
-                groupMembersByGroup = cached.groupMembersByGroup
-                lastSavedTopology = cached
-                didSeedLANBindingsFromCache = true
-                reconcileLANEndpoints(devices, seededDiscoveredIPs: cached.discoveredLANIPsByDid)
-                await loadMissingSpecs()
+            if devices.isEmpty, localClient != nil, let session, await seedTopologyFromCache(for: session) {
                 try ensurePollCurrent(expectedEpoch)
                 scheduleCloudBackoff(for: error)
                 return
@@ -1868,85 +1876,120 @@ public actor MiCloudProvider: HomeProvider {
         return nil
     }
 
+    private static let maxDoorbellPollConcurrency = 4
+
+    private struct DoorbellPollJob: Sendable {
+        let index: Int
+        let did, miotDid, eventKey, trackerKey: String
+        let siid, eiid: Int
+        let baseline: Date?
+        let querySince, currentNow: Date
+    }
+
     private func pollDoorbellEvents(_ api: any MiCloudAPI, scopedDevices: [MiDeviceRecord]) async throws {
         var seenTrackerKeys: Set<String> = []
+        var jobs: [DoorbellPollJob] = []
         for record in scopedDevices where record.isOnline {
-            guard let spec = specsByModel[record.model],
-                  let target = Self.doorbellEventTarget(for: spec) else { continue }
+            guard let spec = specsByModel[record.model], let target = Self.doorbellEventTarget(for: spec) else { continue }
             let eventKey = "\(target.siid).\(target.eiid)"
             let trackerKey = "\(record.miotDid)#\(eventKey)"
             guard seenTrackerKeys.insert(trackerKey).inserted else { continue }
-
             let currentNow = now()
+            let baseline = doorbellBaselineTime[trackerKey]
+            let querySince = baseline.map { (lastDoorbellTimestamp[trackerKey] ?? $0).addingTimeInterval(-1) }
+                ?? currentNow.addingTimeInterval(-3600)
+            jobs.append(DoorbellPollJob(
+                index: jobs.count, did: record.did, miotDid: record.miotDid, eventKey: eventKey,
+                trackerKey: trackerKey, siid: target.siid, eiid: target.eiid, baseline: baseline,
+                querySince: querySince, currentNow: currentNow
+            ))
+        }
+
+        if !jobs.isEmpty {
+            if isSessionRejected { throw MiCloudError.sessionExpired }
+            let outcomes: [(DoorbellPollJob, Result<Date?, any Error>)]
             do {
-                if let baseline = doorbellBaselineTime[trackerKey] {
-                    let querySince = (lastDoorbellTimestamp[trackerKey] ?? baseline).addingTimeInterval(-1)
-                    let latest = try await performCloudCall {
-                        try await api.doorbellLatestEventTimestamp(
-                            did: record.miotDid,
-                            eventKey: eventKey,
-                            since: querySince,
-                            now: currentNow
-                        )
+                outcomes = try await withThrowingTaskGroup(of: (DoorbellPollJob, Result<Date?, any Error>).self) { group in
+                    var next = 0
+                    func enqueue() {
+                        guard next < jobs.count else { return }
+                        let job = jobs[next]; next += 1
+                        group.addTask { try await Self.fetchDoorbellEvent(api: api, job: job) }
                     }
-                    doorbellBaselineTime[trackerKey] = currentNow
-                    if let latest {
-                        let isNewRing: Bool
-                        if let previous = lastDoorbellTimestamp[trackerKey] {
-                            isNewRing = latest > previous
-                        } else {
-                            isNewRing = latest > baseline
-                        }
-                        if isNewRing {
-                            lastDoorbellTimestamp[trackerKey] = latest
-                            let ring = DoorbellRing(
-                                deviceId: record.did,
-                                entityId: "miot-event:\(record.miotDid):\(target.siid):\(target.eiid)",
-                                firedAt: Self.iso8601String(from: latest)
-                            )
-                            continuation?.yield(.doorbellRang(ring))
-                        }
+                    for _ in 0..<min(Self.maxDoorbellPollConcurrency, jobs.count) { enqueue() }
+                    var collected = Array<(DoorbellPollJob, Result<Date?, any Error>)?>(repeating: nil, count: jobs.count)
+                    while let pair = try await group.next() {
+                        collected[pair.0.index] = pair
+                        enqueue()
                     }
-                } else {
-                    let initialSince = currentNow.addingTimeInterval(-3600)
-                    let latest = try await performCloudCall {
-                        try await api.doorbellLatestEventTimestamp(
-                            did: record.miotDid,
-                            eventKey: eventKey,
-                            since: initialSince,
-                            now: currentNow
-                        )
-                    }
-                    if let latest {
-                        lastDoorbellTimestamp[trackerKey] = latest
-                    }
-                    doorbellBaselineTime[trackerKey] = currentNow
+                    return collected.compactMap { $0 }
                 }
-            } catch is CancellationError {
-                throw CancellationError()
             } catch MiCloudError.sessionExpired {
+                guard !Task.isCancelled && !isShutDown else { throw CancellationError() }
+                if let rejected = session ?? currentSession() { latchRejection(rejected) }
                 throw MiCloudError.sessionExpired
-            } catch {
-                logger.notice("Doorbell event query failed for \(record.miotDid, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+
+            for (job, outcome) in outcomes {
+                switch outcome {
+                case .success(let latest):
+                    if let baseline = job.baseline {
+                        doorbellBaselineTime[job.trackerKey] = job.currentNow
+                        if let latest, latest > (lastDoorbellTimestamp[job.trackerKey] ?? baseline) {
+                            lastDoorbellTimestamp[job.trackerKey] = latest
+                            continuation?.yield(.doorbellRang(DoorbellRing(
+                                deviceId: job.did,
+                                entityId: "miot-event:\(job.miotDid):\(job.siid):\(job.eiid)",
+                                firedAt: Self.iso8601String(from: latest)
+                            )))
+                        }
+                    } else {
+                        if let latest { lastDoorbellTimestamp[job.trackerKey] = latest }
+                        doorbellBaselineTime[job.trackerKey] = job.currentNow
+                    }
+                case .failure(let error):
+                    logger.notice("Doorbell event query failed for \(job.miotDid, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
         // A doorbell a closed type stopped polling keeps no baseline: otherwise a press that happened
         // while it was off replays as a fresh ring on the first poll after it comes back. The next
         // query after pruning establishes a new baseline instead.
         let polledDids = Set(scopedDevices.map(\.miotDid))
-        let departed = doorbellBaselineTime.keys.filter {
-            !polledDids.contains($0.split(separator: "#").first.map(String.init) ?? "")
-        }
-        for key in departed {
+        for key in doorbellBaselineTime.keys where !polledDids.contains(key.split(separator: "#").first.map(String.init) ?? "") {
             doorbellBaselineTime.removeValue(forKey: key)
             lastDoorbellTimestamp.removeValue(forKey: key)
         }
     }
 
-    private static func iso8601String(from date: Date) -> String {
+    private static func fetchDoorbellEvent(
+        api: any MiCloudAPI, job: DoorbellPollJob
+    ) async throws -> (DoorbellPollJob, Result<Date?, any Error>) {
+        do {
+            let latest = try await api.doorbellLatestEventTimestamp(
+                did: job.miotDid, eventKey: job.eventKey, since: job.querySince, now: job.currentNow
+            )
+            return (job, .success(latest))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MiCloudError.sessionExpired {
+            throw MiCloudError.sessionExpired
+        } catch {
+            return (job, .failure(error))
+        }
+    }
+
+    private static let iso8601FormatterLock = NSLock()
+    nonisolated(unsafe) private static let iso8601Formatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func iso8601String(from date: Date) -> String {
+        iso8601FormatterLock.withLock {
+            iso8601Formatter.string(from: date)
+        }
     }
 
     /// Successful reads replace cached values. A requested `door-state` that this round did not
@@ -2050,7 +2093,7 @@ public actor MiCloudProvider: HomeProvider {
         }
     }
 
-    private func emitSnapshot(closesAwayGap: Bool = true) {
+    private func emitSnapshot(closesAwayGap: Bool = true, markAllTelemetryStale: Bool = false) {
         let (visibleDevices, visibleRooms) = scopedDevicesAndRooms()
         let cloudBackingOff = cloudRetryNotBefore != nil
         var home = MiotSynthesizer.synthesize(
@@ -2109,10 +2152,8 @@ public actor MiCloudProvider: HomeProvider {
                 consecutiveFailures: health?.consecutiveFailures ?? 0,
                 usedBroadcastRecovery: lanBindingsByDid[primaryMiotDid]?.usedBroadcastRecovery ?? false
             )
-            if cloudBackingOff {
-                if !candidateDids.contains(where: { lanSucceededDids.contains($0) }) {
-                    home.devices[i].telemetryStale = true
-                }
+            if markAllTelemetryStale || (cloudBackingOff && !candidateDids.contains(where: { lanSucceededDids.contains($0) })) {
+                home.devices[i].telemetryStale = true
             }
             guard case .light(var spec) = home.devices[i].kind,
                   home.devices[i].id.hasPrefix("group.") || effectsUnsupported.contains(home.devices[i].id) else { continue }

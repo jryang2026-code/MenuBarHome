@@ -861,13 +861,46 @@ public struct UpdateSystemDriver: Sendable {
     fi
     """
 
-    private struct ProcessOutput: Sendable {
+    struct ProcessOutput: Sendable {
         let exitCode: Int32
         let stdout: Data
         let stderr: String
     }
 
-    private static func runProcess(
+    private final class ProcessExitWaiter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var hasExited = false
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        func markExited() {
+            let pending: CheckedContinuation<Void, Never>? = lock.withLock {
+                guard !hasExited else { return nil }
+                hasExited = true
+                let waiter = continuation
+                continuation = nil
+                return waiter
+            }
+            pending?.resume()
+        }
+
+        func wait(for process: Process) async {
+            await withCheckedContinuation { cont in
+                let resumeNow: Bool = lock.withLock {
+                    if hasExited || !process.isRunning {
+                        hasExited = true
+                        return true
+                    }
+                    continuation = cont
+                    return false
+                }
+                if resumeNow {
+                    cont.resume()
+                }
+            }
+        }
+    }
+
+    static func runProcess(
         executable: String,
         arguments: [String],
         terminateOnCancel: Bool = true
@@ -879,14 +912,24 @@ public struct UpdateSystemDriver: Sendable {
         let errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
+        let exitWaiter = ProcessExitWaiter()
+        process.terminationHandler = { _ in
+            exitWaiter.markExited()
+        }
 
         return try await withTaskCancellationHandler {
             if terminateOnCancel {
                 try Task.checkCancellation()
             }
-            try process.run()
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                throw error
+            }
             if terminateOnCancel && Task.isCancelled {
                 process.terminate()
+                await exitWaiter.wait(for: process)
                 throw CancellationError()
             }
             let outReadHandle = outPipe.fileHandleForReading
@@ -902,15 +945,7 @@ public struct UpdateSystemDriver: Sendable {
             }
             let stdout = await outTask.value
             let stderrData = await errTask.value
-            #if os(macOS)
-            while process.isRunning {
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-            #else
-            await Task.detached(priority: .userInitiated) {
-                process.waitUntilExit()
-            }.value
-            #endif
+            await exitWaiter.wait(for: process)
             if terminateOnCancel {
                 try Task.checkCancellation()
             }

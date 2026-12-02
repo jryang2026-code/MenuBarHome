@@ -116,22 +116,30 @@ final class MiCloudRateLimiter: @unchecked Sendable {
         }
     }
 
+    private final class HTTPDateParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private let formatters: [DateFormatter] = [
+            "EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy",
+        ].map {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = $0
+            return f
+        }
+
+        func parse(_ value: String) -> Date? {
+            lock.withLock { formatters.lazy.compactMap { $0.date(from: value) }.first }
+        }
+    }
+
+    private static let httpDateParser = HTTPDateParser()
+
     private static func retryAfterDelay(_ raw: String?, now: Date) -> TimeInterval? {
         guard let value = raw?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
         if value.utf8.allSatisfy({ (48...57).contains($0) }) {
             guard let seconds = TimeInterval(value), seconds.isFinite else { return nil }
             return seconds
         }
-
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy"] {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: value) {
-                return max(0, date.timeIntervalSince(now))
-            }
-        }
-        return nil
+        guard let date = httpDateParser.parse(value) else { return nil }
+        return max(0, date.timeIntervalSince(now))
     }
 }

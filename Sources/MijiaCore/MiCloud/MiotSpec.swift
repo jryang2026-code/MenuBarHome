@@ -256,6 +256,9 @@ public actor MiotSpecStore: MiotSpecSource {
     /// Versioned like the index cache so an older payload cannot poison a newer schema.
     private static let multiLanguageCacheVersion = 1
 
+    public static let defaultMaxCachedTranslations = 64
+    private static let maxResolvedModelsCacheSize = 512
+
     private let logger = Logger(subsystem: "com.jryang1997.MenuBarMijia", category: "MiotSpec")
     private let transport: any MiHTTPTransport
     private let cacheDirectory: URL
@@ -266,13 +269,21 @@ public actor MiotSpecStore: MiotSpecSource {
     private let patches: MiotSpecPatches
     private let now: @Sendable () -> Date
     private let jitterRandom: @Sendable () -> Double
+    private let indexRetentionDuration: Duration
+    private let maxCachedTranslations: Int
 
     private var typeByModel: [String: String]?
+    private var resolvedTypeByModel: [String: String] = [:]
+    private var indexEvictionTask: Task<Void, Never>?
     private var indexTask: Task<([String: String], Bool), any Error>?
     private var specByType: [String: MiotDeviceSpec] = [:]
     private var translationsByType: [String: MiotSpecMultiLanguage] = [:]
-    private var translationTasksByType: [String: Task<Void, Never>] = [:]
+    private var translationAccessOrder: [String] = []
+    private var translationTasksByType: [String: (UUID, Task<Void, Never>)] = [:]
     private var jitteredTTLByKey: [String: TimeInterval] = [:]
+
+    var hasRetainedTypeIndexForTesting: Bool { typeByModel != nil }
+    var cachedTranslationCountForTesting: Int { translationsByType.count }
 
     public static var defaultCacheDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -288,7 +299,9 @@ public actor MiotSpecStore: MiotSpecSource {
         mirrorBaseURLs: [URL] = MiotSpecStore.defaultMirrorBaseURLs,
         patches: MiotSpecPatches = .shared,
         now: @escaping @Sendable () -> Date = { Date() },
-        jitterRandom: @escaping @Sendable () -> Double = { Double.random(in: -1.0...1.0) }
+        jitterRandom: @escaping @Sendable () -> Double = { Double.random(in: -1.0...1.0) },
+        indexRetentionDuration: Duration = .seconds(30),
+        maxCachedTranslations: Int = MiotSpecStore.defaultMaxCachedTranslations
     ) {
         self.transport = transport
         self.cacheDirectory = cacheDirectory
@@ -299,13 +312,21 @@ public actor MiotSpecStore: MiotSpecSource {
         self.patches = patches
         self.now = now
         self.jitterRandom = jitterRandom
+        self.indexRetentionDuration = max(.zero, indexRetentionDuration)
+        self.maxCachedTranslations = max(1, maxCachedTranslations)
     }
 
     public func spec(model: String, specType: String?) async throws -> MiotDeviceSpec? {
         let type: String
         if let specType, !specType.isEmpty {
             type = specType
+        } else if let cached = resolvedTypeByModel[model] {
+            type = cached
         } else if let found = try await typeIndex()[model] {
+            if resolvedTypeByModel.count >= Self.maxResolvedModelsCacheSize {
+                resolvedTypeByModel.removeAll(keepingCapacity: true)
+            }
+            resolvedTypeByModel[model] = found
             type = found
         } else {
             return localizedFallbackSpec(model: model)
@@ -317,8 +338,12 @@ public actor MiotSpecStore: MiotSpecSource {
     }
 
     private func localized(_ spec: MiotDeviceSpec, type: String, model: String) -> MiotDeviceSpec {
+        if translationsByType[type] == nil {
+            loadCachedMultiLanguage(type: type, allowStale: false)
+        }
         let translated: MiotDeviceSpec
         if let translations = translationsByType[type] {
+            touchTranslationAccessOrder(type)
             translated = MiotSpecLocalization.apply(
                 to: spec, translations: translations, language: L10n.currentLanguage
             )
@@ -355,17 +380,41 @@ public actor MiotSpecStore: MiotSpecSource {
     }
 
     private func typeIndex() async throws -> [String: String] {
-        if let typeByModel { return typeByModel }
+        if let typeByModel {
+            scheduleTypeIndexEviction()
+            return typeByModel
+        }
         // Actor reentrancy: concurrent spec lookups would otherwise each download the 2 MB index.
         if let indexTask { return try await indexTask.value.0 }
         let task = Task { try await self.loadTypeIndex() }
         indexTask = task
         defer { indexTask = nil }
         let (index, isFresh) = try await task.value
-        if isFresh {
+        if isFresh, indexRetentionDuration > .zero {
             typeByModel = index
+            scheduleTypeIndexEviction()
         }
         return index
+    }
+
+    private func scheduleTypeIndexEviction() {
+        indexEvictionTask?.cancel()
+        guard indexRetentionDuration > .zero else {
+            typeByModel = nil
+            indexEvictionTask = nil
+            return
+        }
+        let retention = indexRetentionDuration
+        indexEvictionTask = Task { [weak self] in
+            try? await Task.sleep(for: retention)
+            guard !Task.isCancelled else { return }
+            await self?.clearRetainedTypeIndex()
+        }
+    }
+
+    private func clearRetainedTypeIndex() {
+        typeByModel = nil
+        indexEvictionTask = nil
     }
 
     private func loadTypeIndex() async throws -> ([String: String], Bool) {
@@ -512,13 +561,35 @@ public actor MiotSpecStore: MiotSpecSource {
         "__multilanguage_v\(Self.multiLanguageCacheVersion)__:\(type)"
     }
 
+    private func storeTranslation(_ document: MiotSpecMultiLanguage, for type: String) {
+        translationsByType[type] = document
+        touchTranslationAccessOrder(type)
+        while translationsByType.count > maxCachedTranslations, !translationAccessOrder.isEmpty {
+            let evicted = translationAccessOrder.removeFirst()
+            if evicted != type {
+                translationsByType.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    private func touchTranslationAccessOrder(_ type: String) {
+        if let existing = translationAccessOrder.firstIndex(of: type) {
+            translationAccessOrder.remove(at: existing)
+        }
+        translationAccessOrder.append(type)
+    }
+
     private func startMultiLanguageRefresh(type: String) {
-        translationTasksByType[type] = Task { await self.refreshMultiLanguage(type: type) }
+        let token = UUID()
+        let task = Task<Void, Never> { [weak self] in
+            await self?.refreshMultiLanguage(type: type, token: token)
+        }
+        translationTasksByType[type] = (token, task)
     }
 
     /// Test hook: lets a spec resolve without waiting on the optional translation, then await it.
     internal func waitForMultiLanguageRefresh(type: String) async {
-        await translationTasksByType[type]?.value
+        await translationTasksByType[type]?.1.value
     }
 
     private func loadCachedMultiLanguage(type: String, allowStale: Bool) {
@@ -528,17 +599,22 @@ public actor MiotSpecStore: MiotSpecSource {
         if allowStale || isFreshCacheFile(
             file, cacheKey: multiLanguageCacheKey(for: type), baseMaxAge: specMaxAge
         ) {
-            translationsByType[type] = cached
+            storeTranslation(cached, for: type)
         }
     }
 
     /// Official translations are best effort: a failed fetch leaves the raw spec untouched.
-    private func refreshMultiLanguage(type: String) async {
+    private func refreshMultiLanguage(type: String, token: UUID) async {
+        defer {
+            if translationTasksByType[type]?.0 == token {
+                translationTasksByType.removeValue(forKey: type)
+            }
+        }
         let file = multiLanguageCacheFile(type: type)
         let key = multiLanguageCacheKey(for: type)
         if let cached = cachedMultiLanguage(type: type),
            isFreshCacheFile(file, cacheKey: key, baseMaxAge: specMaxAge) {
-            translationsByType[type] = cached
+            storeTranslation(cached, for: type)
             return
         }
         do {
@@ -550,7 +626,7 @@ public actor MiotSpecStore: MiotSpecSource {
             }
             let document = try JSONDecoder().decode(MiotSpecMultiLanguage.self, from: payload)
             writeCache(payload, to: file)
-            translationsByType[type] = document
+            storeTranslation(document, for: type)
         } catch is CancellationError {
             // Do not discard an otherwise usable spec just because translation was cancelled.
             loadCachedMultiLanguage(type: type, allowStale: true)

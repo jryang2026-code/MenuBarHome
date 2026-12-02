@@ -29,10 +29,15 @@ extension HomeStore {
     }
 
     /// An enabled alert is read out of the polled snapshots, so the poll cannot slow down for being
-    /// idle. Off when the alerts are off, or when every alert kind is.
+    /// idle while an active safety sensor relies on it. Off when alerts are off, every alert kind
+    /// is off, or the loaded home contains no sensor matching an enabled safety alert kind.
     public var safetyAlertsRelyOnPolling: Bool {
         guard enableSafetyAlerts else { return false }
-        return SensorAlertKind.allCases.contains { isSensorAlertEnabled($0) }
+        guard SensorAlertKind.allCases.contains(where: { isSensorAlertEnabled($0) }) else { return false }
+        guard !devices.isEmpty else { return true }
+        return devices.contains { device in
+            device.safetyObservations.contains { isSensorAlertEnabled($0.kind) }
+        }
     }
 
     public func nextSafetyAlertCheck(now: Date) -> Date? {
@@ -58,6 +63,7 @@ extension HomeStore {
         // Every evaluation advances `SafetyMonitor` session state (`longRunAlertedForSession`,
         // cooldowns), so both snapshots and scheduled checks record here.
         recordSafetyAlerts(alerts, now: now)
+        refreshPollingContext()
         return alerts
     }
 

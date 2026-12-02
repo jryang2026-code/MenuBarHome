@@ -257,6 +257,7 @@ public actor MiCloudClient: MiCloudAPI {
     private let onHTTP426TransitionLog: (@Sendable (String) -> Void)?
     @TaskLocal static var isBackgroundWrite = false
     public static let propChunkSize = 100
+    private static let maxPropChunkConcurrency = 3
     private static let emptyHistoryCooldown: TimeInterval = 300
     private var resolvedHistoryRouteByMetric: [String: HistoryRoute] = [:]
     private var emptyHistoryRetryAfterByMetric: [String: Date] = [:]
@@ -405,8 +406,13 @@ public actor MiCloudClient: MiCloudAPI {
     /// Records ONLY the status code plus either the numeric JSON `code` field (when the body is a
     /// JSON object with a numeric `code`) or the body byte length — never body/message text,
     /// cookies, tokens, user ids, or request fields.
+    static func startsWithJSONObjectByte(_ data: Data) -> Bool {
+        data.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) == 0x7B
+    }
+
     static func formatHTTP426DiagnosticLog(statusCode: Int, body: Data) -> String {
-        if let decoded = try? JSONDecoder().decode(JSONValue.self, from: body),
+        if startsWithJSONObjectByte(body),
+           let decoded = try? JSONDecoder().decode(JSONValue.self, from: body),
            case .object(let dict) = decoded,
            case .number(let rawCode)? = dict["code"],
            rawCode.isFinite {
@@ -423,7 +429,9 @@ public actor MiCloudClient: MiCloudAPI {
         // Errors come back as plain JSON; successes are base64(RC4(json)). A plain object is never a
         // success payload, so it must carry an explicit verdict: either an integer `code`, or a
         // message that names the real reason (#76, #67).
-        if let plain = try? JSONDecoder().decode(JSONValue.self, from: body), case .object = plain {
+        if startsWithJSONObjectByte(body),
+           let plain = try? JSONDecoder().decode(JSONValue.self, from: body),
+           case .object = plain {
             if let code = plain["code"]?.intValue {
                 if code != 0 { return try unwrapResult(plain) }
                 // `{"code":0}` without the encrypted body is not a payload this client can use.
@@ -910,18 +918,38 @@ public actor MiCloudClient: MiCloudAPI {
     }
 
     public func getProps(_ keys: [MiotPropKey]) async throws -> [MiotPropKey: JSONValue] {
-        var values: [MiotPropKey: JSONValue] = [:]
-        var start = 0
-        while start < keys.count {
-            let chunk = keys[start..<min(start + Self.propChunkSize, keys.count)]
-            start += Self.propChunkSize
-            let params: [JSONValue] = chunk.map {
-                .object(["did": .string($0.did), "siid": .number(Double($0.siid)), "piid": .number(Double($0.piid))])
-            }
-            let result = try await request("miotspec/prop/get", data: .object(["params": .array(params)]))
-            values.merge(Self.parsePropValues(result)) { _, new in new }
+        guard !keys.isEmpty else { return [:] }
+        let chunks = stride(from: 0, to: keys.count, by: Self.propChunkSize).map {
+            Array(keys[$0..<min($0 + Self.propChunkSize, keys.count)])
         }
-        return values
+        if chunks.count == 1 { return try await fetchPropChunk(chunks[0]) }
+        let ordered = try await withThrowingTaskGroup(of: (Int, [MiotPropKey: JSONValue]).self) { group in
+            var next = 0
+            func enqueue() {
+                guard next < chunks.count else { return }
+                let idx = next; let chunk = chunks[idx]; next += 1
+                group.addTask {
+                    let chunkValues = try await self.fetchPropChunk(chunk)
+                    return (idx, chunkValues)
+                }
+            }
+            for _ in 0..<min(Self.maxPropChunkConcurrency, chunks.count) { enqueue() }
+            var results = Array<[MiotPropKey: JSONValue]?>(repeating: nil, count: chunks.count)
+            while let (idx, chunkValues) = try await group.next() {
+                results[idx] = chunkValues
+                enqueue()
+            }
+            return results
+        }
+        return ordered.compactMap { $0 }.reduce(into: [:]) { $0.merge($1) { _, new in new } }
+    }
+
+    private func fetchPropChunk(_ chunk: [MiotPropKey]) async throws -> [MiotPropKey: JSONValue] {
+        let params: [JSONValue] = chunk.map {
+            .object(["did": .string($0.did), "siid": .number(Double($0.siid)), "piid": .number(Double($0.piid))])
+        }
+        let result = try await request("miotspec/prop/get", data: .object(["params": .array(params)]))
+        return Self.parsePropValues(result)
     }
 
     static func parsePropValues(_ result: JSONValue) -> [MiotPropKey: JSONValue] {
