@@ -228,8 +228,6 @@ extension ClassicControlCenterPanel {
         let offlineDevices: [SmartDevice]
     }
 
-    /// Computes both the prioritized online sections and the offline partition in a single
-    /// `PanelDeviceOrganizer.partition` pass so `classicDeviceLayoutState` never re-partitions.
     func buildPartitionedPageSections() -> PartitionedPageSections {
         let order = currentOrder
         if isEditingLayout {
@@ -299,8 +297,6 @@ extension ClassicControlCenterPanel {
         return PartitionedPageSections(sections: sections, offlineDevices: partition.offline)
     }
 
-    /// "All": 常用 + habit-frequent first, then remaining online devices ranked
-    /// by habit & active state. Offline/unpowered devices sink into the bottom drawer outside edit mode.
     var pageSections: [PageSection] {
         buildPartitionedPageSections().sections
     }

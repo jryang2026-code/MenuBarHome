@@ -154,7 +154,7 @@ CODE_ANCHORS = (
         "id": "url-scheme",
         "macos": {
             "path": "Sources/MenuBarMijiaApp/MenuBarMijiaApp.swift",
-            "symbol": "onOpenURL",
+            "symbol": "URLCommandHandler.shared.enqueue",
         },
         "windows": {
             "path": "windows/src/core/appUrlCommand.ts",

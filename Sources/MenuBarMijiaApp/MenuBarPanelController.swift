@@ -112,7 +112,6 @@ final class MenuBarPanelController: NSObject {
     var warmUnloadScheduler: (TimeInterval, DispatchWorkItem) -> Void = { delay, work in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
-    /// Returns freed heap pages to macOS after releasing the SwiftUI hosting tree; injectable for tests.
     var reclaimMemory: () -> Void = {
         _ = malloc_zone_pressure_relief(nil, 0)
     }

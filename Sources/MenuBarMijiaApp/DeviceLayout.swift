@@ -3,9 +3,6 @@ import AppKit
 import MijiaCore
 import os
 
-/// Small bounded thread-safe cache keyed on the raw JSON string stored in `UserDefaults` /
-/// `@AppStorage`, eliminating repeated `JSONDecoder` allocations during SwiftUI `body` passes
-/// and search keystrokes while invalidating automatically whenever the raw string changes.
 final class RawJSONDecodeCache<Value: Sendable>: Sendable {
     private struct State: Sendable {
         var entries: [String: Value] = [:]

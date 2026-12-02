@@ -68,19 +68,13 @@ extension EnvironmentValues {
     }
 }
 
-/// AppKit-owned, lazily created window controller for Settings.
-///
-/// Hosting `SettingsWindowView` inside an on-demand `NSWindowController` avoids booting SwiftUI's
-/// `App`/`Settings` scene runtime at launch and tears down the `NSHostingView` on close so the
-/// Settings view graph does not stay resident in idle memory.
 @MainActor
-final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+final class SettingsWindowController: NSWindowController {
     static let defaultContentSize = NSSize(width: 820, height: 660)
     static let minimumContentSize = NSSize(width: 740, height: 560)
     static let defaultFrameAutosaveName = "MenuBarHomeSettingsWindow"
 
     private let onDidClose: @MainActor () -> Void
-    nonisolated(unsafe) private var willCloseObserver: NSObjectProtocol?
     private var didTearDown = false
 
     init(
@@ -103,16 +97,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.appearance = appearance
 
-        super.init(window: window)
-        // Assign the controller as delegate before installing the SwiftUI hosting view so
-        // `WindowCloseGuard` wraps this delegate instead of being overwritten by it (§17).
-        window.delegate = self
-
         let hosting = NSHostingView(rootView: rootView)
         hosting.sizingOptions = [.minSize]
         hosting.frame = NSRect(origin: .zero, size: Self.defaultContentSize)
         hosting.autoresizingMask = [.width, .height]
         window.contentView = hosting
+
+        super.init(window: window)
 
         if let frameAutosaveName {
             if !window.setFrameUsingName(frameAutosaveName) {
@@ -123,17 +114,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             window.center()
         }
 
-        // Observe `willCloseNotification` alongside `NSWindowDelegate` so teardown still fires
-        // even while `WindowCloseGuard` wraps `window.delegate`.
-        willCloseObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: window,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.tearDownIfNeeded()
-            }
-        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: window
+        )
     }
 
     @available(*, unavailable)
@@ -141,40 +127,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        if let willCloseObserver {
-            NotificationCenter.default.removeObserver(willCloseObserver)
-        }
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        tearDownIfNeeded()
-    }
-
-    private func tearDownIfNeeded() {
+    @objc private func handleWindowWillClose(_ notification: Notification) {
         guard !didTearDown else { return }
         didTearDown = true
-        if let willCloseObserver {
-            NotificationCenter.default.removeObserver(willCloseObserver)
-            self.willCloseObserver = nil
-        }
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
         autoreleasepool {
             window?.contentView = nil
         }
-        window?.delegate = nil
         onDidClose()
     }
 }
 
-/// Opens and manages the single-instance ⌘, Settings window from menu items, local key monitors,
-/// panel controls, URLs, and deep links.
 @Observable
 @MainActor
 final class SettingsWindowOpener: NSObject {
     static let shared = SettingsWindowOpener()
 
-    /// Test seam overriding window creation when a test only verifies routing state.
-    @ObservationIgnored var open: (() -> Void)?
     @ObservationIgnored var presentsActively = true
     @ObservationIgnored var storeProvider: @MainActor () -> HomeStore = { HomeStore.shared }
     @ObservationIgnored var rootViewBuilder: (@MainActor (HomeStore) -> AnyView)?
@@ -207,10 +175,6 @@ final class SettingsWindowOpener: NSObject {
             if let tab {
                 requestedTab = tab
             }
-        }
-        if let open {
-            open()
-            return
         }
         presentSettingsWindow()
     }

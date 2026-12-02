@@ -17,8 +17,6 @@ enum MenuBarMijiaApp {
         }
     }
 
-    /// Standard AppKit menu bar so ⌘, (Settings), ⌘W (Close), ⌘Q (Quit), and ⌘C/V/X/A/Z text
-    /// editing shortcuts work across Settings and panel text fields without a SwiftUI `App` scene.
     static func makeMainMenu(
         settingsTarget: AnyObject = SettingsWindowOpener.shared,
         settingsAction: Selector = #selector(SettingsWindowOpener.openSettingsFromMenu(_:))
@@ -138,8 +136,6 @@ enum ManualControlConfirmationPresenter {
 
 // MARK: - External URL Scheme (#57)
 
-/// `application(_:open:)` is the reliable entry point for custom schemes on a menu-bar app: no panel
-/// exists when a link launches the app, so `.onOpenURL` alone would miss cold-start links.
 @MainActor
 final class MenuBarMijiaAppDelegate: NSObject, NSApplicationDelegate {
     private var didBootstrap = false
@@ -157,8 +153,6 @@ final class MenuBarMijiaAppDelegate: NSObject, NSApplicationDelegate {
         let mainMenu = MenuBarMijiaApp.makeMainMenu()
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = mainMenu.items.last?.submenu
-        // The menu-bar item, its label, tooltip, long press and panel all live in the AppKit
-        // controller now (#56), so there is no `MenuBarExtra` scene left to host.
         HotkeyAndNotificationManager.shared.start(with: sharedStore)
         SystemActivityMonitor.shared.start(with: sharedStore)
         CameraLivePanelController.shared.install(with: sharedStore)
