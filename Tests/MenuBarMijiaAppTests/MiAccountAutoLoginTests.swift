@@ -19,6 +19,9 @@ struct MiAccountAutoLoginTests {
             #expect(!MiAccountSection.shouldAutoStartQRLogin(
                 autoStartsQRLogin: true, homeBackend: backend, miSessionShowsExpired: false
             ))
+            #expect(MiAccountSection.shouldAutoStartQRLogin(
+                autoStartsQRLogin: true, homeBackend: backend, miSessionShowsExpired: false, allowsAnyBackend: true
+            ))
         }
     }
 

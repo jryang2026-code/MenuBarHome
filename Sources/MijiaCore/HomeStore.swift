@@ -522,6 +522,10 @@ public final class HomeStore {
     /// Active step inside the onboarding guide, preserved across panel hide/reopen.
     public var onboardingRoute: OnboardingRoute = .choosePlatform
 
+    /// In-memory HA server URL draft preserved across popover hide/warmUnload during onboarding.
+    /// Never persisted to UserDefaults; tokens are never written to UserDefaults.
+    public var onboardingHAURLDraft: String?
+
     /// Keeps the onboarding guide visible after a first source connects so the user can optionally
     /// add a second platform (dual-source) before entering the dashboard.
     public var isKeepingOnboardingGuideOpenForDualSource: Bool = false
@@ -557,6 +561,7 @@ public final class HomeStore {
         cancelPendingHAOnboardingVerification()
         isKeepingOnboardingGuideOpenForDualSource = false
         onboardingRoute = .choosePlatform
+        onboardingHAURLDraft = nil
         completeOnboarding()
     }
 
