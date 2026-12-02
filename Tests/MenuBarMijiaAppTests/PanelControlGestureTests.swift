@@ -88,6 +88,83 @@ struct PanelControlGestureTests {
         #expect(await provider.executedCommands.isEmpty)
     }
 
+    @Test("Only a release before the hold finishes counts as an early release")
+    func earlyReleaseDetection() {
+        let started = ContinuousClock.now
+        let quick = PanelControlGestureAttempt(startedAt: started)
+        #expect(quick.releasedEarly(at: started + .milliseconds(120), level: .hold))
+        #expect(!quick.releasedEarly(at: started + .milliseconds(650), level: .hold))
+        // A slide has no timer: a long press that never slid far enough still explains itself.
+        #expect(quick.releasedEarly(at: started + .seconds(2), level: .slide))
+        var draggedAway = PanelControlGestureAttempt(startedAt: started)
+        draggedAway.cancel()
+        #expect(!draggedAway.releasedEarly(at: started + .milliseconds(120), level: .hold))
+        #expect(!draggedAway.releasedEarly(at: started + .milliseconds(120), level: .slide))
+        var held = PanelControlGestureAttempt(startedAt: started)
+        _ = held.completeHold(at: started + .milliseconds(650))
+        #expect(!held.releasedEarly(at: started + .milliseconds(120), level: .hold))
+    }
+
+    @Test("A short tap on a guarded plug explains the hold, throttles repeats, and writes nothing")
+    func shortTapShowsHint() async throws {
+        let (store, provider, device) = try await makeStore()
+        store.toastAutoDismissInterval = nil
+        let level = try #require(store.panelConfirmationLevel(for: device, action: .primary))
+        #expect(level == .hold)
+        let started = ContinuousClock.now
+        L10n.$overrideLanguage.withValue(.zhHans) {
+            #expect(store.showPanelReleaseHint(for: device, action: .primary, level: level, now: started))
+        }
+        #expect(store.toastNotice?.message == "按住确认开启 · 插座默认开启防误触")
+        #expect(store.toastNotice?.action == nil)
+        #expect(!store.showPanelReleaseHint(for: device, action: .primary, level: level, now: started + .seconds(1)))
+        #expect(store.showPanelReleaseHint(for: device, action: .primary, level: level, now: started + .seconds(4)))
+        #expect(await provider.executedCommands.isEmpty)
+        // The policy itself is unchanged: the device still needs the hold.
+        #expect(store.panelConfirmationLevel(for: device, action: .primary) == .hold)
+    }
+
+    @Test("Camera and slide hints name the device type and gesture")
+    func hintCopyPerDeviceType() async throws {
+        let (store, _, _) = try await makeStore()
+        let camera = Self.device(.camera(CameraSpec(entityId: "camera.door", isOn: true)))
+        let valve = Self.device(.valve(ValveSpec(entityId: "valve.water", isOpen: false)))
+        L10n.$overrideLanguage.withValue(.zhHans) {
+            #expect(store.panelReleaseHint(for: camera, action: .primary, level: .hold).message
+                == "按住确认关闭 · 摄像机默认开启防误触")
+            #expect(store.panelReleaseHint(for: valve, action: .primary, level: .slide).message
+                == "向右滑动确认开启 · 阀门默认开启防误触")
+        }
+        L10n.$overrideLanguage.withValue(.en) {
+            #expect(store.panelReleaseHint(for: camera, action: .primary, level: .hold).message
+                == "Hold to turn off · cameras are guarded against accidental taps")
+        }
+    }
+
+    @Test("A wall switch hint offers the light mark, which only marks and sends nothing")
+    func wallSwitchHintOffersMark() async throws {
+        let wallSwitch = SmartDevice(
+            id: "switch-1", name: "主卧", roomId: "room", roomName: "Room", model: "lumi.switch.b1lacn02",
+            isOnline: true, kind: .plug(PlugSpec(switchEntityId: "switch.bedroom", isOn: false, powerWritable: true))
+        )
+        let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [wallSwitch], scenes: []))
+        let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
+        try await store.waitForTestSnapshot()
+        store.toastAutoDismissInterval = nil
+        let device = try #require(store.devices.first)
+        let level = try #require(store.panelConfirmationLevel(for: device, action: .primary))
+        L10n.$overrideLanguage.withValue(.zhHans) {
+            store.showPanelReleaseHint(for: device, action: .primary, level: level)
+        }
+        #expect(store.toastNotice?.message == "按住确认开启 · 墙壁开关默认开启防误触")
+        let action = try #require(store.toastNotice?.action)
+        #expect(action.kind == .markSwitchAsLight(deviceId: device.id))
+        ToastNoticeActions.perform(action, store: store)
+        #expect(store.isSwitchMarkedAsLight(device.id))
+        #expect(store.panelConfirmationLevel(for: device, action: .primary) == nil)
+        #expect(await provider.executedCommands.isEmpty)
+    }
+
     @Test("The slide requires 92 percent travel and can complete once")
     func slideThreshold() {
         var slide = PanelControlGestureAttempt(startedAt: .now)

@@ -2598,3 +2598,79 @@ extension HomeStore {
         }
     }
 }
+
+extension HomeStore {
+    /// Taps on the same guarded control inside this window reuse the toast already on screen.
+    static let panelReleaseHintInterval: Duration = .seconds(3)
+
+    /// A guarded control was released before its hold or slide finished. Says how to confirm
+    /// instead of leaving the tap silent. Never sends a write and never changes the policy: the
+    /// level and the set of guarded devices come from `panelConfirmationLevel` unchanged.
+    @discardableResult
+    package func showPanelReleaseHint(
+        for device: SmartDevice,
+        action: PanelControlAction,
+        level: PanelConfirmationLevel,
+        now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        if let last = lastPanelReleaseHint, last.deviceId == device.id,
+           now - last.at < Self.panelReleaseHintInterval {
+            return false
+        }
+        lastPanelReleaseHint = (device.id, now)
+        let hint = panelReleaseHint(for: device, action: action, level: level)
+        showToast(hint.message, action: hint.action)
+        return true
+    }
+
+    package func panelReleaseHint(
+        for device: SmartDevice,
+        action: PanelControlAction,
+        level: PanelConfirmationLevel
+    ) -> (message: String, action: ToastAction?) {
+        var turnsOn: Bool?
+        if case .primary = action, case .power(let isOn)? = primaryPlan(for: device)?.1 {
+            turnsOn = isOn
+        }
+        let gesture: String
+        switch (level, turnsOn) {
+        case (.hold, true?): gesture = L10n.tr("按住确认开启", "Hold to turn on")
+        case (.hold, false?): gesture = L10n.tr("按住确认关闭", "Hold to turn off")
+        case (.hold, nil): gesture = L10n.tr("按住确认", "Hold to confirm")
+        case (.slide, true?): gesture = L10n.tr("向右滑动确认开启", "Slide right to turn on")
+        case (.slide, false?): gesture = L10n.tr("向右滑动确认关闭", "Slide right to turn off")
+        case (.slide, nil): gesture = L10n.tr("向右滑动确认", "Slide right to confirm")
+        }
+        let isWallSwitch = ManualControlPolicy.wallSwitchMayControlLight(device)
+        let reason: String
+        if isWallSwitch {
+            reason = L10n.tr("墙壁开关默认开启防误触", "wall switches are guarded against accidental taps")
+        } else {
+            switch IntentDeviceCategory(device) {
+            case .plug: reason = L10n.tr("插座默认开启防误触", "plugs are guarded against accidental taps")
+            case .camera: reason = L10n.tr("摄像机默认开启防误触", "cameras are guarded against accidental taps")
+            case .heater: reason = L10n.tr("取暖设备默认开启防误触", "heaters are guarded against accidental taps")
+            case .vacuum: reason = L10n.tr("扫地机默认开启防误触", "robot vacuums are guarded against accidental taps")
+            case .valve: reason = L10n.tr("阀门默认开启防误触", "valves are guarded against accidental taps")
+            case .cover: reason = L10n.tr("门窗默认开启防误触", "doors and windows are guarded against accidental taps")
+            default: reason = L10n.tr("高风险设备默认开启防误触", "high-risk devices are guarded against accidental taps")
+            }
+        }
+        var toastAction: ToastAction?
+        if isWallSwitch, case .primary = action {
+            toastAction = ToastAction(
+                title: L10n.tr("设为灯（直接开关）", "Treat as light"),
+                kind: .markSwitchAsLight(deviceId: device.id)
+            )
+        }
+        return ("\(gesture) · \(reason)", toastAction)
+    }
+
+    /// The toast entry for #104's mark. Only marks: the next tap toggles directly, so this never
+    /// sends a write of its own.
+    public func markSwitchAsLightFromToast(_ deviceId: String) {
+        markSwitchAsLight(deviceId)
+        guard isSwitchMarkedAsLight(deviceId) else { return }
+        showToast(L10n.tr("已设为灯，点一下即可直接开关", "Marked as a light. A tap now toggles it directly"))
+    }
+}

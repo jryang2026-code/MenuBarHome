@@ -155,7 +155,7 @@ struct ClassicHoldToConfirmButton: View {
         // VoiceOver cannot long-press easily; give it an explicit, clearly named action instead.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(title))
-        .accessibilityHint(Text(L10n.tr("按住 0.6 秒关闭", "Hold 0.6 seconds to turn off")))
+        .accessibilityHint(Text(L10n.tr("按住确认关闭", "Hold to turn off")))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(named: Text(L10n.tr("关闭这 \(count) 台设备", "Turn off these \(count) devices"))) {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)

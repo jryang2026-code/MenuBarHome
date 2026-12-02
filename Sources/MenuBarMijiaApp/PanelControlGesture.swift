@@ -28,6 +28,18 @@ struct PanelControlGestureAttempt {
         return true
     }
 
+    /// True when the pointer let go before the gesture could finish and nothing else ended the
+    /// attempt (a drag-away cancel or a completed hold or slide marks it finished). A hold past its
+    /// duration is about to complete on its own timer; a slide has no timer, so any unfinished
+    /// release counts.
+    func releasedEarly(at now: ContinuousClock.Instant, level: PanelConfirmationLevel) -> Bool {
+        guard !finished else { return false }
+        switch level {
+        case .hold: return now - startedAt < Self.holdDuration
+        case .slide: return true
+        }
+    }
+
     mutating func completeSlide(progress: CGFloat) -> Bool {
         guard !finished, progress >= Self.slideThreshold else { return false }
         finished = true
@@ -97,7 +109,7 @@ private struct PanelControlGesture: ViewModifier {
 
     private func instruction(_ level: PanelConfirmationLevel) -> String {
         switch level {
-        case .hold: L10n.tr("按住 0.65 秒确认", "Hold for 0.65 seconds to confirm")
+        case .hold: L10n.tr("按住确认", "Hold to confirm")
         case .slide: L10n.tr("向右滑动确认", "Slide right to confirm")
         }
     }
@@ -157,12 +169,12 @@ private struct PanelControlPointerSurface: View {
                         DragGesture(minimumDistance: 0)
                             .updating($pointerDown) { _, down, _ in down = true }
                             .onChanged(updateHold)
-                            .onEnded { _ in reset() }
+                            .onEnded { _ in release() }
                     )
             }
         }
         .onChange(of: pointerDown) { _, down in
-            if !down { reset() }
+            if !down { release() }
         }
         .onChange(of: device.id) { _, _ in cancel() }
         .onChange(of: action) { _, _ in cancel() }
@@ -219,7 +231,7 @@ private struct PanelControlPointerSurface: View {
                     slideProgress = min(1, max(0, value.translation.width / travel))
                     if attempt?.completeSlide(progress: slideProgress) == true { confirm() }
                 }
-                .onEnded { _ in reset() }
+                .onEnded { _ in release() }
         )
     }
 
@@ -268,6 +280,15 @@ private struct PanelControlPointerSurface: View {
             ringProgress = 0
             slideProgress = 0
         }
+    }
+
+    /// A quick click used to end silently. Explain the hold (or slide) instead; a drag-away
+    /// cancel, a completed confirmation or a refused start stays quiet.
+    private func release() {
+        if confirmation != nil, attempt?.releasedEarly(at: .now, level: level) == true {
+            store.showPanelReleaseHint(for: device, action: action, level: level)
+        }
+        reset()
     }
 
     private func reset() {
