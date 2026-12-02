@@ -711,27 +711,24 @@ export async function startUpdateInstall(host: MenuMijiaWindowsApp): Promise<voi
    * unregistering immediately when disabled (Coding Standard #3) and surfacing conflicts.
    */
 export async function applyGlobalHotkey(host: MenuMijiaWindowsApp): Promise<void> {
-    const enabled = host.settings.enableGlobalHotkey;
-    const shortcut = normalizeGlobalShortcut(host.settings.globalHotkey);
-    host.settings.globalHotkey = shortcut;
-    if (!enabled) {
-      host.hotkeyRegistrationError = null;
-    }
-    const invoke = window.__TAURI_INTERNALS__?.invoke;
-    if (!invoke) {
-      host.hotkeyRegistrationError = null;
-      return;
-    }
-    try {
-      await invoke("set_global_shortcut", { enabled, shortcut });
-      host.hotkeyRegistrationError = null;
-    } catch {
-      host.hotkeyRegistrationError = enabled ? t("这个组合已被其他应用占用，换一个再试。") : null;
-    }
-    if (host.activeSheet === "settings") {
-      host.render();
-    }
+  const enabled = host.settings.enableGlobalHotkey;
+  const shortcut = normalizeGlobalShortcut(host.settings.globalHotkey);
+  host.settings.globalHotkey = shortcut;
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return;
+  let activeShortcut: string | null = null;
+  let registrationError: string | null = null;
+  try {
+    const registered = await invoke<unknown>("set_global_shortcut", { enabled, shortcut });
+    if (enabled && typeof registered === "string") activeShortcut = registered;
+  } catch {
+    if (enabled) registrationError = t("这个组合已被其他应用占用，换一个再试。");
   }
+  if (enabled !== host.settings.enableGlobalHotkey || shortcut !== host.settings.globalHotkey) return;
+  host.activeGlobalHotkey = activeShortcut;
+  host.hotkeyRegistrationError = registrationError;
+  if (host.activeSheet !== "none" && !host.onboardingAwaitingCredentials) host.render();
+}
 
 export const RESUME_BURST_DEBOUNCE_MS = 180;
 export const RESUME_MAX_DELAY_MS = 1_000;
