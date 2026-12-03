@@ -11,7 +11,7 @@
 - **电视与媒体播放**：`Sources/MijiaCore/MediaPlayback.swift`、`Sources/MijiaCore/MediaArtworkLoader.swift`
 - **安全边界与凭据**：`Sources/MijiaCore/KeychainAndPrefs.swift`、`Sources/MijiaCore/CredentialVault.swift`、`Sources/MijiaCore/UpgradeCleanup150.swift`、`Sources/MijiaCore/ConnectionRemovalStore.swift`、`Sources/MijiaCore/SafetyMonitor.swift`、`Sources/MijiaCore/DiagnosticsSummary.swift`、`Sources/MijiaCore/ScreenLockPolicy.swift`、`Sources/MijiaCore/ManualControlPolicy.swift`、`Sources/MijiaCore/HotkeyShortcut.swift`
 - **本地口令与 URL 控制**：`Sources/MijiaCore/CommandIntent.swift`、`Sources/MijiaCore/LocalIntentParser.swift`、`Sources/MijiaCore/AssistantEndpoint.swift`、`Sources/MijiaCore/AssistantDiffPreview.swift`、`Sources/MijiaCore/AppURLCommand.swift`、`Sources/MijiaCore/URLControls.swift`、`Sources/MijiaCore/UserHabitMemory.swift`
-- **摄像机与实况**：`Sources/MijiaCore/CameraLiveHandoff.swift`、`Sources/MijiaCore/HAHLSPlaylistPolicy.swift`、`Sources/MijiaCore/MiCamera/`（米家 MISS 密码、帧头与 Annex B 解析，ADR-0027 阶段 0）
+- **摄像机与实况**：`Sources/MijiaCore/CameraLiveHandoff.swift`、`Sources/MijiaCore/HAHLSPlaylistPolicy.swift`、`Sources/MijiaCore/MiCamera/`（米家 MISS 密码、帧头与 Annex B 解析、CS2 分帧与阶段 0 探针状态机，ADR-0027）、`Sources/MenuBarMijiaApp/MiCameraProbe/`（仅开发者可见的探针窗口、CS2 套接字与调试渲染，见 [`phase0-probe.md`](research/2026-12-03-mi-camera-live/phase0-probe.md)）
 - **应用内更新与验签**：`Sources/MijiaCore/UpdateChecker.swift`、`Sources/MijiaCore/UpdateManifest.swift`、`Sources/MijiaCore/UpdateSignature.swift`、`Sources/MijiaCore/UpdateRollout.swift`、`Sources/MijiaCore/UpdateScheduler.swift`
 
 ## macOS 桌面端界面（`Sources/MenuBarMijiaApp/`）

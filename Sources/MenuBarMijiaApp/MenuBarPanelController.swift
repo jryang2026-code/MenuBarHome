@@ -381,6 +381,9 @@ final class MenuBarPanelController: NSObject {
         )
     }
 
+    /// ADR-0027 phase-0 probe entry: Debug builds or the hidden `MiCameraProbe` default only.
+    var showsMiCameraProbe = MiCameraProbeGate.isEnabled()
+
     /// Creates a new menu for each presentation so a runtime language change is reflected at once.
     func makeStatusContextMenu(connectionState: StatusConnectionMenuState? = nil) -> NSMenu {
         let menu = NSMenu()
@@ -457,6 +460,11 @@ final class MenuBarPanelController: NSObject {
         )
         updates.target = self
         menu.addItem(updates)
+        if showsMiCameraProbe {
+            let probe = NSMenuItem(title: "Mi Camera Probe (developer)…", action: #selector(openMiCameraProbeFromStatusMenu(_:)), keyEquivalent: "")
+            probe.target = self
+            menu.addItem(probe)
+        }
         menu.addItem(.separator())
 
         let quit = NSMenuItem(
@@ -629,6 +637,10 @@ final class MenuBarPanelController: NSObject {
 
     @objc func openConnectionSettingsFromStatusMenu(_ sender: Any?) {
         showSettings(.connection)
+    }
+
+    @objc func openMiCameraProbeFromStatusMenu(_ sender: Any?) {
+        MiCameraProbeWindowController.shared.show()
     }
 
     @objc func openUpdatesFromStatusMenu(_ sender: Any?) {

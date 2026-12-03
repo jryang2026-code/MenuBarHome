@@ -171,6 +171,7 @@ struct MenuBarPanelControllerTests {
     @Test("Status context menu has live mode, source status, Settings, updates, and Quit in both languages")
     func statusContextMenuStructureAndLocalization() {
         let controller = MenuBarPanelController()
+        controller.showsMiCameraProbe = false
 
         func verify(language: AppLanguage, titles: [String], connectionTitles: [String]) {
             L10n.$overrideLanguage.withValue(language) {
@@ -304,6 +305,20 @@ struct MenuBarPanelControllerTests {
         }
     }
 
+    @Test("Developer camera probe item appears only when enabled, before the Quit separator")
+    func statusContextMenuMiCameraProbeGate() {
+        let controller = MenuBarPanelController()
+        controller.showsMiCameraProbe = true
+        let menu = controller.makeStatusContextMenu()
+        #expect(menu.items.count == 6)
+        #expect(menu.items[3].action == NSSelectorFromString("openMiCameraProbeFromStatusMenu:"))
+        #expect(menu.items[4].isSeparatorItem)
+        controller.showsMiCameraProbe = false
+        #expect(!controller.makeStatusContextMenu().items.contains { $0.action == NSSelectorFromString("openMiCameraProbeFromStatusMenu:") })
+        // Release builds need the hidden default; Debug builds always show it.
+        #expect(MiCameraProbeGate.isEnabled(UserDefaults(suiteName: "probe-gate-\(UUID())")!) == _isDebugAssertConfiguration())
+    }
+
     @Test("Status context menu routes backends, Settings pages, and Quit to their owners")
     func statusContextMenuActionRouting() throws {
         let controller = MenuBarPanelController()
@@ -363,6 +378,7 @@ struct MenuBarPanelControllerTests {
     @Test("Secondary status-item click presents one menu and suppresses trailing primary events")
     func secondaryStatusItemClickPresentsMenuOnly() {
         let controller = MenuBarPanelController()
+        controller.showsMiCameraProbe = false
         var presentedMenus: [NSMenu] = []
         var toggleCount = 0
         var eventNumber: Int? = 100
