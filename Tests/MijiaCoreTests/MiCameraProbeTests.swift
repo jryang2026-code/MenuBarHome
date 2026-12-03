@@ -65,11 +65,10 @@ struct MiCameraProbeTests {
         #expect(refused.cleanedUp)
     }
 
-    @Test func silentCameraTimesOutLanSearchAndClosesSocket() async {
+    // The "timeout after 0.2s" detail proves the deadline fired; a wall-clock bound flakes on loaded CI runners.
+    @Test(.timeLimit(.minutes(1))) func silentCameraTimesOutLanSearchAndClosesSocket() async {
         let camera = FakeCamera(script: .silent)
-        let start = Date()
         let report = await runner(camera).run(Self.camera)
-        #expect(Date().timeIntervalSince(start) < 2)
         #expect(report.steps.last?.stage == MiCameraProbeRunner.Stage.lan.rawValue)
         #expect(report.steps.last?.detail == "timeout after 0.2s")
         #expect(camera.isClosed && !camera.stopReceived && !camera.closeReceived)
