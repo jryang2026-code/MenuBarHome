@@ -128,7 +128,11 @@ public enum MissCrypto {
     private static func words(_ data: Data) -> [UInt32] {
         let bytes = [UInt8](data)
         return stride(from: 0, to: bytes.count, by: 4).map { index in
-            UInt32(bytes[index]) | UInt32(bytes[index + 1]) << 8 | UInt32(bytes[index + 2]) << 16 | UInt32(bytes[index + 3]) << 24
+            let b0 = UInt32(bytes[index])
+            let b1 = UInt32(bytes[index + 1]) << 8
+            let b2 = UInt32(bytes[index + 2]) << 16
+            let b3 = UInt32(bytes[index + 3]) << 24
+            return b0 | b1 | b2 | b3
         }
     }
 

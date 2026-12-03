@@ -77,6 +77,8 @@ struct MissProtocolTests {
         let cropped = try #require(AnnexB.hevcResolution(sps: hex("420101016000000300b00000030000030078a003c080110753620579245951")))
         #expect(cropped.width == 1918 && cropped.height == 1078)
         #expect(AnnexB.h264Resolution(sps: hex("2764")) == nil)
+        // Malformed SPS asking for ~4.3e9 picture-order cycle entries must fail fast.
+        #expect(AnnexB.h264Resolution(sps: hex("67420000d30000030001fffffffe")) == nil)
         #expect(AnnexB.hevcResolution(sps: hex("4201")) == nil)
     }
 
