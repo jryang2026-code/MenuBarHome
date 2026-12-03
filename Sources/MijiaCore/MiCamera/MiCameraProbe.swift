@@ -183,14 +183,15 @@ public struct MiCameraProbeRunner: Sendable {
         let options = options, cloud = cloud
         let privateKey = Curve25519.KeyAgreement.PrivateKey()
         let publicKey = privateKey.publicKey.rawRepresentation
-        let grant = try await step(.vendor, &report) {
+        let (grant, key) = try await step(.vendor, &report) {
             let grant = try await deadline(options.cloudTimeout) {
                 try await cloud.missGetVendor(camera: camera, appPublicKey: publicKey)
             }
             guard grant.vendor == .cs2 else { throw MiCameraProbeError.notCS2(grant.vendor.name) }
-            return (grant, grant.summary)
+            // Key agreement belongs to this stage so a rejected device key is reported, not swallowed.
+            let key = try MissCrypto.sharedKey(devicePublicKey: grant.devicePublicKey, clientPrivateKey: privateKey)
+            return ((grant, key), grant.summary)
         }
-        let key = try MissCrypto.sharedKey(devicePublicKey: grant.devicePublicKey, clientPrivateKey: privateKey)
         session.key = key
 
         let link = try await step(.lan, &report) {

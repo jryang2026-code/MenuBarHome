@@ -139,7 +139,9 @@ public enum MissProtocol {
     }
 
     public static func authSucceeded(_ reply: Data) -> Bool {
-        reply.range(of: Data(#""result":"success""#.utf8)) != nil
+        let json = reply.prefix { $0 != 0 }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json)) as? [String: Any] else { return false }
+        return object["result"] as? String == "success"
     }
 
     /// Plaintext for the `0x1001` wrapper: big-endian inner command followed by JSON.

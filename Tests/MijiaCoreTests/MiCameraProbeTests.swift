@@ -95,14 +95,16 @@ struct MiCameraProbeTests {
         #expect(!camera.stopReceived && camera.closeReceived && camera.isClosed && report.cleanedUp)
     }
 
-    @Test func cancelDuringStatsStillSendsStopAndCloses() async throws {
+    @Test(.timeLimit(.minutes(1))) func cancelDuringStatsStillSendsStopAndCloses() async throws {
         let camera = FakeCamera()
         var options = Self.options
         options.statsDuration = 30
-        let probe = MiCameraProbeRunner(cloud: camera, options: options) { _ in camera.makeLink() }
+        let sink = StatsGateSink()
+        let probe = MiCameraProbeRunner(cloud: camera, options: options, sink: sink) { _ in camera.makeLink() }
         let task = Task { await probe.run(Self.camera) }
-        while camera.startBody == nil { try await Task.sleep(nanoseconds: 5_000_000) }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // The sink is only fed inside the stats stage, so its first frame proves the runner is there.
+        let entered = await sink.waitForFirstFrame(timeout: 5)
+        try #require(entered, "probe never reached the stats stage")
         task.cancel()
         let report = await task.value
         #expect(report.steps.last?.detail == "cancelled")
@@ -244,5 +246,28 @@ final class FakeCamera: MiCameraProbeCloud, MiCameraLink, @unchecked Sendable {
         let body = CS2.be32(UInt32(record.count)) + record
         let message = Data([0xF1, 0xD0]) + CS2.be16(UInt16(body.count + 4)) + Data([0xD1, channel, 0, 0]) + body
         lock.withLock { inbound.append(message) }
+    }
+}
+
+/// Frame sink whose first render marks entry into the stats stage.
+final class StatsGateSink: MiCameraFrameSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var rendered = false
+
+    func render(codec: MissProtocol.Codec, accessUnit: Data, keyframe: Bool) async -> Bool {
+        lock.withLock { rendered = true }
+        return true
+    }
+
+    func renderFailure() async -> String? { nil }
+    func finish() async -> Bool { true }
+
+    func waitForFirstFrame(timeout: TimeInterval) async -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if lock.withLock({ rendered }) { return true }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return false
     }
 }
