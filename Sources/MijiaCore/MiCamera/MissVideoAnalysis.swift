@@ -66,8 +66,9 @@ public enum AnnexB {
         switch r.ue() {
         case 0: _ = r.ue()
         case 1:
-            _ = r.bits(1); _ = r.se(); _ = r.se()
-            for _ in 0..<(r.ue() ?? 0) { _ = r.se() }
+            _ = r.bits(1)
+            guard r.se() != nil, r.se() != nil, let cycle = r.ue(), cycle <= 255 else { return nil }
+            for _ in 0..<cycle where r.se() == nil { return nil }
         default: break
         }
         _ = r.ue(); _ = r.bits(1)
