@@ -30,3 +30,4 @@
 | [0024](0024-out-of-process-adapter-protocol.md) | 2026-11-24 | 已取代（PR #599） | 1.5.0 移除进程外适配器协议契约、Schema 与门禁，不再推进进程外适配器。 |
 | [0025](0025-mi-lan-push.md) | 2026-11-24 | Proposed | 仅记录 `miIO.sub` 局域网推送的发现与待确认问题，本阶段不实现。 |
 | [0026](0026-tv-and-display-plugin-architecture.md) | 2026-11-26 | 已取代（PR #599） | 1.5.0 移除 `mbh-tv-bridge` 与外接显示器 DDC/CI，仅保留内置 HA / 米家电视正在播放与遥控板。 |
+| [0027](0027-mi-camera-live-in-process.md) | 2026-12-03 | Proposed | 调研米家摄像机局域网实况，建议按机型分阶段启用进程内 MISS/CS2 和系统解码。 |
