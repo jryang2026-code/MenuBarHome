@@ -260,7 +260,7 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
     ensureDrawerLifecycleListeners(host);
     bindLiquidGlassSliders(host.root);
     host.root
-      .querySelectorAll<HTMLElement>(".cc-room-scroll, .cc-kind-scroll, .cc-settings-tabs")
+      .querySelectorAll<HTMLElement>(".cc-room-scroll, .cc-kind-scroll")
       .forEach((track) => {
         track.addEventListener("scroll", () => syncSlidingTabIndicators(track), { passive: true });
       });

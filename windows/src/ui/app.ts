@@ -1672,7 +1672,7 @@ export class MenuMijiaWindowsApp {
       this.groupOwnerByMemberDid = new Map();
       this.selectRoom(null);
       const showCompletion = showOnboardingMiCompletion(this);
-      if (!showCompletion) this.activeSheet = "none";
+      if (!showCompletion) this.activeSheet = this.isStandaloneSettingsWindow ? "settings" : "none";
       this.qrTicket = null;
       this.isPollingQR = false;
       this.qrPhase = "idle";

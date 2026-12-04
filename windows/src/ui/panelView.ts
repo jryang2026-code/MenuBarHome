@@ -125,7 +125,6 @@ export function syncStatusSubtitleDom(host: MenuMijiaWindowsApp, subtitle: HTMLE
 }
 
 export function renderPanel(host: MenuMijiaWindowsApp): void {
-  syncSensorHistoryHost(host);
   const isDemo = host.settings.connectionMode === "demo";
   const scheme = host.effectiveAppearance;
   const quickDrawerExpanded = readPanelQuickDrawerExpanded();
@@ -141,6 +140,19 @@ export function renderPanel(host: MenuMijiaWindowsApp): void {
   ]
     .filter(Boolean)
     .join(" ");
+  if (host.isStandaloneSettingsWindow) {
+    // The standalone Settings window uses a translucent Win11 Mica backdrop; never mount the
+    // main control-center panel behind `.cc-sheet-backdrop` or it bleeds through as ghosting (#676).
+    const standaloneContent = `
+      ${host.activeSheet === "onboarding" ? host.renderOnboardingModal() : host.renderSettingsModal()}
+      ${host.renderPrompt()}`;
+    host.pipeline.patchPopover(host, popoverClass, standaloneContent);
+    host.pipeline.eventScope.rebind(host.root, () => {
+      host.bindEvents();
+    });
+    return;
+  }
+  syncSensorHistoryHost(host);
   const notifStack = renderClassicUnifiedUpperStack(host);
   const allOffButton = host.renderAllOffControl();
   const allOffHelper = allOffButton ? host.allOffHelperText() : "";

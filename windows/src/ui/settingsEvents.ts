@@ -1,5 +1,4 @@
 import { t, tr3 } from "../core/i18n.js";
-import { syncSlidingTabIndicators } from "./reconciler.js";
 import { trText } from "../core/quickActions.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
 import {
@@ -867,5 +866,4 @@ export function showSettingsTab(root: HTMLElement, tab: SettingsTab): void {
   if (paneSubtitle) paneSubtitle.textContent = spec.subtitle();
   const body = root.querySelector<HTMLElement>(".cc-sheet-body");
   if (body) body.scrollTop = 0;
-  syncSlidingTabIndicators(root);
 }

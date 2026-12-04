@@ -497,7 +497,7 @@ function reconcileElementTree(
   }
 }
 
-const SLIDING_TAB_TRACK_SELECTOR = ".cc-room-scroll, .cc-kind-scroll, .cc-settings-tabs";
+const SLIDING_TAB_TRACK_SELECTOR = ".cc-room-scroll, .cc-kind-scroll";
 
 interface SlidingTrackCacheEntry {
   key: string;
@@ -609,7 +609,7 @@ export function syncSlidingTabIndicators(
 }
 
 function preserveSlidingTrackState(existingPopover: Element, desiredPopover: Element): void {
-  for (const sel of [".cc-room-scroll:not(.cc-kind-scroll)", ".cc-kind-scroll", ".cc-settings-tabs"]) {
+  for (const sel of [".cc-room-scroll:not(.cc-kind-scroll)", ".cc-kind-scroll"]) {
     const prevTrack = existingPopover.querySelector<HTMLElement>(sel);
     const nextTrack = desiredPopover.querySelector<HTMLElement>(sel);
     if (!prevTrack || !nextTrack) continue;
@@ -1365,6 +1365,7 @@ export class PanelRenderPipeline {
     readonly renders: Array<{ readonly device: SmartDevice; readonly span: number; readonly index: number; readonly stateKey: string }>;
   } | null {
     if (
+      host.isStandaloneSettingsWindow ||
       host.isEditingLayout ||
       host.activeSheet !== "none" ||
       host.expandedDeviceId !== null ||
@@ -1488,6 +1489,7 @@ export class PanelRenderPipeline {
     next: LayerSnapshot,
   ): boolean {
     if (
+      host.isStandaloneSettingsWindow ||
       !this.hasRenderedOnce ||
       prev.activeSheet !== next.activeSheet ||
       prev.expandedDeviceId !== next.expandedDeviceId ||

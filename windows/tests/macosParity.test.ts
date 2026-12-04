@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
@@ -11,6 +12,7 @@ import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { openSettingsSheet, saveSettings } from "../src/ui/appLifecycle.js";
 import { patchCloudPresentation } from "../src/ui/cloudRefresh.js";
 import { DEFAULT_PANEL_THEME, PANEL_THEMES, normalizePanelTheme } from "../src/ui/panelTheme.js";
+import { syncSlidingTabIndicators } from "../src/ui/reconciler.js";
 import { loadSettings, writeSettingsForStorage } from "../src/ui/settings.js";
 import { getSettingsTabSpec, normalizeSettingsTab, resolveSettingsAnchorTab } from "../src/ui/settingsViews.js";
 import { assertMissing } from "./dom.js";
@@ -609,6 +611,104 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
       delete win.__MENUMIJIA_SETTINGS_TAB__;
       delete win.__MENUMIJIA_SETTINGS_ANCHOR__;
       document.documentElement.classList.remove("is-settings-window");
+    }
+  });
+
+  it("never mounts main panel chrome behind standalone settings (Mica ghosting #676) or injects horizontal tab indicator into vertical settings nav", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    win.__MENUMIJIA_WINDOW_MODE__ = "settings";
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        metadata: { currentWindow: { label: "settings" } },
+        invoke: async (cmd: string) => {
+          if (cmd === "win_theme_state") {
+            return {
+              windowsBuild: 26300,
+              supportsSystemBackdrop: true,
+              appsUseLightTheme: true,
+              systemUsesLightTheme: true,
+              enableTransparency: true,
+              accentDark: null,
+              accentLight: null,
+            };
+          }
+          return null;
+        },
+      },
+      configurable: true,
+    });
+    seedSettings({
+      connectionMode: "xiaomiCloud",
+      cachedXiaomiDevices: [activeLight("mi.light_1", "读书灯")],
+    });
+
+    const assertNoMainPanelDom = () => {
+      assertMissing(document.querySelector(".cc-header"));
+      assertMissing(document.querySelector(".cc-classic-upper-stack"));
+      assertMissing(document.querySelector(".cc-assistant-section"));
+      assertMissing(document.querySelector(".cc-room-bar"));
+      assertMissing(document.querySelector(".cc-kind-bar"));
+      assertMissing(document.querySelector(".cc-home-summary-row"));
+      assertMissing(document.querySelector(".cc-scroll-area"));
+      assertMissing(document.querySelector(".cc-footer"));
+      assertMissing(document.querySelector("[data-tile-id]"));
+    };
+
+    try {
+      app = new MenuMijiaWindowsApp(element("#app"));
+      await setImmediate();
+
+      assert.equal(app.isStandaloneSettingsWindow, true);
+      assert.equal(document.documentElement.dataset.nativeBackdrop, "mica");
+      assert.ok(document.querySelector(".cc-settings-sheet"));
+      assertNoMainPanelDom();
+
+      // Vertical settings nav must never receive the horizontal `.cc-tab-indicator` pill.
+      const nav = element<HTMLElement>(".cc-settings-nav");
+      assert.equal(nav.classList.contains("cc-settings-tabs"), false);
+      syncSlidingTabIndicators(document.body, { force: true });
+      assertMissing(nav.querySelector(".cc-tab-indicator"));
+      assert.equal(nav.hasAttribute("data-sliding-indicator"), false);
+
+      // Switching tabs and re-rendering keeps main panel unmounted and nav free of indicators.
+      element<HTMLButtonElement>('[data-settings-tab="connection"]').click();
+      app.render();
+      assertNoMainPanelDom();
+      assertMissing(element(".cc-settings-nav").querySelector(".cc-tab-indicator"));
+
+      // Reopening onboarding from standalone settings and pressing Esc returns to settings cleanly.
+      element<HTMLButtonElement>('[data-settings-tab="general"]').click();
+      element<HTMLButtonElement>("#btn-reopen-onboarding").click();
+      assert.equal(app.activeSheet, "onboarding");
+      assertNoMainPanelDom();
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      assert.equal(app.activeSheet, "settings");
+      assert.ok(document.querySelector(".cc-settings-sheet"));
+      assertNoMainPanelDom();
+
+      // Also verify in-panel settings sheet (non-standalone) never gets a horizontal tab indicator.
+      app.dispose();
+      app = null;
+      delete win.__MENUMIJIA_WINDOW_MODE__;
+      document.documentElement.classList.remove("is-settings-window");
+      delete document.documentElement.dataset.nativeBackdrop;
+      Object.defineProperty(window, "__TAURI_INTERNALS__", { value: undefined, configurable: true });
+      document.body.innerHTML = '<div id="app"></div>';
+
+      seedSettings();
+      app = new MenuMijiaWindowsApp(element("#app"));
+      app.openSettingsSheet("general");
+      syncSlidingTabIndicators(document.body, { force: true });
+      assertMissing(element(".cc-settings-nav").querySelector(".cc-tab-indicator"));
+      assert.equal(element(".cc-settings-nav").hasAttribute("data-sliding-indicator"), false);
+
+      // CSS invariant: horizontal sliding-indicator rules must not target settings nav/tabs.
+      const css = readFileSync(new URL("../src/ui/styles.css", import.meta.url), "utf8");
+      assert.equal(css.includes(".cc-settings-tabs"), false);
+    } finally {
+      delete win.__MENUMIJIA_WINDOW_MODE__;
+      document.documentElement.classList.remove("is-settings-window");
+      delete document.documentElement.dataset.nativeBackdrop;
     }
   });
 });

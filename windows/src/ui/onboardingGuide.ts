@@ -573,7 +573,7 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
     clearOnboardingSession(host);
     host.settings.hasCompletedOnboarding = true;
     host.saveSettings(hasConnectedMi(host) || hasConnectedHA(host));
-    host.activeSheet = "none";
+    host.activeSheet = host.isStandaloneSettingsWindow ? "settings" : "none";
     invokeTauriVoid("set_pin_popover", { pin: host.shouldKeepPopoverPinned() });
     host.render();
   };

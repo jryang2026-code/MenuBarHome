@@ -230,7 +230,9 @@ export async function hydrateCredentials(
       }
       if (host.settings.miSession || hasConfiguredHA || !migration.shouldShowOnboarding) {
         host.settings.hasCompletedOnboarding = true;
-        if (host.activeSheet === "onboarding") host.activeSheet = "none";
+        if (host.activeSheet === "onboarding") {
+          host.activeSheet = host.isStandaloneSettingsWindow ? "settings" : "none";
+        }
       }
       submitServiceEndpoints(host);
       if (!host.loadedSettings.settingsReadError) {
@@ -269,7 +271,7 @@ export async function hydrateCredentials(
       });
       // Uncertain identity read: fall back to legacy startup without popping onboarding or sealing migration.
       if (host.activeSheet === "onboarding") {
-        host.activeSheet = "none";
+        host.activeSheet = host.isStandaloneSettingsWindow ? "settings" : "none";
       }
       if (host.settings.connectionMode === "homeAssistant") {
         host.haConnectionError = "Home Assistant credentials could not be loaded. Check Windows Credential Manager.";
@@ -1389,7 +1391,7 @@ export function bindGlobalKeys(
       }
       if (host.activeSheet !== "none") {
         e.preventDefault();
-        host.activeSheet = "none";
+        host.activeSheet = host.isStandaloneSettingsWindow ? "settings" : "none";
         host.isRecordingHotkey = false;
         host.hotkeyNeedsHint = false;
         invokeTauriVoid("set_pin_popover", { pin: shouldKeepPopoverPinned(host) });

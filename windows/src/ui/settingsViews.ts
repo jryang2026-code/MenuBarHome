@@ -376,7 +376,7 @@ export interface SettingsViewContext {
 
           <div class="cc-settings-shell">
             <aside class="cc-settings-sidebar">
-              <div class="cc-settings-nav cc-settings-tabs" role="tablist" aria-orientation="vertical" aria-label="${t("设置分类")}">
+              <div class="cc-settings-nav" role="tablist" aria-orientation="vertical" aria-label="${t("设置分类")}">
                 ${SETTINGS_TABS.map((tab) => {
                   const active = tab.id === activeTab;
                   return `<button type="button" class="cc-settings-nav-item ${active ? "is-active" : ""}" data-settings-tab="${tab.id}" role="tab" aria-selected="${active}"><span class="cc-settings-icon-tile" style="--tile-bg: ${tab.color}" aria-hidden="true">${tab.icon}</span><span class="cc-settings-nav-label">${ctx.escapeHtml(t(tab.title))}</span>${tab.id === "about" && ctx.availableUpdate ? '<span class="cc-settings-nav-dot" aria-hidden="true"></span>' : ""}</button>`;
