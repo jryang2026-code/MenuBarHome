@@ -1,5 +1,5 @@
 use crate::network::{
-    allowed_origins_snapshot, normalize_host, parse_ha_endpoint_parts, url_origin,
+    allowed_origins_snapshot, has_bad_url_path, normalize_host, parse_ha_endpoint_parts, url_origin,
     EndpointAddressPolicy,
 };
 use futures_util::future::{select, Either};
@@ -168,14 +168,6 @@ struct ProxySource {
     client: Client,
 }
 
-fn has_bad_path(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    raw.chars().any(|c| c.is_control())
-        || raw.contains('\\')
-        || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")
-        || raw.split('/').any(|seg| seg == "." || seg == "..")
-}
-
 fn is_valid_camera_entity(entity: &str) -> bool {
     !entity.is_empty() && entity.len() <= 256
         && entity.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
@@ -191,7 +183,7 @@ fn parse_ha_camera_targets(base_url: &str, path: &str) -> Result<HaCameraTargets
     let trimmed = path.trim();
     if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.contains(['\\', '#'])
         || trimmed.chars().any(|c| c.is_control())
-        || has_bad_path(trimmed.split('?').next().unwrap_or(""))
+        || has_bad_url_path(trimmed.split('?').next().unwrap_or(""))
     {
         return Err("Invalid Home Assistant camera path".into());
     }
@@ -208,7 +200,7 @@ fn parse_ha_camera_targets(base_url: &str, path: &str) -> Result<HaCameraTargets
     };
     if !resolved.username().is_empty() || resolved.password().is_some() || resolved.fragment().is_some()
         || url_origin(&resolved).as_deref() != Some(origin.as_str())
-        || has_bad_path(resolved.path())
+        || has_bad_url_path(resolved.path())
     {
         return Err("Home Assistant camera URL must match the configured HA origin".into());
     }
@@ -490,7 +482,12 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let origin = format!("http://127.0.0.1:{}", upstream.local_addr().unwrap().port());
-            { let mut g = crate::network::EXTRA_ALLOWED_ORIGINS.write().unwrap(); g.clear(); g.insert(origin.clone()); }
+            {
+                let mut g = crate::network::EXTRA_ALLOWED_ORIGINS.write().unwrap();
+                let origins = Arc::make_mut(&mut *g);
+                origins.clear();
+                origins.insert(origin.clone());
+            }
 
             let server = tokio::spawn(async move {
                 let responses: &[(&str, &[u8])] = &[
@@ -548,7 +545,7 @@ mod tests {
             assert!(is_camera_proxy_port(port2));
             stop_ha_camera_proxy(Some(session2.generation));
             assert!(!is_camera_proxy_port(port2));
-            crate::network::EXTRA_ALLOWED_ORIGINS.write().unwrap().clear();
+            Arc::make_mut(&mut *crate::network::EXTRA_ALLOWED_ORIGINS.write().unwrap()).clear();
         });
     }
 

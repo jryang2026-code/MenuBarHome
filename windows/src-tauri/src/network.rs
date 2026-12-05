@@ -1,11 +1,51 @@
 use super::*;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 /// Configured origins retain the protocol and port, so permission for one service
 /// cannot authorize another service on the same host (#29).
-pub(crate) static EXTRA_ALLOWED_ORIGINS: LazyLock<RwLock<HashSet<String>>> =
-    LazyLock::new(|| RwLock::new(HashSet::new()));
+pub(crate) static EXTRA_ALLOWED_ORIGINS: LazyLock<RwLock<Arc<HashSet<String>>>> =
+    LazyLock::new(|| RwLock::new(Arc::new(HashSet::new())));
+
+pub(crate) fn has_bad_url_path(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    raw.chars().any(|c| c.is_control())
+        || raw.contains('\\')
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || raw.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+#[cfg(windows)]
+pub(crate) fn wide_null(value: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+pub(crate) fn dispatch_webview_custom_event(
+    app: &AppHandle,
+    labels: &[&str],
+    event_name: &str,
+    detail_json: Option<&str>,
+) {
+    let script = match detail_json {
+        Some(detail) => {
+            let safe = detail.replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+            format!("window.dispatchEvent(new CustomEvent('{event_name}', {{ detail: {safe} }}))")
+        }
+        None => format!("window.dispatchEvent(new CustomEvent('{event_name}'))"),
+    };
+    for label in labels {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.eval(&script);
+        }
+    }
+}
 
 const BUILT_IN_HOST_SUFFIXES: &[&str] = &[
     "account.xiaomi.com",
@@ -108,10 +148,10 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-pub(crate) fn allowed_origins_snapshot() -> Result<HashSet<String>, String> {
+pub(crate) fn allowed_origins_snapshot() -> Result<Arc<HashSet<String>>, String> {
     EXTRA_ALLOWED_ORIGINS
         .read()
-        .map(|origins| origins.clone())
+        .map(|origins| Arc::clone(&*origins))
         .map_err(|_| "origin allowlist unavailable".to_string())
 }
 
@@ -175,7 +215,7 @@ pub(crate) fn append_bounded_response_chunk(
 
 struct HttpRedirectScope {
     follow: bool,
-    allowed_origins: HashSet<String>,
+    allowed_origins: Arc<HashSet<String>>,
     original_origin: String,
     ha_scope: Option<String>,
     address_policy: EndpointAddressPolicy,
@@ -350,7 +390,9 @@ pub(crate) async fn native_http_with_scope(
     ha_scope: Option<String>,
 ) -> Result<NativeHttpResponse, String> {
     let resp = native_http_bytes_with_scope(url, method, headers, body, follow_redirects, timeout_ms, ha_scope, MAX_HTTP_RESPONSE_BYTES).await?;
-    Ok(NativeHttpResponse { status: resp.status, headers: resp.headers, body: String::from_utf8_lossy(&resp.body).into_owned() })
+    let body = String::from_utf8(resp.body)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+    Ok(NativeHttpResponse { status: resp.status, headers: resp.headers, body })
 }
 
 pub(crate) async fn native_http_bytes_with_scope(
@@ -450,7 +492,11 @@ pub(crate) async fn native_http_bytes_with_scope(
         }
     }
 
-    let mut body_bytes = Vec::new();
+    let initial_cap = resp
+        .content_length()
+        .map(|len| usize::try_from(len).unwrap_or(max_bytes).min(max_bytes).min(256 * 1024))
+        .unwrap_or(0);
+    let mut body_bytes = Vec::with_capacity(initial_cap);
     while let Some(chunk) = resp.chunk().await.map_err(|e| format_reqwest_error(&e))? {
         append_bounded_response_chunk(&mut body_bytes, &chunk, max_bytes)?;
     }
@@ -638,7 +684,7 @@ pub(crate) fn store_authorized(origins: &HashSet<String>) -> Result<(), String> 
     let mut guard = EXTRA_ALLOWED_ORIGINS
         .write()
         .map_err(|_| "origin allowlist unavailable".to_string())?;
-    *guard = origins.clone();
+    *guard = Arc::new(origins.clone());
     Ok(())
 }
 
@@ -703,11 +749,9 @@ fn user_confirms_origin(_owner: isize, _origin: &str, _plaintext_warning: bool) 
 
 #[cfg(all(windows, not(test)))]
 fn user_confirms_origin(owner: isize, origin: &str, plaintext_warning: bool) -> bool {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
     let text = confirmation_message(origin, plaintext_warning);
-    let text_wide: Vec<u16> = OsStr::new(&text).encode_wide().chain(std::iter::once(0)).collect();
-    let title_wide: Vec<u16> = OsStr::new("MenuBarHome").encode_wide().chain(std::iter::once(0)).collect();
+    let text_wide = wide_null(&text);
+    let title_wide = wide_null("MenuBarHome");
     #[link(name = "user32")]
     extern "system" {
         fn MessageBoxW(
@@ -878,7 +922,7 @@ mod address_policy_tests {
         for (host, port, scheme) in [("localhost", 11434, "http"), ("cloud.example", 443, "https")] {
             let scope = HttpRedirectScope {
                 follow: false,
-                allowed_origins: HashSet::new(),
+                allowed_origins: Arc::new(HashSet::new()),
                 original_origin: format!("{scheme}://{host}:{port}"),
                 ha_scope: None,
                 address_policy: EndpointAddressPolicy::for_endpoint(host, port, scheme),
@@ -917,7 +961,7 @@ mod ha_scope_tests {
     fn requests_outside_the_registered_ha_scope_are_refused() {
         let _guard = crate::ORIGIN_TEST_LOCK.lock().unwrap();
         let origin = normalize_extra_origin("https://h").unwrap();
-        EXTRA_ALLOWED_ORIGINS.write().unwrap().insert(origin.clone());
+        Arc::make_mut(&mut *EXTRA_ALLOWED_ORIGINS.write().unwrap()).insert(origin.clone());
         for url in [
             // A sibling subpath that merely shares the character prefix (`/ha` vs `/hat`).
             "https://h/hat/api/x",
@@ -933,7 +977,7 @@ mod ha_scope_tests {
             assert_eq!(scope_result(url, "https://h/ha"), Err(OUTSIDE_SCOPE.into()), "{url}");
         }
         // The in-scope path itself still reaches the host; the redirect test below asserts that.
-        EXTRA_ALLOWED_ORIGINS.write().unwrap().remove(&origin);
+        Arc::make_mut(&mut *EXTRA_ALLOWED_ORIGINS.write().unwrap()).remove(&origin);
     }
 
     #[test]
@@ -944,7 +988,7 @@ mod ha_scope_tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://localhost:{}", listener.local_addr().unwrap().port());
         let origin = normalize_extra_origin(&base).unwrap();
-        EXTRA_ALLOWED_ORIGINS.write().unwrap().insert(origin.clone());
+        Arc::make_mut(&mut *EXTRA_ALLOWED_ORIGINS.write().unwrap()).insert(origin.clone());
         let peer = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -980,7 +1024,7 @@ mod ha_scope_tests {
                 Some(format!("{base}/ha")),
             ).await
         });
-        EXTRA_ALLOWED_ORIGINS.write().unwrap().remove(&origin);
+        Arc::make_mut(&mut *EXTRA_ALLOWED_ORIGINS.write().unwrap()).remove(&origin);
         peer.join().unwrap();
         assert_eq!(result.unwrap().status, 200);
     }
@@ -993,7 +1037,7 @@ mod ha_scope_tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let origin = normalize_extra_origin(&base).unwrap();
-        EXTRA_ALLOWED_ORIGINS.write().unwrap().insert(origin.clone());
+        Arc::make_mut(&mut *EXTRA_ALLOWED_ORIGINS.write().unwrap()).insert(origin.clone());
         let hijack = format!("{base}/api/hijack");
         let peer = std::thread::spawn(move || {
             use std::io::{BufRead, BufReader, Write};
@@ -1033,7 +1077,7 @@ mod ha_scope_tests {
         let result = scope_result(&format!("{base}/ha/api/states"), &format!("{base}/ha"));
         assert_eq!(result, Err("native_http 拒绝跨来源或未授权重定向".into()));
         assert!(!peer.join().unwrap(), "a 302 leaving the registered scope must not be followed");
-        EXTRA_ALLOWED_ORIGINS.write().unwrap().remove(&origin);
+        Arc::make_mut(&mut *EXTRA_ALLOWED_ORIGINS.write().unwrap()).remove(&origin);
     }
 }
 

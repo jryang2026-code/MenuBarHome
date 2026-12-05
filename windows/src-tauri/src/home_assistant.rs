@@ -4,14 +4,14 @@ use futures_util::future::{select, try_join4, Either};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::{pending, Future};
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
-use tokio::sync::{mpsc, oneshot, watch, OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{mpsc, oneshot, watch, Notify, OwnedRwLockReadGuard, RwLock};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tungstenite::Message;
@@ -46,6 +46,8 @@ const CONNECT_TOTAL_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_PER_ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
 const REGISTRY_CACHE_TTL: Duration = Duration::from_secs(300);
 const MAX_QUEUED_STATE_EVENTS: usize = 128;
+const STATE_EVENT_BATCH_WINDOW: Duration = Duration::from_millis(50);
+const MAX_DEFERRED_STATE_EVENTS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct HaStateChangedEvent {
@@ -81,6 +83,7 @@ fn parse_ha_ws_event(packet: &Value, generation: u64) -> Option<HaWsEvent> {
     }
 }
 
+#[cfg(test)]
 fn build_state_changed_dispatch_script(event: &HaStateChangedEvent) -> Option<String> {
     let json = serde_json::to_string(event).ok()?;
     let js_string = serde_json::to_string(&json).ok()?
@@ -91,9 +94,52 @@ fn build_state_changed_dispatch_script(event: &HaStateChangedEvent) -> Option<St
     ))
 }
 
-fn emit_state_changed_to_webview(app: &AppHandle, event: &HaStateChangedEvent) {
+fn build_state_changed_batch_dispatch_script(events: &[HaStateChangedEvent]) -> Option<String> {
+    if events.is_empty() {
+        return None;
+    }
+    let json = serde_json::to_string(events)
+        .ok()?
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    Some(format!(
+        "for (const __d of {json}) window.dispatchEvent(new CustomEvent('{HA_STATE_CHANGED_EVENT}', {{ detail: __d }}))"
+    ))
+}
+
+fn is_urgent_background_state_event(event: &HaStateChangedEvent) -> bool {
+    event.entity_id.starts_with("event.") || event.entity_id.starts_with("binary_sensor.")
+}
+
+fn coalesce_state_changed_event(
+    pending: &mut HashMap<String, HaStateChangedEvent>,
+    latest_generation: &mut u64,
+    event: HaStateChangedEvent,
+) {
+    if event.generation < *latest_generation {
+        return;
+    }
+    if event.generation > *latest_generation {
+        pending.clear();
+        *latest_generation = event.generation;
+    }
+    if pending.len() >= MAX_DEFERRED_STATE_EVENTS && !pending.contains_key(&event.entity_id) {
+        if let Some(evict_key) = pending
+            .iter()
+            .find(|(_, ev)| !is_urgent_background_state_event(ev))
+            .map(|(k, _)| k.clone())
+        {
+            pending.remove(&evict_key);
+        } else {
+            return;
+        }
+    }
+    pending.insert(event.entity_id.clone(), event);
+}
+
+fn emit_state_changed_batch_to_webview(app: &AppHandle, events: &[HaStateChangedEvent]) {
     if let (Some(script), Some(window)) =
-        (build_state_changed_dispatch_script(event), app.get_webview_window("main"))
+        (build_state_changed_batch_dispatch_script(events), app.get_webview_window("main"))
     {
         let _ = window.eval(&script);
     }
@@ -220,6 +266,7 @@ pub(crate) struct HaConnections {
     network_epoch: watch::Sender<u64>,
     power_suspended: watch::Sender<bool>,
     state_events: Mutex<Option<mpsc::Sender<HaStateChangedEvent>>>,
+    state_flush_notify: Arc<Notify>,
     artwork_cache: Mutex<MediaArtworkCache>,
 }
 
@@ -232,6 +279,7 @@ impl Default for HaConnections {
             network_epoch,
             power_suspended,
             state_events: Mutex::default(),
+            state_flush_notify: Arc::new(Notify::new()),
             artwork_cache: Mutex::default(),
         }
     }
@@ -262,12 +310,86 @@ struct HaTask {
 }
 
 impl HaConnections {
-    /// Installs a bounded non-blocking dispatcher for incremental HA `state_changed` events.
+    /// Wakes the batched `state_changed` dispatcher so any events deferred while the tray
+    /// panel was hidden flush immediately on panel show.
+    pub(crate) fn flush_deferred_state_events(&self) {
+        self.state_flush_notify.notify_one();
+    }
+
+    /// Installs a bounded, coalescing dispatcher for incremental HA `state_changed` events.
+    /// Bursts are coalesced per `entity_id` over `STATE_EVENT_BATCH_WINDOW` into a single
+    /// `window.eval`, and non-urgent UI updates defer while the panel is hidden until shown.
     pub(crate) fn attach_app_handle(&self, app: AppHandle) {
         let (tx, mut rx) = mpsc::channel::<HaStateChangedEvent>(MAX_QUEUED_STATE_EVENTS);
         if let Ok(mut guard) = self.state_events.lock() { *guard = Some(tx); }
+        let flush_notify = Arc::clone(&self.state_flush_notify);
         tauri::async_runtime::spawn(async move {
-            while let Some(event) = rx.recv().await { emit_state_changed_to_webview(&app, &event); }
+            let mut deferred: HashMap<String, HaStateChangedEvent> = HashMap::new();
+            let mut latest_generation: u64 = 0;
+
+            loop {
+                let first_event = if deferred.is_empty() {
+                    match rx.recv().await {
+                        Some(ev) => Some(ev),
+                        None => break,
+                    }
+                } else {
+                    match select(pin!(rx.recv()), pin!(flush_notify.notified())).await {
+                        Either::Left((Some(ev), _)) => Some(ev),
+                        Either::Left((None, _)) => break,
+                        Either::Right(((), _)) => None,
+                    }
+                };
+
+                let mut batch: HashMap<String, HaStateChangedEvent> = HashMap::new();
+                if let Some(ev) = first_event {
+                    coalesce_state_changed_event(&mut batch, &mut latest_generation, ev);
+                    let deadline = Instant::now() + STATE_EVENT_BATCH_WINDOW;
+                    loop {
+                        match select(pin!(rx.recv()), pin!(tokio::time::sleep_until(deadline))).await {
+                            Either::Left((Some(next_ev), _)) => {
+                                coalesce_state_changed_event(&mut batch, &mut latest_generation, next_ev);
+                            }
+                            Either::Left((None, _)) => {
+                                if !batch.is_empty() {
+                                    let to_send: Vec<HaStateChangedEvent> = batch.into_values().collect();
+                                    emit_state_changed_batch_to_webview(&app, &to_send);
+                                }
+                                return;
+                            }
+                            Either::Right(((), _)) => break,
+                        }
+                    }
+                }
+
+                deferred.retain(|_, ev| ev.generation == latest_generation);
+                let panel_visible = app
+                    .get_webview_window("main")
+                    .and_then(|win| win.is_visible().ok())
+                    .unwrap_or(false);
+
+                if panel_visible {
+                    for (k, ev) in batch {
+                        deferred.insert(k, ev);
+                    }
+                    if !deferred.is_empty() {
+                        let to_send: Vec<HaStateChangedEvent> = deferred.drain().map(|(_, ev)| ev).collect();
+                        emit_state_changed_batch_to_webview(&app, &to_send);
+                    }
+                } else {
+                    let mut urgent: Vec<HaStateChangedEvent> = Vec::new();
+                    for (_, ev) in batch {
+                        if is_urgent_background_state_event(&ev) {
+                            urgent.push(ev);
+                        } else {
+                            coalesce_state_changed_event(&mut deferred, &mut latest_generation, ev);
+                        }
+                    }
+                    if !urgent.is_empty() {
+                        emit_state_changed_batch_to_webview(&app, &urgent);
+                    }
+                }
+            }
         });
     }
 
@@ -509,13 +631,8 @@ pub(crate) fn resolve_ha_media_artwork_url(base_url: &str, artwork_path: &str) -
     let base_ascii = base_parsed.origin().ascii_serialization();
     let base_prefix = scope.strip_prefix(&base_ascii).unwrap_or("");
     let trimmed = artwork_path.trim();
-    let has_bad_path = |p: &str| {
-        let lower = p.to_ascii_lowercase();
-        lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")
-            || p.split('/').any(|seg| seg == "." || seg == "..")
-    };
     if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.contains('\\') || trimmed.contains('#')
-        || trimmed.chars().any(|c| c.is_control()) || has_bad_path(trimmed.split('?').next().unwrap_or("")) {
+        || trimmed.chars().any(|c| c.is_control()) || crate::network::has_bad_url_path(trimmed.split('?').next().unwrap_or("")) {
         return Err("Invalid Home Assistant artwork path".into());
     }
     let resolved = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
@@ -532,7 +649,7 @@ pub(crate) fn resolve_ha_media_artwork_url(base_url: &str, artwork_path: &str) -
     };
     if !resolved.username().is_empty() || resolved.password().is_some() || resolved.fragment().is_some()
         || crate::network::url_origin(&resolved).as_deref() != Some(base_origin.as_str())
-        || has_bad_path(resolved.path()) {
+        || crate::network::has_bad_url_path(resolved.path()) {
         return Err("Home Assistant artwork URL must match the configured HA origin".into());
     }
     let target = format!("{}{}", resolved.origin().ascii_serialization(), resolved.path());
@@ -1645,9 +1762,7 @@ mod tests {
             crate::normalize_extra_origin("http://192.168.1.8:8123").unwrap(),
         ];
         for origin in &origins {
-            crate::EXTRA_ALLOWED_ORIGINS
-                .write()
-                .unwrap()
+            Arc::make_mut(&mut *crate::EXTRA_ALLOWED_ORIGINS.write().unwrap())
                 .insert(origin.clone());
         }
         assert_eq!(
@@ -1667,7 +1782,7 @@ mod tests {
         assert!(endpoint("https://user:pw@home.example.com/hass", "tok").is_err());
         assert!(endpoint("https://unapproved.example.com/hass", "tok").is_err());
         for origin in &origins {
-            crate::EXTRA_ALLOWED_ORIGINS.write().unwrap().remove(origin);
+            Arc::make_mut(&mut *crate::EXTRA_ALLOWED_ORIGINS.write().unwrap()).remove(origin);
         }
     }
 
@@ -2001,7 +2116,7 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let origin = crate::normalize_extra_origin(&base).unwrap();
-            crate::EXTRA_ALLOWED_ORIGINS.write().unwrap().insert(origin.clone());
+            Arc::make_mut(&mut *crate::EXTRA_ALLOWED_ORIGINS.write().unwrap()).insert(origin.clone());
             let (waiting, ready) = tokio::sync::oneshot::channel();
             let peer = std::thread::spawn(move || {
                 use std::io::{BufRead, BufReader, Read, Write};
@@ -2036,7 +2151,7 @@ mod tests {
                 assert_eq!(operation.await.unwrap().err().as_deref(), Some(CANCELLED));
             });
             peer.join().unwrap();
-            crate::EXTRA_ALLOWED_ORIGINS.write().unwrap().remove(&origin);
+            Arc::make_mut(&mut *crate::EXTRA_ALLOWED_ORIGINS.write().unwrap()).remove(&origin);
         }
     }
 
@@ -2473,6 +2588,16 @@ mod tests {
             assert_eq!((ev1.entity_id.as_str(), ev1.new_state["state"].as_str(), ev1.old_state["state"].as_str(), ev1.generation), ("light.study", Some("on"), Some("off"), generation));
             let script = build_state_changed_dispatch_script(&ev1).unwrap();
             assert!(script.contains(HA_STATE_CHANGED_EVENT) && script.contains("JSON.parse(") && !script.contains('\u{2028}'));
+            let batch_script = build_state_changed_batch_dispatch_script(&[ev1.clone()]).unwrap();
+            assert!(batch_script.contains(HA_STATE_CHANGED_EVENT) && !batch_script.contains("JSON.parse(") && !batch_script.contains('\u{2028}'));
+            let mut coalesced = HashMap::new();
+            let mut latest_gen = 0u64;
+            coalesce_state_changed_event(&mut coalesced, &mut latest_gen, ev1.clone());
+            let mut ev1_newer = ev1.clone();
+            ev1_newer.new_state = json!({"entity_id": "light.study", "state": "off", "attributes": {}});
+            coalesce_state_changed_event(&mut coalesced, &mut latest_gen, ev1_newer);
+            assert_eq!(coalesced.len(), 1);
+            assert_eq!(coalesced["light.study"].new_state["state"], "off");
 
             let ev2 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await.unwrap().unwrap();
             assert_eq!(ev2.entity_id, "sensor.temp");

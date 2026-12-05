@@ -1209,6 +1209,9 @@ fn present_panel_immediately_on_main_thread(
         let _ = window.show();
     }
     set_window_cloaked(&window, false);
+    if let Some(ha) = app.try_state::<crate::home_assistant::HaConnections>() {
+        ha.flush_deferred_state_events();
+    }
     if !window.is_focused().unwrap_or(false) {
         let _ = window.set_focus();
     }
@@ -1460,9 +1463,7 @@ pub(crate) fn notify_settings_changed(app: AppHandle, source_label: Option<Strin
     } else {
         "settings"
     };
-    if let Some(window) = app.get_webview_window(target) {
-        let _ = window.eval("window.dispatchEvent(new CustomEvent('menumijia:settings-sync'))");
-    }
+    dispatch_webview_custom_event(&app, &[target], "menumijia:settings-sync", None);
     Ok(())
 }
 
