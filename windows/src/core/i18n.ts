@@ -446,6 +446,7 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
   "退出 MenuBarHome": ["退出 MenuBarHome", "Quit MenuBarHome"],
   "完成并保存": ["完成并保存", "Done and save"],
   "外观模式": ["外观模式", "Appearance"],
+  "界面风格": ["界面风格", "Visual skin"],
   "浅色": ["浅色", "Light"],
   "深色": ["深色", "Dark"],
   "界面语言": ["界面语言", "Interface language"],

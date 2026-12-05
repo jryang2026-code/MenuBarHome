@@ -30,6 +30,7 @@ import {
   type PanelAnchor,
 } from "./panelPrefs.js";
 import type { HostActivityCenter } from "./activityStackView.js";
+import { UI_SKINS, readUiSkin, uiSkinSummary, uiSkinTitle } from "./uiSkin.js";
 import type { PersistedSettings } from "./appTypes.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
 import { renderSafetySettingsSections } from "./safetySettingsView.js";
@@ -522,6 +523,7 @@ function renderGeneralHiddenDevicesRestore(ctx: SettingsViewContext): string {
 }
 
 function renderGeneralPanel(ctx: SettingsViewContext): string {
+  const activeUiSkin = readUiSkin();
   return `
     ${ctx.availableUpdate ? renderUpdateSection(ctx) : ""}
 
@@ -536,6 +538,16 @@ function renderGeneralPanel(ctx: SettingsViewContext): string {
             ${APPEARANCES.map(
               (a) =>
                 `<button class="cc-seg-pill ${ctx.settings.appearance === a.id ? "is-active" : ""}" data-appearance="${a.id}" aria-pressed="${ctx.settings.appearance === a.id}">${ctx.escapeHtml(a.title)}</button>`,
+            ).join("")}
+          </div>
+        </div>
+
+        <div class="cc-field" data-settings-anchor="uiSkin">
+          <label>${t("界面风格")}</label>
+          <div class="cc-segmented-pills is-even">
+            ${UI_SKINS.map(
+              (skin) =>
+                `<button class="cc-seg-pill ${activeUiSkin === skin ? "is-active" : ""}" data-ui-skin="${skin}" title="${ctx.escapeHtml(uiSkinSummary(skin))}" aria-pressed="${activeUiSkin === skin}">${ctx.escapeHtml(uiSkinTitle(skin))}</button>`,
             ).join("")}
           </div>
         </div>

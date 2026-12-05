@@ -64,6 +64,7 @@ import {
   resolveDeviceTileActionLayout,
 } from "./panelSplitTiles.js";
 import { hasAnyConnectedOrSelectedDataSource } from "./appLifecycle.js";
+import { normalizeUiSkin, writeUiSkin } from "./uiSkin.js";
 import { leaveDemoHome } from "./onboardingGuide.js";
 
 function dispatchLiveLanSlider(
@@ -505,6 +506,13 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
       });
     });
 
+    host.root.querySelectorAll<HTMLElement>("[data-ui-skin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        writeUiSkin(normalizeUiSkin(btn.dataset.uiSkin));
+        syncSettingsSaveHint(host, "auto-saved");
+        host.render();
+      });
+    });
     host.root.querySelectorAll<HTMLElement>("[data-appearance]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const value = btn.dataset.appearance;

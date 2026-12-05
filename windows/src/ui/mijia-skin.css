@@ -1,0 +1,1064 @@
+/* =============================================================================
+   Mijia skin (米家皮肤)
+   =============================================================================
+
+   A look-and-feel layer that mirrors the Xiaomi Mijia / HyperOS home screen:
+   flat white cards on a light page, 20px card corners, category-tinted squircle
+   icon tiles, and the #FF6900 Xiaomi brand orange as the single accent.
+
+   Everything is scoped under `#app[data-skin="mijia"]`, so the original Windows 11
+   Fluent skin stays intact and switchable at Settings → 外观 → 界面风格. The id in
+   the scope also outranks the class-only rules in styles.css, which keeps this layer
+   override-only: no source rule in styles.css needs to know this file exists.
+
+   Values follow the Mijia design tables rather than the Fluent ones:
+   card 20 / menu 20 / dialog 28 / selector 12, page–card–control three surface levels,
+   colour by role (accent ≠ category colour), no drop shadows on cards, no gradients
+   inside cards, and a 4pt spacing grid.
+   ============================================================================= */
+
+#app[data-skin="mijia"] {
+  --mj-brand: #ff6900;
+  --mj-font:
+    "MiSans", "MiSans VF", "纬米黑 MiSans", "HarmonyOS Sans SC", "PingFang SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+/* --- Surface + ink tokens, dark first (the popover defaults to scheme-dark) ------- */
+
+#app[data-skin="mijia"] .cc-popover {
+  --mj-page: #0c0d0f;
+  --mj-surface: #1a1b1e;
+  --mj-surface-2: #232529;
+  --mj-surface-3: #2e3136;
+  --mj-hairline: rgba(255, 255, 255, 0.07);
+  --mj-ink: rgba(255, 255, 255, 0.94);
+  --mj-ink-2: rgba(255, 255, 255, 0.60);
+  --mj-ink-3: rgba(255, 255, 255, 0.38);
+  --mj-tint: 6%;
+  --mj-tint-strong: 11%;
+  --mj-accent: #ff7a1a;
+  --mj-accent-ink: #ffffff;
+  --mj-card-shadow: none;
+  --mj-card-shadow-hover: none;
+  --mj-sheet-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --mj-tile-radius: 20px;
+  --mj-orb-radius: 13px;
+  --mj-control-radius: 12px;
+
+  --theme-accent: var(--mj-accent);
+  --theme-divider: var(--mj-hairline);
+
+  --win-accent: var(--mj-accent);
+  --win-accent-hover: #ff8b38;
+  --win-accent-pressed: #e86a10;
+  --win-text-on-accent: var(--mj-accent-ink);
+  --text-on-accent: var(--mj-accent-ink);
+
+  --text-primary: var(--mj-ink);
+  --text-secondary: var(--mj-ink-2);
+  --text-tertiary: var(--mj-ink-3);
+
+  --win-surface-rgb: 26, 27, 30;
+  --win-sheet-bg: #16171a;
+  --win-menu-bg: #1f2125;
+  --win-surface-stroke: var(--mj-hairline);
+  --win-surface-catchlight: rgba(255, 255, 255, 0.04);
+  --win-surface-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+
+  --win-card-bg: var(--mj-surface);
+  --win-card-secondary: transparent;
+  --win-card-stroke: var(--mj-hairline);
+  --win-control-bg: var(--mj-surface-2);
+  --win-control-hover: var(--mj-surface-3);
+  --win-control-pressed: #35383d;
+  --win-control-stroke: transparent;
+  --win-control-bottom-stroke: transparent;
+  --win-control-strong: rgba(255, 255, 255, 0.18);
+  --win-subtle-hover: rgba(255, 255, 255, 0.06);
+  --win-subtle-pressed: rgba(255, 255, 255, 0.09);
+  --win-divider: var(--mj-hairline);
+  --win-thumb-shell: transparent;
+  --win-smoke-bg: rgba(0, 0, 0, 0.42);
+}
+
+#app[data-skin="mijia"] .cc-popover.scheme-light {
+  --mj-page: #f2f3f5;
+  --mj-surface: #ffffff;
+  --mj-surface-2: #eef0f3;
+  --mj-surface-3: #ffffff;
+  --mj-hairline: rgba(17, 17, 20, 0.06);
+  --mj-ink: #131316;
+  --mj-ink-2: rgba(19, 19, 22, 0.56);
+  --mj-ink-3: rgba(19, 19, 22, 0.34);
+  --mj-tint: 7%;
+  --mj-tint-strong: 12%;
+  --mj-accent: #ff6900;
+  --mj-card-shadow: 0 1px 2px rgba(17, 17, 20, 0.04);
+  --mj-card-shadow-hover: 0 2px 8px rgba(17, 17, 20, 0.08);
+  --mj-sheet-shadow: 0 24px 64px rgba(17, 17, 20, 0.16);
+
+  --win-accent-hover: #ff7d1a;
+  --win-accent-pressed: #e85e00;
+
+  --win-surface-rgb: 255, 255, 255;
+  --win-sheet-bg: #ffffff;
+  --win-menu-bg: #ffffff;
+  --win-surface-catchlight: transparent;
+  --win-surface-shadow: 0 18px 48px rgba(17, 17, 20, 0.14);
+
+  --win-card-bg: var(--mj-surface);
+  --win-card-secondary: transparent;
+  --win-control-bg: var(--mj-surface-2);
+  --win-control-hover: #e6e8ec;
+  --win-control-pressed: #dfe2e7;
+  --win-control-strong: rgba(17, 17, 20, 0.16);
+
+  --win-success: #12a150;
+  --win-success-bg: rgba(18, 161, 80, 0.10);
+  --win-caution: #b26b00;
+  --win-caution-bg: rgba(178, 107, 0, 0.10);
+  --win-caution-stroke: rgba(178, 107, 0, 0.32);
+  --win-caution-on-fill: #ffffff;
+  --win-critical: #e0362a;
+  --win-critical-bg: rgba(224, 54, 42, 0.09);
+  --win-critical-stroke: rgba(224, 54, 42, 0.28);
+  --win-focus-outer: rgba(255, 255, 255, 0.9);
+  --win-focus-inner: rgba(17, 17, 20, 0.7);
+  --win-thumb-stroke: rgba(17, 17, 20, 0.10);
+}
+
+/* --- Typography ----------------------------------------------------------------- */
+
+#app[data-skin="mijia"] *:not(svg):not(svg *) {
+  font-family: var(--mj-font);
+  font-variation-settings: normal;
+  letter-spacing: 0;
+}
+
+/* --- Shell --------------------------------------------------------------------- */
+
+#app[data-skin="mijia"] {
+  --panel-inset: 16px;
+}
+
+#app[data-skin="mijia"]:not(.is-native-host) {
+  background:
+    radial-gradient(70% 55% at 80% 90%, rgba(255, 105, 0, 0.10), transparent 62%),
+    linear-gradient(168deg, #f6f7f9 0%, #e9ebef 100%);
+}
+
+#app[data-skin="mijia"]:not(.is-native-host)[data-scheme="dark"] {
+  background:
+    radial-gradient(70% 55% at 80% 90%, rgba(255, 105, 0, 0.12), transparent 62%),
+    linear-gradient(168deg, #17181b 0%, #0b0c0e 100%);
+}
+
+#app[data-skin="mijia"] > .cc-popover {
+  --r-flyout: 24px;
+  --r-card: 20px;
+  --r-control: var(--mj-control-radius);
+  border-radius: 24px;
+  border: 1px solid var(--mj-hairline);
+  /* The panel keeps the user's opacity preference (desktop adaptation); the cards above it
+     stay fully opaque, so Mijia's flat-card read survives any slider position. */
+  background: color-mix(in srgb, var(--mj-page) calc(var(--panel-opacity, 0.9) * 100%), transparent) !important;
+  box-shadow: 0 10px 34px rgba(17, 17, 20, 0.12);
+  padding: 14px;
+  gap: 10px;
+}
+
+#app[data-skin="mijia"] > .cc-popover.scheme-light {
+  box-shadow: 0 10px 34px rgba(17, 17, 20, 0.10);
+}
+
+/* A native TransientAcrylic host rounds the OS window itself (DWMWCP_ROUND, 8px) and drops the
+   CSS inset, so a 24px inner corner would be clipped by a tighter window. Follow the window. */
+#app[data-skin="mijia"][data-native-backdrop="acrylic"] > .cc-popover {
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+/* The acrylic catchlight rim belongs to the glass skin; Mijia cards are flat. The native
+   TransientAcrylic gradient above is already replaced by the !important panel fill. */
+#app[data-skin="mijia"] > .cc-popover.cc-rim::after {
+  display: none;
+}
+
+/* --- Header -------------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-header {
+  padding: 0 2px;
+}
+
+#app[data-skin="mijia"] .cc-home-emblem {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-home-emblem.is-active,
+#app[data-skin="mijia"] .cc-home-emblem:not(.is-active) {
+  box-shadow: none;
+}
+
+#app[data-skin="mijia"] .cc-home-emblem.is-active {
+  background: var(--mj-brand);
+  color: #ffffff;
+}
+
+#app[data-skin="mijia"] .cc-home-emblem svg {
+  width: 18px;
+  height: 18px;
+}
+
+#app[data-skin="mijia"] .cc-home-title {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 700;
+}
+
+#app[data-skin="mijia"] .cc-mode-pill.is-demo {
+  border-color: transparent;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink-2);
+  font-weight: 500;
+}
+
+#app[data-skin="mijia"] .cc-all-off-pill {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--mj-hairline);
+  border-radius: 999px;
+  background: var(--mj-surface);
+  color: var(--mj-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-all-off-pill:not(.is-done) {
+  background: var(--mj-surface);
+  border-color: var(--mj-hairline);
+  box-shadow: var(--mj-card-shadow);
+}
+
+#app[data-skin="mijia"] .cc-all-off-caption {
+  color: var(--mj-ink-3);
+  font-size: 11px;
+}
+
+#app[data-skin="mijia"] .cc-room-tools .cc-circle-btn.is-small,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-room-tools .cc-circle-btn.is-small {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-room-tools .cc-circle-btn.is-small:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mj-ink) 7%, transparent);
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] #btn-toggle-grid.is-active,
+#app[data-skin="mijia"] #btn-toggle-hide-offline.is-selected,
+#app[data-skin="mijia"] .cc-circle-btn.is-selected {
+  background: color-mix(in srgb, var(--mj-brand) 12%, transparent);
+  border-color: transparent;
+  color: var(--mj-brand);
+  box-shadow: none;
+}
+
+#app[data-skin="mijia"] .cc-edit-done-chip {
+  border-color: transparent;
+  background: var(--mj-brand);
+  color: #ffffff;
+}
+
+/* --- Search -------------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-spotlight-bar,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-spotlight-bar {
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--mj-surface-2);
+  box-shadow: none;
+}
+
+#app[data-skin="mijia"] .cc-spotlight-bar:focus-within {
+  background: var(--mj-surface);
+  border-color: color-mix(in srgb, var(--mj-brand) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand) 12%, transparent);
+}
+
+#app[data-skin="mijia"] .cc-spotlight-input {
+  font-size: 13px;
+}
+
+#app[data-skin="mijia"] .cc-spotlight-icon {
+  color: var(--mj-ink-3);
+}
+
+#app[data-skin="mijia"] .cc-spotlight-bar:focus-within .cc-spotlight-icon {
+  color: var(--mj-brand);
+}
+
+/* --- Quick actions ------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-quick-pill {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#app[data-skin="mijia"] .cc-quick-icon {
+  color: var(--mj-brand);
+}
+
+#app[data-skin="mijia"] .cc-quick-drawer-toggle {
+  height: 30px;
+  border: 1px solid transparent;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] .cc-quick-drawer-toggle[aria-expanded="true"] {
+  background: var(--mj-brand);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+/* --- Room / category tabs ------------------------------------------------------ */
+
+#app[data-skin="mijia"] .cc-room-bar {
+  /* Only one structural hairline separates the header block from the device list (the
+     category bar owns it), so the overflow edge of the room scroller must not paint a
+     second line of its own. */
+  border-bottom: none;
+  padding-bottom: 6px;
+}
+
+#app[data-skin="mijia"] .cc-room-track,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-room-track {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 0;
+  background: transparent;
+}
+
+#app[data-skin="mijia"] .cc-room-pill {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: var(--mj-ink-2);
+  font-weight: 500;
+}
+
+#app[data-skin="mijia"] .cc-room-pill.is-active {
+  color: var(--mj-ink);
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-tab-indicator,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-tab-indicator {
+  border: none;
+  border-radius: 999px;
+  background: var(--mj-surface-3);
+  box-shadow: 0 1px 3px rgba(17, 17, 20, 0.12);
+}
+
+#app[data-skin="mijia"][data-scheme="dark"] .cc-tab-indicator {
+  background: var(--mj-surface-3);
+  box-shadow: none;
+}
+
+#app[data-skin="mijia"] .cc-room-scroll {
+  /* A wider end fade so a half-scrolled room tab reads as "more to the right",
+     not as a clipped glyph. */
+  mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+}
+
+/* Category tabs are plain text with an accent weight — no capsule track. */
+#app[data-skin="mijia"] .cc-kind-bar {
+  border-bottom: 1px solid var(--mj-hairline);
+  padding-bottom: 8px;
+}
+
+#app[data-skin="mijia"] .cc-kind-scroll > .cc-tab-indicator {
+  display: none;
+}
+
+#app[data-skin="mijia"] .cc-room-pill.is-kind {
+  height: 24px;
+  padding: 0 9px;
+}
+
+#app[data-skin="mijia"] .cc-room-pill.is-kind.is-active,
+#app[data-skin="mijia"] [data-sliding-indicator] > .cc-room-pill.is-kind.is-active {
+  background: transparent;
+  color: var(--mj-brand);
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-room-pill.is-kind:not(.is-active) {
+  color: var(--mj-ink-3);
+}
+
+/* --- Home summary capsules ----------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-home-summary-pill {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] .cc-home-summary-icon {
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-home-summary-pill.is-lightsOn .cc-home-summary-icon {
+  color: #ffa017;
+}
+
+#app[data-skin="mijia"] .cc-home-summary-pill.is-alert .cc-home-summary-icon {
+  color: var(--win-critical);
+}
+
+#app[data-skin="mijia"] .cc-home-summary-pill.is-warning .cc-home-summary-icon {
+  color: var(--win-caution);
+}
+
+#app[data-skin="mijia"] .cc-home-summary-pill.is-active {
+  background: color-mix(in srgb, var(--mj-brand) 12%, transparent);
+  color: var(--mj-brand);
+}
+
+/* --- Device cards -------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-bento-grid,
+#app[data-skin="mijia"] .cc-devices-grid {
+  gap: 10px;
+}
+
+#app[data-skin="mijia"] .cc-tile,
+#app[data-skin="mijia"] .cc-tile-ghost {
+  border-radius: var(--mj-tile-radius);
+  border: 1px solid transparent;
+  background: var(--mj-surface);
+  box-shadow: var(--mj-card-shadow);
+  transition:
+    background-color 180ms var(--ease-standard),
+    transform 180ms var(--ease-standard);
+}
+
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-tile {
+  background: var(--mj-surface);
+  border-color: transparent;
+  box-shadow: var(--mj-card-shadow);
+}
+
+/* On-state = category tint wash, the way Mijia lights a warm card. */
+#app[data-skin="mijia"] .cc-tile.is-active,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-tile.is-active {
+  background: color-mix(in srgb, var(--tile-family-color, #8e8e93) var(--mj-tint), var(--mj-surface));
+  border-color: transparent;
+  box-shadow: var(--mj-card-shadow);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #app[data-skin="mijia"] .cc-tile:hover {
+    background: color-mix(in srgb, var(--tile-family-color, #8e8e93) var(--mj-tint-strong), var(--mj-surface));
+    box-shadow: var(--mj-card-shadow-hover);
+  }
+}
+
+/* Mijia category colours (device family), kept separate from the brand accent. */
+#app[data-skin="mijia"] .cc-tile.palette-amber { --tile-family-color: #ffa017; }
+#app[data-skin="mijia"] .cc-tile.palette-cyan { --tile-family-color: #22b8e6; }
+#app[data-skin="mijia"] .cc-tile.palette-green { --tile-family-color: #34c759; }
+#app[data-skin="mijia"] .cc-tile.palette-mint { --tile-family-color: #00c2a8; }
+#app[data-skin="mijia"] .cc-tile.palette-indigo { --tile-family-color: #6e63e8; }
+#app[data-skin="mijia"] .cc-tile.palette-blue { --tile-family-color: #2e90fa; }
+#app[data-skin="mijia"] .cc-tile.palette-teal { --tile-family-color: #0fb5be; }
+#app[data-skin="mijia"] .cc-tile.palette-red { --tile-family-color: #ff5a48; }
+
+#app[data-skin="mijia"] .cc-tile .cc-tile-header,
+#app[data-skin="mijia"] .cc-tile-ghost .cc-tile-header {
+  padding: 12px;
+  gap: 12px;
+}
+
+/* Squircle icon tile instead of a circle: the strongest Mijia recognition cue. */
+#app[data-skin="mijia"] .cc-tile .cc-tile-orb,
+#app[data-skin="mijia"] .cc-tile-ghost .cc-tile-orb {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--mj-orb-radius);
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--tile-family-color, #8e8e93) calc(var(--mj-tint) * 1.7), var(--mj-surface));
+  color: var(--tile-family-color, var(--mj-ink-2));
+}
+
+#app[data-skin="mijia"] .cc-tile.is-active .cc-tile-orb,
+#app[data-skin="mijia"] .cc-tile-ghost.is-active .cc-tile-orb {
+  background: var(--tile-family-color, #007aff);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+#app[data-skin="mijia"] .cc-tile .cc-tile-orb svg,
+#app[data-skin="mijia"] .cc-tile-ghost .cc-tile-orb svg {
+  width: 21px;
+  height: 21px;
+}
+
+#app[data-skin="mijia"] .cc-tile.is-offline .cc-tile-orb,
+#app[data-skin="mijia"] .cc-tile.is-stale .cc-tile-orb {
+  background: var(--mj-surface-2);
+  color: var(--mj-ink-3);
+}
+
+#app[data-skin="mijia"] .cc-tile .cc-tile-name,
+#app[data-skin="mijia"] .cc-tile-ghost .cc-tile-name {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] .cc-tile .cc-tile-status,
+#app[data-skin="mijia"] .cc-tile-ghost .cc-tile-status {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-tile .cc-tile-chevron {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 999px;
+  color: var(--mj-ink-3);
+}
+
+#app[data-skin="mijia"] .cc-tile.is-bento-card.is-action-split:not(.is-expanded) .cc-tile-chevron::before {
+  display: none;
+}
+
+/* Brightness becomes a 3px bottom rail instead of a gradient wash. */
+#app[data-skin="mijia"] .cc-tile > .cc-tile-fill,
+#app[data-skin="mijia"] .cc-tile-ghost > .cc-tile-fill,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-tile > .cc-tile-fill,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-tile-ghost > .cc-tile-fill {
+  inset: auto 14px 6px 14px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--tile-family-color, #ffa017);
+  opacity: 0.9;
+}
+
+#app[data-skin="mijia"] .cc-readonly-badge {
+  border-color: transparent;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink-3);
+}
+
+#app[data-skin="mijia"] .cc-tile.is-caution-armed {
+  border-color: var(--win-caution-stroke) !important;
+  box-shadow: 0 0 0 1px var(--win-caution-stroke) !important;
+}
+
+#app[data-skin="mijia"] .cc-tile.is-popped {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand) 50%, transparent) !important;
+}
+
+/* --- Climate strip ------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-climate {
+  background: var(--mj-surface);
+  border-radius: var(--mj-tile-radius);
+}
+
+#app[data-skin="mijia"] .cc-climate-temp {
+  font-size: 30px;
+  line-height: 34px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] .cc-climate-temp small {
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-climate-power {
+  border: 1px solid transparent;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-climate-power.is-on {
+  background: var(--tile-family-color, #2e90fa);
+  color: #ffffff;
+}
+
+#app[data-skin="mijia"] .cc-climate-step {
+  border: 1px solid transparent;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] .cc-climate-gauge {
+  background: color-mix(in srgb, var(--tile-family-color, #2e90fa) 16%, transparent);
+}
+
+#app[data-skin="mijia"] .cc-climate-gauge span {
+  background: var(--tile-family-color, #2e90fa);
+}
+
+/* --- Sensors ------------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-sensor-name.is-strong {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+#app[data-skin="mijia"] .cc-sensor-temp,
+#app[data-skin="mijia"] .cc-sensor-temp.is-big {
+  font-size: 30px;
+  line-height: 34px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] .cc-sensor.is-compact .cc-sensor-temp {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-sensor-temp small {
+  color: var(--mj-ink-3);
+  font-weight: 400;
+}
+
+#app[data-skin="mijia"] .cc-comfort {
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink-2);
+  font-weight: 500;
+}
+
+#app[data-skin="mijia"] .cc-comfort.is-comfy {
+  background: color-mix(in srgb, #12a150 12%, transparent);
+  color: #128a45;
+}
+
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-comfort.is-comfy {
+  color: #59d68a;
+}
+
+#app[data-skin="mijia"] .cc-comfort.is-warm,
+#app[data-skin="mijia"] .cc-comfort.is-dry {
+  background: color-mix(in srgb, #ff8a00 14%, transparent);
+  color: #b06000;
+}
+
+#app[data-skin="mijia"] .cc-comfort.is-cool,
+#app[data-skin="mijia"] .cc-comfort.is-humid {
+  background: color-mix(in srgb, #2e90fa 12%, transparent);
+  color: #1c62b4;
+}
+
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-comfort.is-warm,
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-comfort.is-dry {
+  color: #ffb35c;
+}
+
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-comfort.is-cool,
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-comfort.is-humid {
+  color: #74b6ff;
+}
+
+#app[data-skin="mijia"] .cc-hum-bar {
+  background: var(--mj-surface-2);
+}
+
+#app[data-skin="mijia"] .cc-hum-bar span {
+  background: var(--tile-family-color, #0fb5be);
+}
+
+#app[data-skin="mijia"] .cc-hum-ring svg .track {
+  stroke: var(--mj-surface-2);
+}
+
+#app[data-skin="mijia"] .cc-hum-ring svg .val {
+  stroke: var(--tile-family-color, #0fb5be);
+}
+
+/* --- Sliders ------------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-range::-webkit-slider-runnable-track {
+  height: 6px;
+  background: linear-gradient(
+    to right,
+    var(--mj-brand) 0%,
+    var(--mj-brand) var(--val, 50%),
+    var(--mj-surface-2) var(--val, 50%),
+    var(--mj-surface-2) 100%
+  );
+}
+
+#app[data-skin="mijia"] .cc-range::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border: none;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(17, 17, 20, 0.28);
+}
+
+#app[data-skin="mijia"] .cc-range::-moz-range-track {
+  height: 6px;
+  background: var(--mj-surface-2);
+}
+
+#app[data-skin="mijia"] .cc-range::-moz-range-progress {
+  height: 6px;
+  background: var(--mj-brand);
+}
+
+#app[data-skin="mijia"] .cc-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: none;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(17, 17, 20, 0.28);
+}
+
+#app[data-skin="mijia"] .cc-liquid-slider,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-liquid-slider {
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--mj-surface-2);
+}
+
+#app[data-skin="mijia"] .cc-liquid-fill,
+#app[data-skin="mijia"] .cc-liquid-slider.tint-amber .cc-liquid-fill,
+#app[data-skin="mijia"] .cc-liquid-slider.is-amber .cc-liquid-fill,
+#app[data-skin="mijia"] .cc-liquid-slider.tint-blue .cc-liquid-fill,
+#app[data-skin="mijia"] .cc-liquid-slider.is-blue .cc-liquid-fill {
+  background: color-mix(in srgb, var(--tile-family-color, var(--mj-brand)) 28%, transparent);
+}
+
+#app[data-skin="mijia"] .cc-liquid-thumb {
+  width: 20px;
+  height: 20px;
+  border: none;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(17, 17, 20, 0.26);
+}
+
+#app[data-skin="mijia"] .cc-inline-slider-wrap {
+  border-radius: 999px;
+  background: var(--mj-surface-2);
+}
+
+/* --- Footer -------------------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-footer {
+  background: transparent;
+  border-top: 1px solid var(--mj-hairline);
+  padding: 10px 2px 2px;
+  height: auto;
+  min-height: 40px;
+}
+
+#app[data-skin="mijia"] .cc-footer-label {
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-footer-pill {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-footer-pill.is-accent {
+  background: var(--mj-brand);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+#app[data-skin="mijia"] .cc-footer-pill.is-accent:hover:not(:disabled) {
+  background: var(--win-accent-hover);
+}
+
+#app[data-skin="mijia"] .cc-footer-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  color: var(--mj-ink-2);
+}
+
+/* --- Long-tail fold bar --------------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-long-tail-pill {
+  min-height: 36px;
+  border: 1px solid var(--mj-hairline);
+  border-radius: 999px;
+  background: var(--mj-surface);
+  color: var(--mj-ink);
+  font-weight: 500;
+  box-shadow: var(--mj-card-shadow);
+}
+
+#app[data-skin="mijia"] .cc-long-tail-pill svg {
+  color: var(--mj-ink-2);
+}
+
+/* --- Notifications / banners --------------------------------------------------- */
+
+#app[data-skin="mijia"] .win-notif-card,
+#app[data-skin="mijia"] .win-notif-card-ghost,
+#app[data-skin="mijia"] .cc-live-banner,
+#app[data-skin="mijia"] .cc-live-banner-ghost,
+#app[data-skin="mijia"] .cc-feedback-card {
+  border-radius: 16px;
+  border: 1px solid transparent;
+  background: var(--mj-surface);
+  box-shadow: var(--mj-card-shadow);
+}
+
+/* --- Sheets, menus, dialogs ---------------------------------------------------- */
+
+#app[data-skin="mijia"] .cc-sheet,
+#app[data-skin="mijia"] .cc-sheet-ghost,
+#app[data-skin="mijia"] .cc-camera-live-sheet,
+#app[data-skin="mijia"] .cc-camera-live-sheet-ghost {
+  border-radius: 20px;
+  border: 1px solid var(--mj-hairline);
+  background: var(--win-sheet-bg);
+  box-shadow: var(--mj-sheet-shadow);
+}
+
+#app[data-skin="mijia"] .cc-sheet-backdrop,
+#app[data-skin="mijia"] .cc-popover.scheme-light .cc-sheet-backdrop {
+  background: var(--win-smoke-bg);
+  backdrop-filter: blur(2px);
+}
+
+#app[data-skin="mijia"] .cc-sheet-title {
+  font-size: 17px;
+  line-height: 23px;
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-settings-group-card {
+  border-radius: 16px;
+  border: 1px solid transparent;
+  background: var(--mj-surface);
+  box-shadow: var(--mj-card-shadow);
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet,
+#app[data-skin="mijia"] .cc-settings-sheet-ghost,
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-settings-sheet,
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-settings-sheet-ghost {
+  background: var(--mj-page);
+}
+
+#app[data-skin="mijia"] .cc-settings-sidebar,
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-settings-sidebar {
+  background: var(--mj-page);
+  border-right: 1px solid var(--mj-hairline);
+}
+
+#app[data-skin="mijia"] .cc-settings-nav-item {
+  border-radius: 10px;
+  color: var(--mj-ink);
+  font-weight: 500;
+}
+
+#app[data-skin="mijia"] .cc-settings-nav-item:hover:not(.is-active),
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-settings-nav-item:hover:not(.is-active) {
+  background: color-mix(in srgb, var(--mj-ink) 6%, transparent);
+}
+
+#app[data-skin="mijia"] .cc-settings-nav-item.is-active {
+  background: color-mix(in srgb, var(--mj-brand) 12%, transparent);
+  color: var(--mj-brand);
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-settings-nav-dot,
+#app[data-skin="mijia"] .cc-settings-nav-item.is-active .cc-settings-nav-dot {
+  background: var(--mj-brand);
+}
+
+#app[data-skin="mijia"] .cc-settings-icon-tile {
+  border-radius: 7px;
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet input[type="checkbox"] {
+  width: 42px;
+  height: 24px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--mj-ink) 14%, transparent);
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet input[type="checkbox"]::after {
+  width: 18px;
+  height: 18px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(17, 17, 20, 0.24);
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet input[type="checkbox"]:checked {
+  background: var(--mj-brand);
+  border-color: transparent;
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet input[type="checkbox"]:checked::after {
+  transform: translate(18px, -50%);
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet input[type="checkbox"]:checked:hover:not(:disabled)::after {
+  transform: translate(16px, -50%);
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet input[type="checkbox"]:checked:active:not(:disabled)::after {
+  transform: translate(13px, -50%);
+}
+
+#app[data-skin="mijia"] .cc-settings-sheet .cc-sheet-footer,
+#app[data-skin="mijia"] .cc-settings-sheet-ghost .cc-sheet-footer,
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-settings-sheet .cc-sheet-footer,
+#app[data-skin="mijia"] .cc-popover:not(.scheme-light) .cc-settings-sheet-ghost .cc-sheet-footer {
+  background: var(--mj-page);
+  border-top: 1px solid var(--mj-hairline);
+}
+
+#app[data-skin="mijia"] .cc-settings-section-caption {
+  color: var(--mj-ink-2);
+  font-weight: 500;
+}
+
+#app[data-skin="mijia"] .cc-btn,
+#app[data-skin="mijia"] .cc-btn-primary {
+  height: 34px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--mj-brand);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+#app[data-skin="mijia"] .cc-btn-secondary {
+  height: 34px;
+  border: 1px solid var(--mj-hairline);
+  border-radius: 999px;
+  background: var(--mj-surface);
+  color: var(--mj-ink);
+}
+
+#app[data-skin="mijia"] .cc-inline-pill {
+  border-radius: 999px;
+  border: 1px solid var(--mj-hairline);
+  background: var(--mj-surface);
+  color: var(--mj-ink-2);
+}
+
+#app[data-skin="mijia"] .cc-input,
+#app[data-skin="mijia"] .cc-field select.cc-input {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--mj-surface-2);
+  color: var(--mj-ink);
+}
+
+/* HyperOS segmented control: sunken track, raised selected thumb, no accent fill. */
+#app[data-skin="mijia"] .cc-segmented-pills {
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--mj-surface-2);
+}
+
+#app[data-skin="mijia"] .cc-seg-pill {
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--mj-ink-2);
+  padding: 6px 10px;
+  font-weight: 500;
+}
+
+/* Hover must not outrank the selected thumb: `:not(:disabled)` adds specificity, so an
+   unfiltered hover rule would repaint the active pill and swallow its label. */
+#app[data-skin="mijia"] .cc-seg-pill:hover:not(:disabled):not(.is-active) {
+  background: color-mix(in srgb, var(--mj-ink) 5%, transparent);
+}
+
+#app[data-skin="mijia"] .cc-seg-pill.is-active {
+  background: var(--mj-surface-3);
+  border-color: transparent;
+  color: var(--mj-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(17, 17, 20, 0.12);
+}
+
+#app[data-skin="mijia"] .cc-seg-pill.is-high-risk:not(.is-active) {
+  background: transparent;
+  border: 1px solid var(--win-caution-stroke);
+  color: var(--win-caution);
+}
+
+#app[data-skin="mijia"] .cc-menu,
+#app[data-skin="mijia"] .cc-menu-ghost,
+#app[data-skin="mijia"] .cc-conn-popover {
+  border-radius: 16px;
+  border: 1px solid var(--mj-hairline);
+  background: var(--win-menu-bg);
+  box-shadow: var(--mj-sheet-shadow);
+}
+
+#app[data-skin="mijia"] .cc-menu-item {
+  border-radius: 10px;
+}
+
+/* --- Focus ring ---------------------------------------------------------------- */
+
+#app[data-skin="mijia"] :focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--mj-brand) 70%, transparent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+#app[data-skin="mijia"] ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--mj-ink) 18%, transparent);
+}
+
+#app[data-skin="mijia"] ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--mj-ink) 30%, transparent);
+}

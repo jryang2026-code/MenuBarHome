@@ -2177,7 +2177,9 @@ summary .cc-mini-caret {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .cc-seg-pill:hover:not(:disabled) {
+  /* `:not(:disabled)` adds specificity, so an unfiltered hover rule would repaint the
+     selected pill with the hover fill and swallow its white label. */
+  .cc-seg-pill:hover:not(:disabled):not(.is-active) {
     background: var(--win-control-hover);
   }
 }

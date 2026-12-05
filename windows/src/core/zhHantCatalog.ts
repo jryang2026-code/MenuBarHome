@@ -377,6 +377,7 @@ export const ZH_HANT_CATALOG: Readonly<Record<string, string>> = {
   "退出 MenuBarHome": "退出 MenuBarHome",
   "完成并保存": "完成並保存",
   "外观模式": "外觀模式",
+  "界面风格": "介面風格",
   "浅色": "淺色",
   "深色": "深色",
   "界面语言": "介面語言",

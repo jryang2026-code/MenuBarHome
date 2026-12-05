@@ -92,6 +92,7 @@ import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import { CameraLiveController } from "./cameraLive.js";
 import { renderDeviceTile as renderDeviceTileView } from "./deviceViews.js";
 import { renderContextMenu, renderHomeMenu, renderOnboardingModal, renderPrompt, renderSettingsModal } from "./menuViews.js";
+import { applyUiSkin } from "./uiSkin.js";
 import { bindEvents as bindEventsImpl, toggleDeviceForHost } from "./bindEvents.js";
 import {
   partitionUndoStepsByHighRiskConfirmation,
@@ -1852,6 +1853,9 @@ export class MenuMijiaWindowsApp {
       this.isRoomBrowseMenuOpen = false;
     }
     this.applyNativeWinTheme();
+    // The skin attribute sits above the render pipeline: even a commit that patches nothing
+    // must still carry the current 界面风格, or a skin switch would wait for the next DOM change.
+    applyUiSkin(this);
     this.pipeline.commitRender(this);
     if (this.activeSheet === "settings") {
       restoreActiveSettingsHighlight(this.root);
