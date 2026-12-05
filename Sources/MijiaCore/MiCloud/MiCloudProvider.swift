@@ -451,21 +451,12 @@ public actor MiCloudProvider: HomeProvider {
     }
 
     private func clearLANCooldownForRetry(targetDids: Set<String>?) {
-        if let targetDids {
-            for did in targetDids {
-                guard var state = lanHealthByDid[did] else { continue }
-                state.cooldownUntil = nil
-                state.consecutiveFailures = 0
-                state.localMiotUnsupported = false
-                lanHealthByDid[did] = state
-            }
-        } else {
-            for (did, var state) in lanHealthByDid {
-                state.cooldownUntil = nil
-                state.consecutiveFailures = 0
-                state.localMiotUnsupported = false
-                lanHealthByDid[did] = state
-            }
+        for did in targetDids ?? Set(lanHealthByDid.keys) {
+            guard var state = lanHealthByDid[did] else { continue }
+            state.cooldownUntil = nil
+            state.consecutiveFailures = 0
+            state.localMiotUnsupported = false
+            lanHealthByDid[did] = state
         }
     }
 
@@ -734,43 +725,32 @@ public actor MiCloudProvider: HomeProvider {
         }
 
         while !Task.isCancelled && !isShutDown && pollEpoch == epoch {
-            if let retry = pendingLANRetry {
+            let retryValue = pendingLANRetry
+            if let retryValue {
                 pendingLANRetry = nil
                 pendingError = nil
-                if case .all = retry {
-                    pendingRefreshAfterPoll = false
-                }
-                do {
-                    try await executeLANRetry(api, retry: retry, expectedEpoch: epoch)
-                } catch PollAbort.superseded {
-                    throw PollAbort.superseded
-                } catch is CancellationError {
-                    if pollEpoch != epoch { throw PollAbort.superseded }
-                    throw CancellationError()
-                } catch MiCloudError.sessionExpired {
-                    throw MiCloudError.sessionExpired
-                } catch {
-                    pendingError = error
-                }
-                continue
-            }
-            if pendingError == nil, pendingRefreshAfterPoll {
+                if case .all = retryValue { pendingRefreshAfterPoll = false }
+            } else if pendingError == nil, pendingRefreshAfterPoll {
                 pendingRefreshAfterPoll = false
-                do {
-                    try await poll(api, dids: nil, expectedEpoch: epoch)
-                } catch PollAbort.superseded {
-                    throw PollAbort.superseded
-                } catch is CancellationError {
-                    if pollEpoch != epoch { throw PollAbort.superseded }
-                    throw CancellationError()
-                } catch MiCloudError.sessionExpired {
-                    throw MiCloudError.sessionExpired
-                } catch {
-                    pendingError = error
-                }
-                continue
+            } else {
+                break
             }
-            break
+            do {
+                if let retryValue {
+                    try await executeLANRetry(api, retry: retryValue, expectedEpoch: epoch)
+                } else {
+                    try await poll(api, dids: nil, expectedEpoch: epoch)
+                }
+            } catch PollAbort.superseded {
+                throw PollAbort.superseded
+            } catch is CancellationError {
+                if pollEpoch != epoch { throw PollAbort.superseded }
+                throw CancellationError()
+            } catch MiCloudError.sessionExpired {
+                throw MiCloudError.sessionExpired
+            } catch {
+                pendingError = error
+            }
         }
 
         guard pollEpoch == epoch, !isShutDown else { throw PollAbort.superseded }
@@ -1292,6 +1272,15 @@ public actor MiCloudProvider: HomeProvider {
         let scopedDevices = scopedDevicesAndRooms().devices
         let keys = propKeys(of: scopedDevices, dids: dids)
         var freshKeys: Set<MiotPropKey> = []
+        func markFullPollCompleted() {
+            lastFullPollAt = .now
+            if wakePollPending {
+                wakePollPending = false
+                lastWakePollAt = .now
+            }
+            pollRequested = false
+            pollsSinceContextChange += 1
+        }
         if !keys.isEmpty {
             let pollCapturedEpoch = ContinuousClock.now
             let outcome = try await fetchPropsHybrid(
@@ -1316,8 +1305,6 @@ public actor MiCloudProvider: HomeProvider {
             }
             freshKeys = Set(freshValues.keys)
             everObservedPropDids.formUnion(outcome.values.keys.map(\.did))
-            // getProps omits items with a non-zero code. A missing door-state must not keep the
-            // previous locked/unlocked claim while the device list still says online (#149).
             let requestedLocks = doorStateKeys(requested: outcome.completedKeys).filter {
                 propertyCaptureEpochs[$0].map { $0 <= pollCapturedEpoch } ?? true
             }
@@ -1333,15 +1320,7 @@ public actor MiCloudProvider: HomeProvider {
                     }
                     return (freshKeys, cloudError)
                 }
-                if dids == nil {
-                    lastFullPollAt = .now
-                    if wakePollPending {
-                        wakePollPending = false
-                        lastWakePollAt = .now
-                    }
-                    pollRequested = false
-                    pollsSinceContextChange += 1
-                }
+                if dids == nil { markFullPollCompleted() }
                 emitSnapshot(closesAwayGap: false)
                 return (freshKeys, nil)
             }
@@ -1361,13 +1340,7 @@ public actor MiCloudProvider: HomeProvider {
                 try await pollDoorbellEvents(api, scopedDevices: scopedDevices)
                 try ensurePollCurrent(expectedEpoch)
             }
-            lastFullPollAt = .now
-            if wakePollPending {
-                wakePollPending = false
-                lastWakePollAt = .now
-            }
-            pollRequested = false
-            pollsSinceContextChange += 1
+            markFullPollCompleted()
         }
         try ensurePollCurrent(expectedEpoch)
         emitSnapshot(closesAwayGap: dids == nil && cloudRetryNotBefore == nil)

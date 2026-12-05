@@ -192,61 +192,10 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
 
         if let miItem = activeMiItem, let haItem = activeHAItem {
             if !miItem.isOnline && haItem.isOnline {
-                if miItem.badge == .connecting {
-                    return PanelConnectionStatusPresentation(
-                        badge: .connecting,
-                        text: L10n.tr("正在连接米家…", "Connecting to Xiaomi Home…"),
-                        sources: sources
-                    )
-                }
-                if store.miSessionShowsLoginRefused426 && !store.miSessionShowsExpired {
-                    return PanelConnectionStatusPresentation(
-                        badge: .degraded,
-                        text: MiCloudError.http(426).localizedDescription,
-                        inlineActionTitle: L10n.tr("重新扫码", "Re-scan"),
-                        inlineAction: .presentMiReauth,
-                        sources: sources
-                    )
-                }
-                return PanelConnectionStatusPresentation(
-                    badge: .degraded,
-                    text: L10n.tr("米家暂不可用，部分设备暂无数据", "Xiaomi Home unavailable; some devices have no data"),
-                    inlineActionTitle: store.miSessionShowsExpired ? L10n.tr("重新扫码", "Re-scan") : nil,
-                    inlineAction: store.miSessionShowsExpired ? .presentMiReauth : nil,
-                    sources: sources
-                )
+                return offlineMiPresentation(miItem, isDual: true, store: store, sources: sources)
             }
             if miItem.isOnline && !haItem.isOnline {
-                if haItem.badge == .connecting {
-                    return PanelConnectionStatusPresentation(
-                        badge: .connecting,
-                        text: L10n.tr("正在连接 Home Assistant…", "Connecting to Home Assistant…"),
-                        sources: sources
-                    )
-                }
-                if case .declined = store.haPlaintextPrompt {
-                    return PanelConnectionStatusPresentation(
-                        badge: .reauthRequired,
-                        text: L10n.tr("未连接 Home Assistant（已拒绝明文 http）", "Home Assistant not connected (plaintext http declined)"),
-                        inlineActionTitle: L10n.tr("改用 https…", "Use https…"),
-                        inlineAction: .openConnectionSettings,
-                        sources: sources
-                    )
-                }
-                if haItem.badge == .reauthRequired {
-                    return PanelConnectionStatusPresentation(
-                        badge: .reauthRequired,
-                        text: L10n.tr("Home Assistant 凭据或地址需更新", "Home Assistant credentials or address need attention"),
-                        inlineActionTitle: L10n.tr("查看连接", "Check Connection"),
-                        inlineAction: .openDetail,
-                        sources: sources
-                    )
-                }
-                return PanelConnectionStatusPresentation(
-                    badge: .degraded,
-                    text: L10n.tr("Home Assistant 暂不可用，部分设备暂无数据", "Home Assistant unavailable; some devices have no data"),
-                    sources: sources
-                )
+                return offlineHAPresentation(haItem, isDual: true, store: store, sources: sources)
             }
             if !miItem.isOnline && !haItem.isOnline {
                 if miItem.badge == .connecting || haItem.badge == .connecting {
@@ -267,58 +216,10 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
         }
 
         if let miItem = activeMiItem, activeHAItem == nil, !miItem.isOnline {
-            if miItem.badge == .connecting {
-                return PanelConnectionStatusPresentation(
-                    badge: .connecting,
-                    text: L10n.tr("正在连接米家…", "Connecting to Xiaomi Home…"),
-                    sources: sources
-                )
-            }
-            if store.miSessionShowsLoginRefused426 && !store.miSessionShowsExpired {
-                return PanelConnectionStatusPresentation(
-                    badge: .reauthRequired,
-                    text: MiCloudError.http(426).localizedDescription,
-                    inlineActionTitle: L10n.tr("重新扫码", "Re-scan"),
-                    inlineAction: .presentMiReauth,
-                    sources: sources
-                )
-            }
-            return PanelConnectionStatusPresentation(
-                badge: .disconnected,
-                text: L10n.tr("米家暂不可用，部分设备暂无数据", "Xiaomi Home unavailable; some devices have no data"),
-                inlineActionTitle: L10n.tr("查看连接", "Check Connection"),
-                inlineAction: .openDetail,
-                sources: sources
-            )
+            return offlineMiPresentation(miItem, isDual: false, store: store, sources: sources)
         }
-
         if let haItem = activeHAItem, activeMiItem == nil, !haItem.isOnline {
-            if haItem.badge == .connecting {
-                return PanelConnectionStatusPresentation(
-                    badge: .connecting,
-                    text: L10n.tr("正在连接 Home Assistant…", "Connecting to Home Assistant…"),
-                    sources: sources
-                )
-            }
-            if case .declined = store.haPlaintextPrompt {
-                return PanelConnectionStatusPresentation(
-                    badge: .reauthRequired,
-                    text: L10n.tr("未连接 Home Assistant（已拒绝明文 http）", "Home Assistant not connected (plaintext http declined)"),
-                    inlineActionTitle: L10n.tr("改用 https…", "Use https…"),
-                    inlineAction: .openConnectionSettings,
-                    sources: sources
-                )
-            }
-            let text = haItem.badge == .reauthRequired
-                ? L10n.tr("Home Assistant 凭据或地址需更新", "Home Assistant credentials or address need attention")
-                : L10n.tr("Home Assistant 暂不可用，部分设备暂无数据", "Home Assistant unavailable; some devices have no data")
-            return PanelConnectionStatusPresentation(
-                badge: haItem.badge == .reauthRequired ? .reauthRequired : .disconnected,
-                text: text,
-                inlineActionTitle: L10n.tr("查看连接", "Check Connection"),
-                inlineAction: .openDetail,
-                sources: sources
-            )
+            return offlineHAPresentation(haItem, isDual: false, store: store, sources: sources)
         }
 
         if case .degraded(let reason) = store.panelHealth {
@@ -335,6 +236,81 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
         return PanelConnectionStatusPresentation(
             badge: .online,
             text: L10n.tr("设备同步正常", "Devices synced"),
+            sources: sources
+        )
+    }
+
+    @MainActor
+    private static func offlineMiPresentation(
+        _ miItem: PanelConnectionSourceItem,
+        isDual: Bool,
+        store: HomeStore,
+        sources: [PanelConnectionSourceItem]
+    ) -> PanelConnectionStatusPresentation {
+        if miItem.badge == .connecting {
+            return PanelConnectionStatusPresentation(
+                badge: .connecting, text: L10n.tr("正在连接米家…", "Connecting to Xiaomi Home…"), sources: sources
+            )
+        }
+        if store.miSessionShowsLoginRefused426 && !store.miSessionShowsExpired {
+            return PanelConnectionStatusPresentation(
+                badge: isDual ? .degraded : .reauthRequired,
+                text: MiCloudError.http(426).localizedDescription,
+                inlineActionTitle: L10n.tr("重新扫码", "Re-scan"),
+                inlineAction: .presentMiReauth,
+                sources: sources
+            )
+        }
+        let actionTitle: String? = isDual
+            ? (store.miSessionShowsExpired ? L10n.tr("重新扫码", "Re-scan") : nil)
+            : L10n.tr("查看连接", "Check Connection")
+        let action: PanelConnectionInlineAction? = isDual
+            ? (store.miSessionShowsExpired ? .presentMiReauth : nil)
+            : .openDetail
+        return PanelConnectionStatusPresentation(
+            badge: isDual ? .degraded : .disconnected,
+            text: L10n.tr("米家暂不可用，部分设备暂无数据", "Xiaomi Home unavailable; some devices have no data"),
+            inlineActionTitle: actionTitle,
+            inlineAction: action,
+            sources: sources
+        )
+    }
+
+    @MainActor
+    private static func offlineHAPresentation(
+        _ haItem: PanelConnectionSourceItem,
+        isDual: Bool,
+        store: HomeStore,
+        sources: [PanelConnectionSourceItem]
+    ) -> PanelConnectionStatusPresentation {
+        if haItem.badge == .connecting {
+            return PanelConnectionStatusPresentation(
+                badge: .connecting, text: L10n.tr("正在连接 Home Assistant…", "Connecting to Home Assistant…"), sources: sources
+            )
+        }
+        if case .declined = store.haPlaintextPrompt {
+            return PanelConnectionStatusPresentation(
+                badge: .reauthRequired,
+                text: L10n.tr("未连接 Home Assistant（已拒绝明文 http）", "Home Assistant not connected (plaintext http declined)"),
+                inlineActionTitle: L10n.tr("改用 https…", "Use https…"),
+                inlineAction: .openConnectionSettings,
+                sources: sources
+            )
+        }
+        if haItem.badge == .reauthRequired {
+            return PanelConnectionStatusPresentation(
+                badge: .reauthRequired,
+                text: L10n.tr("Home Assistant 凭据或地址需更新", "Home Assistant credentials or address need attention"),
+                inlineActionTitle: L10n.tr("查看连接", "Check Connection"),
+                inlineAction: .openDetail,
+                sources: sources
+            )
+        }
+        return PanelConnectionStatusPresentation(
+            badge: isDual ? .degraded : .disconnected,
+            text: L10n.tr("Home Assistant 暂不可用，部分设备暂无数据", "Home Assistant unavailable; some devices have no data"),
+            inlineActionTitle: isDual ? nil : L10n.tr("查看连接", "Check Connection"),
+            inlineAction: isDual ? nil : .openDetail,
             sources: sources
         )
     }

@@ -174,31 +174,7 @@ public struct MiAccountSection: View {
                 }
 
                 if regionDisclosure.isExpanded {
-                    HStack {
-                        Text(L10n.tr("云端服务器地区", "Cloud Region"))
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                        Spacer()
-                        Picker(
-                            L10n.tr("云端服务器地区", "Cloud Region"),
-                            selection: Binding(
-                                get: { store.miCloudRegion },
-                                set: { newRegion in
-                                    guard newRegion != store.miCloudRegion else { return }
-                                    store.miCloudRegion = newRegion
-                                    if isScanningPhase {
-                                        startQRLogin()
-                                    }
-                                }
-                            )
-                        ) {
-                            ForEach(MiCloudRegion.allCases) { region in
-                                Text(region.label).tag(region)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: DesignTokens.Settings.fieldWidth)
-                        .controlSize(.small)
-                    }
+                    regionPickerRow(font: .system(size: DesignTokens.TypeSize.caption, weight: .medium), controlSize: .small, restartScanOnChange: true)
                 }
             }
 
@@ -265,26 +241,8 @@ public struct MiAccountSection: View {
 
             if showsRegionPicker && !showsCompactRegionRow {
                 DisclosureGroup(isExpanded: $regionDisclosure.isExpanded) {
-                    HStack {
-                        Text(L10n.tr("云端服务器地区", "Cloud Region"))
-                            .font(.system(size: DesignTokens.TypeSize.body))
-                        Spacer()
-                        Picker(
-                            L10n.tr("云端服务器地区", "Cloud Region"),
-                            selection: Binding(
-                                get: { store.miCloudRegion },
-                                set: { store.miCloudRegion = $0 }
-                            )
-                        ) {
-                            ForEach(MiCloudRegion.allCases) { region in
-                                Text(region.label).tag(region)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: DesignTokens.Settings.fieldWidth)
-                        .controlSize(.regular)
-                    }
-                    .padding(.top, 4)
+                    regionPickerRow(font: .system(size: DesignTokens.TypeSize.body), controlSize: .regular, restartScanOnChange: false)
+                        .padding(.top, 4)
                 } label: {
                     Text(Self.regionDisclosureTitle(for: store.miCloudRegion))
                         .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
@@ -396,6 +354,43 @@ public struct MiAccountSection: View {
         }
     }
 
+    private func regionPickerRow(font: Font, controlSize: ControlSize, restartScanOnChange: Bool) -> some View {
+        HStack {
+            Text(L10n.tr("云端服务器地区", "Cloud Region")).font(font)
+            Spacer()
+            Picker(
+                L10n.tr("云端服务器地区", "Cloud Region"),
+                selection: Binding(
+                    get: { store.miCloudRegion },
+                    set: { newRegion in
+                        guard !restartScanOnChange || newRegion != store.miCloudRegion else { return }
+                        store.miCloudRegion = newRegion
+                        if restartScanOnChange && isScanningPhase { startQRLogin() }
+                    }
+                )
+            ) {
+                ForEach(MiCloudRegion.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .frame(width: DesignTokens.Settings.fieldWidth)
+            .controlSize(controlSize)
+        }
+    }
+
+    private func accountStatusIcon(isEnabled: Bool, needsRescan: Bool) -> some View {
+        Image(systemName: !isEnabled ? "pause.circle.fill" : (needsRescan ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.checkmark"))
+            .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+            .foregroundStyle(!isEnabled ? DesignTokens.secondaryText : (needsRescan ? .orange : .green))
+    }
+
+    private var syncDevicesButton: some View {
+        Button(L10n.tr("同步设备", "Sync Devices")) {
+            store.refreshNow()
+            store.showToast(L10n.tr("正在同步米家云端设备…", "Syncing Xiaomi Cloud devices…"))
+        }
+        .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+    }
+
     private func connectionToggleButton(for account: MiAccount, isEnabled: Bool) -> some View {
         Button(isEnabled ? L10n.tr("停用连接", "Turn Off Connection") : L10n.tr("启用连接", "Turn On Connection")) {
             _ = store.setMiAccountEnabled(!isEnabled, id: account.id)
@@ -439,9 +434,7 @@ public struct MiAccountSection: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: !isEnabled ? "pause.circle.fill" : (needsRescan ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.checkmark"))
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(!isEnabled ? DesignTokens.secondaryText : (needsRescan ? .orange : .green))
+                accountStatusIcon(isEnabled: isEnabled, needsRescan: needsRescan)
                 Text(L10n.tr("已登录米家账号：\(maskedUserId)", "Signed in to Xiaomi Home: \(maskedUserId)"))
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                 Spacer()
@@ -451,13 +444,7 @@ public struct MiAccountSection: View {
             accountStatusLine(isEnabled: isEnabled, disconnectReason: disconnectReason, expiryState: expiryState)
 
             HStack(spacing: 6) {
-                if isEnabled {
-                    Button(L10n.tr("同步设备", "Sync Devices")) {
-                        store.refreshNow()
-                        store.showToast(L10n.tr("正在同步米家云端设备…", "Syncing Xiaomi Cloud devices…"))
-                    }
-                    .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-                }
+                if isEnabled { syncDevicesButton }
 
                 Button(L10n.tr("重新扫码", "Rescan QR")) {
                     if let account { store.miCloudRegion = account.region }
@@ -466,10 +453,8 @@ public struct MiAccountSection: View {
                 .buttonStyle(PillActionButtonStyle(isSelected: needsRescan, tintColor: .accentColor))
 
                 if showsInlineAddAccountButton {
-                    Button(L10n.tr("添加更多米家账号", "Add More Xiaomi Accounts")) {
-                        startQRLogin()
-                    }
-                    .buttonStyle(PillActionButtonStyle(isSelected: isEnabled && !needsRescan, tintColor: .accentColor))
+                    Button(L10n.tr("添加更多米家账号", "Add More Xiaomi Accounts")) { startQRLogin() }
+                        .buttonStyle(PillActionButtonStyle(isSelected: isEnabled && !needsRescan, tintColor: .accentColor))
                 }
 
                 Spacer()
@@ -502,9 +487,7 @@ public struct MiAccountSection: View {
                 let needsRescan = isEnabled && (disconnectReason != nil || expiryState != .valid)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Image(systemName: !isEnabled ? "pause.circle.fill" : (needsRescan ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.checkmark"))
-                            .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                            .foregroundStyle(!isEnabled ? DesignTokens.secondaryText : (needsRescan ? .orange : .green))
+                        accountStatusIcon(isEnabled: isEnabled, needsRescan: needsRescan)
                         Text(account.displayName)
                             .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                         Spacer()
@@ -527,27 +510,17 @@ public struct MiAccountSection: View {
             }
 
             HStack(spacing: 6) {
-                if store.hasEnabledMiSource {
-                    Button(L10n.tr("同步设备", "Sync Devices")) {
-                        store.refreshNow()
-                        store.showToast(L10n.tr("正在同步米家云端设备…", "Syncing Xiaomi Cloud devices…"))
-                    }
-                    .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-                }
+                if store.hasEnabledMiSource { syncDevicesButton }
 
                 if showsInlineAddAccountButton {
-                    Button(L10n.tr("添加更多米家账号", "Add More Xiaomi Accounts")) {
-                        startQRLogin()
-                    }
-                    .buttonStyle(PillActionButtonStyle())
+                    Button(L10n.tr("添加更多米家账号", "Add More Xiaomi Accounts")) { startQRLogin() }
+                        .buttonStyle(PillActionButtonStyle())
                 }
 
                 Spacer()
 
-                Button(L10n.tr("全部退出", "Sign Out of All")) {
-                    pendingLogoutConfirmation = .all
-                }
-                .buttonStyle(PillActionButtonStyle())
+                Button(L10n.tr("全部退出", "Sign Out of All")) { pendingLogoutConfirmation = .all }
+                    .buttonStyle(PillActionButtonStyle())
             }
         }
     }

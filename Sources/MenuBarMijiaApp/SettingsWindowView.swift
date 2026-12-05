@@ -445,6 +445,80 @@ struct SettingsValueRow<Content: View>: View {
 ///
 /// Only the switch itself is the control. A row-wide tap gesture would fire alongside the
 /// `Toggle`'s own and flip the value twice, ending where it started.
+struct LaunchAtLoginManualApprovalRow: View {
+    let openSystemSettings: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Label(
+                L10n.tr(
+                    "系统没有自动设置成功，请到系统设置里手动开启。",
+                    "macOS could not enable it automatically. Turn it on in System Settings."
+                ),
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.system(size: DesignTokens.TypeSize.caption))
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            Button(L10n.tr("去系统设置开启", "Open System Settings"), action: openSystemSettings)
+                .buttonStyle(PillActionButtonStyle())
+        }
+    }
+}
+
+private struct SettingsDivider: View {
+    var body: some View { Divider().overlay(Color.primary.opacity(0.06)) }
+}
+
+private struct SettingsCaption: View {
+    let text: String
+    var color: Color = DesignTokens.secondaryText
+    var body: some View {
+        Text(text)
+            .font(.system(size: DesignTokens.TypeSize.caption))
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct ConfirmedDangerToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    @Binding var isConfirming: Bool
+    let dialogTitle: String
+    let confirmTitle: String
+    let dialogMessage: String
+    let warningText: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingsToggleRow(
+                title: title,
+                isOn: Binding(
+                    get: { isOn },
+                    set: { newValue in
+                        if newValue && !isOn { isConfirming = true } else { isOn = newValue }
+                    }
+                )
+            )
+            .confirmationDialog(dialogTitle, isPresented: $isConfirming, titleVisibility: .visible) {
+                Button(confirmTitle, role: .destructive) { isOn = true }
+                Button(L10n.tr("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(dialogMessage)
+            }
+
+            Label(warningText, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                .foregroundStyle(Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct SettingsToggleRow: View {
     let title: String
     @Binding var isOn: Bool
@@ -525,6 +599,10 @@ enum GeneralSettingsDisclosure {
 
 struct ContinueOnboardingSection: View {
     let store: HomeStore
+    var title: String = L10n.tr("初始设置", "Initial Setup")
+    var subtitle: String = L10n.tr("完成设备连接与基础引导", "Finish connecting devices and the basic guide")
+    var buttonTitle: String = L10n.tr("继续初始设置", "Continue Setup")
+    var prominent: Bool = true
     @Environment(\.settingsUnsavedChanges) private var unsaved
 
     @MainActor
@@ -535,32 +613,19 @@ struct ContinueOnboardingSection: View {
         ask: ((_ titles: [String], _ allowCancel: Bool) -> SettingsUnsavedChanges.Choice)? = nil
     ) -> Bool {
         if let unsaved {
-            let resolved = if let ask {
-                unsaved.resolveBeforeLeaving(allowCancel: true, ask: ask)
-            } else {
-                unsaved.resolveBeforeLeaving(allowCancel: true)
-            }
-            if !resolved {
-                return false
-            }
+            let resolved = ask.map { unsaved.resolveBeforeLeaving(allowCancel: true, ask: $0) }
+                ?? unsaved.resolveBeforeLeaving(allowCancel: true)
+            guard resolved else { return false }
         }
         store.reopenOnboarding()
         return true
     }
 
     var body: some View {
-        SettingsSection(title: L10n.tr("初始设置", "Initial Setup")) {
+        SettingsSection(title: title) {
             HStack(spacing: 12) {
-                Text(L10n.tr(
-                    "完成设备连接与基础引导",
-                    "Finish connecting devices and the basic guide"
-                ))
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-
+                SettingsCaption(text: subtitle)
                 Spacer(minLength: 8)
-
                 Button {
                     guard Self.reopenIfUnsavedResolved(store: store, unsaved: unsaved) else { return }
                     NSApp.keyWindow?.orderOut(nil)
@@ -568,18 +633,18 @@ struct ContinueOnboardingSection: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
-                        Text(L10n.tr("继续初始设置", "Continue Setup"))
+                        Text(buttonTitle)
                     }
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                 }
-                .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+                .buttonStyle(prominent ? PillActionButtonStyle(isSelected: true, tintColor: .accentColor) : PillActionButtonStyle())
             }
         }
     }
 }
 
 private struct GeneralSettingsTab: View {
-    let store: HomeStore
+    @Bindable var store: HomeStore
     @Binding var advancedDisplay: GeneralSettingsDisclosure.State
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
@@ -606,170 +671,86 @@ private struct GeneralSettingsTab: View {
                     Spacer(minLength: 12)
                     GlassSegmentedControl(
                         selection: $appearanceRaw,
-                        segments: AppAppearance.allCases.map {
-                            GlassSegment(value: $0.rawValue, title: $0.title)
-                        }
+                        segments: AppAppearance.allCases.map { GlassSegment(value: $0.rawValue, title: $0.title) }
                     )
                     .frame(width: DesignTokens.Settings.fieldWidth)
                 }
                 .frame(minHeight: DesignTokens.Settings.rowHeight)
 
-                Divider().overlay(Color.primary.opacity(0.06))
+                SettingsDivider()
 
                 SettingsValueRow(title: L10n.tr("界面语言", "Language")) {
-                    Picker(L10n.tr("界面语言", "Language"), selection: Binding(
-                        get: { store.appLanguagePreference },
-                        set: { store.appLanguagePreference = $0 }
-                    )) {
-                        ForEach(AppLanguagePreference.allCases) { pref in
-                            Text(pref.label).tag(pref)
-                        }
+                    Picker(L10n.tr("界面语言", "Language"), selection: $store.appLanguagePreference) {
+                        ForEach(AppLanguagePreference.allCases) { pref in Text(pref.label).tag(pref) }
                     }
                     .labelsHidden()
                 }
 
                 SettingsValueRow(title: L10n.tr("温度单位", "Temperature Unit")) {
                     Picker(L10n.tr("温度单位", "Temperature Unit"), selection: $temperatureUnitRaw) {
-                        ForEach(TemperatureUnitPreference.allCases) { unit in
-                            Text(unit.title).tag(unit.rawValue)
-                        }
+                        ForEach(TemperatureUnitPreference.allCases) { unit in Text(unit.title).tag(unit.rawValue) }
                     }
                     .labelsHidden()
                 }
 
                 SettingsValueRow(title: L10n.tr("面板标题", "Dashboard Title")) {
-                    TextField(KeychainHelper.localizedDefaultHomeName, text: Binding(
-                        get: { store.homeName },
-                        set: { store.homeName = $0 }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel(L10n.tr("面板标题", "Dashboard Title"))
+                    TextField(KeychainHelper.localizedDefaultHomeName, text: $store.homeName)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel(L10n.tr("面板标题", "Dashboard Title"))
                 }
 
                 SettingsValueRow(title: L10n.tr("菜单栏旁显示", "Menu Bar Readout")) {
-                    Picker(L10n.tr("菜单栏旁显示", "Menu Bar Readout"), selection: Binding(
-                        get: { store.menuBarTargetId },
-                        set: { store.menuBarTargetId = $0 }
-                    )) {
-                        ForEach(store.availableMenuBarOptions) { option in
-                            Text(option.title).tag(option.id)
-                        }
+                    Picker(L10n.tr("菜单栏旁显示", "Menu Bar Readout"), selection: $store.menuBarTargetId) {
+                        ForEach(store.availableMenuBarOptions) { option in Text(option.title).tag(option.id) }
                     }
                     .labelsHidden()
                 }
             }
 
             SettingsSection(title: L10n.tr("交互", "Interaction")) {
-                SettingsToggleRow(
-                    title: L10n.tr("输入框里显示快捷场景", "Show Scenes Under the Input"),
-                    isOn: Binding(
-                        get: { store.showQuickActionsBar },
-                        set: { store.showQuickActionsBar = $0 }
-                    )
-                )
-
-                SettingsToggleRow(
-                    title: L10n.tr("面板顶部显示「我家现在」摘要行", "Show Home Summary Row"),
-                    isOn: Binding(
-                        get: { store.showHomeSummaryRow },
-                        set: { store.showHomeSummaryRow = $0 }
-                    )
-                )
-
-                SettingsToggleRow(
-                    title: L10n.tr("操作声音反馈", "Play Feedback Sounds"),
-                    isOn: $soundFeedbackEnabled
-                )
+                SettingsToggleRow(title: L10n.tr("输入框里显示快捷场景", "Show Scenes Under the Input"), isOn: $store.showQuickActionsBar)
+                SettingsToggleRow(title: L10n.tr("面板顶部显示「我家现在」摘要行", "Show Home Summary Row"), isOn: $store.showHomeSummaryRow)
+                SettingsToggleRow(title: L10n.tr("操作声音反馈", "Play Feedback Sounds"), isOn: $soundFeedbackEnabled)
             }
 
             SettingsSection(title: L10n.tr("启动与快捷键", "Startup & Shortcuts")) {
-                HStack {
-                    Text(L10n.tr("登录 Mac 时自动启动", "Launch at Login"))
-                        .font(.system(size: DesignTokens.TypeSize.body))
-                    Spacer()
-                    Toggle(L10n.tr("登录 Mac 时自动启动", "Launch at Login"), isOn: Binding(
-                        get: { store.launchAtLoginPolicy.settingsToggleIsOn },
-                        set: { launchAtLogin.setEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .glassLabelHidden()
-                    .toggleStyle(.glass)
-                    .controlSize(.regular)
-                }
-                .frame(minHeight: DesignTokens.Settings.rowHeight)
+                SettingsToggleRow(
+                    title: L10n.tr("登录 Mac 时自动启动", "Launch at Login"),
+                    isOn: Binding(get: { store.launchAtLoginPolicy.settingsToggleIsOn }, set: { launchAtLogin.setEnabled($0) })
+                )
 
                 if store.launchAtLoginPolicy.needsManualApproval {
-                    HStack(alignment: .top, spacing: 8) {
-                        Label(
-                            L10n.tr(
-                                "系统没有自动设置成功，请到系统设置里手动开启。",
-                                "macOS could not enable it automatically. Turn it on in System Settings."
-                            ),
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                        Spacer(minLength: 8)
-
-                        Button(L10n.tr("去系统设置开启", "Open System Settings")) {
-                            launchAtLogin.openSystemSettings()
-                        }
-                        .buttonStyle(PillActionButtonStyle())
-                    }
+                    LaunchAtLoginManualApprovalRow { launchAtLogin.openSystemSettings() }
                 }
 
-                Divider().overlay(Color.primary.opacity(0.06))
+                SettingsDivider()
 
                 VStack(alignment: .leading, spacing: DesignTokens.Settings.rowSpacing) {
                     SettingsToggleRow(
-                        title: L10n.tr(
-                            "启用全局快捷键 \(hotkey.shortcut.displayString)",
-                            "Global shortcut \(hotkey.shortcut.displayString)"
-                        ),
-                        isOn: Binding(
-                            get: { store.enableGlobalHotkey },
-                            set: { store.enableGlobalHotkey = $0 }
-                        )
+                        title: L10n.tr("启用全局快捷键 \(hotkey.shortcut.displayString)", "Global shortcut \(hotkey.shortcut.displayString)"),
+                        isOn: $store.enableGlobalHotkey
                     )
-
-                    if store.enableGlobalHotkey {
-                        HotkeyRecorderRow()
-                    }
+                    if store.enableGlobalHotkey { HotkeyRecorderRow() }
                 }
             }
 
             SettingsSection(title: L10n.tr("设备可见性", "Device Visibility")) {
-                SettingsToggleRow(
-                    title: L10n.tr("隐藏离线/未通电的设备", "Hide Offline / Unpowered Devices"),
-                    isOn: Binding(
-                        get: { store.hideOfflineDevices },
-                        set: { store.hideOfflineDevices = $0 }
-                    )
-                )
+                SettingsToggleRow(title: L10n.tr("隐藏离线/未通电的设备", "Hide Offline / Unpowered Devices"), isOn: $store.hideOfflineDevices)
 
                 if !store.hiddenDevices.isEmpty {
-                    Divider().overlay(Color.primary.opacity(0.06))
+                    SettingsDivider()
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text(L10n.tr(
-                                "已手动隐藏 \(store.hiddenDevices.count) 台设备",
-                                "\(store.hiddenDevices.count) manually hidden device(s)"
-                            ))
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                            .foregroundStyle(DesignTokens.secondaryText)
-
+                            Text(L10n.tr("已手动隐藏 \(store.hiddenDevices.count) 台设备", "\(store.hiddenDevices.count) manually hidden device(s)"))
+                                .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                                .foregroundStyle(DesignTokens.secondaryText)
                             Spacer()
-
                             if store.hiddenDevices.count > 1 {
                                 Button(L10n.tr("全部恢复显示", "Unhide All")) {
                                     let ids = store.hiddenDevices.map(\.id)
                                     withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                                        for id in ids {
-                                            store.unhideDevice(id)
-                                        }
+                                        for id in ids { store.unhideDevice(id) }
                                     }
                                 }
                                 .buttonStyle(PillActionButtonStyle())
@@ -782,17 +763,13 @@ private struct GeneralSettingsTab: View {
                                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                                     .foregroundStyle(DesignTokens.secondaryText)
                                     .frame(width: 18)
-
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(dev.name)
-                                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                                    Text(dev.name).font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                                     Text(L10n.displayRoomName(dev.roomName))
                                         .font(.system(size: DesignTokens.TypeSize.caption))
                                         .foregroundStyle(DesignTokens.secondaryText)
                                 }
-
                                 Spacer()
-
                                 Button(L10n.tr("恢复显示", "Unhide")) {
                                     withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                                         store.unhideDevice(dev.id)
@@ -808,19 +785,9 @@ private struct GeneralSettingsTab: View {
             SettingsSection(title: L10n.tr("本地灯组", "Local Light Groups")) {
                 let canCreate = store.eligibleLocalLightGroupMembers().count >= LocalLightGroup.minMembers
                 HStack(spacing: 12) {
-                    Text(L10n.tr(
-                        "合并多盏灯统一开关、调亮度和调色温，仅保存在本机",
-                        "Combine lights for shared power, brightness, and color temperature on this Mac"
-                    ))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-
+                    SettingsCaption(text: L10n.tr("合并多盏灯统一开关、调亮度和调色温，仅保存在本机", "Combine lights for shared power, brightness, and color temperature on this Mac"))
                     Spacer(minLength: 8)
-
-                    Button {
-                        editingLocalLightGroup = .create()
-                    } label: {
+                    Button { editingLocalLightGroup = .create() } label: {
                         Label(L10n.tr("新建灯组", "New Light Group"), systemImage: "plus")
                     }
                     .buttonStyle(PillActionButtonStyle(isSelected: canCreate))
@@ -831,7 +798,7 @@ private struct GeneralSettingsTab: View {
                 }
 
                 if !store.localLightGroups.isEmpty {
-                    Divider().overlay(Color.primary.opacity(0.06))
+                    SettingsDivider()
 
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(store.localLightGroups) { group in
@@ -841,21 +808,15 @@ private struct GeneralSettingsTab: View {
                                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                                     .foregroundStyle(state.isOn ? DesignTokens.Orb.light : DesignTokens.secondaryText)
                                     .frame(width: 18)
-
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(group.name)
-                                        .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                                    Text(group.name).font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                                     Text(state.subtitle)
                                         .font(.system(size: DesignTokens.TypeSize.caption))
                                         .foregroundStyle(DesignTokens.secondaryText)
                                 }
-
                                 Spacer()
-
-                                Button(L10n.tr("编辑", "Edit")) {
-                                    editingLocalLightGroup = .edit(group.id)
-                                }
-                                .buttonStyle(PillActionButtonStyle())
+                                Button(L10n.tr("编辑", "Edit")) { editingLocalLightGroup = .edit(group.id) }
+                                    .buttonStyle(PillActionButtonStyle())
                             }
                         }
                     }
@@ -866,8 +827,7 @@ private struct GeneralSettingsTab: View {
                 DisclosureGroup(isExpanded: $advancedDisplay.isExpanded) {
                     VStack(alignment: .leading, spacing: DesignTokens.Settings.rowSpacing) {
                         HStack {
-                            Text(L10n.tr("面板高度", "Panel Height"))
-                                .font(.system(size: DesignTokens.TypeSize.body))
+                            Text(L10n.tr("面板高度", "Panel Height")).font(.system(size: DesignTokens.TypeSize.body))
                             Spacer()
                             GlassSegmentedControl(
                                 selection: $panelHeightRaw,
@@ -877,54 +837,27 @@ private struct GeneralSettingsTab: View {
                         }
                         .frame(minHeight: DesignTokens.Settings.rowHeight)
 
-                        Divider().overlay(Color.primary.opacity(0.06))
+                        SettingsDivider()
 
-                        SettingsToggleRow(
-                            title: L10n.tr("双列紧凑磁贴视图", "2-Column Compact Grid"),
-                            isOn: Binding(get: { store.isCompactGridMode }, set: { store.isCompactGridMode = $0 })
-                        )
+                        SettingsToggleRow(title: L10n.tr("双列紧凑磁贴视图", "2-Column Compact Grid"), isOn: $store.isCompactGridMode)
+                        SettingsToggleRow(title: L10n.tr("空调使用整行面板模块", "Full-Width Climate Panel"), isOn: $climatePanelModule)
+                        SettingsToggleRow(title: L10n.tr("灯组内的单灯不重复显示", "Hide individual lights inside groups"), isOn: $store.hideGroupedLights)
 
-                        SettingsToggleRow(
-                            title: L10n.tr("空调使用整行面板模块", "Full-Width Climate Panel"),
-                            isOn: $climatePanelModule
-                        )
-
-                        SettingsToggleRow(
-                            title: L10n.tr("灯组内的单灯不重复显示", "Hide individual lights inside groups"),
-                            isOn: Binding(get: { store.hideGroupedLights }, set: { store.hideGroupedLights = $0 })
-                        )
-
-                        Divider().overlay(Color.primary.opacity(0.06))
+                        SettingsDivider()
 
                         VStack(alignment: .leading, spacing: DesignTokens.Settings.rowSpacing) {
-                            SettingsValueRow(title: L10n.tr("菜单栏钉选读数 1", "Pinned Readout 1")) {
-                                Picker(L10n.tr("菜单栏钉选读数 1", "Pinned Readout 1"), selection: Binding(
-                                    get: { store.menuBarPinnedReadouts.first ?? "" },
-                                    set: { store.setMenuBarPinnedReadout($0, at: 0) }
-                                )) {
-                                    Text(L10n.tr("不钉选", "None")).tag("")
-                                    ForEach(store.availablePinnedMenuBarOptions) { option in
-                                        Text(option.title).tag(option.id)
-                                    }
-                                }
-                                .labelsHidden()
-                            }
-
+                            pinnedReadoutRow(
+                                title: L10n.tr("菜单栏钉选读数 1", "Pinned Readout 1"),
+                                index: 0,
+                                options: store.availablePinnedMenuBarOptions
+                            )
                             if !store.menuBarPinnedReadouts.isEmpty {
-                                SettingsValueRow(title: L10n.tr("菜单栏钉选读数 2", "Pinned Readout 2")) {
-                                    let first = store.menuBarPinnedReadouts.first ?? ""
-                                    let second = store.menuBarPinnedReadouts.count > 1 ? store.menuBarPinnedReadouts[1] : ""
-                                    Picker(L10n.tr("菜单栏钉选读数 2", "Pinned Readout 2"), selection: Binding(
-                                        get: { second },
-                                        set: { store.setMenuBarPinnedReadout($0, at: 1) }
-                                    )) {
-                                        Text(L10n.tr("不钉选", "None")).tag("")
-                                        ForEach(store.availablePinnedMenuBarOptions.filter { $0.id != first }) { option in
-                                            Text(option.title).tag(option.id)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                }
+                                let first = store.menuBarPinnedReadouts.first ?? ""
+                                pinnedReadoutRow(
+                                    title: L10n.tr("菜单栏钉选读数 2", "Pinned Readout 2"),
+                                    index: 1,
+                                    options: store.availablePinnedMenuBarOptions.filter { $0.id != first }
+                                )
                             }
                         }
                     }
@@ -953,6 +886,19 @@ private struct GeneralSettingsTab: View {
             ClassicLocalLightGroupEditorSheet(store: store, target: target, inPanel: false) {
                 editingLocalLightGroup = nil
             }
+        }
+    }
+
+    private func pinnedReadoutRow(title: String, index: Int, options: [MenuBarMetricOption]) -> some View {
+        SettingsValueRow(title: title) {
+            Picker(title, selection: Binding(
+                get: { store.menuBarPinnedReadouts.count > index ? store.menuBarPinnedReadouts[index] : "" },
+                set: { store.setMenuBarPinnedReadout($0, at: index) }
+            )) {
+                Text(L10n.tr("不钉选", "None")).tag("")
+                ForEach(options) { option in Text(option.title).tag(option.id) }
+            }
+            .labelsHidden()
         }
     }
 }
@@ -1857,7 +1803,7 @@ enum SafetySettingsDisclosure {
 }
 
 private struct PrivacySettingsTab: View {
-    let store: HomeStore
+    @Bindable var store: HomeStore
     @Binding var disclosure: SafetySettingsDisclosure.State
     @State private var showNotificationRationale = false
     @State private var confirmsAdvancedFacetWrites = false
@@ -1876,28 +1822,13 @@ private struct PrivacySettingsTab: View {
             SettingsSection(title: L10n.tr("投屏隐私", "Screen Sharing Privacy")) {
                 SettingsToggleRow(
                     title: L10n.tr("共享屏幕时隐藏面板与摄像机窗口", "Hide from screen sharing"),
-                    isOn: Binding(
-                        get: { hideFromScreenSharing },
-                        set: { ScreenSharingPrivacy.shared.setHidden($0) }
-                    )
+                    isOn: Binding(get: { hideFromScreenSharing }, set: { ScreenSharingPrivacy.shared.setHidden($0) })
                 )
-                Text(L10n.tr(
-                    "仅对兼容的共享工具生效",
-                    "Works only with compatible sharing tools"
-                ))
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+                SettingsCaption(text: L10n.tr("仅对兼容的共享工具生效", "Works only with compatible sharing tools"))
             }
 
             SettingsSection(title: L10n.tr("锁屏控制", "Lock-Screen Protection")) {
-                SettingsToggleRow(
-                    title: L10n.tr("锁屏时禁止控制设备", "Block device control while locked"),
-                    isOn: Binding(
-                        get: { store.blockControlWhileLocked },
-                        set: { store.blockControlWhileLocked = $0 }
-                    )
-                )
+                SettingsToggleRow(title: L10n.tr("锁屏时禁止控制设备", "Block device control while locked"), isOn: $store.blockControlWhileLocked)
             }
 
             SettingsSection(title: L10n.tr("守护提醒与通知", "Safety Alerts & Notifications")) {
@@ -1905,10 +1836,7 @@ private struct PrivacySettingsTab: View {
                     title: L10n.tr("主动安全与低电量提醒", "Safety & Low Battery Alerts"),
                     isOn: Binding(
                         get: { store.enableSafetyAlerts },
-                        set: { enabled in
-                            store.enableSafetyAlerts = enabled
-                            if enabled { askForNotificationsIfNeeded() }
-                        }
+                        set: { store.enableSafetyAlerts = $0; if $0 { askForNotificationsIfNeeded() } }
                     )
                 )
 
@@ -1917,39 +1845,27 @@ private struct PrivacySettingsTab: View {
                         title: kind.settingsTitle,
                         isOn: Binding(
                             get: { store.isSensorAlertEnabled(kind) },
-                            set: { enabled in
-                                store.setSensorAlertEnabled(kind, enabled)
-                                if enabled { askForNotificationsIfNeeded() }
-                            }
+                            set: { store.setSensorAlertEnabled(kind, $0); if $0 { askForNotificationsIfNeeded() } }
                         )
                     )
                 }
 
                 SettingsToggleRow(
-                    title: L10n.tr(
-                        "门窗与移动仅在离开或锁屏时提醒",
-                        "Door and motion only when away or locked"
-                    ),
-                    isOn: Binding(
-                        get: { store.sensorAlertsOnlyWhenAway },
-                        set: { store.sensorAlertsOnlyWhenAway = $0 }
-                    )
+                    title: L10n.tr("门窗与移动仅在离开或锁屏时提醒", "Door and motion only when away or locked"),
+                    isOn: $store.sensorAlertsOnlyWhenAway
                 )
 
-                Divider().overlay(Color.primary.opacity(0.06))
+                SettingsDivider()
 
                 SettingsToggleRow(
                     title: L10n.tr("门铃响时播放提示音", "Play a chime when the doorbell rings"),
                     isOn: Binding(
                         get: { store.doorbellChime },
-                        set: { enabled in
-                            store.doorbellChime = enabled
-                            if enabled { askForNotificationsIfNeeded() }
-                        }
+                        set: { store.doorbellChime = $0; if $0 { askForNotificationsIfNeeded() } }
                     )
                 )
 
-                Divider().overlay(Color.primary.opacity(0.06))
+                SettingsDivider()
 
                 NotificationPermissionRow()
 
@@ -1958,9 +1874,7 @@ private struct PrivacySettingsTab: View {
                         onDismiss: { showNotificationRationale = false },
                         onAllow: {
                             showNotificationRationale = false
-                            Task {
-                                _ = await HotkeyAndNotificationManager.shared.requestNotificationAuthorization()
-                            }
+                            Task { _ = await HotkeyAndNotificationManager.shared.requestNotificationAuthorization() }
                         }
                     )
                 }
@@ -1971,37 +1885,23 @@ private struct PrivacySettingsTab: View {
                     Text(L10n.tr("已包含 \(includedCount) 台设备", "\(includedCount) device(s) included"))
                         .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
                         .monospacedDigit()
-
                     Spacer(minLength: 8)
-
-                    Button(disclosure.isAllOffScopeExpanded
-                           ? L10n.tr("收起", "Done")
-                           : L10n.tr("修改", "Edit")) {
+                    Button(disclosure.isAllOffScopeExpanded ? L10n.tr("收起", "Done") : L10n.tr("修改", "Edit")) {
                         disclosure.isAllOffScopeExpanded.toggle()
                     }
                     .buttonStyle(PillActionButtonStyle())
                 }
                 .frame(minHeight: DesignTokens.Settings.rowHeight)
 
-                Text(L10n.tr(
-                    "插座、扫地机等默认不参与",
-                    "Plugs, vacuums and similar are left out by default"
-                ))
-                .font(.system(size: DesignTokens.TypeSize.caption))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+                SettingsCaption(text: L10n.tr("插座、扫地机等默认不参与", "Plugs, vacuums and similar are left out by default"))
 
                 if disclosure.isAllOffScopeExpanded {
-                    Divider().overlay(Color.primary.opacity(0.06))
-
+                    SettingsDivider()
                     if configurableDevices.isEmpty {
-                        Text(L10n.tr(
+                        SettingsCaption(text: L10n.tr(
                             "当前没有可配置全关范围的设备。连接家庭并同步设备后，可在此单独调整每台设备是否参与全关。",
                             "No configurable devices right now. Once your home is connected and synced, you can choose which devices join All Off here."
                         ))
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
                     } else {
                         ForEach(configurableDevices) { dev in
                             let defaultIncluded = HomeStore.joinsAllOffByDefault(dev)
@@ -2010,29 +1910,19 @@ private struct PrivacySettingsTab: View {
                                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
                                     .foregroundStyle(DesignTokens.secondaryText)
                                     .frame(width: 18)
-
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(dev.name)
-                                        .font(.system(size: DesignTokens.TypeSize.body))
-                                    Text(
-                                        "\(L10n.displayRoomName(dev.roomName)) · " +
-                                        (defaultIncluded
-                                            ? L10n.tr("默认包含", "Included by default")
-                                            : L10n.tr("默认排除", "Excluded by default"))
-                                    )
-                                    .font(.system(size: DesignTokens.TypeSize.caption))
-                                    .foregroundStyle(DesignTokens.secondaryText)
+                                    Text(dev.name).font(.system(size: DesignTokens.TypeSize.body))
+                                    Text("\(L10n.displayRoomName(dev.roomName)) · " + (defaultIncluded
+                                        ? L10n.tr("默认包含", "Included by default")
+                                        : L10n.tr("默认排除", "Excluded by default")))
+                                        .font(.system(size: DesignTokens.TypeSize.caption))
+                                        .foregroundStyle(DesignTokens.secondaryText)
                                 }
-
                                 Spacer(minLength: 12)
-
-                                Toggle(
-                                    dev.name,
-                                    isOn: Binding(
-                                        get: { store.joinsAllOff(dev) },
-                                        set: { store.setJoinsAllOff($0, deviceId: dev.id) }
-                                    )
-                                )
+                                Toggle(dev.name, isOn: Binding(
+                                    get: { store.joinsAllOff(dev) },
+                                    set: { store.setJoinsAllOff($0, deviceId: dev.id) }
+                                ))
                                 .labelsHidden()
                                 .glassLabelHidden()
                                 .toggleStyle(.glass)
@@ -2045,95 +1935,34 @@ private struct PrivacySettingsTab: View {
             }
 
             SettingsSection(title: L10n.tr("高级控制权限", "High-Risk Control Permissions")) {
-                VStack(alignment: .leading, spacing: 6) {
-                    SettingsToggleRow(
-                        title: L10n.tr(
-                            "允许「更多设置」写入次要控件",
-                            "Allow secondary controls under More Settings"
-                        ),
-                        isOn: Binding(
-                            get: { store.allowAdvancedFacetWrites },
-                            set: { newValue in
-                                if newValue && !store.allowAdvancedFacetWrites {
-                                    confirmsAdvancedFacetWrites = true
-                                } else {
-                                    store.allowAdvancedFacetWrites = newValue
-                                }
-                            }
-                        )
-                    )
-                    .confirmationDialog(
-                        L10n.tr("允许写入次要控件？", "Allow secondary writes?"),
-                        isPresented: $confirmsAdvancedFacetWrites,
-                        titleVisibility: .visible
-                    ) {
-                        Button(L10n.tr("允许写入", "Allow writes"), role: .destructive) {
-                            store.allowAdvancedFacetWrites = true
-                        }
-                        Button(L10n.tr("取消", "Cancel"), role: .cancel) {}
-                    } message: {
-                        Text(L10n.tr(
-                            "开启后，加热、门锁、阀门、路由器配置等高风险操作在执行前仍会再次确认。只修改你确认设备支持的项目。",
-                            "High-risk operations such as heating, locks, valves, and router configuration still ask for confirmation before they run. Only change settings you know the device supports."
-                        ))
-                    }
-
-                    Label(
-                        L10n.tr(
-                            "允许写入次要控件，高风险仍需确认",
-                            "Enables secondary writes; high-risk actions still ask first"
-                        ),
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    .foregroundStyle(Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+                ConfirmedDangerToggleRow(
+                    title: L10n.tr("允许「更多设置」写入次要控件", "Allow secondary controls under More Settings"),
+                    isOn: $store.allowAdvancedFacetWrites,
+                    isConfirming: $confirmsAdvancedFacetWrites,
+                    dialogTitle: L10n.tr("允许写入次要控件？", "Allow secondary writes?"),
+                    confirmTitle: L10n.tr("允许写入", "Allow writes"),
+                    dialogMessage: L10n.tr(
+                        "开启后，加热、门锁、阀门、路由器配置等高风险操作在执行前仍会再次确认。只修改你确认设备支持的项目。",
+                        "High-risk operations such as heating, locks, valves, and router configuration still ask for confirmation before they run. Only change settings you know the device supports."
+                    ),
+                    warningText: L10n.tr("允许写入次要控件，高风险仍需确认", "Enables secondary writes; high-risk actions still ask first")
+                )
                 .settingsRow(anchor: .advancedDeviceWrites)
 
-                Divider().overlay(Color.primary.opacity(0.06))
+                SettingsDivider()
 
-                VStack(alignment: .leading, spacing: 6) {
-                    SettingsToggleRow(
-                        title: L10n.tr("允许外部链接直控（跳过确认）", "Allow external URL control without confirmation"),
-                        isOn: Binding(
-                            get: { allowDirectControl },
-                            set: { newValue in
-                                if newValue && !allowDirectControl {
-                                    confirmsDirectControl = true
-                                } else {
-                                    allowDirectControl = newValue
-                                }
-                            }
-                        )
-                    )
-                    .confirmationDialog(
-                        L10n.tr("允许外部链接直接控制设备？", "Let external links control devices directly?"),
-                        isPresented: $confirmsDirectControl,
-                        titleVisibility: .visible
-                    ) {
-                        Button(L10n.tr("允许直控", "Allow"), role: .destructive) {
-                            allowDirectControl = true
-                        }
-                        Button(L10n.tr("取消", "Cancel"), role: .cancel) {}
-                    } message: {
-                        Text(L10n.tr(
-                            "任何能打开链接的网页或 App 都可以直接执行：单个设备的开关里，门锁、阀门、加热等高风险设备仍会单独确认；场景和 Home Assistant 脚本会直接运行，不再逐次确认。开启「锁屏时禁止控制设备」时，锁屏期间的链接会被拦截。",
-                            "Any web page or app that can open a link will run it directly. Switching a single high-risk device (locks, valves, heaters) still asks; scenes and Home Assistant scripts run without asking. With “Block device control while locked” on, links are blocked while the screen is locked."
-                        ))
-                    }
-
-                    Label(
-                        L10n.tr(
-                            "场景与脚本直接运行，高风险操作仍需确认",
-                            "Scenes and scripts run directly; high-risk actions still ask first"
-                        ),
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                    .foregroundStyle(Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+                ConfirmedDangerToggleRow(
+                    title: L10n.tr("允许外部链接直控（跳过确认）", "Allow external URL control without confirmation"),
+                    isOn: $allowDirectControl,
+                    isConfirming: $confirmsDirectControl,
+                    dialogTitle: L10n.tr("允许外部链接直接控制设备？", "Let external links control devices directly?"),
+                    confirmTitle: L10n.tr("允许直控", "Allow"),
+                    dialogMessage: L10n.tr(
+                        "任何能打开链接的网页或 App 都可以直接执行：单个设备的开关里，门锁、阀门、加热等高风险设备仍会单独确认；场景和 Home Assistant 脚本会直接运行，不再逐次确认。开启「锁屏时禁止控制设备」时，锁屏期间的链接会被拦截。",
+                        "Any web page or app that can open a link will run it directly. Switching a single high-risk device (locks, valves, heaters) still asks; scenes and Home Assistant scripts run without asking. With “Block device control while locked” on, links are blocked while the screen is locked."
+                    ),
+                    warningText: L10n.tr("场景与脚本直接运行，高风险操作仍需确认", "Scenes and scripts run directly; high-risk actions still ask first")
+                )
             }
 
             SettingsSection(title: L10n.tr("隐私", "Privacy")) {
@@ -2279,30 +2108,13 @@ private struct AboutSettingsTab: View {
     }
 
     private var aboutSetupGuide: some View {
-        SettingsSection(title: L10n.tr("初始设置引导", "Setup Guide")) {
-            HStack(spacing: 12) {
-                Text(L10n.tr("再走一遍连接平台和挑选设备", "Walk through connecting and picking devices again"))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(DesignTokens.secondaryText)
-
-                Spacer(minLength: 8)
-
-                Button {
-                    guard ContinueOnboardingSection.reopenIfUnsavedResolved(store: store, unsaved: unsaved) else {
-                        return
-                    }
-                    NSApp.keyWindow?.orderOut(nil)
-                    HotkeyAndNotificationManager.shared.ensureMenuBarExtraWindowVisible()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                        Text(L10n.tr("重新查看初始设置引导", "Reopen Setup Guide"))
-                    }
-                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                }
-                .buttonStyle(PillActionButtonStyle())
-            }
-        }
+        ContinueOnboardingSection(
+            store: store,
+            title: L10n.tr("初始设置引导", "Setup Guide"),
+            subtitle: L10n.tr("再走一遍连接平台和挑选设备", "Walk through connecting and picking devices again"),
+            buttonTitle: L10n.tr("重新查看初始设置引导", "Reopen Setup Guide"),
+            prominent: false
+        )
     }
 
     private var aboutDiagnostics: some View {

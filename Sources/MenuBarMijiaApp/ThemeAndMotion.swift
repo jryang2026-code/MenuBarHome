@@ -88,32 +88,19 @@ public enum AppleMotion {
     /// Standard motion curve for each token (when Reduce Motion is off).
     public static func standardAnimation(for token: Token) -> Animation {
         switch token {
-        case .pressFeedback:
-            return .easeOut(duration: 0.12)
-        case .valueChange:
-            return .easeInOut(duration: 0.18)
-        case .glassLens:
-            return .spring(response: 0.20, dampingFraction: 0.88, blendDuration: 0.05)
-        case .control:
-            return .spring(response: 0.24, dampingFraction: 0.86)
-        case .snappy:
-            return .spring(response: 0.26, dampingFraction: 0.94, blendDuration: 0.08)
-        case .dismiss:
-            return .spring(response: 0.28, dampingFraction: 1.0)
-        case .reveal:
-            return .spring(response: 0.34, dampingFraction: 0.86)
-        case .stack:
-            return .spring(response: 0.38, dampingFraction: 0.84)
-        case .surface:
-            return .spring(response: 0.42, dampingFraction: 0.82)
-        case .reorder:
-            return .spring(response: 0.50, dampingFraction: 1.0)
-        case .gauge:
-            return .spring(response: 0.40, dampingFraction: 1.0)
-        case .hoverFade:
-            return .easeOut(duration: 0.16)
-        case .holdProgress:
-            return .linear(duration: 0.60)
+        case .pressFeedback: return .easeOut(duration: 0.12)
+        case .valueChange: return .easeInOut(duration: 0.18)
+        case .glassLens: return .spring(response: 0.20, dampingFraction: 0.88, blendDuration: 0.05)
+        case .control: return .spring(response: 0.24, dampingFraction: 0.86)
+        case .snappy: return .spring(response: 0.26, dampingFraction: 0.94, blendDuration: 0.08)
+        case .dismiss: return .spring(response: 0.28, dampingFraction: 1.0)
+        case .reveal: return .spring(response: 0.34, dampingFraction: 0.86)
+        case .stack: return .spring(response: 0.38, dampingFraction: 0.84)
+        case .surface: return .spring(response: 0.42, dampingFraction: 0.82)
+        case .reorder: return .spring(response: 0.50, dampingFraction: 1.0)
+        case .gauge: return .spring(response: 0.40, dampingFraction: 1.0)
+        case .hoverFade: return .easeOut(duration: 0.16)
+        case .holdProgress: return .linear(duration: 0.60)
         }
     }
 
@@ -330,59 +317,43 @@ struct SpecularRim<S: InsettableShape>: ViewModifier {
         Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10)
     }
 
+    private var rimGradient: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: litEdge, location: 0.0),
+                .init(color: litEdge.opacity(0.25), location: 0.28),
+                .init(color: shadedEdge, location: 0.50),
+                .init(color: litEdge.opacity(0.25), location: 0.72),
+                .init(color: litEdge, location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    @ViewBuilder
+    private func strokeRim<Style: ShapeStyle>(_ style: Style) -> some View {
+        // Use an exact half-height circular rounded rectangle on capsules to avoid SwiftUI's 1x `Capsule` stroke tangent artifact.
+        if shape is Capsule {
+            GeometryReader { geo in
+                let r = min(geo.size.width, geo.size.height) / 2
+                RoundedRectangle(cornerRadius: r, style: .circular)
+                    .strokeBorder(style, lineWidth: DesignTokens.hairline)
+            }
+            .allowsHitTesting(false)
+        } else {
+            shape.strokeBorder(style, lineWidth: DesignTokens.hairline)
+                .allowsHitTesting(false)
+        }
+    }
+
     @ViewBuilder
     func body(content: Content) -> some View {
         content.overlay {
             if reduceTransparency || contrast == .increased {
-                // A translucent edge is the first thing those modes erase; one solid hairline keeps
-                // the shape's boundary visible instead. Use an exact half-height circular rounded
-                // rectangle on capsules to avoid SwiftUI's 1x `Capsule` stroke tangent artifact.
-                if shape is Capsule {
-                    GeometryReader { geo in
-                        let r = min(geo.size.width, geo.size.height) / 2
-                        RoundedRectangle(cornerRadius: r, style: .circular)
-                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: DesignTokens.hairline)
-                    }
-                    .allowsHitTesting(false)
-                } else {
-                    shape.strokeBorder(Color.primary.opacity(0.18), lineWidth: DesignTokens.hairline)
-                        .allowsHitTesting(false)
-                }
-            } else if shape is Capsule {
-                GeometryReader { geo in
-                    let r = min(geo.size.width, geo.size.height) / 2
-                    RoundedRectangle(cornerRadius: r, style: .circular).strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: litEdge, location: 0.0),
-                                .init(color: litEdge.opacity(0.25), location: 0.28),
-                                .init(color: shadedEdge, location: 0.50),
-                                .init(color: litEdge.opacity(0.25), location: 0.72),
-                                .init(color: litEdge, location: 1.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: DesignTokens.hairline
-                    )
-                }
-                .allowsHitTesting(false)
+                strokeRim(Color.primary.opacity(0.18))
             } else {
-                shape.strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: litEdge, location: 0.0),
-                            .init(color: litEdge.opacity(0.25), location: 0.28),
-                            .init(color: shadedEdge, location: 0.50),
-                            .init(color: litEdge.opacity(0.25), location: 0.72),
-                            .init(color: litEdge, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: DesignTokens.hairline
-                )
-                .allowsHitTesting(false)
+                strokeRim(rimGradient)
             }
         }
     }
@@ -404,6 +375,18 @@ extension View {
 
 // MARK: - Material Surface Helpers
 
+@ViewBuilder
+private func fillInsettableShape<S: InsettableShape, Style: ShapeStyle>(_ shape: S, with style: Style) -> some View {
+    if shape is Capsule {
+        GeometryReader { geo in
+            let r = min(geo.size.width, geo.size.height) / 2
+            RoundedRectangle(cornerRadius: r, style: .circular).fill(style)
+        }
+    } else {
+        shape.fill(style)
+    }
+}
+
 /// Native SwiftUI `Material` card surface (used by onboarding cards), with an opaque Reduce Transparency fallback.
 public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
@@ -419,22 +402,7 @@ public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
     }
 
     private var surfaceFill: Color {
-        if colorScheme == .dark {
-            return Color.white.opacity(isActive ? 0.14 : 0.08)
-        }
-        return Color.white.opacity(isActive ? 0.56 : 0.42)
-    }
-
-    @ViewBuilder
-    private func fillShape<Style: ShapeStyle>(_ style: Style) -> some View {
-        if shape is Capsule {
-            GeometryReader { geo in
-                let r = min(geo.size.width, geo.size.height) / 2
-                RoundedRectangle(cornerRadius: r, style: .circular).fill(style)
-            }
-        } else {
-            shape.fill(style)
-        }
+        Color.white.opacity(colorScheme == .dark ? (isActive ? 0.14 : 0.08) : (isActive ? 0.56 : 0.42))
     }
 
     @ViewBuilder
@@ -442,8 +410,8 @@ public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
         if reduceTransparency {
             content
                 .background {
-                    fillShape(Color(nsColor: .controlBackgroundColor))
-                    fillShape(surfaceFill)
+                    fillInsettableShape(shape, with: Color(nsColor: .controlBackgroundColor))
+                    fillInsettableShape(shape, with: surfaceFill)
                 }
                 .specularRim(shape)
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.24 : 0.10), radius: 7, y: 2)
@@ -451,10 +419,10 @@ public struct GlassShapeBackground<S: InsettableShape>: ViewModifier {
             content
                 .background {
                     ZStack {
-                        fillShape(.ultraThinMaterial)
-                        fillShape(surfaceFill)
+                        fillInsettableShape(shape, with: .ultraThinMaterial)
+                        fillInsettableShape(shape, with: surfaceFill)
                         if let tint {
-                            fillShape(tint.opacity(0.16))
+                            fillInsettableShape(shape, with: tint.opacity(0.16))
                         }
                     }
                 }
@@ -473,38 +441,24 @@ struct ClassicGlass<S: InsettableShape>: ViewModifier {
     let clear: Bool
     var translucentOnly = false
 
-    @ViewBuilder
-    private func fillShape<Style: ShapeStyle>(_ style: Style) -> some View {
-        if shape is Capsule {
-            GeometryReader { geo in
-                let r = min(geo.size.width, geo.size.height) / 2
-                RoundedRectangle(cornerRadius: r, style: .circular).fill(style)
-            }
-        } else {
-            shape.fill(style)
-        }
-    }
     func body(content: Content) -> some View {
         if translucentOnly {
             content
-                .background { fillShape(reduceTransparency ? Color(nsColor: .controlBackgroundColor) : .white.opacity(0.14)); if let tint { fillShape(tint) } }
+                .background {
+                    fillInsettableShape(shape, with: reduceTransparency ? Color(nsColor: .controlBackgroundColor) : .white.opacity(0.14))
+                    if let tint { fillInsettableShape(shape, with: tint) }
+                }
                 .specularRim(shape)
         } else {
             content
                 .background {
                     if clear {
-                        fillShape(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.thinMaterial))
+                        fillInsettableShape(shape, with: reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.thinMaterial))
                     } else {
                         ZStack {
-                            fillShape(reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.ultraThinMaterial))
-                            fillShape(
-                                colorScheme == .dark
-                                    ? Color.white.opacity(0.06)
-                                    : Color.white.opacity(0.45)
-                            )
-                            if let tint {
-                                fillShape(tint)
-                            }
+                            fillInsettableShape(shape, with: reduceTransparency ? AnyShapeStyle(Color(nsColor: .controlBackgroundColor)) : AnyShapeStyle(.ultraThinMaterial))
+                            fillInsettableShape(shape, with: Color.white.opacity(colorScheme == .dark ? 0.06 : 0.45))
+                            if let tint { fillInsettableShape(shape, with: tint) }
                         }
                     }
                 }

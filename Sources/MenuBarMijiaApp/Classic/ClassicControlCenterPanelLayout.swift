@@ -787,6 +787,15 @@ extension ClassicControlCenterPanel {
         return result
     }
 
+    private static func layoutSignature(ordered: [SmartDevice], spanMap: [String: Int]) -> Int {
+        var hasher = Hasher()
+        for dev in ordered {
+            hasher.combine(dev.id)
+            hasher.combine(spanMap[dev.id] ?? 6)
+        }
+        return hasher.finalize()
+    }
+
     /// Cards for one collection. Search results pass `sortByUserOrder: false`, so rank wins over the
     /// saved layout order.
     @ViewBuilder
@@ -814,16 +823,26 @@ extension ClassicControlCenterPanel {
             return d
         }
         let spanMap = spans(for: ordered)
+        let expandedId = store.expandedDeviceId
+        let focusedId = store.focusedDeviceId
+        let favoriteIds = store.favoriteDeviceIds
+        let showQuickBadges = store.isOptionKeyPressed || focusedId != nil
+        let layoutSignature = Self.layoutSignature(ordered: ordered, spanMap: spanMap)
         // Every card is its own child keyed by device id, so a reorder slides cards instead of rebuilding rows.
         ClassicTileFlowLayout(spacing: ClassicDesign.Space.s) {
-            ForEach(Array(ordered.enumerated()), id: \.element.id) { index, dev in
+            ForEach(ordered) { dev in
                 let span = spanMap[dev.id] ?? 6
+                let quickIdx = quickIndexMap[dev.id]
                 ClassicDeviceCardView(
                     device: dev,
                     store: store,
                     showRoomBadge: showRoomBadge,
                     isCompactTile: span < 6,
-                    quickIndex: quickIndexMap[dev.id]
+                    quickIndex: quickIdx,
+                    isExpandedOverride: expandedId == dev.id,
+                    isKeyboardFocusedOverride: focusedId == dev.id,
+                    isFavoriteOverride: favoriteIds.contains(dev.id),
+                    shouldShowQuickBadgeOverride: quickIdx != nil && showQuickBadges
                 )
                 .frame(maxHeight: .infinity, alignment: .top)
                 .modifier(OptionalModifier(allowsLayoutEditing ? editable(dev) : nil))
@@ -860,7 +879,7 @@ extension ClassicControlCenterPanel {
                 .layoutValue(key: ClassicTileSpanKey.self, value: span)
             }
         }
-        .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: ordered.map { "\($0.id):\(spanMap[$0.id] ?? 6)" })
+        .animation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), value: layoutSignature)
         .id("rows")
     }
 }

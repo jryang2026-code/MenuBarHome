@@ -35,8 +35,15 @@ export default defineConfig({
     allowedHosts: true,
     hmr: process.env.DISABLE_HMR === "true" ? false : undefined,
   },
+  esbuild: {
+    drop: ["debugger"],
+    legalComments: "none",
+  },
   build: {
-    target: "es2022",
+    target: "chrome120",
+    cssTarget: "chrome120",
+    cssMinify: "esbuild",
+    modulePreload: { polyfill: false },
     outDir: "dist",
     emptyOutDir: true,
   },

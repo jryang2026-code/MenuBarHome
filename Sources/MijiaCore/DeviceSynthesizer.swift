@@ -392,6 +392,18 @@ public enum DeviceSynthesizer {
         var identities: [String: DeviceSourceIdentity] = [:]
         var deviceFacets: [String: [FacetControl]] = [:]
 
+        func recordBuilt(
+            _ built: SmartDevice,
+            registry: HADeviceEntry?,
+            entities: [HAEntityEntry],
+            claimed: Set<String>
+        ) {
+            smartDevices.append(built)
+            identities[built.id] = sourceIdentity(device: built, registry: registry, entities: entities)
+            let facets = HAFacetEngine.controls(entities: entities, states: states, excluding: claimed, device: built)
+            if !facets.isEmpty { deviceFacets[built.id] = facets }
+        }
+
         for dev in deduplicatedDevices {
             guard dev.disabled_by == nil else { continue }
             guard let devEntities = entitiesByDevice[dev.id], !devEntities.isEmpty else { continue }
@@ -412,35 +424,22 @@ public enum DeviceSynthesizer {
 
             var claimed: Set<String> = []
             let builtDevice = buildSmartDevice(
-                deviceId: dev.id,
-                name: cleanName,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                manufacturer: dev.manufacturer,
-                identifiers: dev.identifiers,
-                entities: devEntities,
-                states: states,
-                claimed: &claimed
+                deviceId: dev.id, name: cleanName, roomId: roomId, roomName: roomName, model: model,
+                manufacturer: dev.manufacturer, identifiers: dev.identifiers,
+                entities: devEntities, states: states, claimed: &claimed
             )
             if let built = applyingSafetyObservations(
-                builtDevice,
-                deviceId: dev.id,
-                name: cleanName,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                entities: devEntities,
-                states: states
+                builtDevice, deviceId: dev.id, name: cleanName, roomId: roomId, roomName: roomName,
+                model: model, entities: devEntities, states: states
             ) {
                 if case .sensor = built.kind {
                     claimed.formUnion(devEntities.filter { safetyKind(of: $0, states: states) != nil }.map(\.entity_id))
                 }
-                let activeCovers = devEntities.filter { entity in
-                    entity.entity_id.hasPrefix("cover.")
-                        && entity.entity_category != "config"
-                        && entity.entity_category != "diagnostic"
-                        && states[entity.entity_id] != nil
+                let activeCovers = devEntities.filter {
+                    $0.entity_id.hasPrefix("cover.")
+                        && $0.entity_category != "config"
+                        && $0.entity_category != "diagnostic"
+                        && states[$0.entity_id] != nil
                 }
                 if case .cover = built.kind, activeCovers.count > 1 {
                     let nonCoverEntities = devEntities.filter { !$0.entity_id.hasPrefix("cover.") }
@@ -451,58 +450,23 @@ public enum DeviceSynthesizer {
                             ?? coverEnt.original_name
                             ?? rawDeviceName
                         let trackName = cleanDeviceName(rawTrackName, roomName: roomName, model: model)
-                        let trackAux = auxiliaryEntities(
-                            for: coverEnt,
-                            allCovers: activeCovers,
-                            nonCoverEntities: nonCoverEntities,
-                            states: states
+                        let trackEntities = [coverEnt] + auxiliaryEntities(
+                            for: coverEnt, allCovers: activeCovers, nonCoverEntities: nonCoverEntities, states: states
                         )
-                        let trackEntities = [coverEnt] + trackAux
                         var trackClaimed: Set<String> = []
                         if let trackBuilt = applyingSafetyObservations(
                             buildSmartDevice(
-                                deviceId: trackId,
-                                name: trackName,
-                                roomId: roomId,
-                                roomName: roomName,
-                                model: model,
-                                entities: trackEntities,
-                                states: states,
-                                claimed: &trackClaimed
+                                deviceId: trackId, name: trackName, roomId: roomId, roomName: roomName,
+                                model: model, entities: trackEntities, states: states, claimed: &trackClaimed
                             ),
-                            deviceId: trackId,
-                            name: trackName,
-                            roomId: roomId,
-                            roomName: roomName,
-                            model: model,
-                            entities: trackEntities,
-                            states: states
+                            deviceId: trackId, name: trackName, roomId: roomId, roomName: roomName,
+                            model: model, entities: trackEntities, states: states
                         ) {
-                            smartDevices.append(trackBuilt)
-                            identities[trackBuilt.id] = sourceIdentity(
-                                device: trackBuilt,
-                                registry: dev,
-                                entities: trackEntities
-                            )
-                            let facets = HAFacetEngine.controls(
-                                entities: trackEntities,
-                                states: states,
-                                excluding: trackClaimed,
-                                device: trackBuilt
-                            )
-                            if !facets.isEmpty { deviceFacets[trackBuilt.id] = facets }
+                            recordBuilt(trackBuilt, registry: dev, entities: trackEntities, claimed: trackClaimed)
                         }
                     }
                 } else {
-                    smartDevices.append(built)
-                    identities[built.id] = sourceIdentity(device: built, registry: dev, entities: devEntities)
-                    let facets = HAFacetEngine.controls(
-                        entities: devEntities,
-                        states: states,
-                        excluding: claimed,
-                        device: built
-                    )
-                    if !facets.isEmpty { deviceFacets[built.id] = facets }
+                    recordBuilt(built, registry: dev, entities: devEntities, claimed: claimed)
                 }
             }
         }
@@ -518,50 +482,27 @@ public enum DeviceSynthesizer {
                     || eid.hasPrefix("water_heater.") || eid.hasPrefix("valve.") else { continue }
             let entity = entityById[eid]
             guard entity?.disabled_by == nil, entity?.hidden_by == nil else { continue }
-            if let deviceId = entity?.device_id,
-               registeredDeviceIds.contains(deviceId) {
-                continue
-            }
+            if let deviceId = entity?.device_id, registeredDeviceIds.contains(deviceId) { continue }
 
             let areaId = entity?.area_id ?? "other"
             let roomName = normalizeRoomName(areaNameById[areaId] ?? "全屋")
-            let name = entity?.name ?? state.attributes["friendly_name"]?.stringValue
-                ?? entity?.original_name ?? eid
+            let name = entity?.name ?? state.attributes["friendly_name"]?.stringValue ?? entity?.original_name ?? eid
             let orphanName = cleanDeviceName(name, roomName: roomName, model: "")
             let orphanRoomId = normalizedRoomId(for: roomName, fallback: areaId)
             let orphanEntities = [entity ?? HAEntityEntry(entity_id: eid)]
             var claimed: Set<String> = []
             if let built = applyingSafetyObservations(
                 buildSmartDevice(
-                    deviceId: eid,
-                    name: orphanName,
-                    roomId: orphanRoomId,
-                    roomName: roomName,
-                    model: "",
-                    entities: orphanEntities,
-                    states: states,
-                    claimed: &claimed
+                    deviceId: eid, name: orphanName, roomId: orphanRoomId, roomName: roomName,
+                    model: "", entities: orphanEntities, states: states, claimed: &claimed
                 ),
-                deviceId: eid,
-                name: orphanName,
-                roomId: orphanRoomId,
-                roomName: roomName,
-                model: "",
-                entities: orphanEntities,
-                states: states
+                deviceId: eid, name: orphanName, roomId: orphanRoomId, roomName: roomName,
+                model: "", entities: orphanEntities, states: states
             ) {
                 if case .sensor = built.kind {
                     claimed.formUnion(orphanEntities.filter { safetyKind(of: $0, states: states) != nil }.map(\.entity_id))
                 }
-                smartDevices.append(built)
-                identities[built.id] = sourceIdentity(device: built, registry: nil, entities: orphanEntities)
-                let facets = HAFacetEngine.controls(
-                    entities: orphanEntities,
-                    states: states,
-                    excluding: claimed,
-                    device: built
-                )
-                if !facets.isEmpty { deviceFacets[built.id] = facets }
+                recordBuilt(built, registry: nil, entities: orphanEntities, claimed: claimed)
             }
         }
 
@@ -983,6 +924,21 @@ public enum DeviceSynthesizer {
     ) -> SmartDevice? {
         let eids = entities.map(\.entity_id)
 
+        func makeDevice(isOnline: Bool, kind: DeviceKind) -> SmartDevice {
+            SmartDevice(id: deviceId, name: name, roomId: roomId, roomName: roomName, model: model, isOnline: isOnline, kind: kind)
+        }
+
+        func sensorId(deviceClass: String, fallbackTokens: [String], strictDeviceClass: Bool = false) -> String? {
+            eids.first { eid in
+                guard eid.hasPrefix("sensor.") else { return false }
+                if let dc = states[eid]?.attributes["device_class"]?.stringValue {
+                    if dc == deviceClass { return true }
+                    if strictDeviceClass { return false }
+                }
+                return fallbackTokens.contains { eid.contains($0) }
+            }
+        }
+
         // Prefer the integration's stable translation key; keep the entity-id substring as the
         // fallback for older fixtures and integrations that do not publish one (#307).
         func entityId(prefix: String, translationKeys: [String], legacyContains token: String) -> String? {
@@ -998,96 +954,43 @@ public enum DeviceSynthesizer {
         if let climateId = eids.first(where: { $0.hasPrefix("climate.") }),
            let st = states[climateId] {
             claimed.insert(climateId)
-            let spec = parseClimateSpec(entityId: climateId, state: st)
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .climate(spec)
-            )
+            return makeDevice(isOnline: st.isAvailable, kind: .climate(parseClimateSpec(entityId: climateId, state: st)))
         }
 
         // 2. Primary Light (excluding indicator lights)
-        let primaryLights = entities.filter { ent in
-            ent.entity_id.hasPrefix("light.")
-                && ent.entity_category != "config"
-                && !ent.entity_id.hasSuffix("_indicator_light")
+        let primaryLights = entities.filter {
+            $0.entity_id.hasPrefix("light.") && $0.entity_category != "config" && !$0.entity_id.hasSuffix("_indicator_light")
         }
-        if let lightEnt = primaryLights.first,
-           let st = states[lightEnt.entity_id] {
+        if let lightEnt = primaryLights.first, let st = states[lightEnt.entity_id] {
             claimed.insert(lightEnt.entity_id)
-            let isOn = (st.state == "on")
-            let rawBri = st.attributes["brightness"]?.doubleValue
-            let briPct = rawBri.flatMap { Self.roundedInt($0 / 255.0 * 100.0).map { max(1, min(100, $0)) } }
-            let kelvin = st.attributes["color_temp_kelvin"]?.intValue
+            let briPct = st.attributes["brightness"]?.doubleValue.flatMap { Self.roundedInt($0 / 255.0 * 100.0).map { max(1, min(100, $0)) } }
             let kelvinBounds = MiotSynthesizer.normalizedKelvinBounds(
                 rawMin: st.attributes["min_color_temp_kelvin"]?.doubleValue,
                 rawMax: st.attributes["max_color_temp_kelvin"]?.doubleValue
             )
-            let effect = st.attributes["effect"]?.stringValue
-            let effects = st.attributes["effect_list"]?.stringArrayValue ?? []
             let writable = Self.haLightWritability(st.attributes)
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .light(
-                    LightSpec(
-                        entityId: lightEnt.entity_id,
-                        isOn: isOn,
-                        brightnessPercent: briPct,
-                        colorTempKelvin: kelvin,
-                        minKelvin: kelvinBounds.min,
-                        maxKelvin: kelvinBounds.max,
-                        currentEffect: effect,
-                        availableEffects: effects,
-                        brightnessWritable: writable.brightness,
-                        colorWritable: writable.colorTemperature
-                    )
-                )
-            )
+            return makeDevice(isOnline: st.isAvailable, kind: .light(LightSpec(
+                entityId: lightEnt.entity_id,
+                isOn: st.state == "on",
+                brightnessPercent: briPct,
+                colorTempKelvin: st.attributes["color_temp_kelvin"]?.intValue,
+                minKelvin: kelvinBounds.min,
+                maxKelvin: kelvinBounds.max,
+                currentEffect: st.attributes["effect"]?.stringValue,
+                availableEffects: st.attributes["effect_list"]?.stringArrayValue ?? [],
+                brightnessWritable: writable.brightness,
+                colorWritable: writable.colorTemperature
+            )))
         }
 
         // 3. Fan & Air Purifier
-        if let fanId = eids.first(where: { $0.hasPrefix("fan.") }),
-           let st = states[fanId] {
-            let isOn = (st.state == "on")
-            let pct = st.attributes["percentage"]?.intValue
-            let preset = st.attributes["preset_mode"]?.stringValue
-            let presets = st.attributes["preset_modes"]?.stringArrayValue ?? []
-            let osc = st.attributes["oscillating"]?.boolValue
-
-            let pm25Id = eids.first {
-                $0.hasPrefix("sensor.")
-                    && (states[$0]?.attributes["device_class"]?.stringValue == "pm25"
-                        || $0.contains("pm2_5") || $0.contains("pm25"))
-            }
-            let aqId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && (states[$0]?.attributes["device_class"]?.stringValue == "aqi"
-                        || $0.contains("air_quality"))
-            }
-            let fanTempId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && (states[$0]?.attributes["device_class"]?.stringValue == "temperature"
-                        || $0.contains("temperature"))
-            }
-            let fanHumId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && (states[$0]?.attributes["device_class"]?.stringValue == "humidity"
-                        || $0.contains("humidity"))
-            }
-            let filterId = entities.first { entity in
-                let eid = entity.entity_id
-                guard eid.hasPrefix("sensor.") else { return false }
-                return entity.translation_key == "filter_life_remaining" || eid.contains("filter_life")
+        if let fanId = eids.first(where: { $0.hasPrefix("fan.") }), let st = states[fanId] {
+            let pm25Id = sensorId(deviceClass: "pm25", fallbackTokens: ["pm2_5", "pm25"])
+            let aqId = sensorId(deviceClass: "aqi", fallbackTokens: ["air_quality"])
+            let fanTempId = sensorId(deviceClass: "temperature", fallbackTokens: ["temperature"])
+            let fanHumId = sensorId(deviceClass: "humidity", fallbackTokens: ["humidity"])
+            let filterId = entities.first {
+                $0.entity_id.hasPrefix("sensor.") && ($0.translation_key == "filter_life_remaining" || $0.entity_id.contains("filter_life"))
             }?.entity_id
 
             let pm25 = pm25Id.flatMap { states[$0] }.flatMap { $0.isAvailable ? Double($0.state).flatMap(Self.roundedInt) : nil }
@@ -1101,230 +1004,121 @@ public enum DeviceSynthesizer {
             let filterLife = filterId.flatMap { states[$0] }.flatMap { $0.isAvailable ? Double($0.state).flatMap(Self.roundedInt) : nil }
                 ?? st.attributes["filter_life_remaining"]?.intValue
 
-            claimed.insert(fanId)
-            for id in [pm25Id, aqId, fanTempId, fanHumId, filterId].compactMap({ $0 }) {
-                claimed.insert(id)
-            }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .fan(
-                    FanSpec(
-                        entityId: fanId,
-                        isOn: isOn,
-                        percentage: pct,
-                        presetMode: preset,
-                        availablePresetModes: presets,
-                        isOscillating: osc,
-                        pm25Density: pm25,
-                        airQuality: aq,
-                        temperature: temp,
-                        humidity: hum,
-                        filterLifePercent: filterLife
-                    )
-                )
-            )
+            for id in [fanId, pm25Id, aqId, fanTempId, fanHumId, filterId].compactMap({ $0 }) { claimed.insert(id) }
+            return makeDevice(isOnline: st.isAvailable, kind: .fan(FanSpec(
+                entityId: fanId,
+                isOn: st.state == "on",
+                percentage: st.attributes["percentage"]?.intValue,
+                presetMode: st.attributes["preset_mode"]?.stringValue,
+                availablePresetModes: st.attributes["preset_modes"]?.stringArrayValue ?? [],
+                isOscillating: st.attributes["oscillating"]?.boolValue,
+                pm25Density: pm25,
+                airQuality: aq,
+                temperature: temp,
+                humidity: hum,
+                filterLifePercent: filterLife
+            )))
         }
 
         // 4. Humidifier (#307)
-        if let humId = eids.first(where: { $0.hasPrefix("humidifier.") }),
-           let st = states[humId] {
+        if let humId = eids.first(where: { $0.hasPrefix("humidifier.") }), let st = states[humId] {
             let features = st.attributes["supported_features"]?.intValue
             let modes = st.attributes["available_modes"]?.stringArrayValue ?? []
-            let mode = st.attributes["mode"]?.stringValue
-            let target = (st.attributes["target_humidity"]?.doubleValue
-                ?? st.attributes["humidity"]?.doubleValue).flatMap(Self.roundedInt)
-            let minH = st.attributes["min_humidity"]?.intValue ?? 0
-            let maxH = st.attributes["max_humidity"]?.intValue ?? 100
-            let step = max(1, st.attributes["target_humidity_step"]?.intValue ?? 1)
-            let humiditySensorId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && states[$0]?.attributes["device_class"]?.stringValue == "humidity"
-            }
+            let target = (st.attributes["target_humidity"]?.doubleValue ?? st.attributes["humidity"]?.doubleValue).flatMap(Self.roundedInt)
+            let humiditySensorId = sensorId(deviceClass: "humidity", fallbackTokens: [], strictDeviceClass: true)
             let rawCurrent = st.attributes["current_humidity"]?.doubleValue
                 ?? humiditySensorId.flatMap { states[$0] }.flatMap { $0.isAvailable ? Double($0.state) : nil }
-            let current = rawCurrent?.isFinite == true ? rawCurrent : nil
-            // HumidifierEntityFeature: TARGET_HUMIDITY = 1, MODE = 2.
-            let humidityWritable = features.map { $0 & 1 != 0 } ?? (target != nil)
-            let modeWritable = features.map { $0 & 2 != 0 } ?? !modes.isEmpty
-
-            claimed.insert(humId)
-            if let humiditySensorId { claimed.insert(humiditySensorId) }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .humidifier(
-                    HumidifierSpec(
-                        entityId: humId,
-                        isOn: st.state == "on",
-                        currentMode: mode,
-                        availableModes: modes,
-                        modeWritable: modeWritable,
-                        targetHumidity: target,
-                        minHumidity: minH,
-                        maxHumidity: maxH,
-                        step: step,
-                        humidityWritable: humidityWritable,
-                        currentHumidity: current,
-                        powerWritable: true
-                    )
-                )
-            )
+            for id in [humId, humiditySensorId].compactMap({ $0 }) { claimed.insert(id) }
+            return makeDevice(isOnline: st.isAvailable, kind: .humidifier(HumidifierSpec(
+                entityId: humId,
+                isOn: st.state == "on",
+                currentMode: st.attributes["mode"]?.stringValue,
+                availableModes: modes,
+                modeWritable: features.map { $0 & 2 != 0 } ?? !modes.isEmpty,
+                targetHumidity: target,
+                minHumidity: st.attributes["min_humidity"]?.intValue ?? 0,
+                maxHumidity: st.attributes["max_humidity"]?.intValue ?? 100,
+                step: max(1, st.attributes["target_humidity_step"]?.intValue ?? 1),
+                humidityWritable: features.map { $0 & 1 != 0 } ?? (target != nil),
+                currentHumidity: rawCurrent?.isFinite == true ? rawCurrent : nil,
+                powerWritable: true
+            )))
         }
 
         // 5. Water heater (#307) reuses the shared appliance card.
-        if let waterHeaterId = eids.first(where: { $0.hasPrefix("water_heater.") }),
-           let st = states[waterHeaterId] {
+        if let waterHeaterId = eids.first(where: { $0.hasPrefix("water_heater.") }), let st = states[waterHeaterId] {
             let modes = st.attributes["operation_list"]?.stringArrayValue ?? []
-            let mode = st.attributes["operation_mode"]?.stringValue
             let target = st.attributes["temperature"]?.doubleValue
-            let temperatureSensorId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && states[$0]?.attributes["device_class"]?.stringValue == "temperature"
-            }
+            let temperatureSensorId = sensorId(deviceClass: "temperature", fallbackTokens: [], strictDeviceClass: true)
             let current = st.attributes["current_temperature"]?.doubleValue
                 ?? temperatureSensorId.flatMap { states[$0] }.flatMap { $0.isAvailable ? Double($0.state) : nil }
-            let minT = st.attributes["min_temp"]?.doubleValue ?? 30
-            let maxT = st.attributes["max_temp"]?.doubleValue ?? 60
-            let step = st.attributes["target_temp_step"]?.doubleValue ?? 1
-
             claimed.insert(waterHeaterId)
             if let temperatureSensorId, current != nil { claimed.insert(temperatureSensorId) }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .appliance(
-                    ApplianceSpec(
-                        entityId: waterHeaterId,
-                        isOn: st.isAvailable && st.state != "off",
-                        powerPresent: true,
-                        powerWritable: true,
-                        currentMode: mode,
-                        availableModes: modes,
-                        modeWritable: !modes.isEmpty,
-                        targetTemperature: target,
-                        currentTemperature: current,
-                        minTemp: minT,
-                        maxTemp: maxT,
-                        step: step,
-                        temperatureWritable: target != nil,
-                        powerEntityId: waterHeaterId,
-                        modeEntityId: waterHeaterId,
-                        temperatureEntityId: waterHeaterId,
-                        symbolName: "water.waves",
-                        heats: true
-                    )
-                )
-            )
+            return makeDevice(isOnline: st.isAvailable, kind: .appliance(ApplianceSpec(
+                entityId: waterHeaterId,
+                isOn: st.isAvailable && st.state != "off",
+                powerPresent: true,
+                powerWritable: true,
+                currentMode: st.attributes["operation_mode"]?.stringValue,
+                availableModes: modes,
+                modeWritable: !modes.isEmpty,
+                targetTemperature: target,
+                currentTemperature: current,
+                minTemp: st.attributes["min_temp"]?.doubleValue ?? 30,
+                maxTemp: st.attributes["max_temp"]?.doubleValue ?? 60,
+                step: st.attributes["target_temp_step"]?.doubleValue ?? 1,
+                temperatureWritable: target != nil,
+                powerEntityId: waterHeaterId,
+                modeEntityId: waterHeaterId,
+                temperatureEntityId: waterHeaterId,
+                symbolName: "water.waves",
+                heats: true
+            )))
         }
 
         // 6. Vacuum
-        if let vacId = eids.first(where: { $0.hasPrefix("vacuum.") }),
-           let st = states[vacId] {
-            let batId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && (states[$0]?.attributes["device_class"]?.stringValue == "battery"
-                        || $0.contains("battery_level"))
-            }
+        if let vacId = eids.first(where: { $0.hasPrefix("vacuum.") }), let st = states[vacId] {
+            let batId = sensorId(deviceClass: "battery", fallbackTokens: ["battery_level"])
             let bat = batId.flatMap { states[$0]?.state }.flatMap { Self.roundedInt(Double($0) ?? -1) ?? -1 }
             let modeId = eids.first(where: { $0.hasPrefix("select.") && $0.contains("mode") })
             let modeState = modeId.flatMap { states[$0] }
-            let currentMode = (modeState?.isAvailable == true) ? modeState?.state : nil
-            let modes = modeState?.attributes["options"]?.stringArrayValue ?? []
-
-            claimed.insert(vacId)
-            for id in [batId, modeId].compactMap({ $0 }) { claimed.insert(id) }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .vacuum(
-                    VacuumSpec(
-                        entityId: vacId,
-                        status: st.state,
-                        battery: (bat ?? -1) >= 0 ? bat : nil,
-                        modeEntityId: modeId,
-                        currentMode: currentMode,
-                        availableModes: modes
-                    )
-                )
-            )
+            for id in [vacId, batId, modeId].compactMap({ $0 }) { claimed.insert(id) }
+            return makeDevice(isOnline: st.isAvailable, kind: .vacuum(VacuumSpec(
+                entityId: vacId,
+                status: st.state,
+                battery: (bat ?? -1) >= 0 ? bat : nil,
+                modeEntityId: modeId,
+                currentMode: (modeState?.isAvailable == true) ? modeState?.state : nil,
+                availableModes: modeState?.attributes["options"]?.stringArrayValue ?? []
+            )))
         }
 
         // 5. Smart Refrigerator (midjd6.fridge.*)
         if model.contains("fridge") || eids.contains(where: { $0.contains("midjd6") }) {
             let modeId = eids.first(where: { $0.hasPrefix("select.") && $0.contains("mode") })
             let modeSt = modeId.flatMap { states[$0] }
-            let curMode = modeSt?.state ?? "手动"
-            let modes = modeSt?.attributes["options"]?.stringArrayValue ?? ["手动", "智能", "速冷", "速冻", "假日"]
-
-            let fridgeTempId = entityId(
-                prefix: "sensor.", translationKeys: ["temperature_p_3"], legacyContains: "temperature_p_3"
-            )
-            let freezerTempId = entityId(
-                prefix: "sensor.", translationKeys: ["temperature_p_4"], legacyContains: "temperature_p_4"
-            )
-            let fridgeTargetId = entityId(
-                prefix: "number.", translationKeys: ["target_temperature_p_3"], legacyContains: "target_temperature_p_3"
-            )
-            let freezerTargetId = entityId(
-                prefix: "number.", translationKeys: ["target_temperature_p_4"], legacyContains: "target_temperature_p_4"
-            )
-
+            let fridgeTempId = entityId(prefix: "sensor.", translationKeys: ["temperature_p_3"], legacyContains: "temperature_p_3")
+            let freezerTempId = entityId(prefix: "sensor.", translationKeys: ["temperature_p_4"], legacyContains: "temperature_p_4")
+            let fridgeTargetId = entityId(prefix: "number.", translationKeys: ["target_temperature_p_3"], legacyContains: "target_temperature_p_3")
+            let freezerTargetId = entityId(prefix: "number.", translationKeys: ["target_temperature_p_4"], legacyContains: "target_temperature_p_4")
             let fCur = fridgeTempId.flatMap { states[$0]?.state }.flatMap(Double.init)
             let zCur = freezerTempId.flatMap { states[$0]?.state }.flatMap(Double.init)
             let rawFridgeTarget = fridgeTargetId.flatMap { states[$0]?.state }.flatMap(Double.init)
             let rawFreezerTarget = freezerTargetId.flatMap { states[$0]?.state }.flatMap(Double.init)
-            let fTgt = rawFridgeTarget ?? 4
-            let zTgt = rawFreezerTarget ?? -18
-            let online = (modeSt?.isAvailable == true) || (fCur != nil)
-
-            for id in [modeId, fridgeTempId, freezerTempId, fridgeTargetId, freezerTargetId].compactMap({ $0 }) {
-                claimed.insert(id)
-            }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: online,
-                kind: .fridge(
-                    FridgeSpec(
-                        modeEntityId: modeId,
-                        currentMode: curMode,
-                        availableModes: modes,
-                        fridgeCurrentTemp: fCur,
-                        fridgeTargetTemp: fTgt,
-                        fridgeTargetEntityId: fridgeTargetId,
-                        freezerCurrentTemp: zCur,
-                        freezerTargetTemp: zTgt,
-                        freezerTargetEntityId: freezerTargetId,
-                        fridgeTargetPresent: rawFridgeTarget != nil,
-                        freezerTargetPresent: rawFreezerTarget != nil
-                    )
-                )
-            )
+            for id in [modeId, fridgeTempId, freezerTempId, fridgeTargetId, freezerTargetId].compactMap({ $0 }) { claimed.insert(id) }
+            return makeDevice(isOnline: (modeSt?.isAvailable == true) || (fCur != nil), kind: .fridge(FridgeSpec(
+                modeEntityId: modeId,
+                currentMode: modeSt?.state ?? "手动",
+                availableModes: modeSt?.attributes["options"]?.stringArrayValue ?? ["手动", "智能", "速冷", "速冻", "假日"],
+                fridgeCurrentTemp: fCur,
+                fridgeTargetTemp: rawFridgeTarget ?? 4,
+                fridgeTargetEntityId: fridgeTargetId,
+                freezerCurrentTemp: zCur,
+                freezerTargetTemp: rawFreezerTarget ?? -18,
+                freezerTargetEntityId: freezerTargetId,
+                fridgeTargetPresent: rawFridgeTarget != nil,
+                freezerTargetPresent: rawFreezerTarget != nil
+            )))
         }
 
         // 5b. Smart Camera (camera.* or camera model with control switches)
@@ -1334,247 +1128,107 @@ public enum DeviceSynthesizer {
             let powerSwitchId = eids.first { eid in
                 guard eid.hasPrefix("switch.") else { return false }
                 let lower = eid.lowercased()
-                return !lower.contains("motion")
-                    && !lower.contains("indicator")
-                    && !lower.contains("watermark")
-                    && !lower.contains("wdr")
-                    && !lower.contains("tracking")
-                    && !lower.contains("distortion")
+                return !["motion", "indicator", "watermark", "wdr", "tracking", "distortion"].contains { lower.contains($0) }
             }
             let camSt = cameraEntityId.flatMap { states[$0] }
             let powerSt = powerSwitchId.flatMap { states[$0] }
             if let primarySt = camSt ?? powerSt {
                 let targetEntityId = powerSwitchId ?? cameraEntityId ?? deviceId
-                let isOn: Bool
-                if let powerSt {
-                    isOn = powerSt.state == "on"
-                } else if let camSt {
-                    isOn = camSt.state != "off"
-                } else {
-                    isOn = false
-                }
+                let isOn = powerSt.map { $0.state == "on" } ?? camSt.map { $0.state != "off" } ?? false
                 let motionSw = eids.first { $0.hasPrefix("switch.") && $0.lowercased().contains("motion") }
                 let motionEntityId = motionSw ?? (camSt?.attributes["motion_detection"]?.boolValue != nil && cameraEntityId != nil ? "\(cameraEntityId!)#motion" : nil)
                 let isMotionOn = motionSw.flatMap { id -> Bool? in
-                    // An unavailable switch is unknown, not "off".
                     guard let state = states[id], state.isAvailable else { return nil }
                     return state.state == "on"
                 } ?? camSt?.attributes["motion_detection"]?.boolValue
-
                 let nightSelectId = eids.first {
                     $0.hasPrefix("select.") && ($0.lowercased().contains("night") || $0.lowercased().contains("ir_mode"))
                 }
                 let nightSt = nightSelectId.flatMap { states[$0] }
-                let nightShot = (nightSt?.isAvailable == true) ? nightSt?.state : nil
-                let nightOptions = nightSt?.attributes["options"]?.stringArrayValue ?? []
                 let controlEntityId = nightSelectId != nil ? "\(targetEntityId)|\(nightSelectId!)" : targetEntityId
                 let snapshotPath = camSt?.attributes["entity_picture"]?.stringValue
                     ?? camSt?.attributes["access_token"]?.stringValue.flatMap { token in
                         cameraEntityId.map { "/api/camera_proxy/\($0)?token=\(token)" }
                     }
-
-                for id in [cameraEntityId, powerSwitchId, motionSw, nightSelectId].compactMap({ $0 }) {
-                    claimed.insert(id)
-                }
-
-                return SmartDevice(
-                    id: deviceId,
-                    name: name,
-                    roomId: roomId,
-                    roomName: roomName,
-                    model: model,
-                    isOnline: primarySt.isAvailable,
-                    kind: .camera(
-                        CameraSpec(
-                            entityId: controlEntityId,
-                            isOn: isOn,
-                            nightShot: nightShot,
-                            availableNightShots: nightOptions,
-                            motionDetectionEntityId: motionEntityId,
-                            isMotionDetectionOn: isMotionOn,
-                            streamEntityId: cameraEntityId,
-                            snapshotPath: snapshotPath
-                        )
-                    )
-                )
+                for id in [cameraEntityId, powerSwitchId, motionSw, nightSelectId].compactMap({ $0 }) { claimed.insert(id) }
+                return makeDevice(isOnline: primarySt.isAvailable, kind: .camera(CameraSpec(
+                    entityId: controlEntityId,
+                    isOn: isOn,
+                    nightShot: (nightSt?.isAvailable == true) ? nightSt?.state : nil,
+                    availableNightShots: nightSt?.attributes["options"]?.stringArrayValue ?? [],
+                    motionDetectionEntityId: motionEntityId,
+                    isMotionDetectionOn: isMotionOn,
+                    streamEntityId: cameraEntityId,
+                    snapshotPath: snapshotPath
+                )))
             }
         }
 
-        let tempId = eids.first { eid in
-            guard eid.hasPrefix("sensor.") else { return false }
-            if let deviceClass = states[eid]?.attributes["device_class"]?.stringValue {
-                return deviceClass == "temperature"
-            }
-            return eid.contains("temperature")
-        }
-        let humId = eids.first { eid in
-            guard eid.hasPrefix("sensor.") else { return false }
-            if let deviceClass = states[eid]?.attributes["device_class"]?.stringValue {
-                return deviceClass == "humidity"
-            }
-            return eid.contains("humidity")
-        }
-        let batId = eids.first { eid in
-            guard eid.hasPrefix("sensor.") else { return false }
-            if let deviceClass = states[eid]?.attributes["device_class"]?.stringValue {
-                return deviceClass == "battery"
-            }
-            return eid.contains("battery_level")
-        }
+        let tempId = sensorId(deviceClass: "temperature", fallbackTokens: ["temperature"], strictDeviceClass: true)
+        let humId = sensorId(deviceClass: "humidity", fallbackTokens: ["humidity"], strictDeviceClass: true)
+        let batId = sensorId(deviceClass: "battery", fallbackTokens: ["battery_level"], strictDeviceClass: true)
 
         // 5c. Cover (curtain, blind, window opener, garage door / gate, #280)
-        let primaryCovers = entities.filter { entity in
-            entity.entity_id.hasPrefix("cover.")
-                && entity.entity_category != "config"
-                && entity.entity_category != "diagnostic"
-                && states[entity.entity_id] != nil
-        }
-        if let coverEnt = primaryCovers.first,
-           let st = states[coverEnt.entity_id] {
-            let deviceClass = st.attributes["device_class"]?.stringValue
-            let friendlyName = st.attributes["friendly_name"]?.stringValue
-                ?? coverEnt.name
-                ?? coverEnt.original_name
-                ?? ""
-            let nameForInference = (name.isEmpty || name == "智能设备") ? friendlyName : name
-            let subtype = CoverSubtype(haDeviceClass: deviceClass, name: nameForInference)
-            let rawPosition = st.attributes["current_position"]?.doubleValue
-                .flatMap(Self.roundedInt)
-                .map { max(0, min(100, $0)) }
+        if let coverEnt = entities.first(where: {
+            $0.entity_id.hasPrefix("cover.") && $0.entity_category != "config" && $0.entity_category != "diagnostic" && states[$0.entity_id] != nil
+        }), let st = states[coverEnt.entity_id] {
+            let friendlyName = st.attributes["friendly_name"]?.stringValue ?? coverEnt.name ?? coverEnt.original_name ?? ""
+            let subtype = CoverSubtype(haDeviceClass: st.attributes["device_class"]?.stringValue, name: (name.isEmpty || name == "智能设备") ? friendlyName : name)
+            let rawPosition = st.attributes["current_position"]?.doubleValue.flatMap(Self.roundedInt).map { max(0, min(100, $0)) }
             let stateLower = st.state.lowercased()
-            let positionPercent: Int? = if let rawPosition {
-                rawPosition
-            } else if stateLower == "open" {
-                100
-            } else if stateLower == "closed" {
-                0
-            } else {
-                nil
-            }
+            let positionPercent: Int? = rawPosition ?? (stateLower == "open" ? 100 : (stateLower == "closed" ? 0 : nil))
             let supportedFeatures = st.attributes["supported_features"]?.intValue
-            let openDescription: String? = if let supportedFeatures {
-                (supportedFeatures & 1) != 0 ? "Open" : nil
-            } else {
-                "Open"
-            }
-            let closeDescription: String? = if let supportedFeatures {
-                (supportedFeatures & 2) != 0 ? "Close" : nil
-            } else {
-                "Close"
-            }
-            let positionWritable: Bool = if let supportedFeatures {
-                (supportedFeatures & 4) != 0
-            } else {
-                rawPosition != nil
-            }
-            let pauseDescription: String? = if let supportedFeatures {
-                (supportedFeatures & 8) != 0 ? "Pause" : nil
-            } else {
-                "Pause"
-            }
-            let motion: CoverMotion = switch stateLower {
-            case "opening": .opening
-            case "closing": .closing
-            default: .stopped
-            }
+            let motion: CoverMotion = stateLower == "opening" ? .opening : (stateLower == "closing" ? .closing : .stopped)
             let batSt = batId.flatMap { states[$0] }
             let batteryPercent = (batSt?.isAvailable == true ? batSt.flatMap { Double($0.state).flatMap(Self.roundedInt) } : nil)
-                ?? st.attributes["battery_level"]?.intValue
-                ?? st.attributes["battery"]?.intValue
-
-            claimed.insert(coverEnt.entity_id)
-            if let batId { claimed.insert(batId) }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .cover(
-                    CoverSpec(
-                        entityId: coverEnt.entity_id,
-                        subtype: subtype,
-                        positionPercent: positionPercent,
-                        positionWritable: positionWritable,
-                        openDescription: openDescription,
-                        closeDescription: closeDescription,
-                        pauseDescription: pauseDescription,
-                        batteryPercent: batteryPercent,
-                        motion: motion
-                    )
-                )
-            )
+                ?? st.attributes["battery_level"]?.intValue ?? st.attributes["battery"]?.intValue
+            for id in [coverEnt.entity_id, batId].compactMap({ $0 }) { claimed.insert(id) }
+            return makeDevice(isOnline: st.isAvailable, kind: .cover(CoverSpec(
+                entityId: coverEnt.entity_id,
+                subtype: subtype,
+                positionPercent: positionPercent,
+                positionWritable: supportedFeatures.map { ($0 & 4) != 0 } ?? (rawPosition != nil),
+                openDescription: supportedFeatures.map { ($0 & 1) != 0 ? "Open" : nil } ?? "Open",
+                closeDescription: supportedFeatures.map { ($0 & 2) != 0 ? "Close" : nil } ?? "Close",
+                pauseDescription: supportedFeatures.map { ($0 & 8) != 0 ? "Pause" : nil } ?? "Pause",
+                batteryPercent: batteryPercent,
+                motion: motion
+            )))
         }
 
         // 5d. Valve (#307): a binary open/close card, never a position.
         if let valveEnt = entities.first(where: {
-            $0.entity_id.hasPrefix("valve.")
-                && $0.entity_category != "config"
-                && $0.entity_category != "diagnostic"
+            $0.entity_id.hasPrefix("valve.") && $0.entity_category != "config" && $0.entity_category != "diagnostic"
         }), let st = states[valveEnt.entity_id] {
             let stateLower = st.state.lowercased()
             let features = st.attributes["supported_features"]?.intValue
-            // ValveEntityFeature: OPEN = 1, CLOSE = 2.
-            let openWritable = features.map { $0 & 1 != 0 } ?? true
-            let closeWritable = features.map { $0 & 2 != 0 } ?? true
-            let motion: String? = switch stateLower {
-            case "opening", "closing": stateLower
-            default: nil
-            }
             claimed.insert(valveEnt.entity_id)
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .valve(
-                    ValveSpec(
-                        entityId: valveEnt.entity_id,
-                        isOpen: stateLower == "open" || stateLower == "opening",
-                        deviceClass: st.attributes["device_class"]?.stringValue,
-                        openWritable: openWritable,
-                        closeWritable: closeWritable,
-                        motion: motion
-                    )
-                )
-            )
+            return makeDevice(isOnline: st.isAvailable, kind: .valve(ValveSpec(
+                entityId: valveEnt.entity_id,
+                isOpen: stateLower == "open" || stateLower == "opening",
+                deviceClass: st.attributes["device_class"]?.stringValue,
+                openWritable: features.map { $0 & 1 != 0 } ?? true,
+                closeWritable: features.map { $0 & 2 != 0 } ?? true,
+                motion: (stateLower == "opening" || stateLower == "closing") ? stateLower : nil
+            )))
         }
 
         let primarySwitches = entities.filter { entity in
             guard entity.entity_id.hasPrefix("switch."),
                   entity.entity_category != "config", entity.entity_category != "diagnostic" else { return false }
             if states[entity.entity_id]?.attributes["device_class"]?.stringValue == "outlet" { return true }
-            let objectId = entity.entity_id.dropFirst("switch.".count)
-            return !Self.containsUnderscoreBoundedToken(objectId, anyOf: Self.excludedSwitchTokens)
+            return !Self.containsUnderscoreBoundedToken(entity.entity_id.dropFirst("switch.".count), anyOf: Self.excludedSwitchTokens)
         }
-        let outletSwitch = primarySwitches.first {
-            states[$0.entity_id]?.attributes["device_class"]?.stringValue == "outlet"
-        }
+        let outletSwitch = primarySwitches.first { states[$0.entity_id]?.attributes["device_class"]?.stringValue == "outlet" }
         // Companion switch.* entities (door relay, vendor power) must not hide lock.*.
         if Self.isLockModel(model) || eids.contains(where: { $0.hasPrefix("lock.") }) {
             let lockId = eids.first(where: { $0.hasPrefix("lock.") })
             let lockSt = lockId.flatMap { states[$0] }
             let batSt = batId.flatMap { states[$0] }
-            let bVal = batSt.flatMap { Double($0.state).flatMap(Self.roundedInt) }
-            let online = (lockSt?.isAvailable == true) || (batSt?.isAvailable == true)
             for id in [lockId, batId].compactMap({ $0 }) { claimed.insert(id) }
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: online,
-                kind: .sensor(
-                    SensorSpec(
-                        battery: bVal,
-                        statusText: Self.haLockStatusText(lockSt)
-                    )
-                )
+            return makeDevice(
+                isOnline: (lockSt?.isAvailable == true) || (batSt?.isAvailable == true),
+                kind: .sensor(SensorSpec(battery: batSt.flatMap { Double($0.state).flatMap(Self.roundedInt) }, statusText: Self.haLockStatusText(lockSt)))
             )
         }
         if model.contains("plug") || eids.contains(where: { $0.hasPrefix("switch.cuco") })
@@ -1584,65 +1238,33 @@ public enum DeviceSynthesizer {
                     ?? primarySwitches.first(where: { $0.entity_id.contains("_on_") })?.entity_id
                     ?? primarySwitches.first?.entity_id,
                   let st = states[swId] else { return nil }
-
-            // `device_class` is the integration contract; the substring remains for older payloads.
-            let powerId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && states[$0]?.attributes["device_class"]?.stringValue == "power"
-            } ?? eids.first {
+            let powerId = sensorId(deviceClass: "power", fallbackTokens: [], strictDeviceClass: true) ?? eids.first {
                 guard $0.hasPrefix("sensor.") else { return false }
                 let dc = states[$0]?.attributes["device_class"]?.stringValue ?? ""
-                if ["energy", "power_factor", "apparent_power", "reactive_power"].contains(dc) {
-                    return false
-                }
-                if $0.contains("power_consumption") || $0.contains("power_factor")
-                    || $0.contains("apparent_power") || $0.contains("reactive_power") {
-                    return false
-                }
+                if ["energy", "power_factor", "apparent_power", "reactive_power"].contains(dc) { return false }
+                if ["power_consumption", "power_factor", "apparent_power", "reactive_power"].contains(where: $0.contains) { return false }
                 return $0.contains("electric_power") || $0.contains("power")
             }
-            let energyId = eids.first {
-                $0.hasPrefix("sensor.")
-                    && states[$0]?.attributes["device_class"]?.stringValue == "energy"
-            } ?? eids.first {
+            let energyId = sensorId(deviceClass: "energy", fallbackTokens: [], strictDeviceClass: true) ?? eids.first {
                 guard $0.hasPrefix("sensor.") else { return false }
                 let dc = states[$0]?.attributes["device_class"]?.stringValue ?? ""
-                if ["power", "power_factor", "apparent_power", "reactive_power"].contains(dc) {
-                    return false
-                }
+                if ["power", "power_factor", "apparent_power", "reactive_power"].contains(dc) { return false }
                 return $0.contains("power_consumption") || $0.contains("energy")
             }
             let lockId = eids.first(where: { $0.hasPrefix("switch.") && $0.contains("physical_controls_locked") })
-
-            let watts = Self.haPowerWatts(from: powerId.flatMap { states[$0] })
-            let kwh = Self.haEnergyKwh(from: energyId.flatMap { states[$0] })
-            let locked = lockId.flatMap { states[$0]?.state == "on" } ?? false
-
             for id in [swId, powerId, energyId, lockId].compactMap({ $0 }) { claimed.insert(id) }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.isAvailable,
-                kind: .plug(
-                    PlugSpec(
-                        switchEntityId: swId,
-                        isOn: st.state == "on",
-                        powerWatts: watts,
-                        energyKwh: kwh,
-                        childLockEntityId: lockId,
-                        isChildLocked: locked
-                    )
-                )
-            )
+            return makeDevice(isOnline: st.isAvailable, kind: .plug(PlugSpec(
+                switchEntityId: swId,
+                isOn: st.state == "on",
+                powerWatts: Self.haPowerWatts(from: powerId.flatMap { states[$0] }),
+                energyKwh: Self.haEnergyKwh(from: energyId.flatMap { states[$0] }),
+                childLockEntityId: lockId,
+                isChildLocked: lockId.flatMap { states[$0]?.state == "on" } ?? false
+            )))
         }
 
         // 7. Smart Speaker / TV (media_player.*)
-        if let mediaId = eids.first(where: { $0.hasPrefix("media_player.") }),
-           let st = states[mediaId] {
+        if let mediaId = eids.first(where: { $0.hasPrefix("media_player.") }), let st = states[mediaId] {
             let rawVol = st.attributes["volume_level"]?.doubleValue
             let volPct = rawVol.flatMap { Self.roundedInt($0 * 100.0) }.map { max(0, min(100, $0)) } ?? 0
             let features = st.attributes["supported_features"]?.intValue
@@ -1656,8 +1278,6 @@ public enum DeviceSynthesizer {
             let playback = st.isAvailable ? MediaPlaybackState.fromHomeAssistant(state: st.state, attributes: st.attributes, parseDate: HAHomeSnapshot.parseLastChanged) : nil
 
             if devClass == "tv" || model.lowercased().contains("tv") {
-                let src = st.attributes["source"]?.stringValue
-                let srcs = st.attributes["source_list"]?.stringArrayValue ?? []
                 let turnOnBtn = eids.first(where: { $0.hasPrefix("button.") && $0.contains("turn_on") })
                 let remoteId = eids.first(where: { $0.hasPrefix("remote.") && states[$0]?.isAvailable == true })
                 let remoteProfile = remoteId.map { id in
@@ -1669,71 +1289,29 @@ public enum DeviceSynthesizer {
                 let rawState = st.state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let supportsPowerToggle = turnOnBtn != nil || features == nil || ((features ?? 0) & (128 | 256)) != 0 || rawState == "off" || rawState == "standby"
                 for id in [mediaId, turnOnBtn, muteSw, remoteId].compactMap({ $0 }) { claimed.insert(id) }
-                return SmartDevice(
-                    id: deviceId,
-                    name: name,
-                    roomId: roomId,
-                    roomName: roomName,
-                    model: model,
-                    isOnline: st.isAvailable,
-                    kind: .tv(
-                        TVSpec(
-                            mediaEntityId: mediaId,
-                            state: st.state,
-                            volumePercent: volPct,
-                            isMuted: isMuted,
-                            muteSwitchEntityId: muteSwitchEntityId,
-                            currentSource: src,
-                            availableSources: srcs,
-                            turnOnButtonId: turnOnBtn,
-                            powerWritable: st.isAvailable && supportsPowerToggle,
-                            volumeWritable: volumeWritable,
-                            volumePresent: volumePresent,
-                            playback: playback,
-                            remoteEntityId: remoteId,
-                            remoteProfile: remoteProfile,
-                            supportsRemotePad: remoteId != nil
-                        )
-                    )
-                )
+                return makeDevice(isOnline: st.isAvailable, kind: .tv(TVSpec(
+                    mediaEntityId: mediaId, state: st.state, volumePercent: volPct, isMuted: isMuted,
+                    muteSwitchEntityId: muteSwitchEntityId, currentSource: st.attributes["source"]?.stringValue,
+                    availableSources: st.attributes["source_list"]?.stringArrayValue ?? [], turnOnButtonId: turnOnBtn,
+                    powerWritable: st.isAvailable && supportsPowerToggle, volumeWritable: volumeWritable,
+                    volumePresent: volumePresent, playback: playback, remoteEntityId: remoteId,
+                    remoteProfile: remoteProfile, supportsRemotePad: remoteId != nil
+                )))
             } else {
                 let sleepSw = eids.first(where: { $0.hasPrefix("switch.") && $0.contains("sleep_mode") })
                 let ttsNotify = eids.first(where: { $0.hasPrefix("notify.") && $0.contains("play_text") })
                 let dirNotify = eids.first(where: { $0.hasPrefix("notify.") && $0.contains("execute_text_directive") })
                 let playMusicBtn = eids.first(where: { $0.hasPrefix("button.") && $0.contains("play_music") })
                 let stopAlarmBtn = eids.first(where: { $0.hasPrefix("button.") && $0.contains("stop_alarm") })
-                let isSleep = sleepSw.flatMap { states[$0]?.state == "on" } ?? false
-
-                for id in [mediaId, muteSw, sleepSw, ttsNotify, dirNotify, playMusicBtn, stopAlarmBtn].compactMap({ $0 }) {
-                    claimed.insert(id)
-                }
-
-                return SmartDevice(
-                    id: deviceId,
-                    name: name,
-                    roomId: roomId,
-                    roomName: roomName,
-                    model: model,
-                    isOnline: st.isAvailable,
-                    kind: .speaker(
-                        SpeakerSpec(
-                            mediaEntityId: mediaId,
-                            state: st.state,
-                            volumePercent: volPct,
-                            isMuted: isMuted,
-                            muteSwitchEntityId: muteSwitchEntityId,
-                            sleepModeEntityId: sleepSw,
-                            isSleepMode: isSleep,
-                            ttsNotifyEntityId: ttsNotify,
-                            directiveNotifyEntityId: dirNotify,
-                            playMusicButtonId: playMusicBtn,
-                            stopAlarmButtonId: stopAlarmBtn,
-                            volumeWritable: volumeWritable,
-                            volumePresent: volumePresent,
-                            playback: playback
-                        )
-                    )
-                )
+                for id in [mediaId, muteSw, sleepSw, ttsNotify, dirNotify, playMusicBtn, stopAlarmBtn].compactMap({ $0 }) { claimed.insert(id) }
+                return makeDevice(isOnline: st.isAvailable, kind: .speaker(SpeakerSpec(
+                    mediaEntityId: mediaId, state: st.state, volumePercent: volPct, isMuted: isMuted,
+                    muteSwitchEntityId: muteSwitchEntityId, sleepModeEntityId: sleepSw,
+                    isSleepMode: sleepSw.flatMap { states[$0]?.state == "on" } ?? false,
+                    ttsNotifyEntityId: ttsNotify, directiveNotifyEntityId: dirNotify,
+                    playMusicButtonId: playMusicBtn, stopAlarmButtonId: stopAlarmBtn,
+                    volumeWritable: volumeWritable, volumePresent: volumePresent, playback: playback
+                )))
             }
         }
 
@@ -1741,28 +1319,14 @@ public enum DeviceSynthesizer {
             let tempSt = tempId.flatMap { states[$0] }
             let humSt = humId.flatMap { states[$0] }
             let batSt = batId.flatMap { states[$0] }
-
-            let tVal = tempSt.flatMap { Double($0.state) }
-            let hVal = humSt.flatMap { Double($0.state) }
-            let bVal = batSt.flatMap { Double($0.state).flatMap(Self.roundedInt) }
-            let online = (tempSt?.isAvailable == true) || (humSt?.isAvailable == true)
-
             for id in [tempId, humId, batId].compactMap({ $0 }) { claimed.insert(id) }
-
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: online,
-                kind: .sensor(
-                    SensorSpec(
-                        temperature: tVal,
-                        humidity: hVal,
-                        battery: bVal
-                    )
-                )
+            return makeDevice(
+                isOnline: (tempSt?.isAvailable == true) || (humSt?.isAvailable == true),
+                kind: .sensor(SensorSpec(
+                    temperature: tempSt.flatMap { Double($0.state) },
+                    humidity: humSt.flatMap { Double($0.state) },
+                    battery: batSt.flatMap { Double($0.state).flatMap(Self.roundedInt) }
+                ))
             )
         }
 
@@ -1770,29 +1334,13 @@ public enum DeviceSynthesizer {
         let primaryButtons = entities.filter { entity in
             guard entity.entity_id.hasPrefix("button."), entity.entity_category == nil else { return false }
             if let devClass = states[entity.entity_id]?.attributes["device_class"]?.stringValue,
-               devClass == "restart" || devClass == "update" || devClass == "identify" {
-                return false
-            }
-            let objectId = entity.entity_id.dropFirst("button.".count)
-            return !Self.containsUnderscoreBoundedToken(objectId, anyOf: Self.excludedButtonTokens)
+               devClass == "restart" || devClass == "update" || devClass == "identify" { return false }
+            return !Self.containsUnderscoreBoundedToken(entity.entity_id.dropFirst("button.".count), anyOf: Self.excludedButtonTokens)
         }
         if let btn = primaryButtons.first(where: { $0.entity_id.contains("wake_on_lan") }) ?? primaryButtons.first,
            let st = states[btn.entity_id] {
             claimed.insert(btn.entity_id)
-            return SmartDevice(
-                id: deviceId,
-                name: name,
-                roomId: roomId,
-                roomName: roomName,
-                model: model,
-                isOnline: st.state != "unavailable",
-                kind: .plug(
-                    PlugSpec(
-                        switchEntityId: btn.entity_id,
-                        isOn: false
-                    )
-                )
-            )
+            return makeDevice(isOnline: st.state != "unavailable", kind: .plug(PlugSpec(switchEntityId: btn.entity_id, isOn: false)))
         }
 
         return nil

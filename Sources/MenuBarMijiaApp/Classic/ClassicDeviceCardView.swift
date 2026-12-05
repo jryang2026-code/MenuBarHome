@@ -14,6 +14,10 @@ public struct ClassicDeviceCardView: View {
     public let showRoomBadge: Bool
     public let isCompactTile: Bool
     public let quickIndex: Int?
+    private let isExpandedOverride: Bool?
+    private let isKeyboardFocusedOverride: Bool?
+    private let isFavoriteOverride: Bool?
+    private let shouldShowQuickBadgeOverride: Bool?
 
     @State private var isHovered: Bool = false
     @State private var speakerInputText: String = ""
@@ -23,13 +27,21 @@ public struct ClassicDeviceCardView: View {
         store: HomeStore,
         showRoomBadge: Bool = false,
         isCompactTile: Bool = false,
-        quickIndex: Int? = nil
+        quickIndex: Int? = nil,
+        isExpandedOverride: Bool? = nil,
+        isKeyboardFocusedOverride: Bool? = nil,
+        isFavoriteOverride: Bool? = nil,
+        shouldShowQuickBadgeOverride: Bool? = nil
     ) {
         self.device = device
         self.store = store
         self.showRoomBadge = showRoomBadge
         self.isCompactTile = isCompactTile
         self.quickIndex = quickIndex
+        self.isExpandedOverride = isExpandedOverride
+        self.isKeyboardFocusedOverride = isKeyboardFocusedOverride
+        self.isFavoriteOverride = isFavoriteOverride
+        self.shouldShowQuickBadgeOverride = shouldShowQuickBadgeOverride
     }
 
     private var layoutScope: String { store.selectedRoomId ?? "all" }
@@ -56,19 +68,20 @@ public struct ClassicDeviceCardView: View {
     private var isExpanded: Bool {
         guard device.isOnline else { return false }
         if isEditingLayout { return false }
-        return store.expandedDeviceId == device.id
+        return isExpandedOverride ?? (store.expandedDeviceId == device.id)
     }
 
     private var isFavorite: Bool {
-        store.favoriteDeviceIds.contains(device.id)
+        isFavoriteOverride ?? store.favoriteDeviceIds.contains(device.id)
     }
 
     private var isKeyboardFocused: Bool {
-        store.focusedDeviceId == device.id
+        isKeyboardFocusedOverride ?? (store.focusedDeviceId == device.id)
     }
 
     private var shouldShowQuickBadge: Bool {
-        quickIndex != nil && (store.isOptionKeyPressed || store.focusedDeviceId != nil)
+        if let shouldShowQuickBadgeOverride { return shouldShowQuickBadgeOverride }
+        return quickIndex != nil && (store.isOptionKeyPressed || store.focusedDeviceId != nil)
     }
 
     var accent: Color { DevicePalette.accentColor(for: device) }
@@ -550,6 +563,45 @@ public struct ClassicDeviceCardView: View {
         }
     }
 
+    private func pillStrip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) { content() }
+                .padding(6)
+        }
+        .padding(-6)
+    }
+
+    private func optionPillStrip(
+        _ options: [String],
+        selected: String?,
+        localize: @escaping (String) -> String,
+        disableOffline: Bool = true,
+        action: @escaping (String) -> Void
+    ) -> some View {
+        pillStrip {
+            ForEach(options, id: \.self) { option in
+                Button(localize(option)) { action(option) }
+                    .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected == option, tintColor: accent))
+                    .disabled(disableOffline && !device.isOnline)
+            }
+        }
+    }
+
+    private func volumeSlider(percent: Int) -> some View {
+        ClassicLiquidGlassSlider(
+            value: Binding(
+                get: { Double(percent) },
+                set: { store.setSpeakerVolume(device.id, percent: Int($0.rounded())) }
+            ),
+            in: 0...100,
+            step: 1,
+            iconName: "waveform",
+            iconColor: statusColor,
+            trackFill: accent.opacity(0.85),
+            formattedValue: "\(percent)%"
+        )
+    }
+
     private func humidifierDrawer(_ spec: HumidifierSpec) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if spec.humidityWritable, let target = spec.targetHumidity {
@@ -570,22 +622,9 @@ public struct ClassicDeviceCardView: View {
             }
 
             if !spec.availableModes.isEmpty, spec.modeWritable {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(spec.availableModes, id: \.self) { mode in
-                            Button(SmartDevice.localizeApplianceMode(mode)) {
-                                store.setHumidifierMode(device.id, mode: mode)
-                            }
-                            .buttonStyle(ClassicPillActionButtonStyle(
-                                isSelected: spec.currentMode == mode,
-                                tintColor: accent
-                            ))
-                            .disabled(!device.isOnline)
-                        }
-                    }
-                    .padding(6)
+                optionPillStrip(spec.availableModes, selected: spec.currentMode, localize: SmartDevice.localizeApplianceMode) {
+                    store.setHumidifierMode(device.id, mode: $0)
                 }
-                .padding(-6)
             }
 
             if let current = spec.currentHumidity.flatMap(DeviceSynthesizer.roundedInt) {
@@ -655,20 +694,9 @@ public struct ClassicDeviceCardView: View {
 
             // Scene Effect Presets (Day / Night / TV / Hospitality)
             if !spec.availableEffects.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(spec.availableEffects, id: \.self) { effect in
-                            let selected = (spec.currentEffect == effect)
-                            Button(SmartDevice.localizeEffect(effect)) {
-                                store.setLightEffect(device.id, effect: effect)
-                            }
-                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
-                            .disabled(!device.isOnline)
-                        }
-                    }
-                    .padding(6)
+                optionPillStrip(spec.availableEffects, selected: spec.currentEffect, localize: SmartDevice.localizeEffect) {
+                    store.setLightEffect(device.id, effect: $0)
                 }
-                .padding(-6)
             }
         }
     }
@@ -729,21 +757,16 @@ public struct ClassicDeviceCardView: View {
 
             // HVAC Modes
             if !spec.availableModes.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                pillStrip {
                     ForEach(spec.availableModes, id: \.self) { mode in
-                        let selected = (spec.hvacMode == mode)
                         Button(SmartDevice.localizeHVACMode(mode)) {
                             store.setClimateMode(device.id, mode: mode)
                         }
-                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
+                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.hvacMode == mode, tintColor: accent))
                         .panelControlGesture(.mode(mode), for: device, store: store)
                         .disabled(!device.isOnline)
                     }
                 }
-                .padding(6)
-            }
-            .padding(-6)
             }
         }
     }
@@ -826,20 +849,9 @@ public struct ClassicDeviceCardView: View {
             }
 
             if !spec.availablePresetModes.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(spec.availablePresetModes, id: \.self) { mode in
-                            let selected = (spec.presetMode == mode)
-                            Button(SmartDevice.localizeFanPreset(mode)) {
-                                store.setFanPresetMode(device.id, preset: mode)
-                            }
-                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: selected, tintColor: accent))
-                            .disabled(!device.isOnline)
-                        }
-                    }
-                    .padding(6)
+                optionPillStrip(spec.availablePresetModes, selected: spec.presetMode, localize: SmartDevice.localizeFanPreset) {
+                    store.setFanPresetMode(device.id, preset: $0)
                 }
-                .padding(-6)
             }
         }
     }
@@ -939,18 +951,9 @@ public struct ClassicDeviceCardView: View {
             }
 
             if !spec.availableModes.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(spec.availableModes, id: \.self) { mode in
-                            Button(SmartDevice.localizeFridgeMode(mode)) {
-                                store.setFridgeMode(device.id, mode: mode)
-                            }
-                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.currentMode == mode, tintColor: accent))
-                        }
-                    }
-                    .padding(6)
+                optionPillStrip(spec.availableModes, selected: spec.currentMode, localize: SmartDevice.localizeFridgeMode, disableOffline: false) {
+                    store.setFridgeMode(device.id, mode: $0)
                 }
-                .padding(-6)
             }
         }
         .disabled(!device.isOnline)
@@ -1068,18 +1071,7 @@ public struct ClassicDeviceCardView: View {
                 .panelHelp(L10n.tr("切换麦克风/扬声器静音", "Toggle speaker mute"))
                 }
 
-                ClassicLiquidGlassSlider(
-                    value: Binding(
-                        get: { Double(spec.volumePercent) },
-                        set: { store.setSpeakerVolume(device.id, percent: Int($0.rounded())) }
-                    ),
-                    in: 0...100,
-                    step: 1,
-                    iconName: "waveform",
-                    iconColor: statusColor,
-                    trackFill: accent.opacity(0.85),
-                    formattedValue: "\(spec.volumePercent)%"
-                )
+                volumeSlider(percent: spec.volumePercent)
             }
 
             if spec.playMusicButtonId != nil || spec.stopAlarmButtonId != nil {
@@ -1170,45 +1162,28 @@ public struct ClassicDeviceCardView: View {
                     }
 
                     if showVolume {
-                        ClassicLiquidGlassSlider(
-                            value: Binding(
-                                get: { Double(spec.volumePercent) },
-                                set: { store.setSpeakerVolume(device.id, percent: Int($0.rounded())) }
-                            ),
-                            in: 0...100,
-                            step: 1,
-                            iconName: "waveform",
-                            iconColor: statusColor,
-                            trackFill: accent.opacity(0.85),
-                            formattedValue: "\(spec.volumePercent)%"
-                        )
+                        volumeSlider(percent: spec.volumePercent)
                     }
                 }
             }
 
             if spec.powerWritable || !spec.availableSources.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        if spec.powerWritable {
-                            Button {
-                                _ = store.togglePrimary(device)
-                                if device.isOnline { SoundFeedback.playSuccess() }
-                            } label: {
-                                Label(device.isActiveOn ? L10n.tr("关机待机", "Standby") : L10n.tr("唤醒开机", "Wake"), systemImage: "power")
-                            }
-                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: device.isActiveOn, tintColor: accent))
+                pillStrip {
+                    if spec.powerWritable {
+                        Button {
+                            _ = store.togglePrimary(device)
+                            if device.isOnline { SoundFeedback.playSuccess() }
+                        } label: {
+                            Label(device.isActiveOn ? L10n.tr("关机待机", "Standby") : L10n.tr("唤醒开机", "Wake"), systemImage: "power")
                         }
-
-                        ForEach(spec.availableSources, id: \.self) { src in
-                            Button(src) {
-                                store.selectTVSource(device.id, source: src)
-                            }
-                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.currentSource == src, tintColor: accent))
-                        }
+                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: device.isActiveOn, tintColor: accent))
                     }
-                    .padding(6)
+
+                    ForEach(spec.availableSources, id: \.self) { src in
+                        Button(src) { store.selectTVSource(device.id, source: src) }
+                            .buttonStyle(ClassicPillActionButtonStyle(isSelected: spec.currentSource == src, tintColor: accent))
+                    }
                 }
-                .padding(-6)
             }
         }
     }

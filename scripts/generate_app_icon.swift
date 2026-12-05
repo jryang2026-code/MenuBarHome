@@ -185,23 +185,21 @@ let slots: [IconSlot] = [
     IconSlot(pointSize: 512, scale: 2),
 ]
 
-func writeIconset(master: CGImage, name: String, outputICNS: URL) throws -> [Int: Data] {
+func renderSlotCache(master: CGImage) throws -> [Int: Data] {
+    var cache: [Int: Data] = [:]
+    for slot in slots where cache[slot.pixelSize] == nil {
+        cache[slot.pixelSize] = try resizeImage(master, pixelSize: slot.pixelSize)
+    }
+    return cache
+}
+
+func writeICNS(cache: [Int: Data], name: String, outputICNS: URL) throws {
     let iconsetURL = workDirURL.appendingPathComponent("\(name).iconset", isDirectory: true)
     try FileManager.default.createDirectory(at: iconsetURL, withIntermediateDirectories: true)
-    var cache: [Int: Data] = [:]
     for slot in slots {
-        let pngData: Data
-        if let existing = cache[slot.pixelSize] {
-            pngData = existing
-        } else {
-            let rendered = try resizeImage(master, pixelSize: slot.pixelSize)
-            cache[slot.pixelSize] = rendered
-            pngData = rendered
-        }
-        try pngData.write(to: iconsetURL.appendingPathComponent(slot.iconsetFilename))
+        try cache[slot.pixelSize]!.write(to: iconsetURL.appendingPathComponent(slot.iconsetFilename))
     }
     try run("/usr/bin/iconutil", ["-c", "icns", iconsetURL.path, "-o", outputICNS.path])
-    return cache
 }
 
 func buildAssetsCar(lightCache: [Int: Data], darkCache: [Int: Data], outputCarURL: URL) throws {
@@ -249,6 +247,7 @@ func buildAssetsCar(lightCache: [Int: Data], darkCache: [Int: Data], outputCarUR
         "--platform", "macosx",
         "--minimum-deployment-target", "14.0",
         "--app-icon", "AppIcon",
+        "--optimization", "space",
         "--output-partial-info-plist", partialPlistURL.path,
         xcassetsURL.path,
     ])
@@ -314,18 +313,12 @@ let squirclePath = try parseSquircleCGPath(from: darkSVGURL)
 let darkMaster = try renderMasterIcon(svgURL: darkSVGURL, squirclePath: squirclePath, isLight: false)
 let lightMaster = try renderMasterIcon(svgURL: lightSVGURL, squirclePath: squirclePath, isLight: true)
 
-let darkICNSURL = iconDirURL.appendingPathComponent("AppIcon-Dark.icns")
-let lightICNSURL = iconDirURL.appendingPathComponent("AppIcon-Light.icns")
 let defaultICNSURL = iconDirURL.appendingPathComponent("AppIcon.icns")
 let assetsCarURL = iconDirURL.appendingPathComponent("Assets.car")
 
-let darkCache = try writeIconset(master: darkMaster, name: "AppIcon-Dark", outputICNS: darkICNSURL)
-let lightCache = try writeIconset(master: lightMaster, name: "AppIcon-Light", outputICNS: lightICNSURL)
-
-if FileManager.default.fileExists(atPath: defaultICNSURL.path) {
-    try FileManager.default.removeItem(at: defaultICNSURL)
-}
-try FileManager.default.copyItem(at: darkICNSURL, to: defaultICNSURL)
+let darkCache = try renderSlotCache(master: darkMaster)
+let lightCache = try renderSlotCache(master: lightMaster)
+try writeICNS(cache: darkCache, name: "AppIcon", outputICNS: defaultICNSURL)
 
 try buildAssetsCar(lightCache: lightCache, darkCache: darkCache, outputCarURL: assetsCarURL)
 try writeWindowsIcons(master: darkMaster, cache: darkCache)
@@ -347,4 +340,4 @@ for svg in [darkSVGURL, lightSVGURL, appIconAdaptiveURL, logoDarkURL, logoLightU
     try run("/usr/bin/xmllint", ["--noout", svg.path])
 }
 
-print("Generated AppIcon.icns, AppIcon-Dark.icns, AppIcon-Light.icns, Assets.car, synced SVG logos, and Windows icons.")
+print("Generated AppIcon.icns, Assets.car, synced SVG logos, and Windows icons.")

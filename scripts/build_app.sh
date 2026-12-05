@@ -69,7 +69,11 @@ SWIFT_BUILD_ARGS=(
     -c release
     --product MenuBarMijiaApp
     -Xswiftc -Osize
+    -Xswiftc -cross-module-optimization
+    -Xswiftc -Xfrontend
+    -Xswiftc -internalize-at-link
     -Xlinker -dead_strip
+    -Xlinker -dead_strip_dylibs
     -Xlinker -no_exported_symbols
     "${SWIFT_ARCH_ARGS[@]}"
 )

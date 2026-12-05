@@ -27,6 +27,10 @@ public struct OnboardingGuideView: View {
         _ = initialAdvancedExpanded
     }
 
+    private func withSnappy(_ body: () -> Void) {
+        withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), body)
+    }
+
     public var body: some View {
         let _ = store.effectiveLanguage
         VStack(alignment: .leading, spacing: 0) {
@@ -100,9 +104,7 @@ public struct OnboardingGuideView: View {
         }
         .onChange(of: store.miAccounts.count) { oldCount, newCount in
             if route == .connectMi, newCount > oldCount {
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    route = .connectedSummary
-                }
+                withSnappy { route = .connectedSummary }
                 announceLiveRegion(L10n.tr("已连接米家账号，可继续添加 Home Assistant 同时管理两套平台，或直接开始使用。", "Xiaomi Home connected. You can also add Home Assistant, or start using the app."))
             }
         }
@@ -144,20 +146,14 @@ public struct OnboardingGuideView: View {
             Spacer()
 
             Button(store.effectiveLanguage == .en ? "中文" : "EN") {
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    store.appLanguagePreference = (store.effectiveLanguage == .en) ? .zhHans : .en
-                }
+                withSnappy { store.appLanguagePreference = (store.effectiveLanguage == .en) ? .zhHans : .en }
             }
             .buttonStyle(PillActionButtonStyle())
             .help(L10n.tr("切换为英文界面 / Switch to English", "Switch to Chinese / 切换为中文界面"))
 
-            Button(L10n.tr("跳过", "Skip")) {
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    store.finishOnboardingGuide()
-                }
-            }
-            .buttonStyle(PillActionButtonStyle())
-            .help(L10n.tr("跳过引导，直接开始", "Skip the guide and start now"))
+            Button(L10n.tr("跳过", "Skip")) { withSnappy { store.finishOnboardingGuide() } }
+                .buttonStyle(PillActionButtonStyle())
+                .help(L10n.tr("跳过引导，直接开始", "Skip the guide and start now"))
         }
     }
 
@@ -182,7 +178,7 @@ public struct OnboardingGuideView: View {
                 accessibilityHint: L10n.tr("打开米家扫码登录步骤", "Opens Xiaomi Home QR sign-in")
             ) {
                 store.isKeepingOnboardingGuideOpenForDualSource = true
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { route = .connectMi }
+                withSnappy { route = .connectMi }
             }
 
             platformCard(
@@ -198,7 +194,7 @@ public struct OnboardingGuideView: View {
             ) {
                 haConnectError = nil
                 store.isKeepingOnboardingGuideOpenForDualSource = true
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { route = .connectHA }
+                withSnappy { route = .connectHA }
             }
 
             platformCard(
@@ -214,7 +210,7 @@ public struct OnboardingGuideView: View {
             ) {
                 store.cancelPendingHAOnboardingVerification()
                 store.isKeepingOnboardingGuideOpenForDualSource = false
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
+                withSnappy {
                     store.switchBackend(.demo)
                     store.showToast(L10n.tr("已进入演示模式，随时可以连接真实家庭", "Demo mode on; connect a real home any time"))
                 }
@@ -285,17 +281,11 @@ public struct OnboardingGuideView: View {
         VStack(alignment: .leading, spacing: 9) {
             stepBackHeader(
                 title: L10n.tr("连接米家", "Connect Xiaomi Home"),
-                backTitle: store.hasHASource
-                    ? L10n.tr("返回", "Back")
-                    : L10n.tr("返回选择平台", "Choose Platform")
+                backTitle: store.hasHASource ? L10n.tr("返回", "Back") : L10n.tr("返回选择平台", "Choose Platform")
             ) {
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    if store.hasHASource {
-                        route = .connectedSummary
-                    } else {
-                        store.isKeepingOnboardingGuideOpenForDualSource = false
-                        route = .choosePlatform
-                    }
+                withSnappy {
+                    if store.hasHASource { route = .connectedSummary }
+                    else { store.isKeepingOnboardingGuideOpenForDualSource = false; route = .choosePlatform }
                 }
             }
 
@@ -333,13 +323,9 @@ public struct OnboardingGuideView: View {
                 store.cancelPendingHAOnboardingVerification()
                 haConnectError = nil
                 store.onboardingHAURLDraft = nil
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    if store.hasEnabledMiSource {
-                        route = .connectedSummary
-                    } else {
-                        store.isKeepingOnboardingGuideOpenForDualSource = false
-                        route = .choosePlatform
-                    }
+                withSnappy {
+                    if store.hasEnabledMiSource { route = .connectedSummary }
+                    else { store.isKeepingOnboardingGuideOpenForDualSource = false; route = .choosePlatform }
                 }
             }
 
@@ -493,9 +479,7 @@ public struct OnboardingGuideView: View {
             switch outcome {
             case .connected:
                 haConnectError = nil
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                    route = .connectedSummary
-                }
+                withSnappy { route = .connectedSummary }
                 announceLiveRegion(L10n.tr("Home Assistant 验证并连接成功。", "Home Assistant verified and connected."))
             case .cancelled:
                 break
@@ -529,21 +513,16 @@ public struct OnboardingGuideView: View {
                 .foregroundStyle(DesignTokens.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if hasMi && !hasHA {
+            if hasMi != hasHA {
                 Button {
-                    haConnectError = nil
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { route = .connectHA }
+                    if hasMi { haConnectError = nil }
+                    withSnappy { route = hasMi ? .connectHA : .connectMi }
                 } label: {
-                    Label(L10n.tr("再添加 Home Assistant", "Also Add Home Assistant"), systemImage: "plus.circle")
-                        .font(.system(size: 11.5, weight: .semibold))
-                }
-                .buttonStyle(PillActionButtonStyle())
-            } else if hasHA && !hasMi {
-                Button {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { route = .connectMi }
-                } label: {
-                    Label(L10n.tr("再添加米家", "Also Add Xiaomi Home"), systemImage: "plus.circle")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Label(
+                        hasMi ? L10n.tr("再添加 Home Assistant", "Also Add Home Assistant") : L10n.tr("再添加米家", "Also Add Xiaomi Home"),
+                        systemImage: "plus.circle"
+                    )
+                    .font(.system(size: 11.5, weight: .semibold))
                 }
                 .buttonStyle(PillActionButtonStyle())
             }
@@ -582,24 +561,8 @@ public struct OnboardingGuideView: View {
             }
 
             if store.launchAtLoginPolicy.needsManualApproval {
-                HStack(alignment: .top, spacing: 8) {
-                    Label(
-                        L10n.tr(
-                            "系统没有自动设置成功，请到系统设置里手动开启。",
-                            "macOS could not enable it automatically. Turn it on in System Settings."
-                        ),
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    Spacer(minLength: 8)
-
-                    Button(L10n.tr("去系统设置开启", "Open System Settings")) {
-                        launchAtLogin.openSystemSettings()
-                    }
-                    .buttonStyle(PillActionButtonStyle())
+                LaunchAtLoginManualApprovalRow {
+                    launchAtLogin.openSystemSettings()
                 }
             }
         }
@@ -696,32 +659,21 @@ public struct OnboardingGuideView: View {
 
             Spacer()
 
-            if hasRealHomeSource {
-                Button {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                        store.finishOnboardingGuide()
-                    }
-                } label: {
+            Button { withSnappy { store.finishOnboardingGuide() } } label: {
+                if hasRealHomeSource {
                     HStack(spacing: 4) {
                         Text(L10n.tr("开始使用", "Get Started"))
                         Image(systemName: "arrow.right")
                     }
                     .font(.system(size: 11.5, weight: .semibold))
-                }
-                .buttonStyle(PillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-            } else {
-                Button {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                        store.finishOnboardingGuide()
-                    }
-                } label: {
+                } else {
                     Text(store.homeBackend == .demo
                         ? L10n.tr("返回演示", "Back to Demo")
                         : L10n.tr("稍后设置", "Set Up Later"))
                         .font(.system(size: 11.5, weight: .medium))
                 }
-                .buttonStyle(PillActionButtonStyle())
             }
+            .buttonStyle(PillActionButtonStyle(isSelected: hasRealHomeSource, tintColor: .accentColor))
         }
     }
 
