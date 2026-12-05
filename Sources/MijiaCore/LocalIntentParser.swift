@@ -462,7 +462,6 @@ public enum LocalIntentParser {
         }
 
         guard let ops = reconcile(ops) else { return nil }
-        let isTurningOff = ops == [.power(false)]
         var targetIds: [String] = []
         var mustAcceptAll: Set<String> = []
 
@@ -493,46 +492,80 @@ public enum LocalIntentParser {
                 }
             }
         } else {
-            let implied = impliedCategories(for: ops)
-            let wanted = categories.isEmpty ? implied : categories
-            if wanted == nil && !isTurningOff { return nil }
-            guard hasScope || !matchedRooms.isEmpty || wanted != nil else { return nil }
-
-            if let bare = bareCategoryOutcome(
-                ops: ops,
-                wanted: wanted,
-                hasScope: hasScope,
-                hasRoomWord: !matchedRooms.isEmpty,
-                devices: devices,
-                scenes: scenes,
-                panelRoom: panelRoom,
-                usageOrder: usageOrder
-            ) {
-                switch bare {
-                case .plan(let plan): return plan
-                case .targets(let ids): targetIds = ids
-                }
-            } else {
-                // "再暗一点" with no target means "the light that is on", never a dark one.
-                let onlyActive = ops.allSatisfy(\.isRelative)
-                let candidates = devices.filter { dev in
-                    let category = IntentDeviceCategory(dev)
-                    guard dev.isOnline, category.isAssistantControllable, dev.kind.acceptsControlWrites else { return false }
-                    if category == .valve && !(wanted?.contains(.valve) ?? false) { return false }
-                    if category == .cover && !(wanted?.contains(.cover) ?? false) { return false }
-                    if onlyActive && !dev.isActiveOn { return false }
-                    if !matchedRooms.isEmpty && !roomDeviceIds.contains(dev.id) { return false }
-                    if let wanted, !wanted.contains(category) { return false }
-                    return true
-                }
-                if candidates.isEmpty { recordMiss(&miss, .unknownDevice); return nil }
-                // A bare category ("打开空调") is only unambiguous when the home has exactly one such device;
-                // relative adjustments ("再暗一点") intentionally apply to all currently-on matching devices.
-                if !onlyActive && !hasScope && matchedRooms.isEmpty && candidates.count != 1 { return nil }
-                targetIds = candidates.map(\.id)
+            guard let implicit = resolveImplicitTargets(
+                ops: ops, categories: categories, hasScope: hasScope,
+                hasRoomWord: !matchedRooms.isEmpty, roomDeviceIds: roomDeviceIds,
+                devices: devices, scenes: scenes, panelRoom: panelRoom,
+                usageOrder: usageOrder, miss: &miss
+            ) else { return nil }
+            switch implicit {
+            case .plan(let plan): return plan
+            case .targets(let ids): targetIds = ids
             }
         }
 
+        return buildDeviceIntentPlan(
+            ops: ops, targetIds: targetIds, mustAcceptAll: mustAcceptAll,
+            deviceById: deviceById, devices: devices, scenes: scenes, miss: &miss
+        )
+    }
+
+    // MARK: - Helpers
+
+    private enum BareCategoryOutcome {
+        case plan(IntentPlan)
+        case targets([String])
+    }
+
+    private static func resolveImplicitTargets(
+        ops: [IntentOperation],
+        categories: Set<IntentDeviceCategory>,
+        hasScope: Bool,
+        hasRoomWord: Bool,
+        roomDeviceIds: Set<String>,
+        devices: [SmartDevice],
+        scenes: [HomeScene],
+        panelRoom: BareCategoryCommand.Room?,
+        usageOrder: [String],
+        miss: inout LocalIntentMissReason
+    ) -> BareCategoryOutcome? {
+        let wanted = categories.isEmpty ? impliedCategories(for: ops) : categories
+        if wanted == nil && ops != [.power(false)] { return nil }
+        guard hasScope || hasRoomWord || wanted != nil else { return nil }
+        if let bare = bareCategoryOutcome(
+            ops: ops, wanted: wanted, hasScope: hasScope, hasRoomWord: hasRoomWord,
+            devices: devices, scenes: scenes, panelRoom: panelRoom, usageOrder: usageOrder
+        ) {
+            return bare
+        }
+        // "再暗一点" with no target means "the light that is on", never a dark one.
+        let onlyActive = ops.allSatisfy(\.isRelative)
+        let candidates = devices.filter { dev in
+            let category = IntentDeviceCategory(dev)
+            guard dev.isOnline, category.isAssistantControllable, dev.kind.acceptsControlWrites else { return false }
+            if category == .valve && !(wanted?.contains(.valve) ?? false) { return false }
+            if category == .cover && !(wanted?.contains(.cover) ?? false) { return false }
+            if onlyActive && !dev.isActiveOn { return false }
+            if hasRoomWord && !roomDeviceIds.contains(dev.id) { return false }
+            if let wanted, !wanted.contains(category) { return false }
+            return true
+        }
+        if candidates.isEmpty { recordMiss(&miss, .unknownDevice); return nil }
+        // A bare category ("打开空调") is only unambiguous when the home has exactly one such device;
+        // relative adjustments ("再暗一点") intentionally apply to all currently-on matching devices.
+        if !onlyActive && !hasScope && !hasRoomWord && candidates.count != 1 { return nil }
+        return .targets(candidates.map(\.id))
+    }
+
+    private static func buildDeviceIntentPlan(
+        ops: [IntentOperation],
+        targetIds: [String],
+        mustAcceptAll: Set<String>,
+        deviceById: [String: SmartDevice],
+        devices: [SmartDevice],
+        scenes: [HomeScene],
+        miss: inout LocalIntentMissReason
+    ) -> IntentPlan? {
         var intents: [DeviceIntent] = []
         for id in targetIds {
             guard let device = deviceById[id] else { return nil }
@@ -544,19 +577,7 @@ public enum LocalIntentParser {
             intents.append(contentsOf: normalized.map { DeviceIntent(targetId: id, operation: $0) })
         }
         guard !intents.isEmpty else { recordMiss(&miss, .unsupportedAction); return nil }
-
-        return IntentPlan(
-            intents: intents,
-            reply: IntentReply.describe(intents, devices: devices, scenes: scenes),
-            source: .local
-        )
-    }
-
-    // MARK: - Helpers
-
-    private enum BareCategoryOutcome {
-        case plan(IntentPlan)
-        case targets([String])
+        return IntentPlan(intents: intents, reply: IntentReply.describe(intents, devices: devices, scenes: scenes), source: .local)
     }
 
     /// GLOSSARY `BareCategoryCommand`: a command that names only a category. Closing looks at the
@@ -573,80 +594,49 @@ public enum LocalIntentParser {
         panelRoom: BareCategoryCommand.Room?,
         usageOrder: [String]
     ) -> BareCategoryOutcome? {
-        guard ops.count == 1,
-              let operation = ops.first,
-              !hasScope,
-              !hasRoomWord,
-              let wanted,
-              wanted.count == 1,
-              let category = wanted.first else { return nil }
+        guard ops.count == 1, let operation = ops.first, !hasScope, !hasRoomWord,
+              let wanted, wanted.count == 1, let category = wanted.first else { return nil }
         let direction: BareCategoryCommand.Direction
         switch operation {
         case .power(false): direction = .close
         case .power(true): direction = .open
         default: return nil
         }
-        let allControllable = devices.filter { dev in
-            let deviceCategory = IntentDeviceCategory(dev)
+        func replyPlan(_ reply: String, suggestions: [AssistantSuggestion] = []) -> BareCategoryOutcome {
+            .plan(IntentPlan(intents: [], reply: reply, source: .local, suggestions: suggestions))
+        }
+        let allControllable = devices.filter {
+            let deviceCategory = IntentDeviceCategory($0)
             return deviceCategory.isAssistantControllable && wanted.contains(deviceCategory)
         }
         let sameCategory = allControllable.filter(\.isOnline)
         if let panelRoom, !panelRoom.id.isEmpty {
             let roomControllable = allControllable.filter { $0.roomId == panelRoom.id }
             if !roomControllable.isEmpty, roomControllable.allSatisfy({ !$0.isOnline }) {
-                return .plan(IntentPlan(
-                    intents: [],
-                    reply: offlineBareCategoryReply(category: category, room: panelRoom.name),
-                    source: .local
-                ))
+                return replyPlan(offlineBareCategoryReply(category: category, room: panelRoom.name))
             }
         }
         if !allControllable.isEmpty, sameCategory.isEmpty {
-            return .plan(IntentPlan(
-                intents: [],
-                reply: offlineBareCategoryReply(category: category, room: nil),
-                source: .local
-            ))
+            return replyPlan(offlineBareCategoryReply(category: category, room: nil))
         }
         // The open rule starts when the home has more than one device of the category: a single one
         // stays unambiguous and keeps the existing direct behavior.
         if direction == .open, sameCategory.count <= 1 { return nil }
         // What is on answers a close and what is off answers an open, even when the device cannot
         // perform the operation (#273 review).
-        let affected = sameCategory.filter {
-            direction == .close ? $0.isActiveOn : !$0.isActiveOn
-        }
+        let affected = sameCategory.filter { direction == .close ? $0.isActiveOn : !$0.isActiveOn }
         let switchable = affected.filter { IntentValidator.normalize(operation, for: $0) != nil }
         if !affected.isEmpty, switchable.isEmpty {
-            return .plan(IntentPlan(
-                intents: [],
-                reply: BareCategoryCommand.blockedReply(direction: direction, category: category),
-                source: .local
-            ))
+            return replyPlan(BareCategoryCommand.blockedReply(direction: direction, category: category))
         }
         switch BareCategoryCommand.resolve(candidates: switchable, panelRoom: panelRoom, usageOrder: usageOrder) {
         case .none(let room):
-            return .plan(IntentPlan(
-                intents: [],
-                reply: BareCategoryCommand.answerReply(
-                    direction: direction,
-                    category: category,
-                    room: room
-                ),
-                source: .local
-            ))
+            return replyPlan(BareCategoryCommand.answerReply(direction: direction, category: category, room: room))
         case .candidates(let candidates):
-            return .plan(IntentPlan(
-                intents: [],
-                reply: BareCategoryCommand.choiceReply(direction: direction, candidates),
-                source: .local,
-                suggestions: BareCategoryCommand.suggestions(
-                    direction: direction,
-                    candidates: candidates,
-                    devices: devices,
-                    scenes: scenes
-                )
-            ))
+            return replyPlan(
+                BareCategoryCommand.choiceReply(direction: direction, candidates),
+                suggestions: BareCategoryCommand.suggestions(direction: direction, candidates: candidates, devices: devices, scenes: scenes)
+            )
         case .run(let targets):
             return .targets(targets.map(\.id))
         }
@@ -1049,92 +1039,8 @@ public enum LocalIntentParser {
 
         // 3. Operations (ordered from specific multi-word phrases to shorter verbs, before bare category words
         // like "light" or "fan" so phrases such as "warm light", "night light", and "fan mode" stay intact)
-        let oscPhrases: [(String, Bool)] = [
-            ("stop oscillating", false), ("stop oscillation", false), ("stop swing", false),
-            ("oscillation off", false), ("swing off", false),
-            ("start oscillating", true), ("oscillation on", true), ("swing on", true),
-            ("oscillate", true), ("oscillation", true), ("swing", true)
-        ]
-        for (p, val) in oscPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.oscillation(val))
-        }
-
-        let fanPhrases: [(String, String)] = [
-            ("fan speed high", "high"), ("high fan speed", "high"), ("high speed", "high"), ("max speed", "high"),
-            ("fan speed medium", "medium"), ("medium fan speed", "medium"), ("medium speed", "medium"),
-            ("fan speed low", "low"), ("low fan speed", "low"), ("low speed", "low"), ("min speed", "low"),
-            ("fan speed auto", "auto"), ("auto fan speed", "auto"), ("auto speed", "auto"),
-            ("sleep mode", "sleep"), ("favorite mode", "favorite")
-        ]
-        for (p, val) in fanPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.fanSpeed(val))
-        }
-
-        let briStepPhrases: [(String, Int)] = [
-            ("a bit darker", -20), ("a little darker", -20), ("a bit dimmer", -20), ("a little dimmer", -20),
-            ("dimmer", -20), ("darker", -20),
-            ("a bit brighter", 20), ("a little brighter", 20), ("brighter", 20)
-        ]
-        for (p, val) in briStepPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.brightnessStep(val))
-        }
-
-        let tempStepPhrases: [(String, Double)] = [
-            ("a bit warmer", 1), ("a little warmer", 1), ("warmer", 1), ("hotter", 1),
-            ("a bit cooler", -1), ("a little cooler", -1), ("cooler", -1), ("colder", -1)
-        ]
-        for (p, val) in tempStepPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.temperatureStep(val))
-        }
-
-        let effectPhrases: [(String, String)] = [
-            ("moonlight mode", "Night"), ("moonlight", "Night"),
-            ("night light mode", "Night"), ("night light", "Night"), ("night mode", "Night"),
-            ("daylight mode", "Day"), ("daylight", "Day"), ("day mode", "Day")
-        ]
-        for (p, val) in effectPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.lightEffect(val))
-        }
-
-        let briPhrases: [(String, Int)] = [
-            ("minimum brightness", 1), ("dimmest", 1), ("dim", 20),
-            ("maximum brightness", 100), ("max brightness", 100), ("full brightness", 100), ("brightest", 100)
-        ]
-        for (p, val) in briPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.brightness(val))
-        }
-
-        let ctPhrases: [(String, Int)] = [
-            ("warm light", 2700), ("warm white", 2700), ("yellow light", 2700),
-            ("natural light", 4000), ("neutral white", 4000),
-            ("white light", 6500), ("cool white", 4000), ("cold light", 4000)
-        ]
-        for (p, val) in ctPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.colorTemperature(val))
-        }
-
-        let hvacPhrases: [(String, String)] = [
-            ("cooling mode", "cool"), ("cool mode", "cool"), ("cooling", "cool"), ("cool", "cool"),
-            ("heating mode", "heat"), ("heat mode", "heat"), ("heating", "heat"), ("heat", "heat"),
-            ("dry mode", "dry"), ("dehumidify", "dry"),
-            ("fan only mode", "fan_only"), ("fan only", "fan_only"), ("fan mode", "fan_only"),
-            ("auto mode", "auto")
-        ]
-        for (p, val) in hvacPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.hvacMode(val))
-        }
-
-        for (p, val) in [("halfway open", 50), ("half open", 50), ("halfway", 50)] where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.coverPosition(val))
-        }
-
-        let powerPhrases: [(String, Bool)] = [
-            ("turn on", true), ("switch on", true), ("power on", true), ("enable", true), ("open", true),
-            ("turn off", false), ("switch off", false), ("power off", false), ("shut off", false), ("disable", false), ("close", false),
-            ("off", false), ("on", true)
-        ]
-        for (p, val) in powerPhrases where consumeEnglishPhrase(p, from: &rest) {
-            ops.append(.power(val))
+        for (phrase, op) in englishOperationPhrases where consumeEnglishPhrase(phrase, from: &rest) {
+            ops.append(op)
         }
 
         var categories: Set<IntentDeviceCategory> = []
@@ -1195,69 +1101,64 @@ public enum LocalIntentParser {
             explicitIds.append(contentsOf: resolved.filter { !explicitIds.contains($0) })
         }
 
-        let isTurningOff = ops == [.power(false)]
         var targetIds: [String]
         let mustAcceptAll: Set<String> = Set(explicitIds)
 
         if !explicitIds.isEmpty {
             targetIds = explicitIds
         } else {
-            let implied = impliedCategories(for: ops)
-            let wanted = categories.isEmpty ? implied : categories
-            if wanted == nil && !isTurningOff { return nil }
-            guard hasScope || !matchedRoomKeys.isEmpty || wanted != nil else { return nil }
-
-            if let bare = bareCategoryOutcome(
-                ops: ops,
-                wanted: wanted,
-                hasScope: hasScope,
-                hasRoomWord: !matchedRoomKeys.isEmpty,
-                devices: devices,
-                scenes: scenes,
-                panelRoom: panelRoom,
-                usageOrder: usageOrder
-            ) {
-                switch bare {
-                case .plan(let plan): return plan
-                case .targets(let ids): targetIds = ids
-                }
-            } else {
-                let onlyActive = ops.allSatisfy(\.isRelative)
-                let candidates = devices.filter { dev in
-                    let category = IntentDeviceCategory(dev)
-                    guard dev.isOnline, category.isAssistantControllable, dev.kind.acceptsControlWrites else { return false }
-                    if category == .valve && !(wanted?.contains(.valve) ?? false) { return false }
-                    if category == .cover && !(wanted?.contains(.cover) ?? false) { return false }
-                    if onlyActive && !dev.isActiveOn { return false }
-                    if !matchedRoomKeys.isEmpty && !roomDeviceIds.contains(dev.id) { return false }
-                    if let wanted, !wanted.contains(category) { return false }
-                    return true
-                }
-                if candidates.isEmpty { recordMiss(&miss, .unknownDevice); return nil }
-                if !onlyActive && !hasScope && matchedRoomKeys.isEmpty && candidates.count != 1 { return nil }
-                targetIds = candidates.map(\.id)
+            guard let implicit = resolveImplicitTargets(
+                ops: ops, categories: categories, hasScope: hasScope,
+                hasRoomWord: !matchedRoomKeys.isEmpty, roomDeviceIds: roomDeviceIds,
+                devices: devices, scenes: scenes, panelRoom: panelRoom,
+                usageOrder: usageOrder, miss: &miss
+            ) else { return nil }
+            switch implicit {
+            case .plan(let plan): return plan
+            case .targets(let ids): targetIds = ids
             }
         }
 
         let deviceById = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var intents: [DeviceIntent] = []
-        for id in targetIds {
-            guard let device = deviceById[id] else { return nil }
-            let normalized = ops.compactMap { IntentValidator.normalize($0, for: device) }
-            guard normalized.count == ops.count else {
-                if mustAcceptAll.contains(id) { recordMiss(&miss, .unsupportedAction); return nil }
-                continue
-            }
-            intents.append(contentsOf: normalized.map { DeviceIntent(targetId: id, operation: $0) })
-        }
-        guard !intents.isEmpty else { recordMiss(&miss, .unsupportedAction); return nil }
-
-        return IntentPlan(
-            intents: intents,
-            reply: IntentReply.describe(intents, devices: devices, scenes: scenes),
-            source: .local
+        return buildDeviceIntentPlan(
+            ops: ops, targetIds: targetIds, mustAcceptAll: mustAcceptAll,
+            deviceById: deviceById, devices: devices, scenes: scenes, miss: &miss
         )
     }
+
+    private static let englishOperationPhrases: [(String, IntentOperation)] = [
+        ("stop oscillating", .oscillation(false)), ("stop oscillation", .oscillation(false)), ("stop swing", .oscillation(false)),
+        ("oscillation off", .oscillation(false)), ("swing off", .oscillation(false)),
+        ("start oscillating", .oscillation(true)), ("oscillation on", .oscillation(true)), ("swing on", .oscillation(true)),
+        ("oscillate", .oscillation(true)), ("oscillation", .oscillation(true)), ("swing", .oscillation(true)),
+        ("fan speed high", .fanSpeed("high")), ("high fan speed", .fanSpeed("high")), ("high speed", .fanSpeed("high")), ("max speed", .fanSpeed("high")),
+        ("fan speed medium", .fanSpeed("medium")), ("medium fan speed", .fanSpeed("medium")), ("medium speed", .fanSpeed("medium")),
+        ("fan speed low", .fanSpeed("low")), ("low fan speed", .fanSpeed("low")), ("low speed", .fanSpeed("low")), ("min speed", .fanSpeed("low")),
+        ("fan speed auto", .fanSpeed("auto")), ("auto fan speed", .fanSpeed("auto")), ("auto speed", .fanSpeed("auto")),
+        ("sleep mode", .fanSpeed("sleep")), ("favorite mode", .fanSpeed("favorite")),
+        ("a bit darker", .brightnessStep(-20)), ("a little darker", .brightnessStep(-20)), ("a bit dimmer", .brightnessStep(-20)), ("a little dimmer", .brightnessStep(-20)),
+        ("dimmer", .brightnessStep(-20)), ("darker", .brightnessStep(-20)),
+        ("a bit brighter", .brightnessStep(20)), ("a little brighter", .brightnessStep(20)), ("brighter", .brightnessStep(20)),
+        ("a bit warmer", .temperatureStep(1)), ("a little warmer", .temperatureStep(1)), ("warmer", .temperatureStep(1)), ("hotter", .temperatureStep(1)),
+        ("a bit cooler", .temperatureStep(-1)), ("a little cooler", .temperatureStep(-1)), ("cooler", .temperatureStep(-1)), ("colder", .temperatureStep(-1)),
+        ("moonlight mode", .lightEffect("Night")), ("moonlight", .lightEffect("Night")),
+        ("night light mode", .lightEffect("Night")), ("night light", .lightEffect("Night")), ("night mode", .lightEffect("Night")),
+        ("daylight mode", .lightEffect("Day")), ("daylight", .lightEffect("Day")), ("day mode", .lightEffect("Day")),
+        ("minimum brightness", .brightness(1)), ("dimmest", .brightness(1)), ("dim", .brightness(20)),
+        ("maximum brightness", .brightness(100)), ("max brightness", .brightness(100)), ("full brightness", .brightness(100)), ("brightest", .brightness(100)),
+        ("warm light", .colorTemperature(2700)), ("warm white", .colorTemperature(2700)), ("yellow light", .colorTemperature(2700)),
+        ("natural light", .colorTemperature(4000)), ("neutral white", .colorTemperature(4000)),
+        ("white light", .colorTemperature(6500)), ("cool white", .colorTemperature(4000)), ("cold light", .colorTemperature(4000)),
+        ("cooling mode", .hvacMode("cool")), ("cool mode", .hvacMode("cool")), ("cooling", .hvacMode("cool")), ("cool", .hvacMode("cool")),
+        ("heating mode", .hvacMode("heat")), ("heat mode", .hvacMode("heat")), ("heating", .hvacMode("heat")), ("heat", .hvacMode("heat")),
+        ("dry mode", .hvacMode("dry")), ("dehumidify", .hvacMode("dry")),
+        ("fan only mode", .hvacMode("fan_only")), ("fan only", .hvacMode("fan_only")), ("fan mode", .hvacMode("fan_only")),
+        ("auto mode", .hvacMode("auto")),
+        ("halfway open", .coverPosition(50)), ("half open", .coverPosition(50)), ("halfway", .coverPosition(50)),
+        ("turn on", .power(true)), ("switch on", .power(true)), ("power on", .power(true)), ("enable", .power(true)), ("open", .power(true)),
+        ("turn off", .power(false)), ("switch off", .power(false)), ("power off", .power(false)), ("shut off", .power(false)), ("disable", .power(false)), ("close", .power(false)),
+        ("off", .power(false)), ("on", .power(true))
+    ]
 
     private static func isLowerASCIIAlnum(_ scalar: Unicode.Scalar) -> Bool {
         let v = scalar.value
@@ -1317,39 +1218,26 @@ public enum LocalIntentParser {
         (try! NSRegularExpression(pattern: #"(?<![a-z0-9])(\d{1,2}(?:\.\d)?)\s*(?:degrees?\s*celsius|degrees?|deg|℃|°c|°)(?![a-z0-9])"#), { .targetTemperature($0) })
     ]
 
+    private static let enStepRules: [(regex: NSRegularExpression, dirGroup: Int, amountGroup: Int, positive: Set<String>)] = [
+        (enStepRegex, 1, 2, ["increase", "raise", "up"]),
+        (enTrailingStepRegex, 2, 1, ["warmer", "hotter", "higher"])
+    ]
+
     private static func extractEnglishNumericOperations(_ text: inout String) -> [IntentOperation] {
         var ops: [IntentOperation] = []
         let replacement = " \(consumed) "
-        do {
+        for rule in enStepRules {
             let ns = text as NSString
-            let matches = enStepRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            let range = NSRange(location: 0, length: ns.length)
+            let matches = rule.regex.matches(in: text, range: range)
             for match in matches {
-                let dir = ns.substring(with: match.range(at: 1))
-                if let amount = Double(ns.substring(with: match.range(at: 2))) {
-                    let sign: Double = (dir == "increase" || dir == "raise" || dir == "up") ? 1 : -1
+                if let amount = Double(ns.substring(with: match.range(at: rule.amountGroup))) {
+                    let sign: Double = rule.positive.contains(ns.substring(with: match.range(at: rule.dirGroup))) ? 1 : -1
                     ops.append(.temperatureStep(sign * amount))
                 }
             }
             if !matches.isEmpty {
-                text = enStepRegex.stringByReplacingMatches(
-                    in: text, range: NSRange(location: 0, length: ns.length), withTemplate: replacement
-                )
-            }
-        }
-        do {
-            let ns = text as NSString
-            let matches = enTrailingStepRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-            for match in matches {
-                if let amount = Double(ns.substring(with: match.range(at: 1))) {
-                    let dir = ns.substring(with: match.range(at: 2))
-                    let sign: Double = (dir == "warmer" || dir == "hotter" || dir == "higher") ? 1 : -1
-                    ops.append(.temperatureStep(sign * amount))
-                }
-            }
-            if !matches.isEmpty {
-                text = enTrailingStepRegex.stringByReplacingMatches(
-                    in: text, range: NSRange(location: 0, length: ns.length), withTemplate: replacement
-                )
+                text = rule.regex.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
             }
         }
         applyNumericRules(enNumericRules, to: &text, into: &ops, replacement: replacement)

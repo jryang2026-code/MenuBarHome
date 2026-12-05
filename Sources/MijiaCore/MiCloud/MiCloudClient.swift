@@ -553,16 +553,17 @@ public actor MiCloudClient: MiCloudAPI {
 
     /// Devices of homes shared with this account are missing from the unfiltered list; the cloud
     /// returns them only when asked for by did, as Xiaomi's own `xiaomi_home` integration does (#134).
-    public func devices(dids: [String]) async throws -> [MiDeviceRecord] {
-        var records: [MiDeviceRecord] = []
-        var start = 0
-        while start < dids.count {
-            let chunk = Array(dids[start..<min(start + Self.didChunkSize, dids.count)])
-            start += Self.didChunkSize
-            records += try await deviceListPaged(dids: chunk)
-        }
+    private static func deduplicateDevices(_ records: [MiDeviceRecord]) -> [MiDeviceRecord] {
         var seen: Set<String> = []
         return records.filter { seen.insert($0.did).inserted }
+    }
+
+    public func devices(dids: [String]) async throws -> [MiDeviceRecord] {
+        var records: [MiDeviceRecord] = []
+        for start in stride(from: 0, to: dids.count, by: Self.didChunkSize) {
+            records += try await deviceListPaged(dids: Array(dids[start..<min(start + Self.didChunkSize, dids.count)]))
+        }
+        return Self.deduplicateDevices(records)
     }
 
     static let didChunkSize = 150
@@ -634,8 +635,7 @@ public actor MiCloudClient: MiCloudAPI {
             guard result["has_more"]?.boolValue == true, !next.isEmpty, next != startDid else { break }
             startDid = next
         }
-        var seen: Set<String> = []
-        return records.filter { seen.insert($0.did).inserted }
+        return Self.deduplicateDevices(records)
     }
 
     /// Every device of one home, addressed by (home id, owner uid). The unfiltered list covers the
@@ -661,8 +661,7 @@ public actor MiCloudClient: MiCloudAPI {
             guard result["has_more"]?.boolValue == true, !next.isEmpty, next != startDid else { break }
             startDid = next
         }
-        var seen: Set<String> = []
-        return records.filter { seen.insert($0.did).inserted }
+        return Self.deduplicateDevices(records)
     }
 
     /// Mi ids travel as numbers when they fit the app's integer range, as strings otherwise.
@@ -763,18 +762,16 @@ public actor MiCloudClient: MiCloudAPI {
     }
 
     public func homeRooms() async throws -> [MiRoom] {
+        let query: JSONValue = .object([
+            "fg": .bool(true), "fetch_share": .bool(true), "fetch_share_dev": .bool(true),
+            "limit": .number(300), "app_ver": .number(9), "plat_form": .number(0),
+        ])
         let merged: JSONValue
         do {
-            merged = try await request("v2/homeroom/gethome_merged", data: .object([
-                "fg": .bool(true), "fetch_share": .bool(true), "fetch_share_dev": .bool(true),
-                "limit": .number(300), "app_ver": .number(9), "plat_form": .number(0),
-            ]))
+            merged = try await request("v2/homeroom/gethome_merged", data: query)
         } catch {
             if Self.shouldRethrowWithoutFallback(error) { throw error }
-            merged = try await request("v2/homeroom/gethome", data: .object([
-                "fg": .bool(true), "fetch_share": .bool(true), "fetch_share_dev": .bool(true),
-                "limit": .number(300), "app_ver": .number(9), "plat_form": .number(0),
-            ]))
+            merged = try await request("v2/homeroom/gethome", data: query)
         }
         var rooms = Self.parseRooms(merged)
         // An account with many homes gets the first page only; the rest arrive by `max_id`. Without
@@ -1138,44 +1135,24 @@ public actor MiCloudClient: MiCloudAPI {
             emptyHistoryRetryAfterByMetric.removeValue(forKey: cacheId)
         }
 
-        let statCandidates = Self.candidateKeysForStatistics(miotKey: miotKey, isTemperature: isTemperature)
-        for key in statCandidates {
-            let route = HistoryRoute(endpoint: .statistics, key: key)
-            if route == cachedRoute { continue }
+        let groups: [String?] = [window == .last24Hours ? "hour" : "day", "raw"]
+        let candidateRoutes =
+            Self.candidateKeysForStatistics(miotKey: miotKey, isTemperature: isTemperature).map {
+                HistoryRoute(endpoint: .statistics, key: $0)
+            } + groups.flatMap { group in
+                Self.candidateKeysForDeviceData(miotKey: miotKey, isTemperature: isTemperature).map {
+                    HistoryRoute(endpoint: .deviceData(group: group), key: $0)
+                }
+            }
+        for route in candidateRoutes where route != cachedRoute {
             let pts = try await queryHistoryRoute(
-                route,
-                did: did,
-                isTemperature: isTemperature,
-                window: window,
-                timeStart: timeStart,
-                timeEnd: timeEnd
+                route, did: did, isTemperature: isTemperature,
+                window: window, timeStart: timeStart, timeEnd: timeEnd
             )
             if !pts.isEmpty {
                 emptyHistoryRetryAfterByMetric.removeValue(forKey: cacheId)
                 resolvedHistoryRouteByMetric[cacheId] = route
                 return pts
-            }
-        }
-
-        let dataCandidates = Self.candidateKeysForDeviceData(miotKey: miotKey, isTemperature: isTemperature)
-        let groups: [String?] = [window == .last24Hours ? "hour" : "day", "raw"]
-        for group in groups {
-            for key in dataCandidates {
-                let route = HistoryRoute(endpoint: .deviceData(group: group), key: key)
-                if route == cachedRoute { continue }
-                let pts = try await queryHistoryRoute(
-                    route,
-                    did: did,
-                    isTemperature: isTemperature,
-                    window: window,
-                    timeStart: timeStart,
-                    timeEnd: timeEnd
-                )
-                if !pts.isEmpty {
-                    emptyHistoryRetryAfterByMetric.removeValue(forKey: cacheId)
-                    resolvedHistoryRouteByMetric[cacheId] = route
-                    return pts
-                }
             }
         }
         emptyHistoryRetryAfterByMetric[cacheId] = now.addingTimeInterval(Self.emptyHistoryCooldown)
@@ -1254,20 +1231,17 @@ public actor MiCloudClient: MiCloudAPI {
         return keys.filter { seen.insert($0).inserted }
     }
 
+    private static func extractHistoryArray(_ result: JSONValue) -> [JSONValue]? {
+        result.arrayValue ?? result["list"]?.arrayValue ?? result["data"]?.arrayValue ?? result["result"]?.arrayValue
+    }
+
     /// Parses Xiaomi Cloud `v2/user/statistics` or `user/get_user_device_data` responses into time-sorted points.
     public static func parseHistoryMetricPoints(
         _ result: JSONValue,
         key: String,
         isTemperature: Bool
     ) -> [MetricSamplePoint] {
-        let items: [JSONValue]
-        if let array = result.arrayValue {
-            items = array
-        } else if let nested = result["list"]?.arrayValue ?? result["data"]?.arrayValue ?? result["result"]?.arrayValue {
-            items = nested
-        } else {
-            return []
-        }
+        guard let items = extractHistoryArray(result) else { return [] }
 
         var points: [MetricSamplePoint] = []
         points.reserveCapacity(items.count)
@@ -1472,14 +1446,7 @@ public actor MiCloudClient: MiCloudAPI {
     }
 
     public static func parseLatestEventTimestamp(_ result: JSONValue) -> Date? {
-        let items: [JSONValue]
-        if let array = result.arrayValue {
-            items = array
-        } else if let nested = result["list"]?.arrayValue ?? result["data"]?.arrayValue ?? result["result"]?.arrayValue {
-            items = nested
-        } else {
-            return nil
-        }
+        guard let items = extractHistoryArray(result) else { return nil }
 
         var latest: Date?
         for item in items {

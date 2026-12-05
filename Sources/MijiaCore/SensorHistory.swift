@@ -144,90 +144,67 @@ private struct SensorBucketRecord: Codable, Equatable, Sendable {
         return ((humiditySum / Double(humidityCount)) * 10).rounded() / 10
     }
 
-    mutating func addSample(
-        temperature t: Double?,
-        minTemp tLo: Double? = nil,
-        maxTemp tHi: Double? = nil,
-        humidity h: Double?,
-        minHum hLo: Double? = nil,
-        maxHum hHi: Double? = nil,
-        replace: Bool = false
+    private static func updateMetric(
+        raw: Double?, lo rawLo: Double?, hi rawHi: Double?,
+        threshold: Double, replace: Bool,
+        sanitize: (Double?) -> Double?,
+        sum: inout Double, count: inout Int, minVal: inout Double?, maxVal: inout Double?
     ) -> Bool {
-        var changed = false
-        if let t = SensorHistory.sanitizeTemperature(t) {
-            let prevAvg = temperature
-            let prevMin = minTemperature
-            let prevMax = maxTemperature
-            let lo = SensorHistory.sanitizeTemperature(tLo) ?? t
-            let hi = SensorHistory.sanitizeTemperature(tHi) ?? t
-            if replace || temperatureCount == 0 {
-                temperatureSum = t
-                temperatureCount = 1
-                minTemperature = min(lo, hi)
-                maxTemperature = max(lo, hi)
-            } else {
-                temperatureSum += t
-                temperatureCount += 1
-                minTemperature = min(minTemperature ?? lo, min(lo, hi))
-                maxTemperature = max(maxTemperature ?? hi, max(lo, hi))
-            }
-            if let cur = temperature, prevAvg == nil || abs(cur - (prevAvg ?? cur)) >= 0.05
-                || prevMin != minTemperature || prevMax != maxTemperature {
-                changed = true
-            }
+        guard let v = sanitize(raw) else { return false }
+        let prevAvg = count > 0 ? ((sum / Double(count)) * 10).rounded() / 10 : nil
+        let prevMin = minVal, prevMax = maxVal
+        let lo = sanitize(rawLo) ?? v, hi = sanitize(rawHi) ?? v
+        if replace || count == 0 {
+            sum = v; count = 1; minVal = min(lo, hi); maxVal = max(lo, hi)
+        } else {
+            sum += v; count += 1
+            minVal = min(minVal ?? lo, min(lo, hi))
+            maxVal = max(maxVal ?? hi, max(lo, hi))
         }
-        if let h = SensorHistory.sanitizeHumidity(h) {
-            let prevAvg = humidity
-            let prevMin = minHumidity
-            let prevMax = maxHumidity
-            let lo = SensorHistory.sanitizeHumidity(hLo) ?? h
-            let hi = SensorHistory.sanitizeHumidity(hHi) ?? h
-            if replace || humidityCount == 0 {
-                humiditySum = h
-                humidityCount = 1
-                minHumidity = min(lo, hi)
-                maxHumidity = max(lo, hi)
-            } else {
-                humiditySum += h
-                humidityCount += 1
-                minHumidity = min(minHumidity ?? lo, min(lo, hi))
-                maxHumidity = max(maxHumidity ?? hi, max(lo, hi))
-            }
-            if let cur = humidity, prevAvg == nil || abs(cur - (prevAvg ?? cur)) >= 0.2
-                || prevMin != minHumidity || prevMax != maxHumidity {
-                changed = true
-            }
-        }
+        let cur = ((sum / Double(count)) * 10).rounded() / 10
+        return prevAvg == nil || abs(cur - (prevAvg ?? cur)) >= threshold || prevMin != minVal || prevMax != maxVal
+    }
+
+    private static func replaceMetric(
+        incomingSum: Double, incomingCount: Int, incomingMin: Double?, incomingMax: Double?, incomingAvg: Double?,
+        sum: inout Double, count: inout Int, minVal: inout Double?, maxVal: inout Double?, currentAvg: Double?
+    ) -> Bool {
+        guard incomingCount > 0 else { return false }
+        let changed = currentAvg != incomingAvg || minVal != incomingMin || maxVal != incomingMax || count != incomingCount
+        sum = incomingSum; count = incomingCount; minVal = incomingMin; maxVal = incomingMax
         return changed
     }
 
+    mutating func addSample(
+        temperature t: Double?, minTemp tLo: Double? = nil, maxTemp tHi: Double? = nil,
+        humidity h: Double?, minHum hLo: Double? = nil, maxHum hHi: Double? = nil,
+        replace: Bool = false
+    ) -> Bool {
+        let tChanged = Self.updateMetric(
+            raw: t, lo: tLo, hi: tHi, threshold: 0.05, replace: replace,
+            sanitize: SensorHistory.sanitizeTemperature,
+            sum: &temperatureSum, count: &temperatureCount, minVal: &minTemperature, maxVal: &maxTemperature
+        )
+        let hChanged = Self.updateMetric(
+            raw: h, lo: hLo, hi: hHi, threshold: 0.2, replace: replace,
+            sanitize: SensorHistory.sanitizeHumidity,
+            sum: &humiditySum, count: &humidityCount, minVal: &minHumidity, maxVal: &maxHumidity
+        )
+        return tChanged || hChanged
+    }
+
     mutating func mergeReplacingMetrics(from incoming: SensorBucketRecord) -> Bool {
-        var changed = false
-        if incoming.temperatureCount > 0 {
-            if temperature != incoming.temperature
-                || minTemperature != incoming.minTemperature
-                || maxTemperature != incoming.maxTemperature
-                || temperatureCount != incoming.temperatureCount {
-                changed = true
-            }
-            temperatureSum = incoming.temperatureSum
-            temperatureCount = incoming.temperatureCount
-            minTemperature = incoming.minTemperature
-            maxTemperature = incoming.maxTemperature
-        }
-        if incoming.humidityCount > 0 {
-            if humidity != incoming.humidity
-                || minHumidity != incoming.minHumidity
-                || maxHumidity != incoming.maxHumidity
-                || humidityCount != incoming.humidityCount {
-                changed = true
-            }
-            humiditySum = incoming.humiditySum
-            humidityCount = incoming.humidityCount
-            minHumidity = incoming.minHumidity
-            maxHumidity = incoming.maxHumidity
-        }
-        return changed
+        let tChanged = Self.replaceMetric(
+            incomingSum: incoming.temperatureSum, incomingCount: incoming.temperatureCount,
+            incomingMin: incoming.minTemperature, incomingMax: incoming.maxTemperature, incomingAvg: incoming.temperature,
+            sum: &temperatureSum, count: &temperatureCount, minVal: &minTemperature, maxVal: &maxTemperature, currentAvg: temperature
+        )
+        let hChanged = Self.replaceMetric(
+            incomingSum: incoming.humiditySum, incomingCount: incoming.humidityCount,
+            incomingMin: incoming.minHumidity, incomingMax: incoming.maxHumidity, incomingAvg: incoming.humidity,
+            sum: &humiditySum, count: &humidityCount, minVal: &minHumidity, maxVal: &maxHumidity, currentAvg: humidity
+        )
+        return tChanged || hChanged
     }
 
     func toPoint() -> SensorHistoryPoint {
@@ -311,53 +288,61 @@ public final class SensorHistory {
     /// non-default connection namespace so upgrades do not hide existing Home Assistant or Xiaomi readings.
     private func migrateUnscopedEntriesIfNeeded(to scope: String) {
         guard !scope.isEmpty, scope != "default" else { return }
-        var didMigrate = false
-
-        let unscopedHourlyKeys = stored.hourlyByDevice.keys.filter { !$0.contains("::") }
-        for bareKey in unscopedHourlyKeys {
-            guard let legacyBuckets = stored.hourlyByDevice.removeValue(forKey: bareKey) else { continue }
-            let targetKey = "\(scope)::\(bareKey)"
-            if var existing = stored.hourlyByDevice[targetKey] {
-                for bucket in legacyBuckets where !existing.contains(where: { isSameHour($0.bucketStart, bucket.bucketStart) }) {
-                    existing.append(bucket)
+        func migrateMap(
+            _ map: inout [String: [SensorBucketRecord]],
+            retention: Int,
+            sameBucket: (Date, Date) -> Bool
+        ) -> Bool {
+            var migrated = false
+            for bareKey in map.keys.filter({ !$0.contains("::") }) {
+                guard let legacy = map.removeValue(forKey: bareKey) else { continue }
+                let targetKey = "\(scope)::\(bareKey)"
+                if var existing = map[targetKey] {
+                    for bucket in legacy where !existing.contains(where: { sameBucket($0.bucketStart, bucket.bucketStart) }) {
+                        existing.append(bucket)
+                    }
+                    existing.sort { $0.bucketStart < $1.bucketStart }
+                    map[targetKey] = Array(existing.suffix(retention))
+                } else {
+                    map[targetKey] = legacy
                 }
-                existing.sort { $0.bucketStart < $1.bucketStart }
-                stored.hourlyByDevice[targetKey] = Array(existing.suffix(Self.retentionHours))
-            } else {
-                stored.hourlyByDevice[targetKey] = legacyBuckets
+                migrated = true
             }
-            didMigrate = true
+            return migrated
         }
-
-        let unscopedDailyKeys = stored.dailyByDevice.keys.filter { !$0.contains("::") }
-        for bareKey in unscopedDailyKeys {
-            guard let legacyBuckets = stored.dailyByDevice.removeValue(forKey: bareKey) else { continue }
-            let targetKey = "\(scope)::\(bareKey)"
-            if var existing = stored.dailyByDevice[targetKey] {
-                for bucket in legacyBuckets where !existing.contains(where: { calendar.isDate($0.bucketStart, inSameDayAs: bucket.bucketStart) }) {
-                    existing.append(bucket)
-                }
-                existing.sort { $0.bucketStart < $1.bucketStart }
-                stored.dailyByDevice[targetKey] = Array(existing.suffix(Self.retentionDays))
-            } else {
-                stored.dailyByDevice[targetKey] = legacyBuckets
-            }
-            didMigrate = true
-        }
-
-        let unscopedSynced = stored.cloudSyncedDevices.filter { !$0.contains("::") }
-        for bareKey in unscopedSynced {
+        var didMigrate = migrateMap(&stored.hourlyByDevice, retention: Self.retentionHours, sameBucket: isSameHour)
+        didMigrate = migrateMap(&stored.dailyByDevice, retention: Self.retentionDays) { calendar.isDate($0, inSameDayAs: $1) } || didMigrate
+        for bareKey in stored.cloudSyncedDevices.filter({ !$0.contains("::") }) {
             stored.cloudSyncedDevices.remove(bareKey)
             stored.cloudSyncedDevices.insert("\(scope)::\(bareKey)")
             didMigrate = true
         }
-
-        if didMigrate {
-            persist()
-        }
+        if didMigrate { persist() }
     }
 
     // MARK: - Local Snapshot Recording
+
+    private func upsertSample(
+        in map: inout [String: [SensorBucketRecord]],
+        key: String,
+        bucketStart: Date,
+        temperature: Double?,
+        humidity: Double?,
+        sameBucket: (Date, Date) -> Bool
+    ) -> Bool {
+        var buckets = map[key] ?? []
+        let changed: Bool
+        if let idx = buckets.firstIndex(where: { sameBucket($0.bucketStart, bucketStart) }) {
+            changed = buckets[idx].addSample(temperature: temperature, humidity: humidity)
+        } else {
+            var bucket = SensorBucketRecord(bucketStart: bucketStart)
+            _ = bucket.addSample(temperature: temperature, humidity: humidity)
+            buckets.append(bucket)
+            changed = true
+        }
+        map[key] = buckets
+        return changed
+    }
 
     public func record(devices: [SmartDevice], now: Date = Date()) {
         let hourStart = startOfHour(for: now)
@@ -370,32 +355,12 @@ public final class SensorHistory {
             let h = Self.sanitizeHumidity(spec.humidity)
             guard t != nil || h != nil else { continue }
             let key = scopedKey(for: device.id)
-
-            var hourly = stored.hourlyByDevice[key] ?? []
-            if let idx = hourly.firstIndex(where: { isSameHour($0.bucketStart, hourStart) }) {
-                if hourly[idx].addSample(temperature: t, humidity: h) {
-                    shouldPersist = true
-                }
-            } else {
-                var bucket = SensorBucketRecord(bucketStart: hourStart)
-                _ = bucket.addSample(temperature: t, humidity: h)
-                hourly.append(bucket)
+            if upsertSample(in: &stored.hourlyByDevice, key: key, bucketStart: hourStart, temperature: t, humidity: h, sameBucket: isSameHour) {
                 shouldPersist = true
             }
-            stored.hourlyByDevice[key] = hourly
-
-            var daily = stored.dailyByDevice[key] ?? []
-            if let idx = daily.firstIndex(where: { calendar.isDate($0.bucketStart, inSameDayAs: dayStart) }) {
-                if daily[idx].addSample(temperature: t, humidity: h) {
-                    shouldPersist = true
-                }
-            } else {
-                var bucket = SensorBucketRecord(bucketStart: dayStart)
-                _ = bucket.addSample(temperature: t, humidity: h)
-                daily.append(bucket)
+            if upsertSample(in: &stored.dailyByDevice, key: key, bucketStart: dayStart, temperature: t, humidity: h, sameBucket: { calendar.isDate($0, inSameDayAs: $1) }) {
                 shouldPersist = true
             }
-            stored.dailyByDevice[key] = daily
         }
 
         guard shouldPersist else { return }
@@ -406,6 +371,13 @@ public final class SensorHistory {
 
     // MARK: - Cloud History Merging
 
+    private func isSameBucket(_ lhs: Date, _ rhs: Date, window: SensorHistoryWindow) -> Bool {
+        switch window {
+        case .last24Hours: return isSameHour(lhs, rhs)
+        case .last7Days: return calendar.isDate(lhs, inSameDayAs: rhs)
+        }
+    }
+
     public func mergeCloudSamples(
         deviceId: String,
         window: SensorHistoryWindow,
@@ -413,10 +385,7 @@ public final class SensorHistory {
         now: Date = Date()
     ) {
         lastCloudFetchAt[syncKey(deviceId: deviceId, window: window)] = now
-        guard !samples.isEmpty else {
-            revision &+= 1
-            return
-        }
+        guard !samples.isEmpty else { revision &+= 1; return }
 
         let key = scopedKey(for: deviceId)
         var aggregatedIncoming: [SensorBucketRecord] = []
@@ -425,90 +394,38 @@ public final class SensorHistory {
             let t = Self.sanitizeTemperature(sample.temperature)
             let h = Self.sanitizeHumidity(sample.humidity)
             guard t != nil || h != nil else { continue }
-
-            let bucketDate: Date
-            switch window {
-            case .last24Hours:
-                bucketDate = startOfHour(for: sample.timestamp)
-            case .last7Days:
-                bucketDate = calendar.startOfDay(for: sample.timestamp)
-            }
-
-            if let idx = aggregatedIncoming.firstIndex(where: {
-                switch window {
-                case .last24Hours: return isSameHour($0.bucketStart, bucketDate)
-                case .last7Days: return calendar.isDate($0.bucketStart, inSameDayAs: bucketDate)
-                }
-            }) {
+            let bucketDate = window == .last24Hours ? startOfHour(for: sample.timestamp) : calendar.startOfDay(for: sample.timestamp)
+            if let idx = aggregatedIncoming.firstIndex(where: { isSameBucket($0.bucketStart, bucketDate, window: window) }) {
                 _ = aggregatedIncoming[idx].addSample(
-                    temperature: t,
-                    minTemp: sample.minTemperature,
-                    maxTemp: sample.maxTemperature,
-                    humidity: h,
-                    minHum: sample.minHumidity,
-                    maxHum: sample.maxHumidity,
-                    replace: false
+                    temperature: t, minTemp: sample.minTemperature, maxTemp: sample.maxTemperature,
+                    humidity: h, minHum: sample.minHumidity, maxHum: sample.maxHumidity, replace: false
                 )
             } else {
                 var bucket = SensorBucketRecord(bucketStart: bucketDate)
                 _ = bucket.addSample(
-                    temperature: t,
-                    minTemp: sample.minTemperature,
-                    maxTemp: sample.maxTemperature,
-                    humidity: h,
-                    minHum: sample.minHumidity,
-                    maxHum: sample.maxHumidity,
-                    replace: false
+                    temperature: t, minTemp: sample.minTemperature, maxTemp: sample.maxTemperature,
+                    humidity: h, minHum: sample.minHumidity, maxHum: sample.maxHumidity, replace: false
                 )
                 aggregatedIncoming.append(bucket)
             }
         }
 
-        guard !aggregatedIncoming.isEmpty else {
-            revision &+= 1
-            return
-        }
+        guard !aggregatedIncoming.isEmpty else { revision &+= 1; return }
 
         var didChange = false
-        switch window {
-        case .last24Hours:
-            var hourly = stored.hourlyByDevice[key] ?? []
-            for incoming in aggregatedIncoming {
-                if let idx = hourly.firstIndex(where: { isSameHour($0.bucketStart, incoming.bucketStart) }) {
-                    if hourly[idx].mergeReplacingMetrics(from: incoming) {
-                        didChange = true
-                    }
-                } else {
-                    hourly.append(incoming)
-                    didChange = true
-                }
+        var existing = (window == .last24Hours ? stored.hourlyByDevice[key] : stored.dailyByDevice[key]) ?? []
+        for incoming in aggregatedIncoming {
+            if let idx = existing.firstIndex(where: { isSameBucket($0.bucketStart, incoming.bucketStart, window: window) }) {
+                if existing[idx].mergeReplacingMetrics(from: incoming) { didChange = true }
+            } else {
+                existing.append(incoming)
+                didChange = true
             }
-            stored.hourlyByDevice[key] = hourly
-
-        case .last7Days:
-            var daily = stored.dailyByDevice[key] ?? []
-            for incoming in aggregatedIncoming {
-                if let idx = daily.firstIndex(where: { calendar.isDate($0.bucketStart, inSameDayAs: incoming.bucketStart) }) {
-                    if daily[idx].mergeReplacingMetrics(from: incoming) {
-                        didChange = true
-                    }
-                } else {
-                    daily.append(incoming)
-                    didChange = true
-                }
-            }
-            stored.dailyByDevice[key] = daily
         }
+        if window == .last24Hours { stored.hourlyByDevice[key] = existing } else { stored.dailyByDevice[key] = existing }
 
-        if !stored.cloudSyncedDevices.contains(key) {
-            stored.cloudSyncedDevices.insert(key)
-            didChange = true
-        }
-
-        if didChange {
-            prune(now: now)
-            persist()
-        }
+        if stored.cloudSyncedDevices.insert(key).inserted { didChange = true }
+        if didChange { prune(now: now); persist() }
         revision &+= 1
     }
 
@@ -521,45 +438,23 @@ public final class SensorHistory {
     ) -> [SensorHistoryPoint] {
         _ = revision
         let key = scopedKey(for: deviceId)
-        switch window {
-        case .last24Hours:
-            let currentHour = startOfHour(for: now)
-            let count = window.bucketCount
-            guard let firstHour = calendar.date(byAdding: .hour, value: -(count - 1), to: currentHour) else {
-                return []
+        let count = window.bucketCount
+        let isHourly = window == .last24Hours
+        let component: Calendar.Component = isHourly ? .hour : .day
+        let anchor = isHourly ? startOfHour(for: now) : calendar.startOfDay(for: now)
+        guard let firstSlot = calendar.date(byAdding: component, value: -(count - 1), to: anchor) else { return [] }
+        let buckets = (isHourly ? stored.hourlyByDevice[key] : stored.dailyByDevice[key]) ?? []
+        var result: [SensorHistoryPoint] = []
+        result.reserveCapacity(count)
+        for offset in 0..<count {
+            guard let slot = calendar.date(byAdding: component, value: offset, to: firstSlot) else { continue }
+            if let match = buckets.first(where: { isSameBucket($0.bucketStart, slot, window: window) }) {
+                result.append(match.toPoint())
+            } else {
+                result.append(SensorHistoryPoint(bucketStart: slot))
             }
-            let buckets = stored.hourlyByDevice[key] ?? []
-            var result: [SensorHistoryPoint] = []
-            result.reserveCapacity(count)
-            for offset in 0..<count {
-                guard let slot = calendar.date(byAdding: .hour, value: offset, to: firstHour) else { continue }
-                if let match = buckets.first(where: { isSameHour($0.bucketStart, slot) }) {
-                    result.append(match.toPoint())
-                } else {
-                    result.append(SensorHistoryPoint(bucketStart: slot))
-                }
-            }
-            return result
-
-        case .last7Days:
-            let today = calendar.startOfDay(for: now)
-            let count = window.bucketCount
-            guard let firstDay = calendar.date(byAdding: .day, value: -(count - 1), to: today) else {
-                return []
-            }
-            let buckets = stored.dailyByDevice[key] ?? []
-            var result: [SensorHistoryPoint] = []
-            result.reserveCapacity(count)
-            for offset in 0..<count {
-                guard let slot = calendar.date(byAdding: .day, value: offset, to: firstDay) else { continue }
-                if let match = buckets.first(where: { calendar.isDate($0.bucketStart, inSameDayAs: slot) }) {
-                    result.append(match.toPoint())
-                } else {
-                    result.append(SensorHistoryPoint(bucketStart: slot))
-                }
-            }
-            return result
         }
+        return result
     }
 
     public func summary(
@@ -681,36 +576,23 @@ public final class SensorHistory {
         return abs(startOfHour(for: lhs).timeIntervalSince(startOfHour(for: rhs))) < 1
     }
 
-    private func prune(now: Date) {
-        let currentHour = startOfHour(for: now)
-        let hourCutoff = calendar.date(byAdding: .hour, value: -(Self.retentionHours - 1), to: currentHour) ?? .distantPast
-        for (deviceId, buckets) in stored.hourlyByDevice {
-            var trimmed = buckets.filter { $0.bucketStart >= hourCutoff }
-            trimmed.sort { $0.bucketStart < $1.bucketStart }
-            if trimmed.count > Self.retentionHours {
-                trimmed.removeFirst(trimmed.count - Self.retentionHours)
-            }
-            if trimmed.isEmpty {
-                stored.hourlyByDevice.removeValue(forKey: deviceId)
-            } else {
-                stored.hourlyByDevice[deviceId] = trimmed
-            }
+    private func pruneMap(
+        _ map: inout [String: [SensorBucketRecord]],
+        retention: Int,
+        keep: (SensorBucketRecord) -> Bool
+    ) {
+        for (deviceId, buckets) in map {
+            var trimmed = buckets.filter(keep).sorted { $0.bucketStart < $1.bucketStart }
+            if trimmed.count > retention { trimmed.removeFirst(trimmed.count - retention) }
+            map[deviceId] = trimmed.isEmpty ? nil : trimmed
         }
+    }
 
-        let today = calendar.startOfDay(for: now)
-        let dayCutoff = calendar.date(byAdding: .day, value: -(Self.retentionDays - 1), to: today) ?? .distantPast
-        for (deviceId, buckets) in stored.dailyByDevice {
-            var trimmed = buckets.filter { calendar.startOfDay(for: $0.bucketStart) >= dayCutoff }
-            trimmed.sort { $0.bucketStart < $1.bucketStart }
-            if trimmed.count > Self.retentionDays {
-                trimmed.removeFirst(trimmed.count - Self.retentionDays)
-            }
-            if trimmed.isEmpty {
-                stored.dailyByDevice.removeValue(forKey: deviceId)
-            } else {
-                stored.dailyByDevice[deviceId] = trimmed
-            }
-        }
+    private func prune(now: Date) {
+        let hourCutoff = calendar.date(byAdding: .hour, value: -(Self.retentionHours - 1), to: startOfHour(for: now)) ?? .distantPast
+        pruneMap(&stored.hourlyByDevice, retention: Self.retentionHours) { $0.bucketStart >= hourCutoff }
+        let dayCutoff = calendar.date(byAdding: .day, value: -(Self.retentionDays - 1), to: calendar.startOfDay(for: now)) ?? .distantPast
+        pruneMap(&stored.dailyByDevice, retention: Self.retentionDays) { calendar.startOfDay(for: $0.bucketStart) >= dayCutoff }
     }
 
     private func schedulePersist() {
@@ -747,26 +629,17 @@ public final class SensorHistory {
         return decoded
     }
 
+    private static func sanitizeMap(_ map: inout [String: [SensorBucketRecord]], retention: Int) {
+        for (deviceId, buckets) in map {
+            let valid = buckets.filter { $0.temperatureCount > 0 || $0.humidityCount > 0 }.sorted { $0.bucketStart < $1.bucketStart }
+            map[deviceId] = valid.isEmpty ? nil : Array(valid.suffix(retention))
+        }
+    }
+
     private static func sanitized(_ stored: SensorHistoryStored, calendar: Calendar) -> SensorHistoryStored {
         var result = stored
-        for (deviceId, buckets) in result.hourlyByDevice {
-            let valid = buckets.filter { $0.temperatureCount > 0 || $0.humidityCount > 0 }
-                .sorted { $0.bucketStart < $1.bucketStart }
-            if valid.isEmpty {
-                result.hourlyByDevice.removeValue(forKey: deviceId)
-            } else {
-                result.hourlyByDevice[deviceId] = Array(valid.suffix(retentionHours))
-            }
-        }
-        for (deviceId, buckets) in result.dailyByDevice {
-            let valid = buckets.filter { $0.temperatureCount > 0 || $0.humidityCount > 0 }
-                .sorted { $0.bucketStart < $1.bucketStart }
-            if valid.isEmpty {
-                result.dailyByDevice.removeValue(forKey: deviceId)
-            } else {
-                result.dailyByDevice[deviceId] = Array(valid.suffix(retentionDays))
-            }
-        }
+        sanitizeMap(&result.hourlyByDevice, retention: retentionHours)
+        sanitizeMap(&result.dailyByDevice, retention: retentionDays)
         return result
     }
 }
