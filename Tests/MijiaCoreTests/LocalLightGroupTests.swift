@@ -760,4 +760,276 @@ struct LocalLightGroupTests {
         #expect(store.undoBanner?.restoreCommands == [.setLightPower(entityId: "light.first", isOn: false)])
         #expect(store.toastNotice?.isError != true)
     }
+
+    // MARK: - Queued Chain Undo (#660)
+
+    private func lightBrightness(_ store: HomeStore, id: String) -> Int? {
+        guard let device = store.devices.first(where: { $0.id == id }),
+              case .light(let spec) = device.kind else { return nil }
+        return spec.brightnessPercent
+    }
+
+    private func lightIsOn(_ store: HomeStore, id: String) -> Bool? {
+        guard let device = store.devices.first(where: { $0.id == id }),
+              case .light(let spec) = device.kind else { return nil }
+        return spec.isOn
+    }
+
+    private func replayLightHardware(
+        initial: [String: (isOn: Bool, brightness: Int)],
+        commands: [DeviceCommand]
+    ) -> [String: (isOn: Bool, brightness: Int)] {
+        var hardware = initial
+        for command in commands {
+            switch command {
+            case .setLightPower(let entityId, let isOn):
+                if var state = hardware[entityId] {
+                    state.isOn = isOn
+                    hardware[entityId] = state
+                }
+            case .setLightBrightness(let entityId, let percent):
+                if var state = hardware[entityId] {
+                    state.isOn = percent > 0
+                    state.brightness = percent
+                    hardware[entityId] = state
+                }
+            default:
+                break
+            }
+        }
+        return hardware
+    }
+
+    @Test("Issue #660: undo while queued group write waits on predecessor keeps UI and hardware in sync")
+    func undoDuringQueuedGroupWritePreservesPredecessorState() async throws {
+        let lA = makeLight("la", name: "主灯A", entityId: "light.a", isOn: true, brightness: 30)
+        let lB = makeLight("lb", name: "主灯B", entityId: "light.b", isOn: true, brightness: 30)
+        let (store, mock, _) = try await makeStore(devices: [lA, lB])
+        let group = try store.createLocalLightGroup(name: "客厅双灯", memberIds: [lA.id, lB.id]).get()
+
+        await mock.holdNextExecute()
+        let first = store.setLocalLightGroupBrightness(group.id, percent: 40)
+        await waitUntil { await mock.executeStarted == 1 }
+
+        // Queue 80% while light.a's 40% write is still in flight, then Undo before releasing light.a.
+        let second = store.setLocalLightGroupBrightness(group.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+        let undo = try #require(store.undoTurnAllOff())
+
+        // Optimistic UI immediately shows the pre-chain baseline (30%) for both lights.
+        #expect(lightBrightness(store, id: lA.id) == 30)
+        #expect(lightBrightness(store, id: lB.id) == 30)
+
+        await mock.releaseExecute()
+        _ = await first?.value
+        _ = await second?.value
+        await undo.value
+
+        // Only light.a was ever attempted; light.b must never receive a hardware write or restore.
+        let executed = await mock.executedCommands
+        #expect(executed == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+            .setLightBrightness(entityId: "light.a", percent: 30),
+        ])
+        let hardware = replayLightHardware(
+            initial: ["light.a": (true, 30), "light.b": (true, 30)],
+            commands: executed
+        )
+        #expect(hardware["light.a"]?.brightness == 30)
+        #expect(hardware["light.b"]?.brightness == 30)
+        #expect(lightBrightness(store, id: lA.id) == hardware["light.a"]?.brightness)
+        #expect(lightBrightness(store, id: lB.id) == hardware["light.b"]?.brightness)
+        #expect(store.localLightGroupState(for: group).brightnessPercent == 30)
+        #expect(store.runningBatches.isEmpty)
+        #expect(store.undoBanner == nil)
+    }
+
+    @Test("Issue #660: multi-step chain and all-off wake undo carry pre-chain baseline without touching unsent members")
+    func undoDuringDeepChainAndAllOffWake() async throws {
+        // 1. Three-deep chain: 30% -> 40% (held on A) -> 60% -> 80% -> Undo before release.
+        let lA = makeLight("la", name: "主灯A", entityId: "light.a", isOn: true, brightness: 30)
+        let lB = makeLight("lb", name: "主灯B", entityId: "light.b", isOn: true, brightness: 30)
+        let (store, mock, _) = try await makeStore(devices: [lA, lB])
+        let group = try store.createLocalLightGroup(name: "客厅双灯", memberIds: [lA.id, lB.id]).get()
+
+        await mock.holdNextExecute()
+        let first = store.setLocalLightGroupBrightness(group.id, percent: 40)
+        await waitUntil { await mock.executeStarted == 1 }
+        let second = store.setLocalLightGroupBrightness(group.id, percent: 60)
+        let third = store.setLocalLightGroupBrightness(group.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+
+        let undo = try #require(store.undoTurnAllOff())
+        await mock.releaseExecute()
+        _ = await first?.value
+        _ = await second?.value
+        _ = await third?.value
+        await undo.value
+
+        #expect(await mock.executedCommands == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+            .setLightBrightness(entityId: "light.a", percent: 30),
+        ])
+        #expect(lightBrightness(store, id: lA.id) == 30)
+        #expect(lightBrightness(store, id: lB.id) == 30)
+
+        // 2. All-off wake (40%, held on A) -> queued 80% -> Undo before release turns off ONLY A.
+        _ = await store.toggleLocalLightGroupPower(group.id)?.value
+        let markBeforeWake = await mock.executedCommands.count
+        await mock.holdNextExecute()
+        let wake = store.setLocalLightGroupBrightness(group.id, percent: 40)
+        await waitUntil { await mock.executeStarted == markBeforeWake + 1 }
+        let raise = store.setLocalLightGroupBrightness(group.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+
+        let wakeUndo = try #require(store.undoTurnAllOff())
+        #expect(lightIsOn(store, id: lA.id) == false)
+        #expect(lightIsOn(store, id: lB.id) == false)
+
+        await mock.releaseExecute()
+        _ = await wake?.value
+        _ = await raise?.value
+        await wakeUndo.value
+
+        let wakeCommands = Array((await mock.executedCommands).dropFirst(markBeforeWake))
+        #expect(wakeCommands == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+            .setLightPower(entityId: "light.a", isOn: false),
+        ])
+        let wakeHardware = replayLightHardware(
+            initial: ["light.a": (false, 30), "light.b": (false, 30)],
+            commands: wakeCommands
+        )
+        #expect(wakeHardware["light.a"]?.isOn == false)
+        #expect(wakeHardware["light.b"]?.isOn == false)
+        #expect(lightIsOn(store, id: lA.id) == false)
+        #expect(lightIsOn(store, id: lB.id) == false)
+    }
+
+    @Test("Issue #660: undo with disjoint queued field, overlapping groups, and lock-screen interception")
+    func undoChainWithDisjointFieldOverlappingGroupsAndScreenLock() async throws {
+        // 1. Disjoint color-temp write queued between two brightness writes stays intact on undo.
+        let lA = makeLight("la", name: "主灯A", entityId: "light.a", isOn: true, brightness: 30, colorTemp: 4000)
+        let lB = makeLight("lb", name: "主灯B", entityId: "light.b", isOn: true, brightness: 30, colorTemp: 4000)
+        let lC = makeLight("lc", name: "主灯C", entityId: "light.c", isOn: true, brightness: 30, colorTemp: 4000)
+        let (store, mock, _) = try await makeStore(devices: [lA, lB, lC])
+        let gAB = try store.createLocalLightGroup(name: "AB组", memberIds: [lA.id, lB.id]).get()
+        let gBC = try store.createLocalLightGroup(name: "BC组", memberIds: [lB.id, lC.id]).get()
+
+        await mock.holdNextExecute()
+        let bri1 = store.setLocalLightGroupBrightness(gAB.id, percent: 40)
+        await waitUntil { await mock.executeStarted == 1 }
+        let ct = store.setLocalLightGroupColorTemp(gAB.id, kelvin: 3500)
+        let bri2 = store.setLocalLightGroupBrightness(gAB.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+
+        let undoBri = try #require(store.undoTurnAllOff())
+        await mock.releaseExecute()
+        _ = await bri1?.value
+        _ = await ct?.value
+        _ = await bri2?.value
+        await undoBri.value
+
+        #expect(await mock.executedCommands == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+            .setLightColorTemp(entityId: "light.a", kelvin: 3500),
+            .setLightColorTemp(entityId: "light.b", kelvin: 3500),
+            .setLightBrightness(entityId: "light.a", percent: 30),
+        ])
+        #expect(lightBrightness(store, id: lA.id) == 30)
+        #expect(lightBrightness(store, id: lB.id) == 30)
+        if case .light(let specA) = store.devices.first(where: { $0.id == lA.id })?.kind,
+           case .light(let specB) = store.devices.first(where: { $0.id == lB.id })?.kind {
+            #expect(specA.colorTempKelvin == 3500)
+            #expect(specB.colorTempKelvin == 3500)
+        } else {
+            Issue.record("expected light specs for A and B")
+        }
+
+        // 2. Overlapping groups: G1={A,B} holds A=40%, G2={B,C} queues 80%, Undo G2 leaves A=40% and B/C=30% untouched.
+        let markOverlap = await mock.executedCommands.count
+        await mock.holdNextExecute()
+        let g1Task = store.setLocalLightGroupBrightness(gAB.id, percent: 40)
+        await waitUntil { await mock.executeStarted == markOverlap + 1 }
+        let g2Task = store.setLocalLightGroupBrightness(gBC.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+
+        let undoG2 = try #require(store.undoTurnAllOff())
+        await mock.releaseExecute()
+        _ = await g1Task?.value
+        _ = await g2Task?.value
+        await undoG2.value
+
+        #expect(Array((await mock.executedCommands).dropFirst(markOverlap)) == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+        ])
+        #expect(lightBrightness(store, id: lA.id) == 40)
+        #expect(lightBrightness(store, id: lB.id) == 30)
+        #expect(lightBrightness(store, id: lC.id) == 30)
+
+        // 3. Screen lock during queued-chain undo wait blocks hardware restore and keeps retry scoped to A only.
+        _ = await store.setLocalLightGroupBrightness(gAB.id, percent: 30)?.value
+        let markLock = await mock.executedCommands.count
+        await mock.holdNextExecute()
+        let lockFirst = store.setLocalLightGroupBrightness(gAB.id, percent: 40)
+        await waitUntil { await mock.executeStarted == markLock + 1 }
+        let lockSecond = store.setLocalLightGroupBrightness(gAB.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+
+        let lockedUndo = try #require(store.undoTurnAllOff())
+        await waitUntil { store.undoInFlightWaiters == 1 }
+        store.setScreenLocked(true)
+        await mock.releaseExecute()
+        _ = await lockFirst?.value
+        _ = await lockSecond?.value
+        await lockedUndo.value
+
+        #expect(Array((await mock.executedCommands).dropFirst(markLock)) == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+        ])
+        let retryBanner = try #require(store.undoBanner)
+        #expect(retryBanner.restoreCommands == [.setLightBrightness(entityId: "light.a", percent: 30)])
+        #expect(lightBrightness(store, id: lB.id) == 30)
+
+        store.setScreenLocked(false)
+        await store.undoTurnAllOff()?.value
+        #expect(Array((await mock.executedCommands).dropFirst(markLock)) == [
+            .setLightBrightness(entityId: "light.a", percent: 40),
+            .setLightBrightness(entityId: "light.a", percent: 30),
+        ])
+        #expect(lightBrightness(store, id: lA.id) == 30)
+        #expect(lightBrightness(store, id: lB.id) == 30)
+    }
+
+    @Test("Issue #660: failed in-flight predecessor stays silent after queued batch undo")
+    func failedPredecessorAfterQueuedUndoStaysSilent() async throws {
+        let lA = makeLight("la", name: "主灯A", entityId: "light.a", isOn: true, brightness: 30)
+        let lB = makeLight("lb", name: "主灯B", entityId: "light.b", isOn: true, brightness: 30)
+        let (store, mock, _) = try await makeStore(devices: [lA, lB])
+        let group = try store.createLocalLightGroup(name: "客厅双灯", memberIds: [lA.id, lB.id]).get()
+
+        await mock.setFailingCommands { command in
+            if case .setLightBrightness(let entityId, let percent) = command {
+                return entityId == "light.a" && percent == 40
+            }
+            return false
+        }
+        await mock.holdNextExecute()
+        let first = store.setLocalLightGroupBrightness(group.id, percent: 40)
+        await waitUntil { await mock.executeStarted == 1 }
+        let second = store.setLocalLightGroupBrightness(group.id, percent: 80)
+        store.pauseUndoBannerCountdown()
+
+        let undo = try #require(store.undoTurnAllOff())
+        await mock.releaseExecute()
+        _ = await first?.value
+        _ = await second?.value
+        await undo.value
+
+        #expect(await mock.executedCommands == [.setLightBrightness(entityId: "light.a", percent: 30)])
+        #expect(lightBrightness(store, id: lA.id) == 30)
+        #expect(lightBrightness(store, id: lB.id) == 30)
+        #expect(store.toastNotice?.isError == false)
+        #expect(store.undoBanner == nil)
+    }
 }

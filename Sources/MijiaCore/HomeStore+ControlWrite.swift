@@ -851,12 +851,13 @@ extension HomeStore {
         from previous: SmartDevice,
         to updated: SmartDevice?,
         lock: Duration?,
-        preserveManualDebounces: Bool = false
+        preserveManualDebounces: Bool = false,
+        additionalFields: Set<OptimisticField> = []
     ) -> OptimisticWrite {
         guard let updated, let idx = devices.firstIndex(where: { $0.id == previous.id && $0.isOnline }) else {
             return OptimisticWrite(deviceId: previous.id, previous: previous, revision: nil, isShown: false)
         }
-        let rawChanged = OptimisticField.changedFields(from: previous, to: updated)
+        let rawChanged = OptimisticField.changedFields(from: previous, to: updated).union(additionalFields)
         var changed = rawChanged
         if lock != nil && changed.isEmpty {
             let defaults = OptimisticField.primaryPowerFields(for: updated.kind)

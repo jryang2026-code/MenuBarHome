@@ -175,12 +175,154 @@ extension HomeStore {
     }
 
     private struct LocalLightGroupBatchAccumulator {
-        let previousSnapshot: [SmartDevice]
+        var previousSnapshot: [SmartDevice]
         var commands: [(deviceId: String, command: DeviceCommand)] = []
         var restoreCommands: [(deviceId: String, command: DeviceCommand)] = []
         var affectedDeviceIds: Set<String> = []
         var habitIntents: [DeviceIntent] = []
         var writes: [String: OptimisticWrite] = [:]
+        var baselineDevices: [String: SmartDevice] = [:]
+        var chainTouchedFields: [String: Set<OptimisticField>] = [:]
+        var predecessorDevices: [ObjectIdentifier: (batch: RunningBatch, deviceIds: Set<String>)] = [:]
+        var supersededPredecessors: [(batch: RunningBatch, deviceId: String)] = []
+    }
+
+    private static func localLightGroupRestoreCommands(
+        to baseline: SmartDevice,
+        touchedFields: Set<OptimisticField>
+    ) -> [DeviceCommand] {
+        switch baseline.kind {
+        case .light(let spec):
+            if !spec.isOn {
+                if spec.powerWritable {
+                    return [.setLightPower(entityId: spec.entityId, isOn: false)]
+                }
+                if touchedFields.contains(.brightness), spec.brightnessWritable,
+                   let prevBri = spec.brightnessPercent, prevBri > 0 {
+                    return [.setLightBrightness(entityId: spec.entityId, percent: max(1, min(100, prevBri)))]
+                }
+                return []
+            }
+            var commands: [DeviceCommand] = []
+            if touchedFields.contains(.brightness), spec.brightnessWritable {
+                let prevBri = spec.brightnessPercent.map { max(1, min(100, $0)) } ?? 100
+                commands.append(.setLightBrightness(entityId: spec.entityId, percent: prevBri))
+            }
+            if touchedFields.contains(.colorTemperature) || touchedFields.contains(.effect) {
+                let matchedEffect = spec.currentEffect.flatMap { prev in
+                    spec.availableEffects.first { $0.caseInsensitiveCompare(prev) == .orderedSame }
+                }
+                if spec.colorWritable, spec.minKelvin < spec.maxKelvin, let prevKelvin = spec.colorTempKelvin {
+                    let restoredKelvin = max(spec.minKelvin, min(spec.maxKelvin, prevKelvin))
+                    commands.append(.setLightColorTemp(entityId: spec.entityId, kelvin: restoredKelvin))
+                    if let matchedEffect {
+                        commands.append(.setLightEffect(entityId: spec.entityId, effect: matchedEffect))
+                    }
+                } else if let matchedEffect {
+                    commands.append(.setLightEffect(entityId: spec.entityId, effect: matchedEffect))
+                }
+            }
+            if commands.isEmpty, spec.powerWritable {
+                commands.append(.setLightPower(entityId: spec.entityId, isOn: true))
+            }
+            return commands
+        case .plug(let spec) where spec.powerWritable && !spec.switchEntityId.hasPrefix("button."):
+            return [.setSwitch(entityId: spec.switchEntityId, isOn: spec.isOn)]
+        default:
+            return []
+        }
+    }
+
+    private func queuedLocalLightGroupPredecessors(for deviceId: String) -> [RunningBatch] {
+        guard let headEntry = activeLocalLightGroupMemberTasks[deviceId],
+              let head = runningBatches[headEntry.batchId] else { return [] }
+        var ordered: [RunningBatch] = []
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(head)]
+        var queue: [RunningBatch] = [head]
+        var cursor = 0
+        while cursor < queue.count {
+            let current = queue[cursor]
+            cursor += 1
+            if !current.isFinished {
+                ordered.append(current)
+            }
+            for prior in current.queuedBehindBatches {
+                let id = ObjectIdentifier(prior)
+                if visited.insert(id).inserted {
+                    queue.append(prior)
+                }
+            }
+        }
+        return ordered
+    }
+
+    private func recordLocalLightGroupMemberWrite(
+        member: SmartDevice,
+        updated: SmartDevice,
+        command: DeviceCommand,
+        defaultRestoreCommands: [DeviceCommand],
+        intent: DeviceIntent,
+        into batch: inout LocalLightGroupBatchAccumulator
+    ) {
+        var intendedFields = OptimisticField.changedFields(from: member, to: updated)
+        if intendedFields.isEmpty {
+            let defaults = OptimisticField.primaryPowerFields(for: updated.kind)
+            intendedFields = defaults.isEmpty ? [.power] : defaults
+        }
+
+        let candidates = queuedLocalLightGroupPredecessors(for: member.id)
+        var baseline = member
+        var touchedFields = intendedFields
+        var supersededAny = false
+        var anySupersededAttempted = false
+
+        for predecessor in candidates {
+            guard let priorWrite = predecessor.writes[member.id] else { continue }
+            let priorTouched = predecessor.chainTouchedFields[member.id] ?? priorWrite.fields
+            let overlaps = priorWrite.fieldRevisions.isEmpty
+                || !intendedFields.isDisjoint(with: priorWrite.fieldRevisions.keys)
+                || !intendedFields.isDisjoint(with: priorTouched)
+            guard overlaps else { continue }
+
+            let predecessorAttempted = predecessor.chainAttemptedDeviceIds(restrictedTo: [member.id]).contains(member.id)
+            if !predecessor.isStopped, ownsRow(priorWrite) {
+                let priorBaseline = predecessor.baselineDevices[member.id] ?? priorWrite.previous
+                baseline = baseline.mergingOptimisticFields(from: priorBaseline, lockedFields: priorTouched)
+                touchedFields.formUnion(priorTouched)
+                supersededAny = true
+                if predecessorAttempted { anySupersededAttempted = true }
+                batch.predecessorDevices[ObjectIdentifier(predecessor), default: (predecessor, [])].deviceIds.insert(member.id)
+                batch.supersededPredecessors.append((predecessor, member.id))
+            } else if predecessor.isStopped, predecessorAttempted {
+                // An earlier undo stopped `predecessor` and is waiting on its in-flight command.
+                // This new write bumps `member`'s lock revision, causing that waiting undo to skip
+                // `member`; carry `predecessor`'s attempt so undoing this new batch still restores it.
+                batch.predecessorDevices[ObjectIdentifier(predecessor), default: (predecessor, [])].deviceIds.insert(member.id)
+            }
+        }
+
+        let writePrevious = (supersededAny && !anySupersededAttempted) ? baseline : member
+        let restoreCommands = supersededAny
+            ? Self.localLightGroupRestoreCommands(to: baseline, touchedFields: touchedFields)
+            : defaultRestoreCommands
+
+        batch.commands.append((member.id, command))
+        for restore in restoreCommands {
+            batch.restoreCommands.append((member.id, restore))
+        }
+        batch.affectedDeviceIds.insert(member.id)
+        batch.habitIntents.append(intent)
+        batch.baselineDevices[member.id] = baseline
+        batch.chainTouchedFields[member.id] = touchedFields
+        if baseline != member, let idx = batch.previousSnapshot.firstIndex(where: { $0.id == member.id }) {
+            batch.previousSnapshot[idx] = baseline
+        }
+        batch.writes[member.id] = beginOptimisticWrite(
+            from: writePrevious,
+            to: updated,
+            lock: .seconds(3.0),
+            additionalFields: touchedFields
+        )
     }
 
     /// Power tap: if any online member is on, turn off only the members that are on;
@@ -213,23 +355,30 @@ extension HomeStore {
         var batch = LocalLightGroupBatchAccumulator(previousSnapshot: devices)
         for member in confirmed {
             var updated = member
+            let command: DeviceCommand
+            let restore: DeviceCommand
             switch member.kind {
             case .light(var spec) where spec.powerWritable:
-                batch.commands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: turningOn)))
-                batch.restoreCommands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: spec.isOn)))
+                command = .setLightPower(entityId: spec.entityId, isOn: turningOn)
+                restore = .setLightPower(entityId: spec.entityId, isOn: spec.isOn)
                 spec.isOn = turningOn
                 updated.kind = .light(spec)
             case .plug(var spec) where spec.powerWritable && !spec.switchEntityId.hasPrefix("button."):
-                batch.commands.append((member.id, .setSwitch(entityId: spec.switchEntityId, isOn: turningOn)))
-                batch.restoreCommands.append((member.id, .setSwitch(entityId: spec.switchEntityId, isOn: spec.isOn)))
+                command = .setSwitch(entityId: spec.switchEntityId, isOn: turningOn)
+                restore = .setSwitch(entityId: spec.switchEntityId, isOn: spec.isOn)
                 spec.isOn = turningOn
                 updated.kind = .plug(spec)
             default:
                 continue
             }
-            batch.affectedDeviceIds.insert(member.id)
-            batch.habitIntents.append(.init(targetId: member.id, operation: .power(turningOn)))
-            batch.writes[member.id] = beginOptimisticWrite(from: member, to: updated, lock: .seconds(3.0))
+            recordLocalLightGroupMemberWrite(
+                member: member,
+                updated: updated,
+                command: command,
+                defaultRestoreCommands: [restore],
+                intent: .init(targetId: member.id, operation: .power(turningOn)),
+                into: &batch
+            )
         }
 
         let groupName = group.name
@@ -292,58 +441,67 @@ extension HomeStore {
         var batch = LocalLightGroupBatchAccumulator(previousSnapshot: devices)
         for member in confirmed {
             var updated = member
+            let command: DeviceCommand
+            var restores: [DeviceCommand] = []
+            let intent: DeviceIntent
             switch member.kind {
             case .light(var spec):
                 if allOff {
                     let prevOn = spec.isOn
                     if spec.brightnessWritable {
-                        batch.commands.append((member.id, .setLightBrightness(entityId: spec.entityId, percent: clamped)))
+                        command = .setLightBrightness(entityId: spec.entityId, percent: clamped)
                         if prevOn {
                             let prevBri = spec.brightnessPercent.map { max(1, min(100, $0)) } ?? 100
-                            batch.restoreCommands.append((member.id, .setLightBrightness(entityId: spec.entityId, percent: prevBri)))
+                            restores.append(.setLightBrightness(entityId: spec.entityId, percent: prevBri))
                         } else if spec.powerWritable {
-                            batch.restoreCommands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: false)))
+                            restores.append(.setLightPower(entityId: spec.entityId, isOn: false))
                         } else if let prevBri = spec.brightnessPercent, prevBri > 0 {
-                            batch.restoreCommands.append((member.id, .setLightBrightness(entityId: spec.entityId, percent: max(1, min(100, prevBri)))))
+                            restores.append(.setLightBrightness(entityId: spec.entityId, percent: max(1, min(100, prevBri))))
                         }
                         spec.isOn = true
                         spec.brightnessPercent = clamped
-                        batch.habitIntents.append(.init(targetId: member.id, operation: .brightness(clamped)))
+                        intent = .init(targetId: member.id, operation: .brightness(clamped))
                     } else if spec.powerWritable {
-                        batch.commands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: true)))
-                        batch.restoreCommands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: prevOn)))
+                        command = .setLightPower(entityId: spec.entityId, isOn: true)
+                        restores.append(.setLightPower(entityId: spec.entityId, isOn: prevOn))
                         spec.isOn = true
-                        batch.habitIntents.append(.init(targetId: member.id, operation: .power(true)))
+                        intent = .init(targetId: member.id, operation: .power(true))
                     } else {
                         continue
                     }
                 } else if clamped == 0 {
                     guard spec.powerWritable else { continue }
-                    batch.commands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: false)))
-                    batch.restoreCommands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: true)))
+                    command = .setLightPower(entityId: spec.entityId, isOn: false)
+                    restores.append(.setLightPower(entityId: spec.entityId, isOn: true))
                     spec.isOn = false
-                    batch.habitIntents.append(.init(targetId: member.id, operation: .power(false)))
+                    intent = .init(targetId: member.id, operation: .power(false))
                 } else {
                     guard spec.brightnessWritable else { continue }
                     let prevBri = spec.brightnessPercent.map { max(1, min(100, $0)) } ?? 100
-                    batch.commands.append((member.id, .setLightBrightness(entityId: spec.entityId, percent: clamped)))
-                    batch.restoreCommands.append((member.id, .setLightBrightness(entityId: spec.entityId, percent: prevBri)))
+                    command = .setLightBrightness(entityId: spec.entityId, percent: clamped)
+                    restores.append(.setLightBrightness(entityId: spec.entityId, percent: prevBri))
                     spec.isOn = true
                     spec.brightnessPercent = clamped
-                    batch.habitIntents.append(.init(targetId: member.id, operation: .brightness(clamped)))
+                    intent = .init(targetId: member.id, operation: .brightness(clamped))
                 }
                 updated.kind = .light(spec)
             case .plug(var spec) where allOff && spec.powerWritable && !spec.switchEntityId.hasPrefix("button."):
-                batch.commands.append((member.id, .setSwitch(entityId: spec.switchEntityId, isOn: true)))
-                batch.restoreCommands.append((member.id, .setSwitch(entityId: spec.switchEntityId, isOn: spec.isOn)))
+                command = .setSwitch(entityId: spec.switchEntityId, isOn: true)
+                restores.append(.setSwitch(entityId: spec.switchEntityId, isOn: spec.isOn))
                 spec.isOn = true
                 updated.kind = .plug(spec)
-                batch.habitIntents.append(.init(targetId: member.id, operation: .power(true)))
+                intent = .init(targetId: member.id, operation: .power(true))
             default:
                 continue
             }
-            batch.affectedDeviceIds.insert(member.id)
-            batch.writes[member.id] = beginOptimisticWrite(from: member, to: updated, lock: .seconds(3.0))
+            recordLocalLightGroupMemberWrite(
+                member: member,
+                updated: updated,
+                command: command,
+                defaultRestoreCommands: restores,
+                intent: intent,
+                into: &batch
+            )
         }
 
         let groupName = group.name
@@ -392,26 +550,32 @@ extension HomeStore {
             let matchedEffect = spec.currentEffect.flatMap { prev in
                 spec.availableEffects.first { $0.caseInsensitiveCompare(prev) == .orderedSame }
             }
-            batch.commands.append((member.id, .setLightColorTemp(entityId: spec.entityId, kelvin: targetKelvin)))
+            let command = DeviceCommand.setLightColorTemp(entityId: spec.entityId, kelvin: targetKelvin)
+            var restores: [DeviceCommand] = []
             if let prevKelvin = spec.colorTempKelvin {
                 let restoredKelvin = max(spec.minKelvin, min(spec.maxKelvin, prevKelvin))
-                batch.restoreCommands.append((member.id, .setLightColorTemp(entityId: spec.entityId, kelvin: restoredKelvin)))
+                restores.append(.setLightColorTemp(entityId: spec.entityId, kelvin: restoredKelvin))
                 if let matchedEffect {
-                    batch.restoreCommands.append((member.id, .setLightEffect(entityId: spec.entityId, effect: matchedEffect)))
+                    restores.append(.setLightEffect(entityId: spec.entityId, effect: matchedEffect))
                 }
             } else if let matchedEffect {
-                batch.restoreCommands.append((member.id, .setLightEffect(entityId: spec.entityId, effect: matchedEffect)))
+                restores.append(.setLightEffect(entityId: spec.entityId, effect: matchedEffect))
             } else if spec.powerWritable {
-                batch.restoreCommands.append((member.id, .setLightPower(entityId: spec.entityId, isOn: true)))
+                restores.append(.setLightPower(entityId: spec.entityId, isOn: true))
             }
             spec.isOn = true
             spec.colorTempKelvin = targetKelvin
             spec.currentEffect = nil
             var updated = member
             updated.kind = .light(spec)
-            batch.affectedDeviceIds.insert(member.id)
-            batch.habitIntents.append(.init(targetId: member.id, operation: .colorTemperature(targetKelvin)))
-            batch.writes[member.id] = beginOptimisticWrite(from: member, to: updated, lock: .seconds(3.0))
+            recordLocalLightGroupMemberWrite(
+                member: member,
+                updated: updated,
+                command: command,
+                defaultRestoreCommands: restores,
+                intent: .init(targetId: member.id, operation: .colorTemperature(targetKelvin)),
+                into: &batch
+            )
         }
 
         let groupName = group.name
@@ -523,9 +687,13 @@ extension HomeStore {
         let context = controlContextID
         let deviceNames = Dictionary(devices.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var seenPreceding: Set<UUID> = []
+        var precedingBatches: [RunningBatch] = []
         let precedingTasks: [Task<BulkWriteOutcome, Never>] = batch.affectedDeviceIds.compactMap { memberId in
             guard let entry = activeLocalLightGroupMemberTasks[memberId],
                   seenPreceding.insert(entry.batchId).inserted else { return nil }
+            if let running = runningBatches[entry.batchId] {
+                precedingBatches.append(running)
+            }
             return entry.task
         }
         let isDeviceStillAllowed: @MainActor @Sendable (String) -> Bool = { [weak self] deviceId in
@@ -535,6 +703,7 @@ extension HomeStore {
         }
         let task = Task { () -> BulkWriteOutcome in
             defer {
+                runningBatches[bannerId]?.isFinished = true
                 runningBatches[bannerId] = nil
                 for memberId in batch.affectedDeviceIds
                 where activeLocalLightGroupMemberTasks[memberId]?.batchId == bannerId {
@@ -552,7 +721,10 @@ extension HomeStore {
                 isDeviceStillAllowed: isDeviceStillAllowed
             ) else { return .partial }
 
-            if undoBanner?.id == bannerId { undoBanner?.attemptedDeviceIds = outcome.attemptedDeviceIds }
+            if undoBanner?.id == bannerId {
+                undoBanner?.attemptedDeviceIds = runningBatches[bannerId]?.chainAttemptedDeviceIds()
+                    ?? outcome.attemptedDeviceIds
+            }
             let failed = outcome.failedDeviceIds
             let lockBlocked = outcome.screenLockBlockedDeviceIds
             let policyRevoked = outcome.policyRevokedDeviceIds
@@ -599,6 +771,15 @@ extension HomeStore {
             return .completed
         }
         let runningBatch = RunningBatch(task: task, writes: batch.writes)
+        runningBatch.baselineDevices = batch.baselineDevices
+        runningBatch.chainTouchedFields = batch.chainTouchedFields
+        runningBatch.queuedBehindBatches = precedingBatches
+        runningBatch.predecessorLinks = batch.predecessorDevices.values.map {
+            RunningBatch.PredecessorLink(batch: $0.batch, deviceIds: $0.deviceIds)
+        }
+        for (predecessor, deviceId) in batch.supersededPredecessors {
+            predecessor.supersededDeviceIds.insert(deviceId)
+        }
         runningBatch.revokePendingDevice = { [weak self] revokedId in
             guard let self,
                   let running = self.runningBatches[bannerId],

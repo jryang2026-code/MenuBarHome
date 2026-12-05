@@ -34,6 +34,13 @@ extension BulkWriteOutcome {
 /// the device. Once `isStopped` is set the set is final: the loop checks the stop before it records.
 @MainActor
 final class RunningBatch {
+    /// Predecessor batch in a queued chain (local light groups) whose hardware writes or
+    /// optimistic state this batch superseded for `deviceIds`.
+    struct PredecessorLink {
+        let batch: RunningBatch
+        let deviceIds: Set<String>
+    }
+
     let task: Task<BulkWriteOutcome, Never>
     /// The action's optimistic write per device. Undo compares the row revision through `ownsRow`,
     /// so a device a newer write took keeps its own state instead of being restored to this
@@ -47,10 +54,63 @@ final class RunningBatch {
     var policyRevokedDeviceIds: Set<String> = []
     /// Optional local-light-group hook so revoking a switch's light mark drops pending writes immediately.
     var revokePendingDevice: ((String) -> Void)?
+    /// Queued predecessor batches linked to this batch for superseded devices (#660).
+    var predecessorLinks: [PredecessorLink] = []
+    /// Direct local-light-group predecessor batches this batch waits behind, even on disjoint fields.
+    var queuedBehindBatches: [RunningBatch] = []
+    /// True once this batch's task has completed and unregistered itself from `runningBatches`.
+    var isFinished = false
+    /// Pre-chain device baselines per device ID, preserved across superseded queued writes (#660).
+    var baselineDevices: [String: SmartDevice] = [:]
+    /// Union of optimistic fields touched across this batch and any superseded predecessors, per device.
+    var chainTouchedFields: [String: Set<OptimisticField>] = [:]
+    /// Devices in this batch that a newer queued batch superseded.
+    var supersededDeviceIds: Set<String> = []
 
     init(task: Task<BulkWriteOutcome, Never>, writes: [String: OptimisticWrite]) {
         self.task = task
         self.writes = writes
+    }
+
+    /// All devices attempted by this batch or any linked predecessor batch for the corresponding
+    /// device subset (#660).
+    func chainAttemptedDeviceIds(restrictedTo allowedDeviceIds: Set<String>? = nil) -> Set<String> {
+        var result = allowedDeviceIds.map { attemptedDeviceIds.intersection($0) } ?? attemptedDeviceIds
+        var worklist: [(batch: RunningBatch, allowed: Set<String>?)] = [(self, allowedDeviceIds)]
+        var visitedByBatch: [ObjectIdentifier: Set<String>] = [:]
+        while let current = worklist.popLast() {
+            for link in current.batch.predecessorLinks {
+                let scoped = current.allowed.map { link.deviceIds.intersection($0) } ?? link.deviceIds
+                guard !scoped.isEmpty else { continue }
+                let id = ObjectIdentifier(link.batch)
+                let seen = visitedByBatch[id] ?? []
+                let fresh = scoped.subtracting(seen)
+                guard !fresh.isEmpty else { continue }
+                visitedByBatch[id] = seen.union(fresh)
+                result.formUnion(link.batch.attemptedDeviceIds.intersection(fresh))
+                worklist.append((link.batch, fresh))
+            }
+        }
+        return result
+    }
+
+    /// Stops this batch for undo, and also stops any linked predecessor whose writes were all
+    /// superseded so a late failure on its in-flight command stays silent after undo (#660).
+    func stopForUndo() {
+        var worklist: [RunningBatch] = [self]
+        var seen: Set<ObjectIdentifier> = [ObjectIdentifier(self)]
+        while let current = worklist.popLast() {
+            current.isStopped = true
+            for link in current.predecessorLinks {
+                let predecessor = link.batch
+                let id = ObjectIdentifier(predecessor)
+                guard !seen.contains(id) else { continue }
+                if predecessor.writes.keys.allSatisfy({ predecessor.supersededDeviceIds.contains($0) }) {
+                    seen.insert(id)
+                    worklist.append(predecessor)
+                }
+            }
+        }
     }
 }
 
@@ -1080,9 +1140,9 @@ extension HomeStore {
         }
         undoTimerTask?.cancel()
         self.undoBanner = nil
-        batch?.isStopped = true
+        batch?.stopForUndo()
         let batchTask = batch?.task
-        let attemptedDeviceIds = batch?.attemptedDeviceIds ?? banner.attemptedDeviceIds
+        let attemptedDeviceIds = batch?.chainAttemptedDeviceIds() ?? banner.attemptedDeviceIds
         let capturedBannerRevision = bannerUndoRevision
         let preUndoById = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let preUndoFacetsById = deviceFacets
