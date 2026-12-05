@@ -511,6 +511,8 @@ export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void
         writeUiSkin(normalizeUiSkin(btn.dataset.uiSkin));
         syncSettingsSaveHint(host, "auto-saved");
         host.render();
+        // Swapping skins also swaps the window shape: pad landscape vs tray flyout.
+        host.syncPanelGeometry();
       });
     });
     host.root.querySelectorAll<HTMLElement>("[data-appearance]").forEach((btn) => {

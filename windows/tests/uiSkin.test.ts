@@ -10,8 +10,10 @@ import {
   UI_SKINS,
   normalizeUiSkin,
   readUiSkin,
+  tabletPanelWidth,
   uiSkinSummary,
   uiSkinTitle,
+  usesTabletLayout,
   writeUiSkin,
 } from "../src/ui/uiSkin.js";
 
@@ -163,5 +165,46 @@ describe("Mijia visual skin (界面风格)", () => {
       styles.indexOf("/src/ui/mijia-skin.css") > styles.indexOf("/src/ui/styles.css"),
       "the skin layer must load after styles.css to win the cascade",
     );
+  });
+});
+
+describe("Mijia tablet layout (平板横屏)", () => {
+  it("asks for a landscape window only for the Mijia skin", () => {
+    assert.equal(usesTabletLayout("mijia"), true);
+    assert.equal(usesTabletLayout("classic"), false);
+  });
+
+  it("sizes the window to the work area without leaving the pad range", () => {
+    // 1920 wide: capped at the widest pad window.
+    assert.equal(tabletPanelWidth({ width: 1920 }).width, 1180);
+    // 1366 laptop: 82 % of the work area.
+    assert.equal(tabletPanelWidth({ width: 1366 }).width, 1120);
+    // 1024 small pad: the 960 px floor keeps a four-column grid legible.
+    assert.equal(tabletPanelWidth({ width: 1024 }).width, 960);
+    // Unreadable input must not throw away the layout.
+    assert.equal(tabletPanelWidth({ width: Number.NaN }).width, 1050);
+  });
+
+  it("falls back to the flyout on a display too small for a pad window", () => {
+    // 768 wide is below the backend's 780 px floor, so `set_panel_width` keeps the 440 px column.
+    assert.ok(tabletPanelWidth({ width: 800 }).width < 780);
+  });
+
+  it("keeps the enlarged tablet rules behind a media query", () => {
+    const css = readFileSync(new URL("../src/ui/mijia-skin.css", import.meta.url), "utf8");
+    const tabletStart = css.indexOf("@media (min-width: 900px)");
+    assert.ok(tabletStart > 0, "the tablet tier must be gated on the viewport width");
+    assert.ok(
+      css.indexOf("grid-column: span 4 !important") > tabletStart,
+      "the three-column reflow must not touch the 440 px flyout",
+    );
+    assert.ok(
+      css.indexOf("font-size: 25px") > tabletStart,
+      "the 25 px title belongs to the tablet tier only",
+    );
+    // The four-column reflow needs a wide window; it lives in a second query.
+    const fourUp = css.indexOf("@media (min-width: 1060px)");
+    assert.ok(fourUp > tabletStart);
+    assert.ok(css.indexOf("grid-column: span 3 !important") > fourUp);
   });
 });

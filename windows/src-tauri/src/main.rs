@@ -297,6 +297,7 @@ fn main() {
             panel_is_visible,
             present_startup_onboarding,
             set_panel_height,
+            set_panel_width,
             open_settings_window,
             close_settings_window,
             notify_settings_changed,

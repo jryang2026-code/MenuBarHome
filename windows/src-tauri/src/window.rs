@@ -288,6 +288,33 @@ pub(crate) const PANEL_PADDING: f64 = 16.0;
 pub(crate) const CLASSIC_MAIN_WIDTH: f64 = 440.0;
 pub(crate) const PANEL_MIN_WORK_HEIGHT: f64 = 480.0;
 
+/// Logical widths the tablet layout is allowed to ask for. Values outside the range fall back to the
+/// classic flyout column so a stale or corrupt request can never leave an unusable window.
+const MIN_TABLET_LOGICAL_WIDTH: f64 = 780.0;
+const MAX_TABLET_LOGICAL_WIDTH: f64 = 1400.0;
+
+/// Frontend-requested panel width in logical pixels; `0.0` means "use the flyout column".
+/// The Mijia skin opens as a landscape tablet window, the classic skin as the 440 px popover.
+static PANEL_LOGICAL_WIDTH_BITS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn desired_panel_logical_width() -> f64 {
+    let val = f64::from_bits(PANEL_LOGICAL_WIDTH_BITS.load(Ordering::SeqCst));
+    if val.is_finite() && (MIN_TABLET_LOGICAL_WIDTH..=MAX_TABLET_LOGICAL_WIDTH).contains(&val) {
+        val
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn remember_panel_logical_width(width: f64) {
+    let clamped = if width.is_finite() {
+        width.clamp(0.0, MAX_TABLET_LOGICAL_WIDTH)
+    } else {
+        0.0
+    };
+    PANEL_LOGICAL_WIDTH_BITS.store(clamped.to_bits(), Ordering::SeqCst);
+}
+
 pub(crate) const fn panel_window_width() -> f64 {
     CLASSIC_MAIN_WIDTH + PANEL_PADDING * 2.0
 }
@@ -301,6 +328,10 @@ pub(crate) const fn panel_window_width_for_backdrop(supports_backdrop: bool) -> 
 }
 
 pub(crate) fn effective_panel_window_width() -> f64 {
+    let tablet = desired_panel_logical_width();
+    if tablet > 0.0 {
+        return tablet;
+    }
     panel_window_width_for_backdrop(crate::win_theme::current_supports_system_backdrop())
 }
 
@@ -944,6 +975,35 @@ pub(crate) fn set_panel_height(app: AppHandle, height: f64) -> bool {
     // The work area already excludes the taskbar, whichever edge it is docked to (#204). When native
     // DWM Acrylic is unavailable, `#app` reserves `PANEL_PADDING` (16 px) around the card for CSS shadows.
     let target_h = clamp_outer_panel_height(height, work.height as f64 / scale);
+    let (new_w, new_h) = compute_target_physical_size(effective_panel_window_width(), target_h, work, margin, scale);
+    let old_pos = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+    let old_size = window.outer_size().unwrap_or(PhysicalSize::new(new_w as u32, new_h as u32));
+    let work_left = work.x + margin;
+    let work_right = work.right() - margin;
+    let corner = current_panel_placement().anchor.corner(taskbar_edge(full, work));
+    let x = resized_x(old_pos.x, old_size.width as i32, new_w, work_left, work_right, !corner.left);
+    let y = resized_top(work, margin, old_pos.y, old_size.height as i32, new_h, corner);
+    suppress_move_snaps();
+    sync_main_window_chrome(&window, window.is_visible().unwrap_or(false));
+    set_window_bounds_sync(&window, x, y, new_w, new_h);
+    true
+}
+
+/// Resizes the main window for the tablet layout while keeping the anchored corner fixed. A width of
+/// `0` (or anything outside the tablet range) restores the classic flyout column, so switching back to
+/// the classic skin returns the panel to its original 440 px shape.
+#[tauri::command]
+pub(crate) fn set_panel_width(app: AppHandle, width: f64) -> bool {
+    remember_panel_logical_width(width);
+    let Some(window) = app.get_webview_window("main") else { return false };
+    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
+    let scale = sanitize_scale(monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0));
+    let (full, work) = monitor
+        .as_ref()
+        .map(monitor_rects)
+        .unwrap_or((Rect::new(0, 0, 1920, 1080), Rect::new(0, 0, 1920, 1080)));
+    let margin = 0;
+    let target_h = clamp_outer_panel_height(desired_panel_logical_height(), work.height as f64 / scale);
     let (new_w, new_h) = compute_target_physical_size(effective_panel_window_width(), target_h, work, margin, scale);
     let old_pos = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
     let old_size = window.outer_size().unwrap_or(PhysicalSize::new(new_w as u32, new_h as u32));

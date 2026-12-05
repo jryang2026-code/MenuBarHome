@@ -92,7 +92,7 @@ import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import { CameraLiveController } from "./cameraLive.js";
 import { renderDeviceTile as renderDeviceTileView } from "./deviceViews.js";
 import { renderContextMenu, renderHomeMenu, renderOnboardingModal, renderPrompt, renderSettingsModal } from "./menuViews.js";
-import { applyUiSkin } from "./uiSkin.js";
+import { applyUiSkin, readUiSkin, tabletPanelWidth, usesTabletLayout } from "./uiSkin.js";
 import { bindEvents as bindEventsImpl, toggleDeviceForHost } from "./bindEvents.js";
 import {
   partitionUndoStepsByHighRiskConfirmation,
@@ -2571,10 +2571,17 @@ export class MenuMijiaWindowsApp {
     const h = PANEL_HEIGHTS.find((item) => item.id === this.settings.panelHeight) ?? PANEL_HEIGHTS[1]!;
     this.panelGeometryUpdates = this.panelGeometryUpdates.then(async () => {
       const backdropFlag = this.winThemeSnapshot?.supportsSystemBackdrop ? "1" : "0";
-      const key = `${backdropFlag}:${h.px}:${this.panelMonitorGeometryKey()}`;
+      // The Mijia skin opens as a landscape pad window; the classic skin keeps the flyout column
+      // and asks the backend for a width of 0, which restores 440 px. Height stays the user's choice.
+      const tabletWidth = usesTabletLayout(readUiSkin())
+        ? tabletPanelWidth({ width: window.screen?.availWidth ?? 0 }).width
+        : 0;
+      const key = `${backdropFlag}:${tabletWidth}x${h.px}:${this.panelMonitorGeometryKey()}`;
       if (this.lastAppliedPanelHeightKey === key) return;
       this.lastAppliedPanelHeightKey = key;
       try {
+        // Width first: `set_panel_height` re-places the window with the width it finds in effect.
+        await invoke("set_panel_width", { width: tabletWidth });
         await invoke("set_panel_height", { height: h.px });
       } catch (error) {
         this.lastAppliedPanelHeightKey = null;
@@ -2594,11 +2601,15 @@ export class MenuMijiaWindowsApp {
       if (!this.root.isConnected) return;
       void invoke("panel_ready").catch(() => undefined);
     };
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => signal());
-    } else {
-      setTimeout(signal, 0);
-    }
+    // The backend shows the panel when it sees `panel_ready`. Let the window shape settle first, or
+    // the first frame renders at the 440 px flyout width and then snaps to the pad window.
+    void this.panelGeometryUpdates.then(() => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => signal());
+      } else {
+        setTimeout(signal, 0);
+      }
+    });
   }
 
   public toggleDevice(dev: SmartDevice): void {
