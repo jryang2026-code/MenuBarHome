@@ -549,16 +549,24 @@ export class SensorHistoryStore {
   private readonly loadingKeys = new Set<string>();
   private readonly inFlightRequests = new Map<string, Promise<SensorHistorySample[]>>();
   private readonly lastSampleByDevice = new Map<string, LastSampleStamp>();
+  private readonly deviceRevisions = new Map<string, number>();
+  private nextDeviceRev = 0;
+  private readonly persistDebounceMs: number;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistDirty = false;
+  private lastPrunedHourStartMs: number | null = null;
   private revisionCounter = 0;
 
   constructor(options?: {
     readonly storage?: StorageLike;
     readonly storageKey?: string;
     readonly connectionScope?: string;
+    readonly persistDebounceMs?: number;
   }) {
     this.storage = options?.storage ?? defaultStorage();
     this.storageKey = options?.storageKey ?? SENSOR_HISTORY_STORAGE_KEY;
     this.activeScope = (options?.connectionScope ?? "default").trim() || "default";
+    this.persistDebounceMs = Math.max(0, options?.persistDebounceMs ?? 0);
     this.stored = decodeStored(this.storage, this.storageKey);
     if (this.activeScope !== "default") {
       this.migrateUnscopedEntriesIfNeeded(this.activeScope);
@@ -571,6 +579,15 @@ export class SensorHistoryStore {
 
   public get revision(): number {
     return this.revisionCounter;
+  }
+
+  public deviceRevision(deviceId: string): number {
+    return this.deviceRevisions.get(this.scopedKey(deviceId)) ?? 0;
+  }
+
+  private bumpDeviceRevision(scopedKey: string): void {
+    this.nextDeviceRev += 1;
+    this.deviceRevisions.set(scopedKey, this.nextDeviceRev);
   }
 
   public setConnectionScope(scope: string): void {
@@ -609,13 +626,20 @@ export class SensorHistoryStore {
       }
       this.lastSampleByDevice.set(key, { timestampMs: nowMs, signature, snapshotKey });
 
-      shouldPersist = this.upsertLiveBucket(this.stored.hourlyByDevice, key, hourStartMs, isSameLocalHour, live) || shouldPersist;
-      shouldPersist = this.upsertLiveBucket(this.stored.dailyByDevice, key, dayStartMs, isSameLocalDay, live) || shouldPersist;
+      const hChanged = this.upsertLiveBucket(this.stored.hourlyByDevice, key, hourStartMs, isSameLocalHour, live);
+      const dChanged = this.upsertLiveBucket(this.stored.dailyByDevice, key, dayStartMs, isSameLocalDay, live);
+      if (hChanged || dChanged) {
+        shouldPersist = true;
+        this.bumpDeviceRevision(key);
+      }
     }
 
     if (!shouldPersist) return false;
-    this.prune(nowMs);
-    this.persist();
+    if (this.lastPrunedHourStartMs !== hourStartMs) {
+      this.prune(nowMs);
+      this.lastPrunedHourStartMs = hourStartMs;
+    }
+    this.schedulePersist();
     this.revisionCounter += 1;
     return true;
   }
@@ -684,8 +708,10 @@ export class SensorHistoryStore {
     }
 
     if (didChange) {
+      this.bumpDeviceRevision(key);
       this.prune(nowMs);
-      this.persist();
+      this.lastPrunedHourStartMs = startOfLocalHourMs(nowMs);
+      this.schedulePersist();
     }
     this.revisionCounter += 1;
   }
@@ -821,6 +847,9 @@ export class SensorHistoryStore {
     this.loadingKeys.clear();
     this.inFlightRequests.clear();
     this.lastSampleByDevice.clear();
+    this.deviceRevisions.clear();
+    this.lastPrunedHourStartMs = null;
+    this.cancelPendingPersist();
     this.persist();
     this.revisionCounter += 1;
   }
@@ -924,6 +953,42 @@ export class SensorHistoryStore {
     const dayCutoffMs = addLocalDaysMs(startOfLocalDayMs(nowMs), -(SENSOR_RETENTION_DAYS - 1));
     this.pruneBucketMap(this.stored.hourlyByDevice, hourCutoffMs, SENSOR_RETENTION_HOURS, false);
     this.pruneBucketMap(this.stored.dailyByDevice, dayCutoffMs, SENSOR_RETENTION_DAYS, true);
+  }
+
+  private cancelPendingPersist(): void {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.persistDirty = false;
+  }
+
+  private schedulePersist(): void {
+    if (this.persistDebounceMs <= 0) {
+      this.persist();
+      return;
+    }
+    this.persistDirty = true;
+    if (this.persistTimer !== null) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      if (this.persistDirty) {
+        this.persistDirty = false;
+        this.persist();
+      }
+    }, this.persistDebounceMs);
+    (this.persistTimer as unknown as { unref?: () => void })?.unref?.();
+  }
+
+  public flushPersist(): void {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (this.persistDirty) {
+      this.persistDirty = false;
+      this.persist();
+    }
   }
 
   private persist(): void {
@@ -1452,17 +1517,26 @@ export async function fetchHomeAssistantSensorHistory(options: {
 
 let sharedStore: SensorHistoryStore | null = null;
 let sharedStoreBacking: StorageLike | null = null;
+let sharedFlushBound = false;
 
 export function sharedSensorHistoryStore(): SensorHistoryStore {
   const currentBacking = defaultStorage();
   if (!sharedStore || sharedStoreBacking !== currentBacking) {
+    sharedStore?.flushPersist();
     sharedStoreBacking = currentBacking;
-    sharedStore = new SensorHistoryStore({ storage: currentBacking });
+    sharedStore = new SensorHistoryStore({ storage: currentBacking, persistDebounceMs: 1500 });
+    if (!sharedFlushBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      sharedFlushBound = true;
+      const flush = () => sharedStore?.flushPersist();
+      window.addEventListener("pagehide", flush);
+      window.addEventListener("beforeunload", flush);
+    }
   }
   return sharedStore;
 }
 
 export function resetSharedSensorHistoryStoreForTests(): void {
+  sharedStore?.flushPersist();
   sharedStore = null;
   sharedStoreBacking = null;
   resolvedMiRouteCache.clear();

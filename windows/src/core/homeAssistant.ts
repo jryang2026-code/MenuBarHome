@@ -892,21 +892,177 @@ interface PendingHACard {
   readonly claimed: ReadonlySet<string>;
 }
 
+const HA_ROOM_IDS: Readonly<Record<string, string>> = {
+  客厅: "ke_ting",
+  书房: "shu_fang",
+  卧室: "wo_shi",
+  主卧: "zhu_wo",
+  次卧: "ci_wo",
+  小卧室: "xiao_wo_shi",
+  厨房: "chu_fang",
+  阳台: "yang_tai",
+};
+
+function haNonEmpty(value: unknown, fallback = ""): string {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
+}
+
+function isSkippedHADevice(device: Row): boolean {
+  const model = text(device.model);
+  return (
+    device.disabled_by != null ||
+    model === "hyperDLNA" ||
+    model.startsWith("Apple TV") ||
+    model.startsWith("lumi.gateway")
+  );
+}
+
+function resolveHARoom(
+  areaId: string,
+  areaNameById: ReadonlyMap<string, string>,
+): { roomId: string; roomName: string } {
+  const rawRoomName = (areaNameById.get(areaId) ?? t("全屋")).trim();
+  const roomName =
+    !rawRoomName || rawRoomName === "默认房间" || rawRoomName === "預設房間"
+      ? t("全屋")
+      : rawRoomName;
+  return {
+    roomId: areaId || HA_ROOM_IDS[roomName] || "other",
+    roomName,
+  };
+}
+
+function synthesizeHAOwnerCards(
+  id: string,
+  rawName: string,
+  areaId: string,
+  model: string,
+  entities: Row[],
+  states: Map<string, HAState>,
+  areaNameById: ReadonlyMap<string, string>,
+  allowBinaryFallback = false,
+  deviceMeta?: { readonly manufacturer?: string; readonly identifiers?: unknown },
+): PendingHACard[] {
+  const out: PendingHACard[] = [];
+  const { roomId, roomName } = resolveHARoom(areaId, areaNameById);
+  const cleanName = cleanHADeviceName(rawName, roomName);
+  const pushSingle = (cardId: string, cardName: string, cardEntities: Row[]) => {
+    const claimed = new Set<string>();
+    const built = buildKind(
+      cardEntities,
+      states,
+      model,
+      cardName,
+      claimed,
+      allowBinaryFallback,
+      deviceMeta,
+    );
+    if (!built) return;
+    out.push({
+      card: {
+        id: cardId,
+        name: cardName,
+        roomId,
+        roomName,
+        model,
+        isOnline: built.online,
+        kind: built.kind,
+      },
+      entities: cardEntities,
+      claimed,
+    });
+  };
+  const activeCovers = entities.filter((entity) => {
+    const eid = text(entity.entity_id);
+    return (
+      eid.startsWith("cover.") &&
+      entity.entity_category !== "config" &&
+      entity.entity_category !== "diagnostic" &&
+      states.has(eid)
+    );
+  });
+  if (activeCovers.length > 1) {
+    const probeClaimed = new Set<string>();
+    const probe = buildKind(
+      entities,
+      states,
+      model,
+      cleanName,
+      probeClaimed,
+      allowBinaryFallback,
+      deviceMeta,
+    );
+    if (probe?.kind.kind === "cover") {
+      const nonCoverEntities = entities.filter((e) => !text(e.entity_id).startsWith("cover."));
+      for (const coverEnt of activeCovers) {
+        const coverId = text(coverEnt.entity_id);
+        const trackId = `${id}#${coverId}`;
+        const coverState = states.get(coverId);
+        const rawTrackName = haNonEmpty(
+          coverEnt.name,
+          haNonEmpty(
+            coverState?.attributes.friendly_name,
+            haNonEmpty(coverEnt.original_name, rawName),
+          ),
+        );
+        const trackName = cleanHADeviceName(rawTrackName, roomName);
+        const trackAux = auxiliaryEntitiesForCover(
+          coverEnt,
+          activeCovers,
+          nonCoverEntities,
+          states,
+        );
+        pushSingle(trackId, trackName, [coverEnt, ...trackAux]);
+      }
+      return out;
+    }
+  }
+  pushSingle(id, cleanName, entities);
+  return out;
+}
+
+function buildHARooms(devices: readonly SmartDevice[]): Array<{ id: string; name: string; deviceCount: number }> {
+  const byId = new Map<string, { id: string; name: string; deviceCount: number }>();
+  for (const device of devices) {
+    const existing = byId.get(device.roomId);
+    if (existing) {
+      existing.deviceCount += 1;
+    } else {
+      byId.set(device.roomId, { id: device.roomId, name: device.roomName, deviceCount: 1 });
+    }
+  }
+  return [...byId.values()];
+}
+
+function buildHAEnvironmentReadings(devices: readonly SmartDevice[]) {
+  return [...devices]
+    .sort((a, b) => environmentReadingPriority(a.kind) - environmentReadingPriority(b.kind))
+    .flatMap((device) => {
+      const reading = deviceEnvironmentReading(device);
+      return reading ? [reading] : [];
+    });
+}
+
 export class HomeAssistantSynthesizer {
   static synthesize(raw: unknown): SynthesizedHome {
     const snapshot = decode(raw);
-    const states = new Map(
-      snapshot.states.map((state) => [state.entityId, state]),
-    );
-    const registered = new Set(
-      snapshot.devices.map((device) => text(device.id)).filter(Boolean),
-    );
-    const disabledDeviceIds = new Set(
-      snapshot.devices
-        .filter((device) => device.disabled_by != null)
-        .map((device) => text(device.id))
-        .filter(Boolean),
-    );
+    const states = new Map<string, HAState>();
+    for (const state of snapshot.states) states.set(state.entityId, state);
+
+    const areaNameById = new Map<string, string>();
+    for (const area of snapshot.areas) {
+      const aid = text(area.area_id);
+      if (aid && !areaNameById.has(aid)) areaNameById.set(aid, text(area.name, t("全屋")));
+    }
+
+    const registered = new Set<string>();
+    const disabledDeviceIds = new Set<string>();
+    for (const device of snapshot.devices) {
+      const id = text(device.id);
+      if (!id) continue;
+      registered.add(id);
+      if (device.disabled_by != null) disabledDeviceIds.add(id);
+    }
 
     // CODING_STANDARDS.md §1: Record EVERY entity registry `entity_id` into `seenEntityIds`
     // (and `seenSceneEntityIds`) BEFORE skipping `disabled_by != null || hidden_by != null`
@@ -916,9 +1072,6 @@ export class HomeAssistantSynthesizer {
     const groups = new Map<string, Row[]>();
     const standaloneEntities: Row[] = [];
     const registryScenes: Array<{ id: string; entityId: string; name: string }> = [];
-
-    const nonEmpty = (value: unknown, fallback = ""): string =>
-      typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
 
     for (const entity of snapshot.entities) {
       const entityId = text(entity.entity_id);
@@ -938,9 +1091,9 @@ export class HomeAssistantSynthesizer {
           registryScenes.push({
             id: entityId,
             entityId,
-            name: nonEmpty(
+            name: haNonEmpty(
               entity.name,
-              nonEmpty(entity.original_name, nonEmpty(sceneState.attributes.friendly_name, entityId)),
+              haNonEmpty(entity.original_name, haNonEmpty(sceneState.attributes.friendly_name, entityId)),
             ),
           });
         }
@@ -948,7 +1101,9 @@ export class HomeAssistantSynthesizer {
       }
 
       if (devId && registered.has(devId)) {
-        groups.set(devId, [...(groups.get(devId) ?? []), entity]);
+        const list = groups.get(devId);
+        if (list) list.push(entity);
+        else groups.set(devId, [entity]);
       } else {
         standaloneEntities.push(entity);
       }
@@ -958,173 +1113,62 @@ export class HomeAssistantSynthesizer {
     // drawn card from one a closed type keeps for its alerts, and the expensive half of a card
     // (its 更多设置 facets) is built only for the two kept groups.
     const pending: PendingHACard[] = [];
-    const roomIds: Record<string, string> = {
-      客厅: "ke_ting",
-      书房: "shu_fang",
-      卧室: "wo_shi",
-      主卧: "zhu_wo",
-      次卧: "ci_wo",
-      小卧室: "xiao_wo_shi",
-      厨房: "chu_fang",
-      阳台: "yang_tai",
-    };
-
-    const resolveRoom = (areaId: string): { roomId: string; roomName: string } => {
-      const rawRoomName = text(
-        snapshot.areas.find((area) => area.area_id === areaId)?.name,
-        t("全屋"),
-      ).trim();
-      const roomName =
-        !rawRoomName || rawRoomName === "默认房间" || rawRoomName === "預設房間"
-          ? t("全屋")
-          : rawRoomName;
-      return {
-        roomId: areaId || roomIds[roomName] || "other",
-        roomName,
-      };
-    };
-
-    const appendSingle = (
-      id: string,
-      cleanName: string,
-      roomId: string,
-      roomName: string,
-      model: string,
-      entities: Row[],
-      allowBinaryFallback: boolean,
-      deviceMeta?: { readonly manufacturer?: string; readonly identifiers?: unknown },
-    ) => {
-      const claimed = new Set<string>();
-      const built = buildKind(entities, states, model, cleanName, claimed, allowBinaryFallback, deviceMeta);
-      if (!built) return;
-      pending.push({
-        card: {
-          id,
-          name: cleanName,
-          roomId,
-          roomName,
-          model,
-          isOnline: built.online,
-          kind: built.kind,
-        },
-        entities,
-        claimed,
-      });
-    };
-
-    const append = (
-      id: string,
-      rawName: string,
-      areaId: string,
-      model: string,
-      entities: Row[],
-      allowBinaryFallback = false,
-      deviceMeta?: { readonly manufacturer?: string; readonly identifiers?: unknown },
-    ) => {
-      const { roomId, roomName } = resolveRoom(areaId);
-      const cleanName = cleanHADeviceName(rawName, roomName);
-      const activeCovers = entities.filter((entity) => {
-        const eid = text(entity.entity_id);
-        return (
-          eid.startsWith("cover.") &&
-          entity.entity_category !== "config" &&
-          entity.entity_category !== "diagnostic" &&
-          states.has(eid)
-        );
-      });
-      if (activeCovers.length > 1) {
-        const probeClaimed = new Set<string>();
-        const probe = buildKind(entities, states, model, cleanName, probeClaimed, allowBinaryFallback, deviceMeta);
-        if (probe?.kind.kind === "cover") {
-          const nonCoverEntities = entities.filter((e) => !text(e.entity_id).startsWith("cover."));
-          for (const coverEnt of activeCovers) {
-            const coverId = text(coverEnt.entity_id);
-            const trackId = `${id}#${coverId}`;
-            const coverState = states.get(coverId);
-            const rawTrackName = nonEmpty(
-              coverEnt.name,
-              nonEmpty(
-                coverState?.attributes.friendly_name,
-                nonEmpty(coverEnt.original_name, rawName),
-              ),
-            );
-            const trackName = cleanHADeviceName(rawTrackName, roomName);
-            const trackAux = auxiliaryEntitiesForCover(
-              coverEnt,
-              activeCovers,
-              nonCoverEntities,
-              states,
-            );
-            appendSingle(
-              trackId,
-              trackName,
-              roomId,
-              roomName,
-              model,
-              [coverEnt, ...trackAux],
-              allowBinaryFallback,
-              deviceMeta,
-            );
-          }
-          return;
-        }
-      }
-      appendSingle(id, cleanName, roomId, roomName, model, entities, allowBinaryFallback, deviceMeta);
-    };
 
     for (const device of snapshot.devices) {
-      const id = text(device.id),
-        entities = groups.get(id) ?? [],
-        model = text(device.model);
-      if (
-        device.disabled_by != null ||
-        model === "hyperDLNA" ||
-        model.startsWith("Apple TV") ||
-        model.startsWith("lumi.gateway")
-      ) {
-        continue;
-      }
-      append(
+      if (isSkippedHADevice(device)) continue;
+      const id = text(device.id);
+      const entities = groups.get(id) ?? [];
+      const model = text(device.model);
+      const cards = synthesizeHAOwnerCards(
         id,
-        nonEmpty(device.name_by_user, nonEmpty(device.name, t("智能设备"))),
+        haNonEmpty(device.name_by_user, haNonEmpty(device.name, t("智能设备"))),
         text(
           device.area_id,
           text(entities.find((entity) => entity.area_id)?.area_id),
         ),
         model,
         entities,
+        states,
+        areaNameById,
         false,
         { manufacturer: text(device.manufacturer), identifiers: device.identifiers },
       );
+      for (const item of cards) pending.push(item);
     }
 
     for (const entity of standaloneEntities) {
       const entityId = text(entity.entity_id);
       const state = states.get(entityId);
       if (!state) continue;
-      append(
+      const cards = synthesizeHAOwnerCards(
         entityId,
-        nonEmpty(
+        haNonEmpty(
           entity.name,
-          nonEmpty(entity.original_name, nonEmpty(state.attributes.friendly_name, entityId)),
+          haNonEmpty(entity.original_name, haNonEmpty(state.attributes.friendly_name, entityId)),
         ),
         text(entity.area_id),
         "",
         [entity],
+        states,
+        areaNameById,
         true,
       );
+      for (const item of cards) pending.push(item);
     }
 
     for (const state of snapshot.states) {
       if (seenEntityIds.has(state.entityId)) continue;
-      append(
+      const cards = synthesizeHAOwnerCards(
         state.entityId,
-        nonEmpty(state.attributes.friendly_name, state.entityId),
+        haNonEmpty(state.attributes.friendly_name, state.entityId),
         "",
         "",
         [{ entity_id: state.entityId }],
+        states,
+        areaNameById,
         true,
       );
+      for (const item of cards) pending.push(item);
     }
 
     const devices: SmartDevice[] = [];
@@ -1135,38 +1179,27 @@ export class HomeAssistantSynthesizer {
       if (facets.length > 0) deviceFacets[item.card.id] = facets;
     }
 
-    const fallbackScenes = snapshot.states
-      .filter(
-        (state) =>
-          /^(scene|script)\./.test(state.entityId) &&
-          !seenSceneEntityIds.has(state.entityId) &&
-          isHAStateAvailable(state),
-      )
-      .map((state) => ({
-        id: state.entityId,
-        entityId: state.entityId,
-        name: nonEmpty(state.attributes.friendly_name, state.entityId),
-      }));
+    const fallbackScenes: Array<{ id: string; entityId: string; name: string }> = [];
+    for (const state of snapshot.states) {
+      if (
+        /^(scene|script)\./.test(state.entityId) &&
+        !seenSceneEntityIds.has(state.entityId) &&
+        isHAStateAvailable(state)
+      ) {
+        fallbackScenes.push({
+          id: state.entityId,
+          entityId: state.entityId,
+          name: haNonEmpty(state.attributes.friendly_name, state.entityId),
+        });
+      }
+    }
 
     const scenes = [...registryScenes, ...fallbackScenes];
-    const rooms = [...new Set(devices.map((device) => device.roomId))].map(
-      (id) => ({
-        id,
-        name:
-          devices.find((device) => device.roomId === id)?.roomName ?? t("全屋"),
-        deviceCount: devices.filter((device) => device.roomId === id).length,
-      }),
-    );
     return {
       devices,
-      rooms,
+      rooms: buildHARooms(devices),
       scenes,
-      environmentReadings: [...devices]
-        .sort((a, b) => environmentReadingPriority(a.kind) - environmentReadingPriority(b.kind))
-        .flatMap((device) => {
-          const reading = deviceEnvironmentReading(device);
-          return reading ? [reading] : [];
-        }),
+      environmentReadings: buildHAEnvironmentReadings(devices),
       ...(Object.keys(deviceFacets).length > 0 ? { deviceFacets } : {}),
     };
   }
@@ -1379,6 +1412,12 @@ function doorbellTimestamp(state: HAState): string | null {
   return state.state;
 }
 
+interface CachedHAOwnerSpan {
+  readonly start: number;
+  readonly count: number;
+  readonly cardIds: readonly string[];
+}
+
 export class HAHomeSnapshot {
   private areas: Row[] = [];
   private devices: Row[] = [];
@@ -1388,8 +1427,360 @@ export class HAHomeSnapshot {
   private rings: HADoorbellRing[] = [];
   private readonly doorbellTimestamps = new Map<string, string>();
 
+  // Cached O(1) registry indexes (rebuilt only when areas/devices/entities change).
+  private registryDirty = true;
+  private areaNameById = new Map<string, string>();
+  private deviceById = new Map<string, Row>();
+  private entityById = new Map<string, Row>();
+  private haDeviceByEntity = new Map<string, string>();
+  private activeEntitiesByDeviceId = new Map<string, Row[]>();
+  private standaloneEntities: Row[] = [];
+  private standaloneEntityById = new Map<string, Row>();
+  private sceneRegistryEntities: Row[] = [];
+  private seenEntityIds = new Set<string>();
+  private seenSceneEntityIds = new Set<string>();
+
+  // Cached synthesis result for O(1) incremental single-device updates.
+  private cachedHome: SynthesizedHome | null = null;
+  private cachedDevices: SmartDevice[] = [];
+  private cachedFacets: Record<string, FacetControl[]> = {};
+  private ownerSpanByKey = new Map<string, CachedHAOwnerSpan>();
+  private cardIdsByHaDevice = new Map<string, string[]>();
+  private cardIdsByEntity = new Map<string, string[]>();
+  private cachedDefaultRoomLabel = "";
+
   get isSeeded(): boolean {
     return this.pendingInitialResults.size === 0;
+  }
+
+  private invalidateSynthesisCache(): void {
+    this.cachedHome = null;
+    this.cachedDevices = [];
+    this.cachedFacets = {};
+    this.ownerSpanByKey.clear();
+    this.cardIdsByHaDevice.clear();
+    this.cardIdsByEntity.clear();
+  }
+
+  private ensureRegistryIndex(): void {
+    if (!this.registryDirty) return;
+    this.registryDirty = false;
+    this.areaNameById.clear();
+    this.deviceById.clear();
+    this.entityById.clear();
+    this.haDeviceByEntity.clear();
+    this.activeEntitiesByDeviceId.clear();
+    this.standaloneEntities = [];
+    this.standaloneEntityById.clear();
+    this.sceneRegistryEntities = [];
+    this.seenEntityIds.clear();
+    this.seenSceneEntityIds.clear();
+
+    const defaultRoom = t("全屋");
+    for (const area of this.areas) {
+      const aid = text(area.area_id);
+      if (aid && !this.areaNameById.has(aid)) {
+        this.areaNameById.set(aid, text(area.name, defaultRoom));
+      }
+    }
+    const disabledDeviceIds = new Set<string>();
+    for (const device of this.devices) {
+      const id = text(device.id);
+      if (!id) continue;
+      this.deviceById.set(id, device);
+      if (device.disabled_by != null) disabledDeviceIds.add(id);
+    }
+    for (const entity of this.entities) {
+      const entityId = text(entity.entity_id);
+      if (!entityId) continue;
+      this.entityById.set(entityId, entity);
+      this.seenEntityIds.add(entityId);
+      const isSceneOrScript = /^(scene|script)\./.test(entityId);
+      if (isSceneOrScript) this.seenSceneEntityIds.add(entityId);
+      const devId = text(entity.device_id);
+      if (devId) this.haDeviceByEntity.set(entityId, devId);
+      if (entity.disabled_by != null || entity.hidden_by != null) continue;
+      if (devId && disabledDeviceIds.has(devId)) continue;
+      if (isSceneOrScript) {
+        this.sceneRegistryEntities.push(entity);
+        continue;
+      }
+      if (devId && this.deviceById.has(devId)) {
+        const list = this.activeEntitiesByDeviceId.get(devId);
+        if (list) list.push(entity);
+        else this.activeEntitiesByDeviceId.set(devId, [entity]);
+      } else {
+        this.standaloneEntities.push(entity);
+        this.standaloneEntityById.set(entityId, entity);
+      }
+    }
+  }
+
+  private indexCardLookup(card: SmartDevice, facets: readonly FacetControl[] | undefined): void {
+    const addEntityRef = (eid: string) => {
+      const list = this.cardIdsByEntity.get(eid);
+      if (list) {
+        if (!list.includes(card.id)) list.push(card.id);
+      } else {
+        this.cardIdsByEntity.set(eid, [card.id]);
+      }
+    };
+    addEntityRef(card.id);
+    const kindEntityId =
+      "entityId" in card.kind && typeof card.kind.entityId === "string"
+        ? card.kind.entityId
+        : "switchEntityId" in card.kind && typeof card.kind.switchEntityId === "string"
+          ? card.kind.switchEntityId
+          : null;
+    if (kindEntityId) addEntityRef(kindEntityId);
+    if (facets) {
+      for (const f of facets) {
+        if (f.target && "entityId" in f.target && typeof f.target.entityId === "string") {
+          addEntityRef(f.target.entityId);
+        }
+      }
+    }
+  }
+
+  private synthesizeOwnerByKey(ownerKey: string): PendingHACard[] {
+    if (ownerKey.startsWith("dev:")) {
+      const devId = ownerKey.slice(4);
+      const device = this.deviceById.get(devId);
+      if (!device || isSkippedHADevice(device)) return [];
+      const entities = this.activeEntitiesByDeviceId.get(devId) ?? [];
+      return synthesizeHAOwnerCards(
+        devId,
+        haNonEmpty(device.name_by_user, haNonEmpty(device.name, t("智能设备"))),
+        text(device.area_id, text(entities.find((entity) => entity.area_id)?.area_id)),
+        text(device.model),
+        entities,
+        this.states,
+        this.areaNameById,
+        false,
+        { manufacturer: text(device.manufacturer), identifiers: device.identifiers },
+      );
+    }
+    if (ownerKey.startsWith("ent:")) {
+      const entityId = ownerKey.slice(4);
+      const entity = this.standaloneEntityById.get(entityId);
+      const state = this.states.get(entityId);
+      if (!entity || !state) return [];
+      return synthesizeHAOwnerCards(
+        entityId,
+        haNonEmpty(
+          entity.name,
+          haNonEmpty(entity.original_name, haNonEmpty(state.attributes.friendly_name, entityId)),
+        ),
+        text(entity.area_id),
+        "",
+        [entity],
+        this.states,
+        this.areaNameById,
+        true,
+      );
+    }
+    const entityId = ownerKey.slice(4);
+    const state = this.states.get(entityId);
+    if (!state || this.seenEntityIds.has(entityId)) return [];
+    return synthesizeHAOwnerCards(
+      entityId,
+      haNonEmpty(state.attributes.friendly_name, entityId),
+      "",
+      "",
+      [{ entity_id: entityId }],
+      this.states,
+      this.areaNameById,
+      true,
+    );
+  }
+
+  private rebuildSynthesizedCache(): SynthesizedHome {
+    this.ensureRegistryIndex();
+    this.cachedDefaultRoomLabel = t("全屋");
+    this.ownerSpanByKey.clear();
+    this.cardIdsByHaDevice.clear();
+    this.cardIdsByEntity.clear();
+
+    const devices: SmartDevice[] = [];
+    const deviceFacets: Record<string, FacetControl[]> = {};
+
+    const appendOwner = (ownerKey: string, items: PendingHACard[], haDeviceId?: string) => {
+      const start = devices.length;
+      const cardIds: string[] = [];
+      for (const item of items) {
+        const facets = buildHAFacets(item.entities, this.states, item.claimed, item.card);
+        devices.push(item.card);
+        cardIds.push(item.card.id);
+        if (facets.length > 0) deviceFacets[item.card.id] = facets;
+        this.indexCardLookup(item.card, facets.length > 0 ? facets : undefined);
+      }
+      this.ownerSpanByKey.set(ownerKey, { start, count: cardIds.length, cardIds });
+      if (haDeviceId && cardIds.length > 0) {
+        this.cardIdsByHaDevice.set(haDeviceId, cardIds);
+      }
+    };
+
+    for (const device of this.devices) {
+      if (isSkippedHADevice(device)) continue;
+      const id = text(device.id);
+      const ownerKey = `dev:${id}`;
+      appendOwner(ownerKey, this.synthesizeOwnerByKey(ownerKey), id);
+    }
+    for (const entity of this.standaloneEntities) {
+      const entityId = text(entity.entity_id);
+      const ownerKey = `ent:${entityId}`;
+      appendOwner(ownerKey, this.synthesizeOwnerByKey(ownerKey));
+    }
+    for (const state of this.states.values()) {
+      if (this.seenEntityIds.has(state.entityId)) continue;
+      const ownerKey = `raw:${state.entityId}`;
+      appendOwner(ownerKey, this.synthesizeOwnerByKey(ownerKey));
+    }
+
+    const scenes: Array<{ id: string; entityId: string; name: string }> = [];
+    for (const entity of this.sceneRegistryEntities) {
+      const entityId = text(entity.entity_id);
+      const sceneState = this.states.get(entityId);
+      if (sceneState && isHAStateAvailable(sceneState)) {
+        scenes.push({
+          id: entityId,
+          entityId,
+          name: haNonEmpty(
+            entity.name,
+            haNonEmpty(entity.original_name, haNonEmpty(sceneState.attributes.friendly_name, entityId)),
+          ),
+        });
+      }
+    }
+    for (const state of this.states.values()) {
+      if (
+        /^(scene|script)\./.test(state.entityId) &&
+        !this.seenSceneEntityIds.has(state.entityId) &&
+        isHAStateAvailable(state)
+      ) {
+        scenes.push({
+          id: state.entityId,
+          entityId: state.entityId,
+          name: haNonEmpty(state.attributes.friendly_name, state.entityId),
+        });
+      }
+    }
+
+    this.cachedDevices = devices;
+    this.cachedFacets = deviceFacets;
+    this.cachedHome = {
+      devices: devices.slice(),
+      rooms: buildHARooms(devices),
+      scenes,
+      environmentReadings: buildHAEnvironmentReadings(devices),
+      ...(Object.keys(deviceFacets).length > 0 ? { deviceFacets: { ...deviceFacets } } : {}),
+    };
+    return this.cachedHome;
+  }
+
+  private applyIncrementalSynthesis(touchedEntityIds: readonly string[]): SynthesizedHome {
+    this.ensureRegistryIndex();
+    if (!this.cachedHome || this.cachedDefaultRoomLabel !== t("全屋")) {
+      return this.rebuildSynthesizedCache();
+    }
+    const touchedOwners = new Set<string>();
+    for (const entityId of touchedEntityIds) {
+      if (/^(scene|script)\./.test(entityId)) {
+        return this.rebuildSynthesizedCache();
+      }
+      const ent = this.entityById.get(entityId);
+      if (ent) {
+        if (ent.disabled_by != null || ent.hidden_by != null) continue;
+        const devId = text(ent.device_id);
+        if (devId && this.deviceById.has(devId)) {
+          const dev = this.deviceById.get(devId)!;
+          if (isSkippedHADevice(dev)) continue;
+          touchedOwners.add(`dev:${devId}`);
+        } else {
+          touchedOwners.add(`ent:${entityId}`);
+        }
+      } else {
+        touchedOwners.add(`raw:${entityId}`);
+      }
+    }
+    if (touchedOwners.size === 0) {
+      return this.cachedHome;
+    }
+
+    const nextDevices = this.cachedDevices.slice();
+    let nextFacets: Record<string, FacetControl[]> | null = null;
+    let envDirty = false;
+    let lookupDirty = false;
+
+    for (const ownerKey of touchedOwners) {
+      const span = this.ownerSpanByKey.get(ownerKey);
+      const nextPending = this.synthesizeOwnerByKey(ownerKey);
+      if (!span || span.count !== nextPending.length) {
+        return this.rebuildSynthesizedCache();
+      }
+      for (let j = 0; j < span.count; j += 1) {
+        const prevCard = nextDevices[span.start + j]!;
+        const nextItem = nextPending[j]!;
+        if (nextItem.card.id !== span.cardIds[j] || nextItem.card.roomId !== prevCard.roomId) {
+          return this.rebuildSynthesizedCache();
+        }
+        nextDevices[span.start + j] = nextItem.card;
+        if (prevCard.kind.kind !== nextItem.card.kind.kind) {
+          lookupDirty = true;
+        }
+        if (
+          !envDirty &&
+          (deviceEnvironmentReading(prevCard) !== null || deviceEnvironmentReading(nextItem.card) !== null)
+        ) {
+          envDirty = true;
+        }
+        const facets = buildHAFacets(nextItem.entities, this.states, nextItem.claimed, nextItem.card);
+        const hadFacets = prevCard.id in this.cachedFacets;
+        if (facets.length > 0 || hadFacets) {
+          if (!nextFacets) nextFacets = { ...this.cachedFacets };
+          if (facets.length > 0) nextFacets[nextItem.card.id] = facets;
+          else delete nextFacets[nextItem.card.id];
+          lookupDirty = true;
+        }
+      }
+    }
+
+    this.cachedDevices = nextDevices;
+    if (nextFacets) {
+      this.cachedFacets = nextFacets;
+    }
+    if (lookupDirty) {
+      for (const ownerKey of touchedOwners) {
+        const span = this.ownerSpanByKey.get(ownerKey)!;
+        for (let j = 0; j < span.count; j += 1) {
+          const card = nextDevices[span.start + j]!;
+          this.indexCardLookup(card, this.cachedFacets[card.id]);
+        }
+      }
+    }
+    const hasFacets = Object.keys(this.cachedFacets).length > 0;
+    this.cachedHome = {
+      devices: nextDevices.slice(),
+      rooms: this.cachedHome.rooms,
+      scenes: this.cachedHome.scenes,
+      environmentReadings: envDirty
+        ? buildHAEnvironmentReadings(nextDevices)
+        : this.cachedHome.environmentReadings,
+      ...(hasFacets ? { deviceFacets: { ...this.cachedFacets } } : {}),
+    };
+    return this.cachedHome;
+  }
+
+  private resolveDeviceIdsForEntityCached(entityId: string): readonly string[] {
+    this.ensureRegistryIndex();
+    const haDevId = this.haDeviceByEntity.get(entityId) ?? null;
+    if (haDevId) {
+      const byDev = this.cardIdsByHaDevice.get(haDevId);
+      if (byDev && byDev.length > 0) return byDev;
+    }
+    const direct = this.cardIdsByEntity.get(entityId);
+    if (direct && direct.length > 0) return direct;
+    return [];
   }
 
   reset(): void {
@@ -1401,6 +1792,8 @@ export class HAHomeSnapshot {
     this.doorbellTimestamps.clear();
     this.pendingInitialResults.clear();
     for (const id of [1, 2, 3, 4]) this.pendingInitialResults.add(id);
+    this.registryDirty = true;
+    this.invalidateSynthesisCache();
   }
 
   seedFromSnapshot(raw: unknown): boolean {
@@ -1426,6 +1819,8 @@ export class HAHomeSnapshot {
       this.doorbellTimestamps.clear();
       for (const [k, v] of nextDoorbellTimestamps) this.doorbellTimestamps.set(k, v);
       this.pendingInitialResults.clear();
+      this.registryDirty = true;
+      this.invalidateSynthesisCache();
       return true;
     } catch {
       return false;
@@ -1448,6 +1843,7 @@ export class HAHomeSnapshot {
     readonly resolveDeviceIdsForEntity: (entityId: string) => readonly string[];
   } | null {
     if (this.pendingInitialResults.size > 0 || payloads.length === 0) return null;
+    this.ensureRegistryIndex();
     const touchedEntityIds: string[] = [];
     for (const payload of payloads) {
       if (!isPlainObject(payload)) continue;
@@ -1455,45 +1851,9 @@ export class HAHomeSnapshot {
       if (entityId) touchedEntityIds.push(entityId);
     }
     if (touchedEntityIds.length === 0) return null;
-    const home = this.synthesizeCurrent();
-    const haDeviceByEntity = new Map<string, string>();
-    const entitiesByHaDevice = new Map<string, string[]>();
-    for (const ent of this.entities) {
-      const eid = typeof ent.entity_id === "string" ? ent.entity_id : null;
-      const did = typeof ent.device_id === "string" && ent.device_id ? ent.device_id : null;
-      if (eid && did) {
-        haDeviceByEntity.set(eid, did);
-        const list = entitiesByHaDevice.get(did);
-        if (list) list.push(eid);
-        else entitiesByHaDevice.set(did, [eid]);
-      }
-    }
-    const resolveDeviceIdsForEntity = (entityId: string): readonly string[] => {
-      const haDevId = haDeviceByEntity.get(entityId) ?? null;
-      const relatedEntities = new Set<string>([entityId]);
-      if (haDevId) {
-        for (const sibling of entitiesByHaDevice.get(haDevId) ?? []) relatedEntities.add(sibling);
-      }
-      const matched: string[] = [];
-      for (const dev of home.devices) {
-        const directMatch =
-          relatedEntities.has(dev.id) ||
-          (haDevId !== null && (dev.id === haDevId || dev.id === `ha:${haDevId}`));
-        const kindEntityId =
-          "entityId" in dev.kind && typeof dev.kind.entityId === "string"
-            ? dev.kind.entityId
-            : "switchEntityId" in dev.kind && typeof dev.kind.switchEntityId === "string"
-              ? dev.kind.switchEntityId
-              : null;
-        const facetMatch = (home.deviceFacets?.[dev.id] ?? []).some(
-          (f) => f.target && "entityId" in f.target && typeof f.target.entityId === "string" && relatedEntities.has(f.target.entityId),
-        );
-        if (directMatch || (kindEntityId !== null && relatedEntities.has(kindEntityId)) || facetMatch) {
-          matched.push(dev.id);
-        }
-      }
-      return matched;
-    };
+    const home = this.applyIncrementalSynthesis(touchedEntityIds);
+    const resolveDeviceIdsForEntity = (entityId: string): readonly string[] =>
+      this.resolveDeviceIdsForEntityCached(entityId);
     return { home, touchedEntityIds, resolveDeviceIdsForEntity };
   }
 
@@ -1529,7 +1889,8 @@ export class HAHomeSnapshot {
       if (ts !== null && ts !== this.doorbellTimestamps.get(parsed.entityId)) {
         this.doorbellTimestamps.set(parsed.entityId, ts);
         if (this.pendingInitialResults.size === 0 && this.isActiveEntity(parsed.entityId)) {
-          const ent = this.entities.find((e) => e.entity_id === parsed.entityId);
+          this.ensureRegistryIndex();
+          const ent = this.entityById.get(parsed.entityId);
           const deviceId = typeof ent?.device_id === "string" && ent.device_id ? ent.device_id : parsed.entityId;
           this.rings.push({ deviceId, entityId: parsed.entityId, firedAt: ts });
         }
@@ -1556,19 +1917,6 @@ export class HAHomeSnapshot {
     return null;
   }
 
-  private synthesizeCurrent(): SynthesizedHome {
-    return HomeAssistantSynthesizer.synthesize({
-      areas: this.areas,
-      devices: this.devices,
-      entities: this.entities,
-      states: [...this.states.values()].map((st) => ({
-        entity_id: st.entityId,
-        state: st.state,
-        attributes: st.attributes,
-      })),
-    });
-  }
-
   receive(message: unknown, isRefreshStatesResult = false): SynthesizedHome | null {
     if (!isPlainObject(message)) return null;
 
@@ -1586,10 +1934,13 @@ export class HAHomeSnapshot {
       }
       if (id === 1) {
         this.areas = HAHomeSnapshot.decodeAreaEntries(message.result);
+        this.registryDirty = true;
       } else if (id === 2) {
         this.devices = HAHomeSnapshot.decodeDeviceEntries(message.result);
+        this.registryDirty = true;
       } else if (id === 3) {
         this.entities = HAHomeSnapshot.decodeEntityEntries(message.result);
+        this.registryDirty = true;
       } else if (id === 4 || inRefreshRange || isRefreshStatesResult) {
         if (!Array.isArray(message.result)) {
           throw new HAHomeSnapshotReadError("invalidResponse");
@@ -1606,28 +1957,32 @@ export class HAHomeSnapshot {
       } else {
         return null;
       }
+      this.invalidateSynthesisCache();
       this.pendingInitialResults.delete(id);
+      if (this.pendingInitialResults.size > 0) return null;
+      return this.rebuildSynthesizedCache();
     } else if (
       message.type === "event" &&
       isPlainObject(message.event) &&
       message.event.event_type === "state_changed" &&
       isPlainObject(message.event.data)
     ) {
-      if (!this.applyStateChangedData(message.event.data, false)) return null;
+      const touched = this.applyStateChangedData(message.event.data, false);
+      if (!touched) return null;
+      if (this.pendingInitialResults.size > 0) return null;
+      return this.applyIncrementalSynthesis([touched]);
     } else {
       return null;
     }
-
-    if (this.pendingInitialResults.size > 0) return null;
-    return this.synthesizeCurrent();
   }
 
   private isActiveEntity(entityId: string): boolean {
-    const entry = this.entities.find((e) => e.entity_id === entityId);
+    this.ensureRegistryIndex();
+    const entry = this.entityById.get(entityId);
     if (!entry) return true;
     if (entry.disabled_by != null || entry.hidden_by != null) return false;
     if (typeof entry.device_id === "string") {
-      const dev = this.devices.find((d) => d.id === entry.device_id);
+      const dev = this.deviceById.get(entry.device_id);
       if (dev && dev.disabled_by != null) return false;
     }
     return true;

@@ -1,9 +1,10 @@
-import { resolveLanguage, type LanguagePreference } from "../core/i18n.js";
-import type { SmartDevice } from "../core/models.js";
+import { resolveLanguage, tr3, type LanguagePreference } from "../core/i18n.js";
+import type { FacetControl, SmartDevice } from "../core/models.js";
 import { availableQuickActions } from "../core/quickActions.js";
 import { sharedSensorHistoryStore } from "../core/sensorHistory.js";
 import { getTemperatureUnit } from "../core/temperature.js";
-import { getDomMorphEpoch, hasMatchingDomShape, inputKeepsDraft, morphMatchingDom, parseSingleElement } from "./dom.js";
+import { normalizeSearch } from "../core/panelSearch.js";
+import { getDomMorphEpoch, hasMatchingDomShape, inputKeepsDraft, morphMatchingDom, parseSingleElement, syncSvgElement } from "./dom.js";
 import { syncLiquidGlassSlider } from "./liquidGlassSlider.js";
 import {
   APPLE_SPRINGS,
@@ -18,7 +19,7 @@ import { captureSettingsDraft, restoreSettingsDraft } from "./settingsViews.js";
 import { buildPanelDeviceGridModel, renderLongTailBarHtml } from "./panelSplitTiles.js";
 import { scopedKey, spans } from "./panelPrefs.js";
 import { renderClassicUnifiedUpperStack } from "./activityStackView.js";
-import { resolveConnectionStatus } from "./connectionStatus.js";
+import { patchConnectionStatusFooter, resolveConnectionStatus } from "./connectionStatus.js";
 import { effectivePanelHomeTitle, isConnectionsAndDiagModalOpen } from "./connectionsAndDiagView.js";
 import { hasPendingUrlConfirmation, quickActionScopeDevices } from "./speechGuard.js";
 import { getUnsupportedLightEffects } from "./commandDispatch.js";
@@ -363,9 +364,7 @@ function reconcileElementTree(
   syncElementAttributesAndProps(current, desired, options);
 
   if (tag === "SVG") {
-    if (current.innerHTML !== desired.innerHTML) {
-      current.innerHTML = desired.innerHTML;
-    }
+    syncSvgElement(current, desired);
     return;
   }
 
@@ -380,17 +379,28 @@ function reconcileElementTree(
   const desiredNodes = Array.from(desired.childNodes);
 
   const keyedCurrent = new Map<ControlIdentityKey, Element>();
+  const unkeyedCurrentTexts: ChildNode[] = [];
+  const unkeyedCurrentBySig = new Map<string, Element[]>();
   for (const node of currentNodes) {
-    if (node.nodeType === 1) {
+    if (node.nodeType === 3) {
+      unkeyedCurrentTexts.push(node);
+    } else if (node.nodeType === 1) {
       const el = node as Element;
       const key = extractControlIdentityKey(el);
-      if (key && !keyedCurrent.has(key)) {
-        keyedCurrent.set(key, el);
+      if (key) {
+        if (!keyedCurrent.has(key)) keyedCurrent.set(key, el);
+      } else {
+        const cTag = el.tagName.toUpperCase();
+        const sigKey = cTag === "SVG" ? "SVG" : `${cTag}|${structuralClassSignature(el)}`;
+        const bucket = unkeyedCurrentBySig.get(sigKey);
+        if (bucket) bucket.push(el);
+        else unkeyedCurrentBySig.set(sigKey, [el]);
       }
     }
   }
 
   const matchedCurrent: Array<ChildNode | null> = new Array(desiredNodes.length).fill(null);
+  const desiredKeys: Array<ControlIdentityKey | null> = new Array(desiredNodes.length).fill(null);
   const usedCurrent = new Set<ChildNode>();
 
   for (let i = 0; i < desiredNodes.length; i += 1) {
@@ -398,6 +408,7 @@ function reconcileElementTree(
     if (dNode.nodeType !== 1) continue;
     const dEl = dNode as Element;
     const key = extractControlIdentityKey(dEl);
+    desiredKeys[i] = key;
     if (!key) continue;
     const candidate = keyedCurrent.get(key);
     if (
@@ -410,33 +421,33 @@ function reconcileElementTree(
     }
   }
 
+  let textCursor = 0;
+  const sigCursors = new Map<string, number>();
   for (let i = 0; i < desiredNodes.length; i += 1) {
     if (matchedCurrent[i] !== null) continue;
     const dNode = desiredNodes[i]!;
     if (dNode.nodeType === 3) {
-      const candidate = currentNodes.find((c) => c.nodeType === 3 && !usedCurrent.has(c));
-      if (candidate) {
+      if (textCursor < unkeyedCurrentTexts.length) {
+        const candidate = unkeyedCurrentTexts[textCursor++]!;
         matchedCurrent[i] = candidate;
         usedCurrent.add(candidate);
       }
       continue;
     }
     if (dNode.nodeType === 1) {
+      if (desiredKeys[i] !== null) continue;
       const dEl = dNode as Element;
-      if (extractControlIdentityKey(dEl) !== null) continue;
       const dTag = dEl.tagName.toUpperCase();
-      const dSig = structuralClassSignature(dEl);
-      const candidate = currentNodes.find((c) => {
-        if (c.nodeType !== 1 || usedCurrent.has(c)) return false;
-        const cEl = c as Element;
-        if (extractControlIdentityKey(cEl) !== null) return false;
-        if (cEl.tagName.toUpperCase() !== dTag) return false;
-        if (dTag === "SVG") return true;
-        return structuralClassSignature(cEl) === dSig;
-      });
-      if (candidate) {
-        matchedCurrent[i] = candidate;
-        usedCurrent.add(candidate);
+      const sigKey = dTag === "SVG" ? "SVG" : `${dTag}|${structuralClassSignature(dEl)}`;
+      const bucket = unkeyedCurrentBySig.get(sigKey);
+      if (bucket) {
+        const cursor = sigCursors.get(sigKey) ?? 0;
+        if (cursor < bucket.length) {
+          const candidate = bucket[cursor]!;
+          sigCursors.set(sigKey, cursor + 1);
+          matchedCurrent[i] = candidate;
+          usedCurrent.add(candidate);
+        }
       }
     }
   }
@@ -705,15 +716,10 @@ function findEventTargetPrototype(root: Element): {
 }
 
 export class RenderEventScope {
-  private controller: AbortController | null = null;
   private registered: RegisteredRenderListener[] = [];
   private active = false;
 
   public abort(): void {
-    if (this.controller) {
-      this.controller.abort();
-      this.controller = null;
-    }
     if (this.registered.length > 0) {
       const list = this.registered.splice(0);
       for (const item of list) {
@@ -734,10 +740,6 @@ export class RenderEventScope {
       bindFn();
       return;
     }
-    if (!this.controller) {
-      this.controller = new AbortController();
-    }
-    const signal = this.controller.signal;
     const registered = this.registered;
     const proto = findEventTargetPrototype(root);
     const originalAddEventListener = proto.addEventListener;
@@ -761,13 +763,6 @@ export class RenderEventScope {
       ) {
         const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
         registered.push({ target: this, type, listener, capture });
-        const mergedOptions: AddEventListenerOptions =
-          typeof options === "boolean"
-            ? { capture: options, signal }
-            : options
-              ? { ...options, signal }
-              : { signal };
-        return originalAddEventListener.call(this, type, listener, mergedOptions);
       }
       return originalAddEventListener.call(this, type, listener, options);
     };
@@ -1033,9 +1028,8 @@ export class PanelRenderPipeline {
     clone.classList.remove("is-collapsed");
     clone.style.transition = "none";
     tileEl.appendChild(clone);
-    void clone.getBoundingClientRect();
+    void clone.offsetHeight;
     clone.style.removeProperty("transition");
-    void clone.getBoundingClientRect();
     clone.classList.add("is-collapsed");
     let cleaned = false;
     const cleanup = () => {
@@ -1202,12 +1196,16 @@ export class PanelRenderPipeline {
     deviceId: string,
     percent: number | null,
   ): void {
-    const tiles = host.root.querySelectorAll<HTMLElement>("[data-tile-id]");
+    const escaped = deviceId.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     let tile: HTMLElement | null = null;
-    for (const candidate of Array.from(tiles)) {
-      if (candidate.getAttribute("data-tile-id") === deviceId) {
-        tile = candidate;
-        break;
+    try {
+      tile = host.root.querySelector<HTMLElement>(`[data-tile-id="${escaped}"]`);
+    } catch {
+      for (const candidate of host.root.querySelectorAll<HTMLElement>("[data-tile-id]")) {
+        if (candidate.getAttribute("data-tile-id") === deviceId) {
+          tile = candidate;
+          break;
+        }
       }
     }
     if (!tile) return;
@@ -1326,45 +1324,128 @@ export class PanelRenderPipeline {
     void anim.finished.then(cleanup, cleanup);
   }
 
-  private deviceFastStateKey(host: MenuMijiaWindowsApp, device: SmartDevice, span: number): string {
-    let sensorHistoryKey: unknown = null;
-    if (device.kind.kind === "sensor") {
-      const store = sharedSensorHistoryStore();
-      const pts24 = store.points(device.id, "24h");
-      const has7d = store.points(device.id, "7d").some((pt) => pt.isObserved);
-      sensorHistoryKey = [
-        store.connectionScope,
-        has7d,
-        pts24.map((pt) =>
-          pt.isObserved
-            ? [pt.bucketStartMs, pt.temperature, pt.humidity, pt.pm25, pt.illuminance]
-            : null,
-        ),
-      ];
+  private readonly facetStaticSigCache = new WeakMap<FacetControl, string>();
+
+  private fastValueSig(value: unknown): string {
+    if (value === null) return "N";
+    if (value === undefined) return "U";
+    const t = typeof value;
+    if (t === "string") return `s:${value}`;
+    if (t === "number" || t === "boolean") return String(value);
+    if (Array.isArray(value)) {
+      let out = "[";
+      for (let i = 0; i < value.length; i += 1) {
+        if (i > 0) out += ",";
+        out += this.fastValueSig(value[i]);
+      }
+      return out + "]";
     }
-    return JSON.stringify([
-      device,
-      host.deviceFacets[device.id] ?? null,
-      host.waitingDeviceIds.has(device.id),
-      host.dimPreview?.id === device.id ? host.dimPreview.percent : null,
-      span,
-      host.panelSearch.selectedDeviceId === device.id,
-      device.kind.kind === "light" ? [...getUnsupportedLightEffects(host, device.id)].sort() : null,
-      sensorHistoryKey,
-    ]);
+    if (t === "object") {
+      const obj = value as Record<string, unknown>;
+      let out = "{";
+      let first = true;
+      for (const k in obj) {
+        if (!first) out += "|";
+        first = false;
+        out += `${k}=${this.fastValueSig(obj[k])}`;
+      }
+      return out + "}";
+    }
+    return "";
   }
 
-  private captureDeviceStateFastSnapshot(host: MenuMijiaWindowsApp): {
-    readonly chromeKey: string;
-    readonly topologyKey: string;
-    readonly homeSummaryHtml: string;
-    readonly allOffHtml: string;
-    readonly allOffHelper: string;
-    readonly longTailHtml: string;
-    readonly offlineSummary: string;
-    readonly renders: Array<{ readonly device: SmartDevice; readonly span: number; readonly index: number; readonly stateKey: string }>;
-  } | null {
-    if (
+  private fastFacetStaticSig(facet: FacetControl): string {
+    const cached = this.facetStaticSigCache.get(facet);
+    if (cached !== undefined) return cached;
+    const sig = [
+      facet.id,
+      facet.kind,
+      facet.name,
+      facet.title ?? "",
+      facet.serviceName,
+      facet.unit ?? "",
+      facet.scale ?? "",
+      this.fastValueSig(facet.options),
+      this.fastValueSig(facet.range),
+      facet.isWritable ? "1" : "0",
+      facet.writesByDefault ? "1" : "0",
+      facet.isHighValue ? "1" : "0",
+      this.fastValueSig(facet.target),
+      this.fastValueSig(facet.arguments),
+      facet.portionArgumentIndex ?? "",
+      facet.isConfirmedWrite ? "1" : "0",
+    ].join("\x1e");
+    this.facetStaticSigCache.set(facet, sig);
+    return sig;
+  }
+
+  private fastFacetsSig(facets: readonly FacetControl[] | undefined): string {
+    if (!facets || facets.length === 0) return "";
+    let out = "";
+    for (let i = 0; i < facets.length; i += 1) {
+      const f = facets[i]!;
+      if (i > 0) out += "\x1d";
+      out += `${this.fastFacetStaticSig(f)}=${this.fastValueSig(f.value)}:${f.fedToday ?? ""}`;
+    }
+    return out;
+  }
+
+  private fastKindSig(kind: SmartDevice["kind"]): string {
+    switch (kind.kind) {
+      case "light":
+        return `L|${kind.entityId}|${kind.isOn ? 1 : 0}|${kind.brightnessPercent ?? ""}|${kind.colorTempKelvin ?? ""}|${kind.hueDegrees ?? ""}|${kind.minKelvin}|${kind.maxKelvin}|${kind.currentEffect ?? ""}|${kind.availableEffects?.join(",") ?? ""}|${kind.powerWritable === false ? 0 : 1}|${kind.brightnessWritable === false ? 0 : 1}|${kind.colorWritable === false ? 0 : 1}`;
+      case "sensor":
+        return `S|${kind.temperature ?? ""}|${kind.humidity ?? ""}|${kind.battery ?? ""}|${kind.statusText ?? ""}|${kind.alertKind ?? ""}|${kind.safetyObservations ? this.fastValueSig(kind.safetyObservations) : ""}`;
+      case "plug":
+        return `P|${kind.switchEntityId}|${kind.isOn ? 1 : 0}|${kind.powerWatts ?? ""}|${kind.energyKwh ?? ""}|${kind.childLockEntityId ?? ""}|${kind.isChildLocked ? 1 : 0}|${kind.powerWritable === false ? 0 : 1}|${kind.countsInTotalPower === false ? 0 : 1}`;
+      case "climate":
+        return `C|${kind.entityId}|${kind.isOn ? 1 : 0}|${kind.hvacMode}|${kind.availableModes?.join(",") ?? ""}|${kind.targetTemperature}|${kind.currentTemperature ?? ""}|${kind.minTemp}|${kind.maxTemp}|${kind.step}|${kind.fanMode ?? ""}|${kind.availableFanModes?.join(",") ?? ""}|${kind.swingMode ?? ""}|${kind.availableSwingModes?.join(",") ?? ""}|${kind.powerWritable === false ? 0 : 1}|${kind.temperatureWritable === false ? 0 : 1}`;
+      case "fan":
+        return `F|${kind.entityId}|${kind.isOn ? 1 : 0}|${kind.percentage ?? ""}|${kind.presetMode ?? ""}|${kind.availablePresetModes?.join(",") ?? ""}|${kind.isOscillating ?? ""}|${kind.pm25Density ?? ""}|${kind.airQuality ?? ""}|${kind.temperature ?? ""}|${kind.humidity ?? ""}|${kind.filterLifePercent ?? ""}|${kind.powerWritable === false ? 0 : 1}|${kind.speedWritable === false ? 0 : 1}|${kind.swingWritable === false ? 0 : 1}`;
+      default:
+        return this.fastValueSig(kind);
+    }
+  }
+
+  private deviceFastStateKey(host: MenuMijiaWindowsApp, device: SmartDevice, span: number): string {
+    let sensorSig = "";
+    if (device.kind.kind === "sensor") {
+      const store = sharedSensorHistoryStore();
+      sensorSig = `${store.connectionScope}:${store.deviceRevision(device.id)}`;
+    }
+    const unsupported =
+      device.kind.kind === "light" ? getUnsupportedLightEffects(host, device.id) : null;
+    const unsupportedSig =
+      unsupported && unsupported.size > 0 ? [...unsupported].sort().join(",") : "";
+    const dimPct = host.dimPreview?.id === device.id ? host.dimPreview.percent : -1;
+    return [
+      device.id,
+      device.name,
+      device.roomId,
+      device.roomName,
+      device.model,
+      device.isOnline ? "1" : "0",
+      device.sourceBackend ?? "",
+      device.accountId ?? "",
+      device.accountLabel ?? "",
+      device.pinnedBackend ?? "",
+      device.fallbackActive ? "1" : "0",
+      device.fallbackLabel ?? "",
+      device.telemetryStale ? "1" : "0",
+      device.isSharedHome ? "1" : "0",
+      this.fastKindSig(device.kind),
+      this.fastFacetsSig(host.deviceFacets[device.id]),
+      host.waitingDeviceIds.has(device.id) ? "1" : "0",
+      String(dimPct),
+      String(span),
+      host.panelSearch.selectedDeviceId === device.id ? "1" : "0",
+      unsupportedSig,
+      sensorSig,
+    ].join("\x1f");
+  }
+
+  private canUseFastPathBase(host: MenuMijiaWindowsApp): boolean {
+    return !(
       host.isStandaloneSettingsWindow ||
       host.isEditingLayout ||
       host.activeSheet !== "none" ||
@@ -1389,7 +1470,81 @@ export class PanelRenderPipeline {
       this.activeGhostCleanups.size > 0 ||
       this.activeExpanderCleanups.size > 0 ||
       renderClassicUnifiedUpperStack(host) !== ""
-    ) {
+    );
+  }
+
+  private buildFastChromeInfo(host: MenuMijiaWindowsApp): {
+    readonly chromeKey: string;
+    readonly homeSummaryHtml: string;
+    readonly allOffHtml: string;
+    readonly allOffHelper: string;
+  } {
+    const kChips = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
+    const status = resolveConnectionStatus(host);
+    const allOffHtml = host.renderAllOffControl();
+    const allOffHelper = allOffHtml ? host.allOffHelperText() : "";
+    const homeSummaryHtml = renderHomeSummaryRow(host);
+    const quickActionKeys =
+      host.settings.showQuickActionsBar && host.settings.connectionMode !== "demo"
+        ? availableQuickActions(quickActionScopeDevices(host)).map((a) => `${a.id}:${a.tint}:${a.command}:${a.title}`)
+        : null;
+    const chromeKey = JSON.stringify([
+      host.settings.connectionMode,
+      host.effectiveAppearance,
+      host.settings.panelOpacity,
+      host.settings.isCompactGridMode,
+      host.settings.hideOfflineDevices,
+      host.settings.interfaceLanguage,
+      host.settings.showQuickActionsBar,
+      quickActionKeys,
+      host.settings.showHomeSummaryRow,
+      getTemperatureUnit(),
+      host.isEditingLayout,
+      host.classicStatusSummaryParts.isInteractive,
+      host.listCut,
+      readPanelQuickDrawerExpanded(),
+      host.devices.length === 0 ? host.isSyncingCloud : false,
+      host.availableUpdate?.version ?? "",
+      host.settings.miSession !== null,
+      host.isResolvingIntent,
+      host.cloudValuesStale,
+      host.lastMiCloudSyncFailed,
+      host.miSessionExpired,
+      host.connectionDetailsOpen,
+      effectivePanelHomeTitle(host),
+      host.roomOptions.map((r) => `${r.id}:${r.name}`),
+      kChips,
+      showsKindRow(kChips, host.listCut),
+      host.scenes.map((s) => `${s.id}:${s.name}`),
+      host.layout.hiddenDeviceIds ?? null,
+      host.layout.pinnedDeviceIds ?? null,
+      host.layout.aliases,
+      status.tone,
+      status.text,
+      status.action?.kind ?? "",
+      status.action?.label ?? "",
+      Boolean(allOffHtml),
+      Boolean(homeSummaryHtml),
+    ]);
+    return { chromeKey, homeSummaryHtml, allOffHtml, allOffHelper };
+  }
+
+  private captureDeviceStateFastSnapshot(
+    host: MenuMijiaWindowsApp,
+    requireChromeMatch = false,
+  ): {
+    readonly chromeKey: string;
+    readonly topologyKey: string;
+    readonly homeSummaryHtml: string;
+    readonly allOffHtml: string;
+    readonly allOffHelper: string;
+    readonly longTailHtml: string;
+    readonly offlineSummary: string;
+    readonly renders: Array<{ readonly device: SmartDevice; readonly span: number; readonly index: number; readonly stateKey: string }>;
+  } | null {
+    if (!this.canUseFastPathBase(host)) return null;
+    const chrome = this.buildFastChromeInfo(host);
+    if (requireChromeMatch && chrome.chromeKey !== this.lastFastChromeKey) {
       return null;
     }
     const gridModel = buildPanelDeviceGridModel(host);
@@ -1423,63 +1578,191 @@ export class PanelRenderPipeline {
         renders.push({ device, span, index: idx++, stateKey: this.deviceFastStateKey(host, device, span) });
       }
     }
-    const kChips = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
-    const status = resolveConnectionStatus(host);
-    const allOffHtml = host.renderAllOffControl();
-    const allOffHelper = allOffHtml ? host.allOffHelperText() : "";
-    const homeSummaryHtml = renderHomeSummaryRow(host);
-    const quickActionKeys =
-      host.settings.showQuickActionsBar && host.settings.connectionMode !== "demo"
-        ? availableQuickActions(quickActionScopeDevices(host)).map((a) => `${a.id}:${a.tint}:${a.command}:${a.title}`)
-        : null;
-    const chromeKey = JSON.stringify([
-      host.settings.connectionMode,
-      host.effectiveAppearance,
-      host.settings.panelOpacity,
-      host.settings.isCompactGridMode,
-      host.settings.hideOfflineDevices,
-      host.settings.interfaceLanguage,
-      host.settings.showQuickActionsBar,
-      quickActionKeys,
-      host.settings.showHomeSummaryRow,
-      getTemperatureUnit(),
-      host.isEditingLayout,
-      host.classicStatusSummaryParts.isInteractive,
-      host.listCut,
-      readPanelQuickDrawerExpanded(),
-      host.isSyncingCloud,
-      host.availableUpdate?.version ?? "",
-      host.settings.miSession !== null,
-      host.isResolvingIntent,
-      host.cloudValuesStale,
-      host.lastMiCloudSyncFailed,
-      host.miSessionExpired,
-      host.connectionDetailsOpen,
-      effectivePanelHomeTitle(host),
-      host.roomOptions.map((r) => `${r.id}:${r.name}`),
-      kChips,
-      showsKindRow(kChips, host.listCut),
-      host.scenes.map((s) => `${s.id}:${s.name}`),
-      host.layout.hiddenDeviceIds ?? null,
-      host.layout.pinnedDeviceIds ?? null,
-      host.layout.aliases,
-      status.tone,
-      status.text,
-      status.action?.kind ?? "",
-      status.action?.label ?? "",
-      Boolean(allOffHtml),
-      Boolean(homeSummaryHtml),
-    ]);
     return {
-      chromeKey,
+      chromeKey: chrome.chromeKey,
       topologyKey: topoParts.join("|"),
-      homeSummaryHtml,
-      allOffHtml,
-      allOffHelper,
+      homeSummaryHtml: chrome.homeSummaryHtml,
+      allOffHtml: chrome.allOffHtml,
+      allOffHelper: chrome.allOffHelper,
       longTailHtml,
       offlineSummary: gridModel.offlineSummary,
       renders,
     };
+  }
+
+  public patchCloudPresentation(
+    host: MenuMijiaWindowsApp,
+    affectedDeviceIds?: ReadonlySet<string>,
+  ): boolean {
+    if (
+      host.isStandaloneSettingsWindow ||
+      host.isEditingLayout ||
+      host.activeSheet !== "none" ||
+      host.pointerIsDown ||
+      host.draggingId !== null ||
+      host.isRoomBrowseMenuOpen ||
+      Boolean(normalizeSearch(host.panelSearch.query))
+    ) {
+      return false;
+    }
+    syncSensorHistoryHost(host);
+
+    const gridModel = buildPanelDeviceGridModel(host);
+    const desiredHeaders = gridModel.onlineSections.filter((section) => section.title !== null);
+    const domHeaders = Array.from(host.root.querySelectorAll<HTMLElement>(".cc-group-header"));
+    if (domHeaders.length !== desiredHeaders.length) return false;
+    for (const section of desiredHeaders) {
+      const header = domHeaders.find((element) => element.dataset.collapse === section.id);
+      const count = header?.querySelector(".cc-group-count")?.textContent ?? "";
+      if (!header || count !== String(section.devices.length)) return false;
+    }
+
+    const domLongTailBar = host.root.querySelector<HTMLElement>("[data-long-tail-bar]");
+    if (Boolean(domLongTailBar) !== gridModel.showsLongTailBar) return false;
+
+    const domOfflineDrawer = host.root.querySelector<HTMLElement>("[data-offline-drawer]");
+    const wantsOfflineDrawer = gridModel.offlineDevices.length > 0;
+    if (Boolean(domOfflineDrawer) !== wantsOfflineDrawer) return false;
+    if (wantsOfflineDrawer) {
+      const domOfflineToggle = domOfflineDrawer?.querySelector<HTMLElement>("[data-offline-drawer-toggle]");
+      if (
+        !domOfflineToggle ||
+        domOfflineToggle.getAttribute("aria-expanded") !== String(gridModel.isOfflineDrawerExpanded)
+      ) {
+        return false;
+      }
+    }
+
+    const domTileElements = Array.from(
+      host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])"),
+    );
+    const desiredRenders: Array<{ device: SmartDevice; span: number; index: number }> = [];
+    let index = 0;
+    for (const section of gridModel.onlineSections) {
+      const hasActiveSubpage =
+        host.expandedDeviceId !== null && section.devices.some((device) => device.id === host.expandedDeviceId);
+      if (host.layout.collapsed.includes(scopedKey(host.pageKey, section.id)) && !hasActiveSubpage) continue;
+      const spanMap = spans(
+        section.devices,
+        (device) => (host.expandedDeviceId === device.id ? "full" : host.tileSize(device)),
+      );
+      for (const device of section.devices) {
+        desiredRenders.push({
+          device,
+          span: spanMap.get(device.id) ?? 6,
+          index: index++,
+        });
+      }
+    }
+    if (gridModel.isOfflineDrawerExpanded && gridModel.offlineDevices.length > 0) {
+      const offlineSpanMap = spans(gridModel.offlineDevices, (device) => host.tileSize(device));
+      for (const device of gridModel.offlineDevices) {
+        desiredRenders.push({
+          device,
+          span: offlineSpanMap.get(device.id) ?? 6,
+          index: index++,
+        });
+      }
+    }
+
+    if (domTileElements.length !== desiredRenders.length) return false;
+    const externalDomMutated = getDomMorphEpoch() !== this.lastOwnedMorphEpoch;
+    const tilePatches: Array<{ current: HTMLElement; desired: Element; id: string; stateKey: string }> = [];
+    for (let i = 0; i < desiredRenders.length; i += 1) {
+      const entry = desiredRenders[i]!;
+      const current = domTileElements[i]!;
+      if ((current.dataset.tileId ?? "") !== entry.device.id) return false;
+      if (!externalDomMutated && affectedDeviceIds && !affectedDeviceIds.has(entry.device.id)) {
+        continue;
+      }
+      const stateKey = this.deviceFastStateKey(host, entry.device, entry.span);
+      if (!externalDomMutated && this.lastTileStateKeys.get(entry.device.id) === stateKey) {
+        continue;
+      }
+      const desired = parseSingleElement(host.renderDeviceTile(entry.device, entry.span, entry.index));
+      if (!desired || !hasMatchingDomShape(current, desired)) return false;
+      tilePatches.push({ current, desired, id: entry.device.id, stateKey });
+    }
+    for (const patch of tilePatches) {
+      morphMatchingDom(patch.current, patch.desired);
+      this.lastTileStateKeys.set(patch.id, patch.stateKey);
+    }
+
+    if (domLongTailBar && gridModel.showsLongTailBar) {
+      const desiredLongTail = parseSingleElement(
+        renderLongTailBarHtml(gridModel, host.isRoomBrowseMenuOpen, (v) => host.escapeHtml(v)),
+      );
+      if (desiredLongTail && hasMatchingDomShape(domLongTailBar, desiredLongTail)) {
+        morphMatchingDom(domLongTailBar, desiredLongTail);
+      }
+    }
+    if (domOfflineDrawer && wantsOfflineDrawer) {
+      const domOfflineBadge = domOfflineDrawer.querySelector<HTMLElement>(".cc-offline-drawer-badge");
+      const domOfflineSummary = domOfflineDrawer.querySelector<HTMLElement>(".cc-offline-drawer-summary");
+      if (domOfflineSummary && !gridModel.isOfflineDrawerExpanded) {
+        domOfflineSummary.textContent = gridModel.offlineSummary;
+      }
+      if (domOfflineBadge) {
+        domOfflineBadge.textContent = tr3(
+          `${gridModel.offlineDevices.length} 台`,
+          `${gridModel.offlineDevices.length} 台`,
+          `${gridModel.offlineDevices.length}`,
+        );
+      }
+    }
+    if (host.settings.connectionMode === "homeAssistant") {
+      const current = host.root.querySelector<HTMLElement>("#btn-all-off");
+      const allOffHtml = host.renderAllOffControl();
+      const desired = parseSingleElement(allOffHtml);
+      const helperText = host.allOffHelperText();
+      if (current && desired) {
+        morphMatchingDom(current, desired);
+        const stack = current.closest(".cc-all-off-stack");
+        const caption = stack?.querySelector<HTMLElement>(".cc-all-off-caption");
+        if (helperText) {
+          if (caption) {
+            caption.textContent = helperText;
+          } else if (stack) {
+            const span = document.createElement("span");
+            span.className = "cc-all-off-caption";
+            span.textContent = helperText;
+            stack.append(span);
+          }
+        } else {
+          caption?.remove();
+        }
+      } else if (current) {
+        const stack = current.closest(".cc-all-off-stack");
+        if (stack) stack.remove();
+        else current.remove();
+      } else if (desired) {
+        const headerControls = host.root.querySelector(".cc-header-controls");
+        const stack = document.createElement("div");
+        stack.className = "cc-all-off-stack";
+        stack.append(desired);
+        if (helperText) {
+          const span = document.createElement("span");
+          span.className = "cc-all-off-caption";
+          span.textContent = helperText;
+          stack.append(span);
+        }
+        headerControls?.append(stack);
+        host.bindAllOffControl();
+      }
+      this.lastFastAllOffHtml = allOffHtml;
+      this.lastFastAllOffHelper = helperText;
+    }
+
+    const subtitle = host.root.querySelector<HTMLElement>(".cc-subtitle");
+    if (subtitle && !syncStatusSubtitleDom(host, subtitle)) {
+      return false;
+    }
+    host.root
+      .querySelector<HTMLElement>(".cc-home-badge")
+      ?.classList.toggle("is-active", host.activeDeviceCount > 0);
+    const footerOk = patchConnectionStatusFooter(host);
+    this.lastOwnedMorphEpoch = getDomMorphEpoch();
+    return footerOk;
   }
 
   private tryFastPatchDeviceStates(
@@ -1501,8 +1784,8 @@ export class PanelRenderPipeline {
       return false;
     }
     syncSensorHistoryHost(host);
-    const snap = this.captureDeviceStateFastSnapshot(host);
-    if (!snap || snap.chromeKey !== this.lastFastChromeKey || snap.topologyKey !== this.lastFastTopologyKey) {
+    const snap = this.captureDeviceStateFastSnapshot(host, true);
+    if (!snap || snap.topologyKey !== this.lastFastTopologyKey) {
       return false;
     }
     const domTiles = Array.from(
@@ -1596,6 +1879,9 @@ export class PanelRenderPipeline {
     existingPopover
       .querySelector<HTMLElement>(".cc-home-badge")
       ?.classList.toggle("is-active", host.activeDeviceCount > 0);
+    existingPopover
+      .querySelector<HTMLElement>("#btn-refresh")
+      ?.classList.toggle("is-spinning", host.isSyncingCloud);
     syncPanelSelection(host);
 
     const ownerWin = (host.root.ownerDocument?.defaultView ?? window) as Window & typeof globalThis;

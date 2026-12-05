@@ -6,9 +6,8 @@ import { t } from "../core/i18n.js";
 import { MiCloudClient, MiCloudError, MiotSynthesizer, isCloudLoginRefused426Error, isCloudLoginRefused426Reason, normalizeMiCloudRegion, type MiDeviceRecord, type MiRoom, type MiSession, type MiotDeviceSpec } from "../core/miCloudClient.js";
 import { discoverMiHome } from "../core/miCloud/discovery.js";
 import { HAHomeSnapshot, HomeAssistantClient, homeAssistantIdentity, type HAInvoke } from "../core/homeAssistant.js";
-import { adoptPairedDevicePreferences, applyOrder, homeOptions, scopedKey, spans, tr3 } from "./panelPrefs.js";
+import { adoptPairedDevicePreferences, applyOrder, homeOptions, tr3 } from "./panelPrefs.js";
 import { filterByListCut, foldGroupedLights, kindChips, memberGroupOwners, showsKindRow } from "./listCut.js";
-import { hasMatchingDomShape, morphMatchingDom, parseSingleElement } from "./dom.js";
 import { hasPendingMiVaultDeletion } from "./speechGuard.js";
 import { environmentReadingPriority, type HomeBackend, type HomeScene, type SmartDevice } from "../core/models.js";
 import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
@@ -35,15 +34,11 @@ import {
 import { isHostAttachedToActiveWindow, mergeHomeSnapshotRespectingLocks } from "../core/optimisticLock.js";
 import { STALE, type EpochToken, type SyncRunToken } from "./sourceEpoch.js";
 import { getUnsupportedLightEffects } from "./commandDispatch.js";
-import { patchConnectionStatusFooter } from "./connectionStatus.js";
 import { switchLightMarkIds } from "../core/switchLightMarks.js";
 import type { HASnapshotLike } from "../core/doorbell.js";
 import { ingestHostHASnapshotForDoorbell, structuralActivityStackKey } from "./activityStackView.js";
-import { structuralSensorHistoryKey, syncSensorHistoryHost } from "./sensorHistoryView.js";
+import { structuralSensorHistoryKey } from "./sensorHistoryView.js";
 import { availableQuickActions } from "../core/quickActions.js";
-import { normalizeSearch } from "../core/panelSearch.js";
-import { buildPanelDeviceGridModel, renderLongTailBarHtml } from "./panelSplitTiles.js";
-import { syncStatusSubtitleDom } from "./panelView.js";
 import { isWorkstationLocked } from "./transport.js";
 import {
   clearCachedXiaomiTopology,
@@ -719,7 +714,7 @@ export async function refreshDevices(host: MenuMijiaWindowsApp, silent = false, 
     }
   }
 
-const HA_STATE_PUSH_COALESCE_MS = 8;
+const HA_STATE_PUSH_COALESCE_MS = 32;
 
 interface QueuedHaStatePush {
   readonly detail: unknown;
@@ -837,8 +832,19 @@ export function flushHostHaStateChanged(hostRef: object): boolean {
     if (!existingIds.has(dev.id)) affectedDeviceIds.add(dev.id);
   }
 
-  const previousPresentation = cloudPresentationFingerprint(host);
-  const previousStructure = cloudPanelStructureFingerprint(host);
+  const prevDeviceById = new Map<string, SmartDevice>();
+  for (const d of host.devices) prevDeviceById.set(d.id, d);
+  const prevSceneSig = host.scenes.map((s) => `${s.id}:${s.name}`).join("\x1f");
+  const prevEnvCount = host.environmentReadings.length;
+  const prevDeviceCount = host.devices.length;
+  const prevHaConnectionError = host.haConnectionError;
+  const prevActivityStack = structuralActivityStackKey(host);
+  const prevSensorHistory = structuralSensorHistoryKey(host);
+  const prevAffectedSnapshots = new Map<string, { readonly dev: SmartDevice | undefined; readonly facets: unknown }>();
+  for (const id of affectedDeviceIds) {
+    prevAffectedSnapshots.set(id, { dev: prevDeviceById.get(id), facets: host.deviceFacets[id] });
+  }
+
   const merged = mergeHomeSnapshotRespectingLocks(
     host,
     home.devices,
@@ -863,8 +869,53 @@ export function flushHostHaStateChanged(hostRef: object): boolean {
   }
   host.haConnectionError = null;
 
-  if (cloudPresentationFingerprint(host) !== previousPresentation) {
-    if (host.devices.length === 0 || cloudPanelStructureFingerprint(host) !== previousStructure || !patchCloudPresentation(host)) {
+  const nextSceneSig = host.scenes.map((s) => `${s.id}:${s.name}`).join("\x1f");
+  const scenesChanged = nextSceneSig !== prevSceneSig;
+  const activityStackChanged = structuralActivityStackKey(host) !== prevActivityStack;
+  const sensorHistoryChanged = structuralSensorHistoryKey(host) !== prevSensorHistory;
+  const haErrorCleared = prevHaConnectionError !== null;
+  let presentationChanged =
+    host.devices.length !== prevDeviceCount ||
+    scenesChanged ||
+    host.environmentReadings.length !== prevEnvCount ||
+    activityStackChanged ||
+    sensorHistoryChanged ||
+    haErrorCleared;
+  let structureChanged =
+    host.devices.length !== prevDeviceCount ||
+    scenesChanged ||
+    activityStackChanged ||
+    sensorHistoryChanged ||
+    haErrorCleared;
+  if (!presentationChanged || !structureChanged) {
+    for (const dev of host.devices) {
+      if (!affectedDeviceIds.has(dev.id)) continue;
+      const prev = prevAffectedSnapshots.get(dev.id);
+      if (!prev?.dev) {
+        presentationChanged = true;
+        structureChanged = true;
+        break;
+      }
+      if (
+        prev.dev.name !== dev.name ||
+        prev.dev.roomId !== dev.roomId ||
+        prev.dev.roomName !== dev.roomName ||
+        prev.dev.model !== dev.model ||
+        prev.dev.isOnline !== dev.isOnline ||
+        prev.dev.kind.kind !== dev.kind.kind
+      ) {
+        presentationChanged = true;
+        structureChanged = true;
+        break;
+      }
+      if (prev.dev !== dev || prev.facets !== host.deviceFacets[dev.id]) {
+        presentationChanged = true;
+      }
+    }
+  }
+
+  if (presentationChanged) {
+    if (host.devices.length === 0 || structureChanged || !patchCloudPresentation(host, affectedDeviceIds)) {
       host.queueBackgroundRender();
     }
   }
@@ -1183,164 +1234,12 @@ export function cloudPanelStructureFingerprint(host: MenuMijiaWindowsApp): strin
     });
   }
 
-export function patchCloudPresentation(host: MenuMijiaWindowsApp): boolean {
-    if (
-      host.isEditingLayout ||
-      host.activeSheet !== "none" ||
-      host.pointerIsDown ||
-      host.draggingId !== null ||
-      host.isRoomBrowseMenuOpen ||
-      Boolean(normalizeSearch(host.panelSearch.query))
-    ) {
-      return false;
-    }
-    syncSensorHistoryHost(host);
-
-    const gridModel = buildPanelDeviceGridModel(host);
-    const desiredHeaders = gridModel.onlineSections.filter((section) => section.title !== null);
-    const domHeaders = Array.from(host.root.querySelectorAll<HTMLElement>(".cc-group-header"));
-    if (domHeaders.length !== desiredHeaders.length) return false;
-    for (const section of desiredHeaders) {
-      const header = domHeaders.find((element) => element.dataset.collapse === section.id);
-      const count = header?.querySelector(".cc-group-count")?.textContent ?? "";
-      if (!header || count !== String(section.devices.length)) return false;
-    }
-
-    const domLongTailBar = host.root.querySelector<HTMLElement>("[data-long-tail-bar]");
-    if (Boolean(domLongTailBar) !== gridModel.showsLongTailBar) return false;
-
-    const domOfflineDrawer = host.root.querySelector<HTMLElement>("[data-offline-drawer]");
-    const wantsOfflineDrawer = gridModel.offlineDevices.length > 0;
-    if (Boolean(domOfflineDrawer) !== wantsOfflineDrawer) return false;
-    if (wantsOfflineDrawer) {
-      const domOfflineToggle = domOfflineDrawer?.querySelector<HTMLElement>("[data-offline-drawer-toggle]");
-      if (
-        !domOfflineToggle ||
-        domOfflineToggle.getAttribute("aria-expanded") !== String(gridModel.isOfflineDrawerExpanded)
-      ) {
-        return false;
-      }
-    }
-
-    const domTileElements = Array.from(
-      host.root.querySelectorAll<HTMLElement>("[data-tile-id]:not([data-exit-ghost])"),
-    );
-    const desiredRenders: Array<{ device: SmartDevice; span: number; index: number }> = [];
-    let index = 0;
-    for (const section of gridModel.onlineSections) {
-      const hasActiveSubpage =
-        host.expandedDeviceId !== null && section.devices.some((device) => device.id === host.expandedDeviceId);
-      if (host.layout.collapsed.includes(scopedKey(host.pageKey, section.id)) && !hasActiveSubpage) continue;
-      const spanMap = spans(
-        section.devices,
-        (device) => (host.expandedDeviceId === device.id ? "full" : host.tileSize(device)),
-      );
-      for (const device of section.devices) {
-        desiredRenders.push({
-          device,
-          span: spanMap.get(device.id) ?? 6,
-          index: index++,
-        });
-      }
-    }
-    if (gridModel.isOfflineDrawerExpanded && gridModel.offlineDevices.length > 0) {
-      const offlineSpanMap = spans(gridModel.offlineDevices, (device) => host.tileSize(device));
-      for (const device of gridModel.offlineDevices) {
-        desiredRenders.push({
-          device,
-          span: offlineSpanMap.get(device.id) ?? 6,
-          index: index++,
-        });
-      }
-    }
-
-    if (domTileElements.length !== desiredRenders.length) return false;
-    const tilePatches: Array<{ current: HTMLElement; desired: Element }> = [];
-    for (let i = 0; i < desiredRenders.length; i += 1) {
-      const entry = desiredRenders[i]!;
-      const current = domTileElements[i]!;
-      if ((current.dataset.tileId ?? "") !== entry.device.id) return false;
-      const desired = parseSingleElement(
-        host.renderDeviceTile(entry.device, entry.span, entry.index),
-      );
-      if (!desired || !hasMatchingDomShape(current, desired)) return false;
-      tilePatches.push({ current, desired });
-    }
-    for (const patch of tilePatches) morphMatchingDom(patch.current, patch.desired);
-
-    if (domLongTailBar && gridModel.showsLongTailBar) {
-      const desiredLongTail = parseSingleElement(
-        renderLongTailBarHtml(gridModel, host.isRoomBrowseMenuOpen, (v) => host.escapeHtml(v)),
-      );
-      if (desiredLongTail && hasMatchingDomShape(domLongTailBar, desiredLongTail)) {
-        morphMatchingDom(domLongTailBar, desiredLongTail);
-      }
-    }
-    if (domOfflineDrawer && wantsOfflineDrawer) {
-      const domOfflineBadge = domOfflineDrawer.querySelector<HTMLElement>(".cc-offline-drawer-badge");
-      const domOfflineSummary = domOfflineDrawer.querySelector<HTMLElement>(".cc-offline-drawer-summary");
-      if (domOfflineSummary && !gridModel.isOfflineDrawerExpanded) {
-        domOfflineSummary.textContent = gridModel.offlineSummary;
-      }
-      if (domOfflineBadge) {
-        domOfflineBadge.textContent = tr3(
-          `${gridModel.offlineDevices.length} 台`,
-          `${gridModel.offlineDevices.length} 台`,
-          `${gridModel.offlineDevices.length}`,
-        );
-      }
-    }
-    if (host.settings.connectionMode === "homeAssistant") {
-      const current = host.root.querySelector<HTMLElement>("#btn-all-off");
-      const desired = parseSingleElement(host.renderAllOffControl());
-      const helperText = host.allOffHelperText();
-      if (current && desired) {
-        morphMatchingDom(current, desired);
-        const stack = current.closest(".cc-all-off-stack");
-        const caption = stack?.querySelector<HTMLElement>(".cc-all-off-caption");
-        if (helperText) {
-          if (caption) {
-            caption.textContent = helperText;
-          } else if (stack) {
-            const span = document.createElement("span");
-            span.className = "cc-all-off-caption";
-            span.textContent = helperText;
-            stack.append(span);
-          }
-        } else {
-          caption?.remove();
-        }
-      } else if (current) {
-        const stack = current.closest(".cc-all-off-stack");
-        if (stack) stack.remove();
-        else current.remove();
-      } else if (desired) {
-        const headerControls = host.root.querySelector(".cc-header-controls");
-        const stack = document.createElement("div");
-        stack.className = "cc-all-off-stack";
-        stack.append(desired);
-        if (helperText) {
-          const span = document.createElement("span");
-          span.className = "cc-all-off-caption";
-          span.textContent = helperText;
-          stack.append(span);
-        }
-        headerControls?.append(stack);
-        host.bindAllOffControl();
-      }
-    }
-
-    const subtitle = host.root.querySelector<HTMLElement>(".cc-subtitle");
-    if (subtitle && !syncStatusSubtitleDom(host, subtitle)) {
-      return false;
-    }
-    host.root
-      .querySelector<HTMLElement>(".cc-home-badge")
-      ?.classList.toggle("is-active", host.activeDeviceCount > 0);
-    // The footer (trigger, recovery action, detail card) always re-derives from one owner; a silent refresh must
-    // never write an older label back over the plain-language state (#280 review).
-    return patchConnectionStatusFooter(host);
-  }
+export function patchCloudPresentation(
+  host: MenuMijiaWindowsApp,
+  affectedDeviceIds?: ReadonlySet<string>,
+): boolean {
+  return host.pipeline.patchCloudPresentation(host, affectedDeviceIds);
+}
 
   export function filterBySelectedHome<D extends { readonly did: string; readonly splitParentDid?: string | null }, R extends { readonly homeId?: string; readonly dids: readonly string[] }>(
     host: MenuMijiaWindowsApp,
