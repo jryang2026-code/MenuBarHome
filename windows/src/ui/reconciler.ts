@@ -1,7 +1,7 @@
 import { resolveLanguage, tr3, type LanguagePreference } from "../core/i18n.js";
 import type { FacetControl, SmartDevice } from "../core/models.js";
 import { availableQuickActions } from "../core/quickActions.js";
-import { sharedSensorHistoryStore } from "../core/sensorHistory.js";
+import { sharedSensorHistoryStore, startOfLocalDayMs, startOfLocalHourMs } from "../core/sensorHistory.js";
 import { getTemperatureUnit } from "../core/temperature.js";
 import { normalizeSearch } from "../core/panelSearch.js";
 import { getDomMorphEpoch, hasMatchingDomShape, inputKeepsDraft, morphMatchingDom, parseSingleElement, syncSvgElement } from "./dom.js";
@@ -979,6 +979,7 @@ export class PanelRenderPipeline {
   private lastFastHomeSummaryHtml: string | null = null;
   private lastFastAllOffHtml: string | null = null;
   private lastFastAllOffHelper: string | null = null;
+  private lastSensorWindowAnchor: string | null = null;
   private lastOwnedMorphEpoch = -1;
 
   public recordTriggerOrigin(trigger: Element | DOMRect | null | undefined): void {
@@ -1407,11 +1408,21 @@ export class PanelRenderPipeline {
     }
   }
 
-  private deviceFastStateKey(host: MenuMijiaWindowsApp, device: SmartDevice, span: number): string {
+  private currentSensorWindowAnchor(): string {
+    const nowMs = Date.now();
+    return `${startOfLocalHourMs(nowMs)}:${startOfLocalDayMs(nowMs)}`;
+  }
+
+  private deviceFastStateKey(
+    host: MenuMijiaWindowsApp,
+    device: SmartDevice,
+    span: number,
+    sensorWindowAnchor = this.currentSensorWindowAnchor(),
+  ): string {
     let sensorSig = "";
     if (device.kind.kind === "sensor") {
       const store = sharedSensorHistoryStore();
-      sensorSig = `${store.connectionScope}:${store.deviceRevision(device.id)}`;
+      sensorSig = `${store.connectionScope}:${store.deviceRevision(device.id)}:${sensorWindowAnchor}`;
     }
     const unsupported =
       device.kind.kind === "light" ? getUnsupportedLightEffects(host, device.id) : null;
@@ -1540,6 +1551,7 @@ export class PanelRenderPipeline {
     readonly allOffHelper: string;
     readonly longTailHtml: string;
     readonly offlineSummary: string;
+    readonly sensorWindowAnchor: string;
     readonly renders: Array<{ readonly device: SmartDevice; readonly span: number; readonly index: number; readonly stateKey: string }>;
   } | null {
     if (!this.canUseFastPathBase(host)) return null;
@@ -1547,6 +1559,7 @@ export class PanelRenderPipeline {
     if (requireChromeMatch && chrome.chromeKey !== this.lastFastChromeKey) {
       return null;
     }
+    const sensorWindowAnchor = this.currentSensorWindowAnchor();
     const gridModel = buildPanelDeviceGridModel(host);
     const longTailHtml = gridModel.showsLongTailBar
       ? renderLongTailBarHtml(gridModel, host.isRoomBrowseMenuOpen, (v) => host.escapeHtml(v))
@@ -1567,7 +1580,7 @@ export class PanelRenderPipeline {
       for (const device of section.devices) {
         const span = spanMap.get(device.id) ?? 6;
         topoParts.push(`${device.id}@${span}`);
-        renders.push({ device, span, index: idx++, stateKey: this.deviceFastStateKey(host, device, span) });
+        renders.push({ device, span, index: idx++, stateKey: this.deviceFastStateKey(host, device, span, sensorWindowAnchor) });
       }
     }
     if (gridModel.isOfflineDrawerExpanded && gridModel.offlineDevices.length > 0) {
@@ -1575,7 +1588,7 @@ export class PanelRenderPipeline {
       for (const device of gridModel.offlineDevices) {
         const span = offlineSpanMap.get(device.id) ?? 6;
         topoParts.push(`off:${device.id}@${span}`);
-        renders.push({ device, span, index: idx++, stateKey: this.deviceFastStateKey(host, device, span) });
+        renders.push({ device, span, index: idx++, stateKey: this.deviceFastStateKey(host, device, span, sensorWindowAnchor) });
       }
     }
     return {
@@ -1586,6 +1599,7 @@ export class PanelRenderPipeline {
       allOffHelper: chrome.allOffHelper,
       longTailHtml,
       offlineSummary: gridModel.offlineSummary,
+      sensorWindowAnchor,
       renders,
     };
   }
@@ -1667,15 +1681,22 @@ export class PanelRenderPipeline {
 
     if (domTileElements.length !== desiredRenders.length) return false;
     const externalDomMutated = getDomMorphEpoch() !== this.lastOwnedMorphEpoch;
+    const sensorWindowAnchor = this.currentSensorWindowAnchor();
+    const sensorWindowRolled = this.lastSensorWindowAnchor !== sensorWindowAnchor;
     const tilePatches: Array<{ current: HTMLElement; desired: Element; id: string; stateKey: string }> = [];
     for (let i = 0; i < desiredRenders.length; i += 1) {
       const entry = desiredRenders[i]!;
       const current = domTileElements[i]!;
       if ((current.dataset.tileId ?? "") !== entry.device.id) return false;
-      if (!externalDomMutated && affectedDeviceIds && !affectedDeviceIds.has(entry.device.id)) {
+      if (
+        !externalDomMutated &&
+        affectedDeviceIds &&
+        !affectedDeviceIds.has(entry.device.id) &&
+        !(sensorWindowRolled && entry.device.kind.kind === "sensor")
+      ) {
         continue;
       }
-      const stateKey = this.deviceFastStateKey(host, entry.device, entry.span);
+      const stateKey = this.deviceFastStateKey(host, entry.device, entry.span, sensorWindowAnchor);
       if (!externalDomMutated && this.lastTileStateKeys.get(entry.device.id) === stateKey) {
         continue;
       }
@@ -1761,6 +1782,7 @@ export class PanelRenderPipeline {
       .querySelector<HTMLElement>(".cc-home-badge")
       ?.classList.toggle("is-active", host.activeDeviceCount > 0);
     const footerOk = patchConnectionStatusFooter(host);
+    this.lastSensorWindowAnchor = sensorWindowAnchor;
     this.lastOwnedMorphEpoch = getDomMorphEpoch();
     return footerOk;
   }
@@ -1895,6 +1917,7 @@ export class PanelRenderPipeline {
         });
     }
 
+    this.lastSensorWindowAnchor = snap.sensorWindowAnchor;
     this.lastOwnedMorphEpoch = getDomMorphEpoch();
     host.pendingCloudRender = false;
     host.poppedDeviceId = null;
@@ -1912,6 +1935,7 @@ export class PanelRenderPipeline {
       this.lastFastHomeSummaryHtml = null;
       this.lastFastAllOffHtml = null;
       this.lastFastAllOffHelper = null;
+      this.lastSensorWindowAnchor = this.currentSensorWindowAnchor();
       return;
     }
     this.lastFastChromeKey = snap.chromeKey;
@@ -1919,6 +1943,7 @@ export class PanelRenderPipeline {
     this.lastFastHomeSummaryHtml = snap.homeSummaryHtml;
     this.lastFastAllOffHtml = snap.allOffHtml;
     this.lastFastAllOffHelper = snap.allOffHelper;
+    this.lastSensorWindowAnchor = snap.sensorWindowAnchor;
     this.lastTileStateKeys.clear();
     for (const entry of snap.renders) {
       this.lastTileStateKeys.set(entry.device.id, entry.stateKey);

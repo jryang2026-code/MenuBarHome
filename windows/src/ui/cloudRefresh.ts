@@ -803,6 +803,17 @@ function extractEntityIdFromStateChange(detail: unknown): string | null {
   return null;
 }
 
+function quickActionsFingerprint(host: MenuMijiaWindowsApp): string {
+  if (!host.settings.showQuickActionsBar || host.settings.connectionMode === "demo") {
+    return "";
+  }
+  return availableQuickActions(
+    foldGrouped(host, filterByListCut(host.devices, host.listCut, false, { layout: host.layout })),
+  )
+    .map((action) => `${action.id}:${action.tint}:${action.command}:${action.title}`)
+    .join("|");
+}
+
 export function flushHostHaStateChanged(hostRef: object): boolean {
   const state = hostHaLivePushStates.get(hostRef);
   if (!state) return false;
@@ -835,6 +846,7 @@ export function flushHostHaStateChanged(hostRef: object): boolean {
   const prevDeviceById = new Map<string, SmartDevice>();
   for (const d of host.devices) prevDeviceById.set(d.id, d);
   const prevSceneSig = host.scenes.map((s) => `${s.id}:${s.name}`).join("\x1f");
+  const prevQuickActions = quickActionsFingerprint(host);
   const prevEnvCount = host.environmentReadings.length;
   const prevDeviceCount = host.devices.length;
   const prevHaConnectionError = host.haConnectionError;
@@ -871,12 +883,14 @@ export function flushHostHaStateChanged(hostRef: object): boolean {
 
   const nextSceneSig = host.scenes.map((s) => `${s.id}:${s.name}`).join("\x1f");
   const scenesChanged = nextSceneSig !== prevSceneSig;
+  const quickActionsChanged = quickActionsFingerprint(host) !== prevQuickActions;
   const activityStackChanged = structuralActivityStackKey(host) !== prevActivityStack;
   const sensorHistoryChanged = structuralSensorHistoryKey(host) !== prevSensorHistory;
   const haErrorCleared = prevHaConnectionError !== null;
   let presentationChanged =
     host.devices.length !== prevDeviceCount ||
     scenesChanged ||
+    quickActionsChanged ||
     host.environmentReadings.length !== prevEnvCount ||
     activityStackChanged ||
     sensorHistoryChanged ||
@@ -884,6 +898,7 @@ export function flushHostHaStateChanged(hostRef: object): boolean {
   let structureChanged =
     host.devices.length !== prevDeviceCount ||
     scenesChanged ||
+    quickActionsChanged ||
     activityStackChanged ||
     sensorHistoryChanged ||
     haErrorCleared;

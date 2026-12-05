@@ -7,7 +7,7 @@ import { pinyin } from "../src/core/pinyin.js";
 import { SensorHistoryStore, sharedSensorHistoryStore } from "../src/core/sensorHistory.js";
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
-import { patchCloudPresentation } from "../src/ui/cloudRefresh.js";
+import { handleHostHaStateChangedEvent, patchCloudPresentation } from "../src/ui/cloudRefresh.js";
 import { syncSvgElement } from "../src/ui/dom.js";
 import { syncSlidingTabIndicators } from "../src/ui/reconciler.js";
 
@@ -282,6 +282,117 @@ describe("DOM Reconciler Fast-Path & Sliding Tab Indicator Cache", () => {
     desiredChanged.innerHTML = '<path d="M2 2 L8 8" stroke="currentColor"></path>';
     syncSvgElement(current, desiredChanged);
     assert.equal(current.querySelector("path")?.getAttribute("d"), "M2 2 L8 8");
+  });
+
+  it("invalidates sensor tile fast-path key across local hour boundaries without new samples", () => {
+    const realNow = Date.now;
+    let fakeNow = Date.UTC(2026, 5, 10, 12, 30, 0);
+    Date.now = () => fakeNow;
+    try {
+      app = new MenuMijiaWindowsApp(element("#app"));
+      app.isLongTailExpanded = true;
+      app.render();
+      const sensor = app.devices.find(
+        (d) =>
+          d.isOnline &&
+          d.kind.kind === "sensor" &&
+          d.kind.temperature !== null &&
+          document.querySelector(`[data-tile-id="${d.id}"]`),
+      );
+      assert.ok(sensor);
+      const store = sharedSensorHistoryStore();
+      store.clear();
+      store.mergeCloudSamples(sensor.id, "24h", [
+        { timestamp: fakeNow - 23 * 3600_000, temperature: 39.4 },
+        { timestamp: fakeNow - 2 * 3600_000, temperature: 22.0 },
+      ], fakeNow);
+      app.render();
+      const selector = `[data-tile-id="${sensor.id}"] [data-sparkline-metric="temperature"] .cc-sensor-sparkline-range`;
+      assert.ok((element<HTMLElement>(selector).textContent ?? "").includes("39.4"));
+
+      // Advance past the local hour boundary with no new sensor samples: the 23h-old 39.4°C bucket expires.
+      fakeNow += 3600_000;
+      app.render();
+      const rangeAfterRoll = element<HTMLElement>(selector).textContent ?? "";
+      assert.equal(
+        rangeAfterRoll.includes("39.4"),
+        false,
+        `expected expired 23h-old reading to drop after hour rollover, got: ${rangeAfterRoll}`,
+      );
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("triggers a structural re-render when HA state_changed adds color_temp quick-action availability", async () => {
+    const rawSnapshot = {
+      areas: [{ area_id: "living", name: "客厅" }],
+      devices: [{ id: "dev_light", name: "客厅吸顶灯", area_id: "living", model: "yeelink.light.ceiling1" }],
+      entities: [{ entity_id: "light.living", device_id: "dev_light", area_id: "living" }],
+      states: [
+        {
+          entity_id: "light.living",
+          state: "on",
+          attributes: {
+            friendly_name: "客厅吸顶灯",
+            brightness: 180,
+            supported_color_modes: ["brightness"],
+          },
+        },
+      ],
+    };
+    localStorage.setItem(
+      "menumijia.windows.settings.v2",
+      JSON.stringify({
+        connectionMode: "homeAssistant",
+        haBaseURL: "http://127.0.0.1:8123",
+        haToken: "tok",
+        hasCompletedOnboarding: true,
+        showQuickActionsBar: true,
+      }),
+    );
+    app = new MenuMijiaWindowsApp(element("#app"));
+    await app.initialCredentialsReady;
+    app.settings.haBaseURL = "http://127.0.0.1:8123";
+    app.settings.haToken = "tok";
+    app.settings.showQuickActionsBar = true;
+    app.haInvokeOverride = async <T>() => rawSnapshot as T;
+    await app.refreshHADevices(true);
+    app.render();
+    assert.equal(Boolean(document.querySelector('[data-scene-cmd="quick:softNightLight"]')), false);
+
+    let queuedFullRender = 0;
+    const origQueue = app.queueBackgroundRender.bind(app);
+    app.queueBackgroundRender = () => {
+      queuedFullRender += 1;
+      origQueue();
+    };
+
+    assert.equal(
+      handleHostHaStateChangedEvent(
+        app,
+        {
+          entity_id: "light.living",
+          new_state: {
+            entity_id: "light.living",
+            state: "on",
+            attributes: {
+              friendly_name: "客厅吸顶灯",
+              brightness: 180,
+              color_temp_kelvin: 4000,
+              min_color_temp_kelvin: 2700,
+              max_color_temp_kelvin: 6500,
+              supported_color_modes: ["color_temp"],
+            },
+          },
+        },
+        { coalesceMs: 0 },
+      ),
+      true,
+    );
+    assert.equal(queuedFullRender, 1);
+    app.render();
+    assert.equal(Boolean(document.querySelector('[data-scene-cmd="quick:softNightLight"]')), true);
   });
 });
 
