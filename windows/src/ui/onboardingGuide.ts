@@ -12,7 +12,6 @@ import {
 } from "../core/miCloudClient.js";
 import { ALL_OFF_HOLD_MS, SF_ICONS, UNDO_BANNER_MULTI_DEVICE_THRESHOLD, UNDO_BANNER_SECONDS, UNDO_BANNER_SECONDS_MULTI } from "./appConstants.js";
 import type { ConnectionMode, QrLoginPhase } from "./appTypes.js";
-import { demoDevices, demoScenes } from "./demo.js";
 import { isPlainHttpRemoteEndpoint, normalizeHaEndpoint } from "./haEndpoint.js";
 import {
   cancelHomeAssistantDiscovery,
@@ -22,14 +21,8 @@ import {
   resolveHaDiscoveryOutcome,
   type HaDiscoveredInstance,
 } from "./haDiscovery.js";
-import {
-  haCacheIfEnabled,
-  isHostHaEnabled,
-  setHostDualSourceEnabled,
-  type DualSourceInspectableHost,
-  type DualSourceMutableHost,
-} from "./cloudRefresh.js";
-import type { SettingsEventsHost } from "./settingsEvents.js";
+import { setHostDualSourceEnabled, type DualSourceMutableHost } from "./cloudRefresh.js";
+import { applyHostConnectionModeSwitch, applyLaunchAtLoginToggle, type SettingsEventsHost } from "./settingsEvents.js";
 import { switchSource } from "./sourceSwitch.js";
 import { invokeTauriVoid } from "./transport.js";
 
@@ -235,9 +228,6 @@ function switchConnectionModeInOnboarding(
   host: OnboardingRenderViewHost,
   mode: ConnectionMode,
 ): void {
-  if (host.cameraLive.activeLiveCameraId !== null) {
-    host.cameraLive.closeCameraLiveView();
-  }
   if (mode === "demo" && host.settings.connectionMode !== "demo") {
     const prev = host.settings.connectionMode;
     if ((prev === "xiaomiCloud" && hasConnectedMi(host)) || (prev === "homeAssistant" && hasConnectedHA(host))) {
@@ -246,37 +236,7 @@ function switchConnectionModeInOnboarding(
   } else if (mode !== "demo") {
     host.settings.preDemoConnectionMode = null;
   }
-  switchSource(host, "onboarding-connection-mode");
-  host.environmentReadings = [];
-  host.homes = [];
-  host.groupOwnerByMemberDid = new Map();
-  host.deviceFacets = {};
-  host.clearPendingHighRisk();
-  host.replyBanner = null;
-  host.settings.connectionMode = mode;
-  if (mode !== "xiaomiCloud") host.cloudValuesStale = false;
-  host.selectRoom(null);
-  if (mode === "demo") {
-    host.devices = demoDevices();
-    host.scenes = demoScenes();
-  } else if (mode === "xiaomiCloud") {
-    host.devices = structuredClone(host.settings.cachedXiaomiDevices);
-    host.scenes = [];
-    if (host.settings.miSession) {
-      void host.refreshDevices(false);
-    }
-  } else if (mode === "homeAssistant") {
-    const inspectable = host as unknown as DualSourceInspectableHost & { readonly settings: typeof host.settings };
-    const cache = haCacheIfEnabled(inspectable, { requireIdentityMatch: true });
-    host.devices = cache ? structuredClone(cache.home.devices) : [];
-    host.scenes = cache ? structuredClone(cache.home.scenes) : [];
-    host.environmentReadings = cache ? structuredClone(cache.home.environmentReadings) : [];
-    host.deviceFacets = cache ? structuredClone(cache.home.deviceFacets ?? {}) : {};
-    if (isHostHaEnabled(inspectable) && hasConnectedHA(host)) {
-      void host.refreshHADevices(false);
-    }
-  }
-  host.saveSettings();
+  applyHostConnectionModeSwitch(host, mode, "onboarding-connection-mode");
 }
 
 /** Leaves demo mode: restores prior real platform if one was connected, else opens onboarding platform picker. */
@@ -654,56 +614,16 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
       </div>
 
       <div class="cc-field" data-onboarding-step="1">
-        <div
-          class="cc-onboarding-cards"
-          role="radiogroup"
-          aria-label="${esc(t("你家用哪个平台管理智能设备？"))}"
-          data-onboarding-mode-group
-        >
-          <button
-            type="button"
-            role="radio"
-            class="cc-onboarding-card ${session.selectedMode === "xiaomiCloud" ? "is-active" : ""}"
-            data-onboarding-card="xiaomiCloud"
-            data-onboarding-mode="xiaomiCloud"
-            aria-checked="${session.selectedMode === "xiaomiCloud"}"
-            tabindex="${session.selectedMode === "xiaomiCloud" || session.selectedMode === null ? "0" : "-1"}"
-          >
-            <span class="cc-onboarding-card-title">
-              <span>${esc(t("米家"))}</span>
-              ${miConnected ? `<span class="cc-inline-pill">${esc(t("已连接"))}</span>` : ""}
-            </span>
-            <span class="cc-onboarding-card-desc">${esc(t("手机米家 App 扫码直连，支持多账号与局域网优先"))}</span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            class="cc-onboarding-card ${session.selectedMode === "homeAssistant" ? "is-active" : ""}"
-            data-onboarding-card="homeAssistant"
-            data-onboarding-mode="homeAssistant"
-            aria-checked="${session.selectedMode === "homeAssistant"}"
-            tabindex="${session.selectedMode === "homeAssistant" ? "0" : "-1"}"
-          >
-            <span class="cc-onboarding-card-title">
-              <span>Home Assistant</span>
-              ${haConnected ? `<span class="cc-inline-pill">${esc(t("已连接"))}</span>` : ""}
-            </span>
-            <span class="cc-onboarding-card-desc">${esc(t("局域网本地连接，适合自建家庭服务器"))}</span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            class="cc-onboarding-card ${session.selectedMode === "demo" ? "is-active" : ""}"
-            data-onboarding-card="demo"
-            data-onboarding-mode="demo"
-            aria-checked="${session.selectedMode === "demo"}"
-            tabindex="${session.selectedMode === "demo" ? "0" : "-1"}"
-          >
-            <span class="cc-onboarding-card-title">
-              <span>${esc(t("先逛逛（不连接设备）"))}</span>
-            </span>
-            <span class="cc-onboarding-card-desc">${esc(t("离线示例家庭，零网络请求，随时可连接真实平台"))}</span>
-          </button>
+        <div class="cc-onboarding-cards" role="radiogroup" aria-label="${esc(t("你家用哪个平台管理智能设备？"))}" data-onboarding-mode-group>
+          ${([
+            ["xiaomiCloud", t("米家"), miConnected, t("手机米家 App 扫码直连，支持多账号与局域网优先")],
+            ["homeAssistant", "Home Assistant", haConnected, t("局域网本地连接，适合自建家庭服务器")],
+            ["demo", t("先逛逛（不连接设备）"), false, t("离线示例家庭，零网络请求，随时可连接真实平台")],
+          ] as const).map(([mode, title, connected, desc]) => {
+            const active = session.selectedMode === mode;
+            const tabIndex = active || (mode === "xiaomiCloud" && session.selectedMode === null) ? "0" : "-1";
+            return `<button type="button" role="radio" class="cc-onboarding-card ${active ? "is-active" : ""}" data-onboarding-card="${mode}" data-onboarding-mode="${mode}" aria-checked="${active}" tabindex="${tabIndex}"><span class="cc-onboarding-card-title"><span>${esc(title)}</span>${connected ? `<span class="cc-inline-pill">${esc(t("已连接"))}</span>` : ""}</span><span class="cc-onboarding-card-desc">${esc(desc)}</span></button>`;
+          }).join("")}
         </div>
         ${
           secondPlatformTarget
@@ -872,40 +792,17 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
     const capturedToken = host.sourceEpoch.capture();
     host.render();
     announceGuideStatus(host, t("正在查找…"));
+    const applyOutcome = (results: readonly HaDiscoveredInstance[], status: { text: string; isError: boolean }) => {
+      if (onboardingSessionByHost.get(host) !== session || host.activeSheet !== "onboarding" || session.selectedMode !== "homeAssistant" || session.haDiscoverGeneration !== gen || !capturedToken.isCurrent()) return;
+      session.haDiscovering = false;
+      session.haDiscovered = results;
+      session.haDiscoverStatus = status;
+      host.render();
+      announceGuideStatus(host, status.text);
+    };
     void discoverHomeAssistantOnLan()
-      .then((found) => {
-        if (
-          onboardingSessionByHost.get(host) !== session ||
-          host.activeSheet !== "onboarding" ||
-          session.selectedMode !== "homeAssistant" ||
-          session.haDiscoverGeneration !== gen ||
-          !capturedToken.isCurrent()
-        ) {
-          return;
-        }
-        session.haDiscovering = false;
-        const outcome = resolveHaDiscoveryOutcome(found);
-        session.haDiscovered = outcome.results;
-        session.haDiscoverStatus = outcome.status;
-        host.render();
-        announceGuideStatus(host, outcome.status.text);
-      })
-      .catch(() => {
-        if (
-          onboardingSessionByHost.get(host) !== session ||
-          host.activeSheet !== "onboarding" ||
-          session.selectedMode !== "homeAssistant" ||
-          session.haDiscoverGeneration !== gen ||
-          !capturedToken.isCurrent()
-        ) {
-          return;
-        }
-        session.haDiscovering = false;
-        session.haDiscovered = [];
-        session.haDiscoverStatus = haDiscoveryFailureStatus();
-        host.render();
-        announceGuideStatus(host, session.haDiscoverStatus.text);
-      });
+      .then((found) => { const outcome = resolveHaDiscoveryOutcome(found); applyOutcome(outcome.results, outcome.status); })
+      .catch(() => applyOutcome([], haDiscoveryFailureStatus()));
   });
 
   sheet.querySelectorAll<HTMLButtonElement>("[data-onboarding-ha-candidate]").forEach((btn) => {
@@ -1020,26 +917,7 @@ export function mountOnboardingGuide(host: OnboardingRenderViewHost): void {
   });
 
   sheet.querySelector<HTMLInputElement>("#onboarding-launch-at-login")?.addEventListener("change", (event) => {
-    const enabled = (event.target as HTMLInputElement).checked;
-    host.settings.launchAtLogin = enabled;
-    host.saveSettings();
-    const invoke = window.__TAURI_INTERNALS__?.invoke;
-    if (!invoke) {
-      host.render();
-      return;
-    }
-    void invoke("set_launch_at_login", { enabled })
-      .then(() => host.render())
-      .catch(() => {
-        host.settings.launchAtLogin = !enabled;
-        host.saveSettings();
-        host.replyBanner = {
-          text: t("无法修改开机自启设置，请检查系统权限后重试"),
-          source: t("控制失败"),
-          isError: true,
-        };
-        host.render();
-      });
+    applyLaunchAtLoginToggle(host, (event.target as HTMLInputElement).checked);
   });
 
   sheet.querySelector("#btn-onboarding-change-hotkey")?.addEventListener("click", () => {

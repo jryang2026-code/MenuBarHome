@@ -521,197 +521,84 @@ function renderGeneralHiddenDevicesRestore(ctx: SettingsViewContext): string {
     </div>`;
 }
 
+function renderSettingsSection(key: string, title: string, body: string): string {
+  return `<section class="cc-settings-group" data-general-section="${key}"><div class="cc-group-title cc-settings-section-caption">${title}</div><div class="cc-settings-group-card">${body}</div></section>`;
+}
+
+function renderSettingsCheckbox(anchor: string, id: string, label: string, checked: boolean): string {
+  return `<div class="cc-field cc-field-row" data-settings-anchor="${anchor}"><label for="${id}">${label}</label><input id="${id}" type="checkbox" ${checked ? "checked" : ""} /></div>`;
+}
+
+function renderSettingsPills(
+  anchor: string,
+  label: string,
+  dataAttr: string,
+  activeValue: string,
+  items: ReadonlyArray<readonly [string, string]>,
+  escapeHtml?: (value: string) => string,
+  even = false,
+): string {
+  const pills = items
+    .map(([value, title]) => `<button class="cc-seg-pill ${activeValue === value ? "is-active" : ""}" ${dataAttr}="${value}" aria-pressed="${activeValue === value}">${escapeHtml ? escapeHtml(title) : title}</button>`)
+    .join("");
+  return `<div class="cc-field" data-settings-anchor="${anchor}"><label>${label}</label><div class="cc-segmented-pills${even ? " is-even" : ""}">${pills}</div></div>`;
+}
+
+function renderConfirmAlertBox(
+  id: string,
+  messageHtml: string,
+  cancelId: string,
+  cancelLabel: string,
+  confirmId: string,
+  confirmLabel: string,
+): string {
+  return `<div id="${id}" class="cc-update-row" hidden role="alert" style="margin-top: 6px; padding: 8px; border-radius: 8px; background: rgba(231, 76, 60, 0.14); gap: 6px; flex-wrap: wrap;"><span style="font-size: 12px;">${messageHtml}</span><div style="display: flex; gap: 6px; margin-left: auto;"><button type="button" class="cc-btn-secondary" id="${cancelId}">${cancelLabel}</button><button type="button" class="cc-btn-danger" id="${confirmId}">${confirmLabel}</button></div></div>`;
+}
+
 function renderGeneralPanel(ctx: SettingsViewContext): string {
-  return `
-    ${ctx.availableUpdate ? renderUpdateSection(ctx) : ""}
+  const esc = ctx.escapeHtml;
+  const hotkeyBlock = `<div class="cc-field" data-settings-anchor="globalHotkey"><div class="cc-field-row"><label for="settings-enable-hotkey">${t("启用全局呼出快捷键")}</label><input id="settings-enable-hotkey" type="checkbox" ${ctx.settings.enableGlobalHotkey ? "checked" : ""} /></div>${
+    ctx.settings.enableGlobalHotkey
+      ? `<div class="cc-update-row" style="margin-top: 6px;"><span>${t("呼出面板的快捷键")}</span><div style="display: flex; gap: 6px; align-items: center;"><button type="button" class="cc-seg-pill ${ctx.isRecordingHotkey ? "is-active" : ""}" id="btn-record-hotkey" title="${t("点击后按下新的组合；Esc 取消")}" aria-pressed="${ctx.isRecordingHotkey}">${ctx.isRecordingHotkey ? t("按下组合…") : esc(ctx.settings.globalHotkey)}</button>${ctx.settings.globalHotkey !== DEFAULT_GLOBAL_SHORTCUT ? `<button type="button" class="cc-btn-secondary" id="btn-reset-hotkey">${t("恢复 Alt+M")}</button>` : ""}</div></div>`
+      : ""
+  }${
+    ctx.settings.enableGlobalHotkey && (ctx.isRecordingHotkey || ctx.hotkeyNeedsHint)
+      ? `<p class="cc-field-hint" id="hotkey-record-hint">${t("需要至少一个 Ctrl / Alt / Shift / Win，或单按 F1–F20。Esc 取消。")}</p>`
+      : ""
+  }${
+    ctx.settings.enableGlobalHotkey && ctx.hotkeyRegistrationError
+      ? `<div class="cc-update-row" id="hotkey-conflict-row" style="margin-top: 6px;"><span class="cc-field-hint" style="color: #e67e22; margin: 0;">${esc(ctx.hotkeyRegistrationError)}</span><button type="button" class="cc-btn-secondary" id="btn-retry-hotkey">${t("重试")}</button></div>`
+      : ""
+  }</div>`;
 
-    <section class="cc-settings-group" data-general-section="basicDisplay">
-      <div class="cc-group-title cc-settings-section-caption">${ctx.escapeHtml(
-        tr3("基础显示", "基礎顯示", "Basic Display"),
-      )}</div>
-      <div class="cc-settings-group-card">
-        <div class="cc-field" data-settings-anchor="appearanceMode">
-          <label>${t("外观模式")}</label>
-          <div class="cc-segmented-pills is-even">
-            ${APPEARANCES.map(
-              (a) =>
-                `<button class="cc-seg-pill ${ctx.settings.appearance === a.id ? "is-active" : ""}" data-appearance="${a.id}" aria-pressed="${ctx.settings.appearance === a.id}">${ctx.escapeHtml(a.title)}</button>`,
-            ).join("")}
-          </div>
-        </div>
-
-        <div class="cc-field" data-settings-anchor="language">
-          <label>${t("界面语言")}</label>
-          <div class="cc-segmented-pills">
-            ${([["system", t("跟随系统")], ["zh-Hans", t("简体中文")], ["zh-Hant", t("繁體中文")], ["en", "English"]] as const)
-              .map(
-                ([value, label]) =>
-                  `<button class="cc-seg-pill ${ctx.settings.interfaceLanguage === value ? "is-active" : ""}" data-interface-language="${value}" aria-pressed="${ctx.settings.interfaceLanguage === value}">${ctx.escapeHtml(label)}</button>`,
-              )
-              .join("")}
-          </div>
-        </div>
-
-        <div class="cc-field" data-settings-anchor="temperatureUnit">
-          <label>${t("温度单位")}</label>
-          <div class="cc-segmented-pills">
-            ${([["system", t("跟随系统")], ["celsius", t("摄氏度 (°C)")], ["fahrenheit", t("华氏度 (°F)")]] as const)
-              .map(
-                ([value, label]) =>
-                  `<button class="cc-seg-pill ${ctx.settings.temperatureUnit === value ? "is-active" : ""}" data-temperature-unit="${value}" aria-pressed="${ctx.settings.temperatureUnit === value}">${ctx.escapeHtml(label)}</button>`,
-              )
-              .join("")}
-          </div>
-        </div>
-        ${renderCustomHomeTitleField(ctx)}
-      </div>
-    </section>
-
-    <section class="cc-settings-group" data-general-section="interaction">
-      <div class="cc-group-title cc-settings-section-caption">${ctx.escapeHtml(
-        tr3("交互", "互動", "Interaction"),
-      )}</div>
-      <div class="cc-settings-group-card">
-        <div class="cc-field cc-field-row" data-settings-anchor="quickScenesBar">
-          <label for="settings-quick-actions">${t("显示顶部快捷场景栏")}</label>
-          <input id="settings-quick-actions" type="checkbox" ${ctx.settings.showQuickActionsBar ? "checked" : ""} />
-        </div>
-
-        <div class="cc-field cc-field-row" data-settings-anchor="homeSummaryRow">
-          <label for="settings-home-summary-row">${t("面板顶部显示「我家现在」摘要行")}</label>
-          <input id="settings-home-summary-row" type="checkbox" ${ctx.settings.showHomeSummaryRow ? "checked" : ""} />
-        </div>
-      </div>
-    </section>
-
-    <section class="cc-settings-group" data-general-section="startupShortcuts">
-      <div class="cc-group-title cc-settings-section-caption">${ctx.escapeHtml(
-        tr3("启动与快捷键", "啟動與快速鍵", "Startup & Shortcuts"),
-      )}</div>
-      <div class="cc-settings-group-card">
-        <div class="cc-field cc-field-row" data-settings-anchor="launchAtLogin">
-          <label for="settings-launch-at-login">${t("开机自动启动")}</label>
-          <input id="settings-launch-at-login" type="checkbox" ${ctx.settings.launchAtLogin ? "checked" : ""} />
-        </div>
-
-        <div class="cc-field" data-settings-anchor="globalHotkey">
-          <div class="cc-field-row">
-            <label for="settings-enable-hotkey">${t("启用全局呼出快捷键")}</label>
-            <input id="settings-enable-hotkey" type="checkbox" ${ctx.settings.enableGlobalHotkey ? "checked" : ""} />
-          </div>
-          ${
-            ctx.settings.enableGlobalHotkey
-              ? `<div class="cc-update-row" style="margin-top: 6px;">
-                   <span>${t("呼出面板的快捷键")}</span>
-                   <div style="display: flex; gap: 6px; align-items: center;">
-                     <button
-                       type="button"
-                       class="cc-seg-pill ${ctx.isRecordingHotkey ? "is-active" : ""}"
-                       id="btn-record-hotkey"
-                       title="${t("点击后按下新的组合；Esc 取消")}"
-                       aria-pressed="${ctx.isRecordingHotkey}"
-                     >${ctx.isRecordingHotkey ? t("按下组合…") : ctx.escapeHtml(ctx.settings.globalHotkey)}</button>
-                     ${
-                       ctx.settings.globalHotkey !== DEFAULT_GLOBAL_SHORTCUT
-                         ? `<button type="button" class="cc-btn-secondary" id="btn-reset-hotkey">${t("恢复 Alt+M")}</button>`
-                         : ""
-                     }
-                   </div>
-                 </div>`
-              : ""
-          }
-          ${
-            ctx.settings.enableGlobalHotkey && (ctx.isRecordingHotkey || ctx.hotkeyNeedsHint)
-              ? `<p class="cc-field-hint" id="hotkey-record-hint">${t("需要至少一个 Ctrl / Alt / Shift / Win，或单按 F1–F20。Esc 取消。")}</p>`
-              : ""
-          }
-          ${
-            ctx.settings.enableGlobalHotkey && ctx.hotkeyRegistrationError
-              ? `<div class="cc-update-row" id="hotkey-conflict-row" style="margin-top: 6px;">
-                   <span class="cc-field-hint" style="color: #e67e22; margin: 0;">${ctx.escapeHtml(ctx.hotkeyRegistrationError)}</span>
-                   <button type="button" class="cc-btn-secondary" id="btn-retry-hotkey">${t("重试")}</button>
-                 </div>`
-              : ""
-          }
-        </div>
-      </div>
-    </section>
-
-    <section class="cc-settings-group" data-general-section="deviceVisibility">
-      <div class="cc-group-title cc-settings-section-caption">${ctx.escapeHtml(
-        tr3("设备可见性", "裝置可見性", "Device Visibility"),
-      )}</div>
-      <div class="cc-settings-group-card">
-        <div class="cc-field" data-settings-anchor="hideOfflineDevices">
-          <div class="cc-field-row">
-            <label for="settings-hide-offline">${t("隐藏离线/未通电的设备")}</label>
-            <input id="settings-hide-offline" type="checkbox" ${ctx.settings.hideOfflineDevices ? "checked" : ""} />
-          </div>
-          ${renderGeneralHiddenDevicesRestore(ctx)}
-        </div>
-      </div>
-    </section>
-
-    <details class="cc-conn-secondary" data-conn-section="advancedDisplay" data-general-section="advancedDisplay">
-      <summary class="cc-conn-secondary-summary">${ctx.escapeHtml(
-        tr3("高级显示", "進階顯示", "Advanced Display"),
-      )}</summary>
-      <div class="cc-settings-group-card">
-        <div class="cc-field" data-settings-anchor="panelHeight">
-          <label>${t("面板高度")}</label>
-          <div class="cc-segmented-pills">
-            ${PANEL_HEIGHTS.map((h) => `<button class="cc-seg-pill ${ctx.settings.panelHeight === h.id ? "is-active" : ""}" data-panel-height="${h.id}" aria-pressed="${ctx.settings.panelHeight === h.id}">${h.title}</button>`).join("")}
-          </div>
-        </div>
-
-        <div class="cc-field" data-settings-anchor="panelOpacity">
-          <div class="cc-slider-label">
-            <label for="settings-panel-opacity">${t("面板不透明度")}</label>
-            <strong id="settings-panel-opacity-value">${ctx.settings.panelOpacity}%</strong>
-          </div>
-          <div class="cc-opacity-row">
-            <input id="settings-panel-opacity" class="cc-range" type="range" min="${PANEL_OPACITY_MIN}" max="${PANEL_OPACITY_MAX}" step="1" value="${ctx.settings.panelOpacity}" aria-valuemin="${PANEL_OPACITY_MIN}" aria-valuemax="${PANEL_OPACITY_MAX}" aria-valuenow="${ctx.settings.panelOpacity}" />
-            <span class="cc-opacity-preview" aria-hidden="true"><span class="cc-opacity-preview-panel">Aa</span></span>
-          </div>
-        </div>
-
-        <div class="cc-field" data-settings-anchor="panelAnchor">
-          <label>${t("面板位置")}</label>
-          <div class="cc-segmented-pills">
-            ${PANEL_ANCHORS.map((a) => `<button class="cc-seg-pill ${ctx.panelAnchor === a.id ? "is-active" : ""}" data-panel-anchor="${a.id}" aria-pressed="${ctx.panelAnchor === a.id}">${ctx.escapeHtml(a.title)}</button>`).join("")}
-          </div>
-        </div>
-
-        <div class="cc-field cc-field-row" data-settings-anchor="compactGridMode">
-          <label for="settings-compact-grid">${ctx.escapeHtml(
-            tr3("紧凑双列分体磁贴", "緊湊雙列分體磁貼", "Compact 2-column split tiles"),
-          )}</label>
-          <input id="settings-compact-grid" type="checkbox" ${ctx.settings.isCompactGridMode ? "checked" : ""} />
-        </div>
-
-        <div class="cc-field cc-field-row" data-settings-anchor="climatePanelModule">
-          <label for="settings-climate-panel">${t("空调使用整行控制条")}</label>
-          <input id="settings-climate-panel" type="checkbox" ${ctx.settings.climatePanel ? "checked" : ""} />
-        </div>
-
-        <div class="cc-field cc-field-row" data-settings-anchor="hideGroupedLights">
-          <label for="settings-hide-grouped-lights">${t("灯组内的单灯不重复显示")}</label>
-          <input id="settings-hide-grouped-lights" type="checkbox" ${ctx.settings.hideGroupedLights ? "checked" : ""} />
-        </div>
-      </div>
-    </details>
-
-    <div class="cc-settings-group-card">
-      <div class="cc-field cc-field-row" data-settings-anchor="setupGuide">
-        <label>${ctx.escapeHtml(tr3("首次设置与新手引导", "首次設定與新手引導", "Setup & Onboarding Guide"))}</label>
-        <button type="button" class="cc-btn-secondary" id="btn-reopen-onboarding">${ctx.escapeHtml(
-          Boolean(ctx.settings.miSession) || Boolean(ctx.settings.haBaseURL.trim() && ctx.settings.haToken.trim())
-            ? tr3("重新查看新手引导", "重新查看新手引導", "Reopen Setup Guide")
-            : t("继续初始设置"),
-        )}</button>
-      </div>
-    </div>
-  `;
+  return `${ctx.availableUpdate ? renderUpdateSection(ctx) : ""}${
+    renderSettingsSection("basicDisplay", esc(tr3("基础显示", "基礎顯示", "Basic Display")),
+      renderSettingsPills("appearanceMode", t("外观模式"), "data-appearance", ctx.settings.appearance, APPEARANCES.map((a) => [a.id, a.title] as const), esc, true) +
+      renderSettingsPills("language", t("界面语言"), "data-interface-language", ctx.settings.interfaceLanguage, [["system", t("跟随系统")], ["zh-Hans", t("简体中文")], ["zh-Hant", t("繁體中文")], ["en", "English"]], esc) +
+      renderSettingsPills("temperatureUnit", t("温度单位"), "data-temperature-unit", ctx.settings.temperatureUnit, [["system", t("跟随系统")], ["celsius", t("摄氏度 (°C)")], ["fahrenheit", t("华氏度 (°F)")]], esc) +
+      renderCustomHomeTitleField(ctx),
+    )
+  }${
+    renderSettingsSection("interaction", esc(tr3("交互", "互動", "Interaction")),
+      renderSettingsCheckbox("quickScenesBar", "settings-quick-actions", t("显示顶部快捷场景栏"), ctx.settings.showQuickActionsBar) +
+      renderSettingsCheckbox("homeSummaryRow", "settings-home-summary-row", t("面板顶部显示「我家现在」摘要行"), ctx.settings.showHomeSummaryRow),
+    )
+  }${
+    renderSettingsSection("startupShortcuts", esc(tr3("启动与快捷键", "啟動與快速鍵", "Startup & Shortcuts")),
+      renderSettingsCheckbox("launchAtLogin", "settings-launch-at-login", t("开机自动启动"), ctx.settings.launchAtLogin) + hotkeyBlock,
+    )
+  }${
+    renderSettingsSection("deviceVisibility", esc(tr3("设备可见性", "裝置可見性", "Device Visibility")),
+      `<div class="cc-field" data-settings-anchor="hideOfflineDevices"><div class="cc-field-row"><label for="settings-hide-offline">${t("隐藏离线/未通电的设备")}</label><input id="settings-hide-offline" type="checkbox" ${ctx.settings.hideOfflineDevices ? "checked" : ""} /></div>${renderGeneralHiddenDevicesRestore(ctx)}</div>`,
+    )
+  }<details class="cc-conn-secondary" data-conn-section="advancedDisplay" data-general-section="advancedDisplay"><summary class="cc-conn-secondary-summary">${esc(tr3("高级显示", "進階顯示", "Advanced Display"))}</summary><div class="cc-settings-group-card">${
+    renderSettingsPills("panelHeight", t("面板高度"), "data-panel-height", ctx.settings.panelHeight, PANEL_HEIGHTS.map((h) => [h.id, h.title] as const))
+  }<div class="cc-field" data-settings-anchor="panelOpacity"><div class="cc-slider-label"><label for="settings-panel-opacity">${t("面板不透明度")}</label><strong id="settings-panel-opacity-value">${ctx.settings.panelOpacity}%</strong></div><div class="cc-opacity-row"><input id="settings-panel-opacity" class="cc-range" type="range" min="${PANEL_OPACITY_MIN}" max="${PANEL_OPACITY_MAX}" step="1" value="${ctx.settings.panelOpacity}" aria-valuemin="${PANEL_OPACITY_MIN}" aria-valuemax="${PANEL_OPACITY_MAX}" aria-valuenow="${ctx.settings.panelOpacity}" /><span class="cc-opacity-preview" aria-hidden="true"><span class="cc-opacity-preview-panel">Aa</span></span></div></div>${
+    renderSettingsPills("panelAnchor", t("面板位置"), "data-panel-anchor", ctx.panelAnchor, PANEL_ANCHORS.map((a) => [a.id, a.title] as const), esc) +
+    renderSettingsCheckbox("compactGridMode", "settings-compact-grid", esc(tr3("紧凑双列分体磁贴", "緊湊雙列分體磁貼", "Compact 2-column split tiles")), ctx.settings.isCompactGridMode) +
+    renderSettingsCheckbox("climatePanelModule", "settings-climate-panel", t("空调使用整行控制条"), ctx.settings.climatePanel) +
+    renderSettingsCheckbox("hideGroupedLights", "settings-hide-grouped-lights", t("灯组内的单灯不重复显示"), ctx.settings.hideGroupedLights)
+  }</div></details><div class="cc-settings-group-card"><div class="cc-field cc-field-row" data-settings-anchor="setupGuide"><label>${esc(tr3("首次设置与新手引导", "首次設定與新手引導", "Setup & Onboarding Guide"))}</label><button type="button" class="cc-btn-secondary" id="btn-reopen-onboarding">${esc(Boolean(ctx.settings.miSession) || Boolean(ctx.settings.haBaseURL.trim() && ctx.settings.haToken.trim()) ? tr3("重新查看新手引导", "重新查看新手引導", "Reopen Setup Guide") : t("继续初始设置"))}</button></div></div>`;
 }
 
 function renderHomeAssistantCredentialsBlock(ctx: SettingsViewContext): string {
@@ -949,27 +836,14 @@ function renderSafetyPanel(ctx: SettingsViewContext): string {
           </div>
           <input id="settings-allow-advanced-facets" type="checkbox" ${ctx.settings.allowAdvancedFacetWrites ? "checked" : ""} />
         </div>
-        <div
-          id="settings-advanced-facets-confirm"
-          class="cc-update-row"
-          hidden
-          role="alert"
-          style="margin-top: 6px; padding: 8px; border-radius: 8px; background: rgba(231, 76, 60, 0.14); gap: 6px; flex-wrap: wrap;"
-        >
-          <span style="font-size: 12px;">${ctx.escapeHtml(
-            tr3(
-              "高风险提示：开启后「更多设置」将允许写入电取暖、门锁、水阀、童锁等次要控件，误操作可能引发安全或财产风险。确认开启？",
-              "高風險提示：開啟後「更多設定」將允許寫入電暖器、門鎖、水閥、兒童鎖等次要控制項，誤操作可能引發安全或財產風險。確認開啟？",
-              "High-risk warning: Enabling secondary controls allows writes to heaters, door locks, water valves, and child locks. Enable anyway?",
-            ),
-          )}</span>
-          <div style="display: flex; gap: 6px; margin-left: auto;">
-            <button type="button" class="cc-btn-secondary" id="btn-cancel-advanced-facets">${t("取消")}</button>
-            <button type="button" class="cc-btn-danger" id="btn-confirm-advanced-facets">${ctx.escapeHtml(
-              tr3("确认开启", "確認開啟", "Enable Risky Writes"),
-            )}</button>
-          </div>
-        </div>
+        ${renderConfirmAlertBox(
+          "settings-advanced-facets-confirm",
+          ctx.escapeHtml(tr3("高风险提示：开启后「更多设置」将允许写入电取暖、门锁、水阀、童锁等次要控件，误操作可能引发安全或财产风险。确认开启？", "高風險提示：開啟後「更多設定」將允許寫入電暖器、門鎖、水閥、兒童鎖等次要控制項，誤操作可能引發安全或財產風險。確認開啟？", "High-risk warning: Enabling secondary controls allows writes to heaters, door locks, water valves, and child locks. Enable anyway?")),
+          "btn-cancel-advanced-facets",
+          t("取消"),
+          "btn-confirm-advanced-facets",
+          ctx.escapeHtml(tr3("确认开启", "確認開啟", "Enable Risky Writes")),
+        )}
       </div>
     </div>
 
@@ -1068,29 +942,14 @@ function renderAboutPanel(ctx: SettingsViewContext): string {
             tr3("退出并清除全部", "登出並清除全部", "Sign Out & Clear All"),
           )}</button>
         </div>
-        <div
-          id="settings-revoke-all-confirm"
-          class="cc-update-row"
-          hidden
-          role="alert"
-          style="margin-top: 6px; padding: 8px; border-radius: 8px; background: rgba(231, 76, 60, 0.14); gap: 6px; flex-wrap: wrap;"
-        >
-          <span style="font-size: 12px;">${ctx.escapeHtml(
-            tr3(
-              "确认退出并清除本机保存的所有米家账号会话、HA 连接与密钥，以及双源与诊断缓存？此操作不可撤销。",
-              "確認登出並清除本機儲存的所有米家帳號工作階段、HA 連線與金鑰，以及雙源與診斷快取？此操作無法復原。",
-              "Sign out and permanently delete all saved Xiaomi sessions, the HA URL and token, and dual-source/diagnostics caches? This cannot be undone.",
-            ),
-          )}</span>
-          <div style="display: flex; gap: 6px; margin-left: auto;">
-            <button type="button" class="cc-btn-secondary" id="btn-cancel-revoke-all">${ctx.escapeHtml(
-              tr3("取消", "取消", "Cancel"),
-            )}</button>
-            <button type="button" class="cc-btn-danger" id="btn-confirm-revoke-all">${ctx.escapeHtml(
-              tr3("确认清除全部", "確認清除全部", "Revoke Everything"),
-            )}</button>
-          </div>
-        </div>
+        ${renderConfirmAlertBox(
+          "settings-revoke-all-confirm",
+          ctx.escapeHtml(tr3("确认退出并清除本机保存的所有米家账号会话、HA 连接与密钥，以及双源与诊断缓存？此操作不可撤销。", "確認登出並清除本機儲存的所有米家帳號工作階段、HA 連線與金鑰，以及雙源與診斷快取？此操作無法復原。", "Sign out and permanently delete all saved Xiaomi sessions, the HA URL and token, and dual-source/diagnostics caches? This cannot be undone.")),
+          "btn-cancel-revoke-all",
+          ctx.escapeHtml(tr3("取消", "取消", "Cancel")),
+          "btn-confirm-revoke-all",
+          ctx.escapeHtml(tr3("确认清除全部", "確認清除全部", "Revoke Everything")),
+        )}
       </div>
     </div>
     </details>

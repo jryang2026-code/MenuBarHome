@@ -1444,41 +1444,14 @@ function normalizeMiotText(raw: string): string {
 }
 
 const MIOT_PROGRAMMES: Readonly<Record<string, string>> = {
-  mix: "混合",
-  "quick wash": "快速洗",
-  "delicate wash": "轻柔洗",
-  "heavy wash": "大件洗",
-  "rinse spin": "漂加脱",
-  spin: "单脱水",
-  intensive: "强力",
-  "baby care": "婴童",
-  "drum clean": "筒清洁",
-  wool: "羊毛",
-  "down coat": "羽绒",
-  cotton: "棉麻",
-  synthetic: "化纤",
-  underwear: "内衣",
-  jacket: "冲锋衣",
-  smart: "智能",
-  sportswear: "运动服",
-  "new clothes wash": "新衣洗",
-  silk: "真丝",
-  jeans: "牛仔服",
-  "pleased wash": "随心洗",
-  turban: "头巾",
-  "user define": "自定义",
-  bedding: "被子",
-  shirt: "衬衣",
-  rinse: "漂洗",
-  day: "白天",
-  night: "夜晚",
-  "night light": "夜灯",
-  auto: "自动",
-  sleep: "睡眠",
-  favorite: "最爱",
-  favourite: "最爱",
-  silent: "静音",
-  strong: "强力",
+  mix: "混合", "quick wash": "快速洗", "delicate wash": "轻柔洗", "heavy wash": "大件洗",
+  "rinse spin": "漂加脱", spin: "单脱水", intensive: "强力", "baby care": "婴童",
+  "drum clean": "筒清洁", wool: "羊毛", "down coat": "羽绒", cotton: "棉麻",
+  synthetic: "化纤", underwear: "内衣", jacket: "冲锋衣", smart: "智能",
+  sportswear: "运动服", "new clothes wash": "新衣洗", silk: "真丝", jeans: "牛仔服",
+  "pleased wash": "随心洗", turban: "头巾", "user define": "自定义", bedding: "被子",
+  shirt: "衬衣", rinse: "漂洗", day: "白天", night: "夜晚", "night light": "夜灯",
+  auto: "自动", sleep: "睡眠", favorite: "最爱", favourite: "最爱", silent: "静音", strong: "强力",
 };
 
 export const PROGRAMME_KEYS: readonly string[] = Object.keys(MIOT_PROGRAMMES).sort();
@@ -1576,81 +1549,71 @@ function applianceFaultSubtitle(raw: string): string {
   return t("故障 {fault}", { fault: text });
 }
 
+const APPLIANCE_STATUS_KEYS: Readonly<Record<string, string>> = {
+  washing: "洗涤中", rinsing: "漂洗中", spinning: "脱水中", draining: "排水中", drying: "烘干中",
+  prewash: "预洗中", prewashing: "预洗中", soaking: "浸泡中", weighing: "称重中",
+  sterilizing: "除菌中", sterilization: "除菌中", paused: "已暂停", pause: "已暂停",
+  completed: "已完成", complete: "已完成", finished: "已完成", done: "已完成",
+  scheduled: "预约中", reservation: "预约中", delay: "预约中", delayed: "预约中",
+  "keep warm": "保温中", warming: "保温中", insulation: "保温中", preheat: "预热中", preheating: "预热中",
+  cleaning: "清洗中", bathing: "洗浴中", running: "运行中", busy: "运行中", working: "工作中",
+  standby: "待机", idle: "待机", ready: "待机",
+};
+
+const APPLIANCE_MODE_KEYS: Readonly<Record<string, string>> = {
+  standard: "标准", normal: "标准", 标准: "标准", energy1: "节能①", eco: "节能①", 节能: "节能①", energy2: "节能②",
+  quick: "快速", fast: "快速", 快速: "快速", electricheating: "电加热", "electric heating": "电加热", 电加热: "电加热",
+  auto: "自动", automatic: "自动", 自动: "自动", sleep: "睡眠", 睡眠: "睡眠",
+  strong: "强力", high: "强力", 强力: "强力", 强: "强力", baby: "婴儿", 婴儿: "婴儿", manual: "手动", 手动: "手动",
+  off: "关闭", 关闭: "关闭", idle: "待机", 待机: "待机", working: "工作中", 工作中: "工作中",
+  shower: "洗浴", bath: "洗浴", 洗浴: "洗浴", 沐浴: "洗浴", dry: "干燥", dryer: "干燥", 干燥: "干燥",
+  defog: "除雾", 除雾: "除雾", "quick defog": "快速除雾", 快速除雾: "快速除雾",
+  heat: "弱暖", "quick heat": "强暖", ventilate: "换气", ventilation: "换气", 换气: "换气",
+  fan: "吹风", blow: "吹风", 吹风: "吹风", cool: "凉风", 凉风: "凉风", deodorize: "除味", 除味: "除味", other: "其他", 其他: "其他",
+};
+
+const APPLIANCE_FAN_KEYS: Readonly<Record<string, string>> = {
+  low: "低速", 低速: "低速", mid: "中速", middle: "中速", 中速: "中速",
+  high: "高速", 高速: "高速", "stir fry": "爆炒", "stir-fry": "爆炒", 爆炒: "爆炒",
+};
+
+const SWING_MODE_KEYS: Readonly<Record<string, string>> = {
+  off: "关闭", none: "关闭", fixed: "关闭", 关闭: "关闭", on: "开启", 开启: "开启",
+  vertical: "上下扫风", up_down: "上下扫风", 上下: "上下扫风",
+  horizontal: "左右扫风", left_right: "左右扫风", 左右: "左右扫风",
+  both: "立体扫风", all: "立体扫风", 立体: "立体扫风", auto: "自动", 自动: "自动",
+};
+
 /** Localizes an appliance `statusText` across cached Chinese snapshots and raw MIoT/HA status words. */
 export function localizeApplianceStatus(status: string): string {
   const trimmed = status.trim();
   if (!trimmed) return "";
   if (catalogEntry(trimmed)) return t(trimmed);
-  switch (normalizeMiotText(trimmed)) {
-    case "washing": return t("洗涤中");
-    case "rinsing": return t("漂洗中");
-    case "spinning": return t("脱水中");
-    case "draining": return t("排水中");
-    case "drying": return t("烘干中");
-    case "prewash": case "prewashing": return t("预洗中");
-    case "soaking": return t("浸泡中");
-    case "weighing": return t("称重中");
-    case "sterilizing": case "sterilization": return t("除菌中");
-    case "paused": case "pause": return t("已暂停");
-    case "completed": case "complete": case "finished": case "done": return t("已完成");
-    case "scheduled": case "reservation": case "delay": case "delayed": return t("预约中");
-    case "keep warm": case "warming": case "insulation": return t("保温中");
-    case "preheat": case "preheating": return t("预热中");
-    case "cleaning": return t("清洗中");
-    case "bathing": return t("洗浴中");
-    case "running": case "busy": return t("运行中");
-    case "working": return t("工作中");
-    case "standby": case "idle": case "ready": return t("待机");
-    default: return localizeApplianceMode(trimmed);
-  }
+  const key = APPLIANCE_STATUS_KEYS[normalizeMiotText(trimmed)];
+  return key ? t(key) : localizeApplianceMode(trimmed);
 }
 
 /** An appliance programme word; a word this table does not know delegates to `displayMiotValue`. */
 export function localizeApplianceMode(mode: string): string {
   const trimmed = mode.trim();
-  switch (trimmed.toLowerCase()) {
-    case "standard": case "normal": case "标准": return t("标准");
-    case "energy1": case "eco": case "节能": return t("节能①");
-    case "energy2": return t("节能②");
-    case "quick": case "fast": case "快速": return t("快速");
-    case "electricheating": case "electric heating": case "电加热": return t("电加热");
-    case "auto": case "automatic": case "自动": return t("自动");
-    case "sleep": case "睡眠": return t("睡眠");
-    case "strong": case "high": case "强力": case "强": return t("强力");
-    case "baby": case "婴儿": return t("婴儿");
-    case "manual": case "手动": return t("手动");
-    case "off": case "关闭": return t("关闭");
-    case "idle": case "待机": return t("待机");
-    case "working": case "工作中": return t("工作中");
-    case "shower": case "bath": case "洗浴": case "沐浴": return t("洗浴");
-    case "dry": case "dryer": case "干燥": return t("干燥");
-    case "defog": case "除雾": return t("除雾");
-    case "quick defog": case "快速除雾": return t("快速除雾");
-    case "heat": return t("弱暖");
-    case "quick heat": return t("强暖");
-    case "ventilate": case "ventilation": case "换气": return t("换气");
-    case "fan": case "blow": case "吹风": return t("吹风");
-    case "cool": case "凉风": return t("凉风");
-    case "deodorize": case "除味": return t("除味");
-    case "other": case "其他": return t("其他");
-    default: return catalogEntry(trimmed) ? t(trimmed) : displayMiotValue(mode);
-  }
+  const key = APPLIANCE_MODE_KEYS[trimmed.toLowerCase()];
+  if (key) return t(key);
+  return catalogEntry(trimmed) ? t(trimmed) : displayMiotValue(mode);
 }
 
 /** A hood's `fan-level` list uses `Level1…Level10` or `Low`/`High`/`Stir Fry`. */
 export function localizeApplianceFanLevel(level: string): string {
   const trimmed = level.trim();
-  switch (trimmed.toLowerCase()) {
-    case "low": case "低速": return t("低速");
-    case "mid": case "middle": case "中速": return t("中速");
-    case "high": case "高速": return t("高速");
-    case "stir fry": case "stir-fry": case "爆炒": return t("爆炒");
-    default: {
-      const match = /^level\s*([0-9]+)$/i.exec(trimmed);
-      return match?.[1] ? t("{level}档", { level: match[1] }) : trimmed;
-    }
-  }
+  const key = APPLIANCE_FAN_KEYS[trimmed.toLowerCase()];
+  if (key) return t(key);
+  const match = /^level\s*([0-9]+)$/i.exec(trimmed);
+  return match?.[1] ? t("{level}档", { level: match[1] }) : trimmed;
 }
+
+const IDLE_HEATING_WORDS = [
+  "idle", "off", "standby", "close", "closed", "none", "fan", "ventilate", "ventilation",
+  "blow", "cool", "吹风", "换气", "凉风", "待机", "关闭", "无",
+];
 
 /**
  * Whether choosing this mode starts heating from standby (macOS `ApplianceSpec.modeStartsHeating`).
@@ -1658,21 +1621,10 @@ export function localizeApplianceFanLevel(level: string): string {
  */
 export function applianceModeStartsHeating(mode: string): boolean {
   const normalized = mode.trim().toLowerCase();
-  const idleWords = [
-    "idle", "off", "standby", "close", "closed", "none", "fan", "ventilate", "ventilation",
-    "blow", "cool", "吹风", "换气", "凉风", "待机", "关闭", "无",
-  ];
-  return !idleWords.some((word) => normalized.includes(word));
+  return !IDLE_HEATING_WORDS.some((word) => normalized.includes(word));
 }
 
 export function localizeSwingMode(mode: string): string {
-  switch (mode.trim().toLowerCase()) {
-    case "off": case "none": case "fixed": case "关闭": return t("关闭");
-    case "on": case "开启": return t("开启");
-    case "vertical": case "up_down": case "上下": return t("上下扫风");
-    case "horizontal": case "left_right": case "左右": return t("左右扫风");
-    case "both": case "all": case "立体": return t("立体扫风");
-    case "auto": case "自动": return t("自动");
-    default: return mode;
-  }
+  const key = SWING_MODE_KEYS[mode.trim().toLowerCase()];
+  return key ? t(key) : mode;
 }

@@ -182,10 +182,6 @@ export interface ConfirmationPolicy {
   readonly threshold: number;
 }
 
-export const DEFAULT_CONFIRMATION_POLICY: ConfirmationPolicy = {
-  askWhenUnsure: true,
-  threshold: 0.8,
-};
 
 /** Mirrors MijiaCore.ModelActionPolicy: guesses below 80% and risky actions wait for a tap. */
 export const ModelActionPolicy = {

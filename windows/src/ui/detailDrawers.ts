@@ -170,120 +170,42 @@ export function queuedCoverPositionRefusal(
   );
 }
 
-export function renderApplianceDrawer(
-  dev: SmartDevice,
-  k: ApplianceSpec,
-  escapeHtml: (value: string) => string,
-): string {
+export function renderApplianceDrawer(dev: SmartDevice, k: ApplianceSpec, escapeHtml: (value: string) => string): string {
   const id = escapeHtml(dev.id);
   const disabledAttr = dev.isOnline ? "" : ' disabled aria-disabled="true"';
   const rows: string[] = [];
 
   if (k.faultText && k.faultText.trim() !== "") {
     const notice = applianceFaultNotice(k.faultText);
-    rows.push(
-      `<div class="cc-appliance-fault" role="status">` +
-        `<span class="cc-icon-inline" aria-hidden="true">${ALERT_TRIANGLE_SVG}</span>` +
-        `<span class="cc-appliance-fault-text">${escapeHtml(notice.message)}</span>` +
-        `<button type="button" class="cc-inline-pill cc-appliance-fault-copy" data-copy-fault="${escapeHtml(notice.copyText)}">${escapeHtml(t("复制代码"))}</button>` +
-      `</div>`,
-    );
+    rows.push(`<div class="cc-appliance-fault" role="status"><span class="cc-icon-inline" aria-hidden="true">${ALERT_TRIANGLE_SVG}</span><span class="cc-appliance-fault-text">${escapeHtml(notice.message)}</span><button type="button" class="cc-inline-pill cc-appliance-fault-copy" data-copy-fault="${escapeHtml(notice.copyText)}">${escapeHtml(t("复制代码"))}</button></div>`);
   }
-
   if (k.temperatureWritable && k.targetTemperature !== null) {
-    rows.push(`<div class="cc-segmented-pills">
-      <button class="cc-seg-pill" data-appliancetemp="${id}|-1" aria-label="${t("降低目标温度")}"${disabledAttr}>−</button>
-      <span class="cc-pill-label">${formatTemperature(k.targetTemperature)}</span>
-      <button class="cc-seg-pill" data-appliancetemp="${id}|1" aria-label="${t("升高目标温度")}"${disabledAttr}>＋</button>
-    </div>`);
+    rows.push(`<div class="cc-segmented-pills"><button class="cc-seg-pill" data-appliancetemp="${id}|-1" aria-label="${t("降低目标温度")}"${disabledAttr}>−</button><span class="cc-pill-label">${formatTemperature(k.targetTemperature)}</span><button class="cc-seg-pill" data-appliancetemp="${id}|1" aria-label="${t("升高目标温度")}"${disabledAttr}>＋</button></div>`);
   }
-
   if (k.modeWritable && k.availableModes.length > 0) {
     if (k.availableModes.length > 4) {
-      const activeMode =
-        k.currentMode && k.availableModes.includes(k.currentMode) ? k.currentMode : null;
-      rows.push(
-        `<div class="cc-appliance-mode-row">` +
-          `<span class="cc-pill-label">${escapeHtml(t("模式"))}</span>` +
-          `<select class="cc-appliance-select" data-appliancemode-select="${id}" aria-label="${escapeHtml(t("模式"))}"${disabledAttr}>` +
-            `${activeMode === null ? `<option value="" selected>${escapeHtml(t("未选择"))}</option>` : ""}` +
-            `${k.availableModes
-              .map(
-                (mode) =>
-                  `<option value="${escapeHtml(mode)}"${activeMode === mode ? " selected" : ""}>${escapeHtml(localizeApplianceMode(mode))}</option>`,
-              )
-              .join("")}` +
-          `</select>` +
-        `</div>`,
-      );
+      const activeMode = k.currentMode && k.availableModes.includes(k.currentMode) ? k.currentMode : null;
+      rows.push(`<div class="cc-appliance-mode-row"><span class="cc-pill-label">${escapeHtml(t("模式"))}</span><select class="cc-appliance-select" data-appliancemode-select="${id}" aria-label="${escapeHtml(t("模式"))}"${disabledAttr}>${activeMode === null ? `<option value="" selected>${escapeHtml(t("未选择"))}</option>` : ""}${k.availableModes.map((mode) => `<option value="${escapeHtml(mode)}"${activeMode === mode ? " selected" : ""}>${escapeHtml(localizeApplianceMode(mode))}</option>`).join("")}</select></div>`);
     } else {
-      rows.push(`<div class="cc-segmented-pills">
-        ${k.availableModes
-          .map(
-            (mode) => `<button class="cc-seg-pill ${k.currentMode === mode ? "is-active" : ""}"
-              data-appliancemode="${id}|${escapeHtml(mode)}" aria-pressed="${k.currentMode === mode}"${disabledAttr}>
-              ${escapeHtml(localizeApplianceMode(mode))}
-            </button>`,
-          )
-          .join("")}
-      </div>`);
+      rows.push(`<div class="cc-segmented-pills">${k.availableModes.map((mode) => `<button class="cc-seg-pill ${k.currentMode === mode ? "is-active" : ""}" data-appliancemode="${id}|${escapeHtml(mode)}" aria-pressed="${k.currentMode === mode}"${disabledAttr}>${escapeHtml(localizeApplianceMode(mode))}</button>`).join("")}</div>`);
     }
   }
-
   if (k.fanLevel?.writable && k.fanLevel.options.length > 0) {
-    rows.push(`<div class="cc-segmented-pills">
-      ${k.fanLevel.options
-        .map(
-          (level) => `<button class="cc-seg-pill ${k.fanLevel?.current === level ? "is-active" : ""}"
-            data-appliancefan="${id}|${escapeHtml(level)}" aria-pressed="${k.fanLevel?.current === level}"${disabledAttr}>
-            ${escapeHtml(localizeApplianceFanLevel(level))}
-          </button>`,
-        )
-        .join("")}
-    </div>`);
+    rows.push(`<div class="cc-segmented-pills">${k.fanLevel.options.map((level) => `<button class="cc-seg-pill ${k.fanLevel?.current === level ? "is-active" : ""}" data-appliancefan="${id}|${escapeHtml(level)}" aria-pressed="${k.fanLevel?.current === level}"${disabledAttr}>${escapeHtml(localizeApplianceFanLevel(level))}</button>`).join("")}</div>`);
   }
-
   if (k.light?.writable) {
-    rows.push(`<div class="cc-segmented-pills">
-      <button class="cc-seg-pill ${k.light.isOn ? "is-active" : ""}" data-appliancelight="${id}" aria-pressed="${k.light.isOn}"${disabledAttr}>
-        ${k.light.isOn ? t("灯光：开") : t("灯光：关")}
-      </button>
-    </div>`);
+    rows.push(`<div class="cc-segmented-pills"><button class="cc-seg-pill ${k.light.isOn ? "is-active" : ""}" data-appliancelight="${id}" aria-pressed="${k.light.isOn}"${disabledAttr}>${k.light.isOn ? t("灯光：开") : t("灯光：关")}</button></div>`);
   }
-
   const roundedHumidity = k.roomReading ? haRoundedInt(k.currentHumidity) : null;
-  if (roundedHumidity !== null) {
-    rows.push(`<div class="cc-slider-label"><span>${t("湿度")}</span><strong>${roundedHumidity}%</strong></div>`);
-  }
+  if (roundedHumidity !== null) rows.push(`<div class="cc-slider-label"><span>${t("湿度")}</span><strong>${roundedHumidity}%</strong></div>`);
+  if (k.statusText) rows.push(`<div class="cc-slider-label"><span>${t("状态")}</span><span>${escapeHtml(localizeApplianceStatus(k.statusText))}</span></div>`);
+  if (k.remainingMinutes !== null) rows.push(`<div class="cc-slider-label"><span>${t("剩余时间")}</span><span>${t("{minutes} 分钟", { minutes: k.remainingMinutes })}</span></div>`);
 
-  if (k.statusText) {
-    rows.push(`<div class="cc-slider-label"><span>${t("状态")}</span><span>${escapeHtml(localizeApplianceStatus(k.statusText))}</span></div>`);
-  }
-
-  if (k.remainingMinutes !== null) {
-    rows.push(`<div class="cc-slider-label"><span>${t("剩余时间")}</span><span>${t("{minutes} 分钟", { minutes: k.remainingMinutes })}</span></div>`);
-  }
-
-  const actions = (
-    [
-      ["start", k.startAction, t("开始")],
-      ["pause", k.pauseAction, t("暂停")],
-      ["stop", k.stopAction, t("停止")],
-    ] as const
-  ).filter(([, action]) => action !== null);
+  const actions = ([["start", k.startAction, t("开始")], ["pause", k.pauseAction, t("暂停")], ["stop", k.stopAction, t("停止")]] as const).filter(([, action]) => action !== null);
   if (actions.length > 0) {
-    rows.push(`<div class="cc-segmented-pills">
-      ${actions
-        .map(
-          ([kind, , label]) =>
-            `<button class="cc-seg-pill" data-applianceaction="${id}|${kind}"${disabledAttr}>${label}</button>`,
-        )
-        .join("")}
-    </div>`);
+    rows.push(`<div class="cc-segmented-pills">${actions.map(([kind, , label]) => `<button class="cc-seg-pill" data-applianceaction="${id}|${kind}"${disabledAttr}>${label}</button>`).join("")}</div>`);
   }
-
-  if (rows.length === 0) return "";
-  return `<div class="cc-tile-drawer">${rows.join("")}</div>`;
+  return rows.length > 0 ? `<div class="cc-tile-drawer">${rows.join("")}</div>` : "";
 }
 
 async function writeFaultTextToClipboard(text: string): Promise<void> {
@@ -311,171 +233,66 @@ async function writeFaultTextToClipboard(text: string): Promise<void> {
   }
 }
 
-export function renderCoverDrawer(
-  dev: SmartDevice,
-  k: CoverSpec,
-  escapeHtml: (value: string) => string,
-): string {
+export function renderCoverDrawer(dev: SmartDevice, k: CoverSpec, escapeHtml: (value: string) => string): string {
   const id = escapeHtml(dev.id);
   const disabledAttr = dev.isOnline ? "" : ' disabled aria-disabled="true"';
   const rows: string[] = [];
-
   const motion = coverMotionLabel(k.motion, k.subtype);
-  if (motion) {
-    rows.push(`<div class="cc-slider-label cc-cover-motion"><span>${escapeHtml(motion)}</span></div>`);
-  }
-  if (k.faultText && k.faultText.trim() !== "") {
-    rows.push(`<div class="cc-appliance-fault">${escapeHtml(k.faultText)}</div>`);
-  }
+  if (motion) rows.push(`<div class="cc-slider-label cc-cover-motion"><span>${escapeHtml(motion)}</span></div>`);
+  if (k.faultText && k.faultText.trim() !== "") rows.push(`<div class="cc-appliance-fault">${escapeHtml(k.faultText)}</div>`);
   if (k.positionWritable) {
     const pos = Math.max(0, Math.min(100, Math.round(k.positionPercent ?? 0)));
     const label = k.subtype === "clothes-airer" ? t("升降高度") : t("开合位置");
-    rows.push(`<div class="cc-slider-group">
-      <div class="cc-slider-label">
-        <span>${label}</span>
-        <strong>${pos}%</strong>
-      </div>
-      ${renderLiquidGlassSlider({
-        variant: "drawer",
-        min: 0,
-        max: 100,
-        step: 1,
-        value: pos,
-        formattedValue: `${pos}%`,
-        leadingIconSvg: SF_ICONS.blindsHorizontal,
-        toneClass: "is-blue",
-        showDecileTicks: true,
-        inputDataAttrs: `data-coverpos="${id}"`,
-        ariaAttrs: `aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pos}" aria-valuetext="${pos}%"`,
-        disabledAttr,
-      })}
-    </div>`);
+    rows.push(`<div class="cc-slider-group"><div class="cc-slider-label"><span>${label}</span><strong>${pos}%</strong></div>${renderLiquidGlassSlider({ variant: "drawer", min: 0, max: 100, step: 1, value: pos, formattedValue: `${pos}%`, leadingIconSvg: SF_ICONS.blindsHorizontal, toneClass: "is-blue", showDecileTicks: true, inputDataAttrs: `data-coverpos="${id}"`, ariaAttrs: `aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pos}" aria-valuetext="${pos}%"`, disabledAttr })}</div>`);
   }
-
   const motorButtons: string[] = [];
   if (k.openDescription) {
     const active = k.motion === "opening";
-    motorButtons.push(
-      `<button class="cc-seg-pill ${active ? "is-active" : ""}" data-covermotor="${id}|open|${escapeHtml(k.openDescription)}" aria-pressed="${active}"${disabledAttr}>${escapeHtml(coverActionTitle(k.openDescription, k.subtype))}</button>`,
-    );
+    motorButtons.push(`<button class="cc-seg-pill ${active ? "is-active" : ""}" data-covermotor="${id}|open|${escapeHtml(k.openDescription)}" aria-pressed="${active}"${disabledAttr}>${escapeHtml(coverActionTitle(k.openDescription, k.subtype))}</button>`);
   }
-  if (k.pauseDescription) {
-    motorButtons.push(
-      `<button class="cc-seg-pill" data-covermotor="${id}|stop|${escapeHtml(k.pauseDescription)}"${disabledAttr}>${escapeHtml(coverActionTitle(k.pauseDescription, k.subtype))}</button>`,
-    );
-  }
+  if (k.pauseDescription) motorButtons.push(`<button class="cc-seg-pill" data-covermotor="${id}|stop|${escapeHtml(k.pauseDescription)}"${disabledAttr}>${escapeHtml(coverActionTitle(k.pauseDescription, k.subtype))}</button>`);
   if (k.closeDescription) {
     const active = k.motion === "closing";
-    motorButtons.push(
-      `<button class="cc-seg-pill ${active ? "is-active" : ""}" data-covermotor="${id}|close|${escapeHtml(k.closeDescription)}" aria-pressed="${active}"${disabledAttr}>${escapeHtml(coverActionTitle(k.closeDescription, k.subtype))}</button>`,
-    );
+    motorButtons.push(`<button class="cc-seg-pill ${active ? "is-active" : ""}" data-covermotor="${id}|close|${escapeHtml(k.closeDescription)}" aria-pressed="${active}"${disabledAttr}>${escapeHtml(coverActionTitle(k.closeDescription, k.subtype))}</button>`);
   }
-
   if (motorButtons.length > 0 || k.batteryPercent !== null) {
-    const battery =
-      k.batteryPercent !== null
-        ? `<span class="cc-cover-battery ${k.batteryPercent <= 20 ? "is-low" : ""}"><span class="cc-icon-inline" aria-hidden="true">${k.batteryPercent <= 20 ? SF_ICONS.batteryLow : SF_ICONS.batteryFull}</span> ${escapeHtml(t("电量 {percent}%", { percent: k.batteryPercent }))}</span>`
-        : "";
-    rows.push(`<div class="cc-cover-actions">
-      ${motorButtons.length > 0 ? `<div class="cc-segmented-pills">${motorButtons.join("")}</div>` : ""}
-      ${battery}
-    </div>`);
+    const battery = k.batteryPercent !== null
+      ? `<span class="cc-cover-battery ${k.batteryPercent <= 20 ? "is-low" : ""}"><span class="cc-icon-inline" aria-hidden="true">${k.batteryPercent <= 20 ? SF_ICONS.batteryLow : SF_ICONS.batteryFull}</span> ${escapeHtml(t("电量 {percent}%", { percent: k.batteryPercent }))}</span>`
+      : "";
+    rows.push(`<div class="cc-cover-actions">${motorButtons.length > 0 ? `<div class="cc-segmented-pills">${motorButtons.join("")}</div>` : ""}${battery}</div>`);
   }
-
-  if (rows.length === 0) return "";
-  return `<div class="cc-tile-drawer">${rows.join("")}</div>`;
+  return rows.length > 0 ? `<div class="cc-tile-drawer">${rows.join("")}</div>` : "";
 }
 
-export function renderPlugDrawer(
-  dev: SmartDevice,
-  k: PlugSpec,
-  escapeHtml: (value: string) => string,
-): string {
+export function renderPlugDrawer(dev: SmartDevice, k: PlugSpec, escapeHtml: (value: string) => string): string {
   const id = escapeHtml(dev.id);
   const hasPower = k.powerWatts !== null && Number.isFinite(k.powerWatts);
-  const hasEnergy =
-    k.energyKwh !== undefined &&
-    k.energyKwh !== null &&
-    Number.isFinite(k.energyKwh) &&
-    k.energyKwh >= 0;
+  const hasEnergy = k.energyKwh != null && Number.isFinite(k.energyKwh) && k.energyKwh >= 0;
   const rows: string[] = [];
-
   if (hasPower || hasEnergy) {
     const cells: string[] = [];
-    if (hasPower) {
-      const watts = Number.isInteger(k.powerWatts!)
-        ? `${Math.round(k.powerWatts!)} W`
-        : `${k.powerWatts!.toFixed(1)} W`;
-      cells.push(`<div class="cc-plug-metric">
-        <span class="cc-plug-metric-label">${t("实时功率")}</span>
-        <strong class="cc-plug-metric-val">${watts}</strong>
-      </div>`);
-    }
-    if (hasEnergy) {
-      cells.push(`<div class="cc-plug-metric">
-        <span class="cc-plug-metric-label">${t("累计电量")}</span>
-        <strong class="cc-plug-metric-val">${k.energyKwh!.toFixed(2)} kWh</strong>
-      </div>`);
-    }
+    if (hasPower) cells.push(`<div class="cc-plug-metric"><span class="cc-plug-metric-label">${t("实时功率")}</span><strong class="cc-plug-metric-val">${Number.isInteger(k.powerWatts!) ? `${Math.round(k.powerWatts!)} W` : `${k.powerWatts!.toFixed(1)} W`}</strong></div>`);
+    if (hasEnergy) cells.push(`<div class="cc-plug-metric"><span class="cc-plug-metric-label">${t("累计电量")}</span><strong class="cc-plug-metric-val">${k.energyKwh!.toFixed(2)} kWh</strong></div>`);
     rows.push(`<div class="cc-plug-metrics">${cells.join("")}</div>`);
   }
-
   if (k.childLockEntityId !== null) {
     const disabledAttr = dev.isOnline ? "" : ' disabled aria-disabled="true"';
-    rows.push(`<div class="cc-segmented-pills">
-      <button class="cc-seg-pill ${k.isChildLocked ? "is-active" : ""}" data-pluglock="${id}" aria-pressed="${k.isChildLocked}"${disabledAttr}>
-        ${k.isChildLocked ? t("按键锁：开") : t("按键锁：关")}
-      </button>
-    </div>`);
+    rows.push(`<div class="cc-segmented-pills"><button class="cc-seg-pill ${k.isChildLocked ? "is-active" : ""}" data-pluglock="${id}" aria-pressed="${k.isChildLocked}"${disabledAttr}>${k.isChildLocked ? t("按键锁：开") : t("按键锁：关")}</button></div>`);
   }
-
-  if (rows.length === 0) return "";
-  return `<div class="cc-tile-drawer">${rows.join("")}</div>`;
+  return rows.length > 0 ? `<div class="cc-tile-drawer">${rows.join("")}</div>` : "";
 }
 
-export function renderGenericDrawer(
-  dev: SmartDevice,
-  k: GenericSpec,
-  facets: readonly FacetControl[],
-  allowAdvanced: boolean,
-  escapeHtml: (value: string) => string,
-): string {
+export function renderGenericDrawer(dev: SmartDevice, k: GenericSpec, facets: readonly FacetControl[], allowAdvanced: boolean, escapeHtml: (value: string) => string): string {
   const id = escapeHtml(dev.id);
   const rows: string[] = [];
-
   for (const alert of k.alerts ?? []) {
     const lockedId = lockedControlIdForAlert(alert, facets, allowAdvanced);
-    const jumpTarget =
-      lockedId !== null
-        ? `${id}|${escapeHtml(lockedId)}`
-        : facets.length > 0
-          ? `${id}|`
-          : null;
-    rows.push(`<div class="cc-generic-alert" role="status">
-      <span class="cc-icon-inline" aria-hidden="true">${ALERT_TRIANGLE_SVG}</span>
-      <span class="cc-generic-alert-text">${escapeHtml(alert)}</span>
-      ${
-        jumpTarget !== null
-          ? `<button class="cc-inline-pill" data-facet-reveal="${jumpTarget}">${t("去处理")}</button>`
-          : ""
-      }
-    </div>`);
+    const jumpTarget = lockedId !== null ? `${id}|${escapeHtml(lockedId)}` : facets.length > 0 ? `${id}|` : null;
+    rows.push(`<div class="cc-generic-alert" role="status"><span class="cc-icon-inline" aria-hidden="true">${ALERT_TRIANGLE_SVG}</span><span class="cc-generic-alert-text">${escapeHtml(alert)}</span>${jumpTarget !== null ? `<button class="cc-inline-pill" data-facet-reveal="${jumpTarget}">${t("去处理")}</button>` : ""}</div>`);
   }
-
-  if (k.isReadOnly) {
-    rows.push(`<div class="cc-generic-note">
-      <span class="cc-icon-inline" aria-hidden="true">${LOCK_SHIELD_SVG}</span>
-      <span>${t("该设备只向云端开放读数，不能从这里控制。")}</span>
-    </div>`);
-  } else if (k.powerControl === null && showsAdvancedViewOnlyCopy(facets, allowAdvanced)) {
-    rows.push(`<div class="cc-generic-note">
-      <span class="cc-icon-inline" aria-hidden="true">${LOCK_SHIELD_SVG}</span>
-      <span>${t("为安全起见，这类设备默认只能查看。需要调整时，在下方「更多设置」里开启。")}</span>
-    </div>`);
-  }
-
-  if (rows.length === 0) return "";
-  return `<div class="cc-tile-drawer">${rows.join("")}</div>`;
+  if (k.isReadOnly) rows.push(`<div class="cc-generic-note"><span class="cc-icon-inline" aria-hidden="true">${LOCK_SHIELD_SVG}</span><span>${t("该设备只向云端开放读数，不能从这里控制。")}</span></div>`);
+  else if (k.powerControl === null && showsAdvancedViewOnlyCopy(facets, allowAdvanced)) rows.push(`<div class="cc-generic-note"><span class="cc-icon-inline" aria-hidden="true">${LOCK_SHIELD_SVG}</span><span>${t("为安全起见，这类设备默认只能查看。需要调整时，在下方「更多设置」里开启。")}</span></div>`);
+  return rows.length > 0 ? `<div class="cc-tile-drawer">${rows.join("")}</div>` : "";
 }
 
 export function renderClimateSwingRow(
@@ -512,67 +329,42 @@ export function updateLiveSliderReadout(
     slider.setAttribute("aria-valuetext", formatted);
     syncLiquidGlassSlider(slider, formatted);
   };
-
-  if (slider.dataset.brightness !== undefined) {
+  const ds = slider.dataset;
+  if (ds.brightness !== undefined || ds.fanpercent !== undefined) {
     const pct = Math.max(1, Math.min(100, Math.round(Number(slider.value))));
-    const formatted = `${pct}%`;
-    setGroupReadout(formatted, String(pct));
-    return formatted;
+    setGroupReadout(`${pct}%`, String(pct));
+    return `${pct}%`;
   }
-  if (slider.dataset.colortemp !== undefined) {
+  if (ds.volume !== undefined || ds.coverpos !== undefined || ds.humidity !== undefined) {
+    const min = ds.humidity !== undefined ? Number(slider.min || "0") : 0;
+    const max = ds.humidity !== undefined ? Number(slider.max || "100") : 100;
+    const pct = Math.max(min, Math.min(max, Math.round(Number(slider.value))));
+    setGroupReadout(`${pct}%`, String(pct));
+    return `${pct}%`;
+  }
+  if (ds.colortemp !== undefined) {
     const kelvin = Math.round(Number(slider.value));
-    const formatted = `${kelvin}K`;
-    setGroupReadout(formatted, String(kelvin));
-    return formatted;
+    setGroupReadout(`${kelvin}K`, String(kelvin));
+    return `${kelvin}K`;
   }
-  if (slider.dataset.actemp !== undefined) {
-    const raw = Number(slider.value);
-    let celsius = toCelsius(raw);
-    const minC = slider.dataset.minC !== undefined ? Number(slider.dataset.minC) : NaN;
-    const maxC = slider.dataset.maxC !== undefined ? Number(slider.dataset.maxC) : NaN;
+  if (ds.actemp !== undefined) {
+    let celsius = toCelsius(Number(slider.value));
+    const minC = ds.minC !== undefined ? Number(ds.minC) : NaN;
+    const maxC = ds.maxC !== undefined ? Number(ds.maxC) : NaN;
     if (Number.isFinite(minC)) celsius = Math.max(minC, celsius);
     if (Number.isFinite(maxC)) celsius = Math.min(maxC, celsius);
     const formatted = formatTemperature(Number(celsius.toFixed(2)));
     setGroupReadout(formatted, slider.value);
     return formatted;
   }
-  if (slider.dataset.fanpercent !== undefined) {
-    const pct = Math.max(1, Math.min(100, Math.round(Number(slider.value))));
-    const formatted = `${pct}%`;
-    setGroupReadout(formatted, String(pct));
-    return formatted;
-  }
-  if (slider.dataset.humidity !== undefined) {
-    const min = Number(slider.min || "0");
-    const max = Number(slider.max || "100");
-    const pct = Math.max(min, Math.min(max, Math.round(Number(slider.value))));
-    const formatted = `${pct}%`;
-    setGroupReadout(formatted, String(pct));
-    return formatted;
-  }
-  if (slider.dataset.volume !== undefined) {
-    const pct = Math.max(0, Math.min(100, Math.round(Number(slider.value))));
-    const formatted = `${pct}%`;
-    setGroupReadout(formatted, String(pct));
-    return formatted;
-  }
-  if (slider.dataset.coverpos !== undefined) {
-    const pct = Math.max(0, Math.min(100, Math.round(Number(slider.value))));
-    const formatted = `${pct}%`;
-    setGroupReadout(formatted, String(pct));
-    return formatted;
-  }
-  const facetKey = slider.dataset.facetNumber;
-  if (facetKey !== undefined) {
-    const sep = facetKey.indexOf("|");
-    const deviceId = sep > 0 ? facetKey.slice(0, sep) : "";
-    const controlId = sep > 0 ? facetKey.slice(sep + 1) : "";
+  if (ds.facetNumber !== undefined) {
+    const sep = ds.facetNumber.indexOf("|");
+    const deviceId = sep > 0 ? ds.facetNumber.slice(0, sep) : "";
+    const controlId = sep > 0 ? ds.facetNumber.slice(sep + 1) : "";
     const numeric = Number(slider.value);
     if (!Number.isFinite(numeric)) return "";
     const control = deviceId && controlId ? findControl(deviceId, controlId) : null;
-    const formatted = control
-      ? facetValue({ ...control, value: numeric })
-      : formatReading(numeric);
+    const formatted = control ? facetValue({ ...control, value: numeric }) : formatReading(numeric);
     const valueEl = slider.closest(".cc-facet-row")?.querySelector<HTMLElement>(".cc-facet-value");
     if (valueEl) valueEl.textContent = formatted;
     slider.setAttribute("aria-valuenow", formatReading(numeric));
@@ -619,308 +411,207 @@ export interface DetailDrawerBindCallbacks {
   readonly confirmHighRisk: (deviceId: string, command: DeviceCommand, actionLabel: string) => boolean;
 }
 
-/**
- * Binds live slider drag readouts + gesture guard, cover / plug drawer controls, and MoreSettings
- * 2-stage folding / alert reveal / portion selection.
- */
-export function bindDetailDrawerEvents(
+const LIVE_SLIDER_SELECTOR =
+  'input[type="range"][data-brightness], input[type="range"][data-colortemp], input[type="range"][data-actemp], input[type="range"][data-fanpercent], input[type="range"][data-humidity], input[type="range"][data-volume], input[type="range"][data-coverpos], input[type="range"][data-facet-number]';
+
+const DETAIL_CLICK_SELECTOR =
+  "[data-covermotor], [data-pluglock], [data-more-settings-toggle], [data-more-settings-rest], [data-open-facet-settings], [data-facet-reveal], [data-humidifiermode], [data-tvsource], [data-copy-fault]";
+
+const delegatedDetailByRoot = new WeakMap<
+  HTMLElement,
+  { host: MenuMijiaWindowsApp; callbacks: DetailDrawerBindCallbacks; dispose: () => void }
+>();
+
+function flushDeferredCloudRender(host: MenuMijiaWindowsApp): void {
+  queueMicrotask(() => {
+    if (!host.pointerIsDown && host.pendingCloudRender) host.queueBackgroundRender();
+  });
+}
+
+function ensureDelegatedDetailDrawerEvents(
   host: MenuMijiaWindowsApp,
   callbacks: DetailDrawerBindCallbacks,
 ): void {
-  const { splitControlId, splitChoice, facetFor, confirmHighRisk } = callbacks;
-
-  host.root
-    .querySelectorAll<HTMLInputElement>(
-      "input[type=\"range\"][data-brightness], input[type=\"range\"][data-colortemp], input[type=\"range\"][data-actemp], input[type=\"range\"][data-fanpercent], input[type=\"range\"][data-humidity], input[type=\"range\"][data-volume], input[type=\"range\"][data-coverpos], input[type=\"range\"][data-facet-number]",
-    )
-    .forEach((slider) => {
-      const showThumbBadge = (): void => {
-        const formatted = updateLiveSliderReadout(
-          slider,
-          (devId, ctrlId) => host.deviceFacets[devId]?.find((item) => item.id === ctrlId) ?? null,
-        );
-        host.pipeline.updateSliderThumbBadge(slider, formatted, Boolean(formatted));
-      };
-      const hideThumbBadge = (): void => {
-        host.pipeline.updateSliderThumbBadge(slider, "", false);
-      };
-      slider.addEventListener("pointerdown", () => {
-        host.pointerIsDown = true;
-        showThumbBadge();
-      });
-      slider.addEventListener("input", () => {
-        host.pointerIsDown = true;
-        showThumbBadge();
-      });
-      slider.addEventListener("pointerup", hideThumbBadge);
-      slider.addEventListener("pointercancel", hideThumbBadge);
-      slider.addEventListener("blur", hideThumbBadge);
-      slider.addEventListener(
-        "change",
-        () => {
-          host.pointerIsDown = false;
-          hideThumbBadge();
-          queueMicrotask(() => {
-            if (!host.pointerIsDown && host.pendingCloudRender) {
-              host.queueBackgroundRender();
-            }
-          });
-        },
-        { capture: true },
-      );
-    });
-
-  host.root.querySelectorAll<HTMLInputElement>("[data-coverpos]").forEach((slider) => {
-    slider.addEventListener("change", () => {
-      const id = slider.dataset.coverpos;
-      if (!id) return;
-      const dev = host.devices.find((d) => d.id === id);
-      if (!dev || dev.kind.kind !== "cover" || !dev.kind.positionWritable || !dev.isOnline) return;
-      const clamped = Math.max(0, Math.min(100, Math.round(Number(slider.value))));
-      const displayed = snapCoverPosition(clamped);
-      const command: DeviceCommand = { kind: "setNumberValue", entityId: dev.kind.entityId, value: clamped };
-      const summary = t("已将{name}位置设为 {percent}%", { name: dev.name, percent: displayed });
-      // A curtain keeps the drag as its confirmation; a garage door, gate or an opener opening
-      // asks first, the same rule its motor buttons follow. The prompt names the value that will be
-      // sent, not the snapped one the row shows (1 % displays as 0 % but still moves the door).
-      const confirmed = coverPositionRequiresConfirmation(dev.kind.subtype, dev.kind.positionPercent, clamped);
-      if (
-        confirmed &&
-        !confirmHighRisk(
-          dev.id,
-          command,
-          t("将{name}位置调到 {percent}%", { name: dev.name, percent: clamped }),
-        )
-      ) {
-        slider.value = String(Math.round(dev.kind.positionPercent ?? 0));
-        return;
-      }
-      void submitSliderWrite(host, {
-        slotKey: `${dev.id}.coverpos`,
-        device: dev,
-        command,
-        summary,
-        revalidateBeforeSend: () => queuedCoverPositionRefusal(host, dev.id, clamped, confirmed),
-      });
-    });
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-covermotor]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const choice = splitChoice(btn.dataset.covermotor);
-      if (!choice) return;
-      const [id, rawAction, description] = choice;
-      if (rawAction !== "open" && rawAction !== "close" && rawAction !== "stop") return;
-      const dev = host.devices.find((d) => d.id === id);
-      if (!dev || dev.kind.kind !== "cover" || !dev.isOnline || !description) return;
-      const command: DeviceCommand = {
-        kind: "setSelectOption",
-        entityId: dev.kind.entityId,
-        option: description,
-      };
-      const actionLabel = coverActionTitle(description, dev.kind.subtype);
-      if (
-        coverMotorRequiresConfirmation(dev.kind.subtype, rawAction) &&
-        !confirmHighRisk(dev.id, command, t("{action}{name}", { action: actionLabel, name: dev.name }))
-      ) {
-        return;
-      }
-      const intent: DeviceIntent | undefined =
-        rawAction === "stop"
-          ? undefined
-          : { targetId: dev.id, operation: { kind: "power", isOn: rawAction === "open" } };
-      const summary =
-        rawAction === "stop"
-          ? t("已暂停{name}", { name: dev.name })
-          : rawAction === "open"
-            ? t("已打开{name}", { name: dev.name })
-            : t("已关闭{name}", { name: dev.name });
-      void host.executeSingleCommand(dev, command, summary, intent);
-    });
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-pluglock]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.pluglock;
-      if (!id) return;
-      const dev = host.devices.find((d) => d.id === id);
-      if (!dev || dev.kind.kind !== "plug" || !dev.kind.childLockEntityId || !dev.isOnline) return;
-      const nextLocked = !dev.kind.isChildLocked;
-      const command: DeviceCommand = {
-        kind: "setSwitch",
-        entityId: dev.kind.childLockEntityId,
-        isOn: nextLocked,
-      };
-      void host.executeSingleCommand(
-        dev,
-        command,
-        t("已{action}{name}按键锁", { action: nextLocked ? t("开启") : t("关闭"), name: dev.name }),
-      );
-    });
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-more-settings-toggle]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.moreSettingsToggle;
-      if (!id) return;
-      toggleMoreSettingsExpanded(id);
-      host.render();
-    });
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-more-settings-rest]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.moreSettingsRest;
-      if (!id) return;
-      toggleMoreSettingsRest(id);
-      host.render();
-    });
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-open-facet-settings]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      host.openSettingsSheet("safety");
-      host.root.querySelector<HTMLElement>("#settings-allow-advanced-facets")?.focus();
-    });
-  });
-
-  host.root.querySelectorAll<HTMLElement>("[data-facet-reveal]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const raw = btn.dataset.facetReveal ?? "";
-      const sep = raw.indexOf("|");
-      const deviceId = sep >= 0 ? raw.slice(0, sep) : raw;
-      const controlId = sep >= 0 ? raw.slice(sep + 1) : "";
-      if (!deviceId) return;
-      revealFacetRow(deviceId, controlId, host.deviceFacets[deviceId] ?? []);
-      host.render();
-      const targetEl = controlId
-        ? host.root.querySelector<HTMLElement>(`#${cssEscape(facetRowDomId(deviceId, controlId))}`)
-        : host.root.querySelector<HTMLElement>(
-            `[data-tile-id="${cssEscape(deviceId)}"] .cc-facet-section`,
-          );
-      targetEl?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-      const focusable =
-        targetEl?.querySelector<HTMLElement>(
-          "button:not([disabled]), input:not([disabled]), select:not([disabled])",
-        ) ??
-        host.root.querySelector<HTMLElement>(`[data-open-facet-settings="${cssEscape(deviceId)}"]`) ??
-        host.root.querySelector<HTMLElement>(`[data-more-settings-toggle="${cssEscape(deviceId)}"]`);
-      focusable?.focus({ preventScroll: true });
-    });
-  });
-
-  host.root.querySelectorAll<HTMLSelectElement>("[data-facet-portion]").forEach((select) => {
-    select.addEventListener("change", () => {
-      const pair = splitControlId(select.dataset.facetPortion);
-      if (!pair) return;
-      const found = facetFor(pair[0], pair[1]);
-      if (!found) return;
-      setSelectedPortionForControl(pair[0], found.control, Number(select.value));
-      host.render();
-    });
-  });
-
-  host.root.querySelectorAll<HTMLSelectElement>("[data-appliancemode-select]").forEach((select) => {
-    select.addEventListener("change", () => {
-      const id = select.dataset.appliancemodeSelect;
-      const mode = select.value;
-      if (!id || !mode) return;
-      const dev = host.devices.find((d) => d.id === id);
-      if (!dev || !dev.isOnline || dev.kind.kind !== "appliance" || !dev.kind.modeWritable) return;
-      const command: DeviceCommand = { kind: "setSelectOption", entityId: dev.kind.modeEntityId, option: mode };
-      if (
-        dev.kind.heats &&
-        !dev.kind.isOn &&
-        applianceModeStartsHeating(mode) &&
-        !confirmHighRisk(dev.id, command, t("切换到{mode}", { mode: localizeApplianceMode(mode) }))
-      ) {
-        if (select.isConnected) {
-          select.value =
-            dev.kind.currentMode && dev.kind.availableModes.includes(dev.kind.currentMode)
-              ? dev.kind.currentMode
-              : "";
-        }
-        return;
-      }
-      void host.executeSingleCommand(
-        dev,
-        command,
-        t("已将{name}设为{mode}", { name: dev.name, mode: localizeApplianceMode(mode) }),
-      );
-    });
-  });
-
-  host.root.querySelectorAll<HTMLInputElement>("[data-humidity]").forEach((slider) => {
-    slider.addEventListener("change", () => {
-      const id = slider.dataset.humidity;
-      if (!id) return;
-      const dev = host.devices.find((d) => d.id === id);
-      if (!dev || dev.kind.kind !== "humidifier" || !dev.kind.humidityWritable || !dev.isOnline) return;
-      const min = dev.kind.minHumidity;
-      const max = Math.max(min + 1, dev.kind.maxHumidity);
-      const percent = Math.max(min, Math.min(max, Math.round(Number(slider.value))));
-      void host.executeSingleCommand(
-        dev,
-        { kind: "setHumidity", entityId: dev.kind.entityId, percent },
-        t("已将{name}目标湿度设为 {percent}%", { name: dev.name, percent }),
-      );
-    });
-  });
+  const existing = delegatedDetailByRoot.get(host.root);
+  if (existing) {
+    if (existing.host === host) {
+      existing.callbacks = callbacks;
+      return;
+    }
+    existing.dispose();
+  }
+  const root = host.root;
+  const entry = { host, callbacks, dispose: () => {} };
 
   const applyHumidifierMode = (id: string, mode: string): void => {
     const dev = host.devices.find((d) => d.id === id);
     if (!dev || !dev.isOnline || dev.kind.kind !== "humidifier" || !dev.kind.modeWritable) return;
-    const command: DeviceCommand = { kind: "setSelectOption", entityId: dev.kind.entityId, option: mode };
     void host.executeSingleCommand(
       dev,
-      command,
+      { kind: "setSelectOption", entityId: dev.kind.entityId, option: mode },
       t("已切换{name}模式为 {mode}", { name: dev.name, mode: localizeApplianceMode(mode) }),
       { targetId: dev.id, operation: { kind: "fanSpeed", speed: mode } },
     );
   };
-
-  host.root.querySelectorAll<HTMLElement>("[data-humidifiermode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const pair = splitControlId(btn.dataset.humidifiermode);
-      if (pair) applyHumidifierMode(pair[0], pair[1]);
-    });
-  });
-
-  host.root.querySelectorAll<HTMLSelectElement>("[data-humidifiermode-select]").forEach((select) => {
-    select.addEventListener("change", () => {
-      if (select.dataset.humidifiermodeSelect && select.value) applyHumidifierMode(select.dataset.humidifiermodeSelect, select.value);
-    });
-  });
-
   const applyTvSource = (id: string, source: string): void => {
     const dev = host.devices.find((d) => d.id === id);
     if (!dev || !dev.isOnline || dev.kind.kind !== "tv" || !dev.kind.availableSources.includes(source)) return;
     void host.executeSingleCommand(dev, { kind: "mediaSelectSource", entityId: dev.kind.mediaEntityId, source }, t("已切换{name}信源为 {source}", { name: dev.name, source }));
   };
+  const liveSliderFrom = (target: EventTarget | null): HTMLInputElement | null => {
+    const el = target as Element | null;
+    return el && el.tagName === "INPUT" && el.matches?.(LIVE_SLIDER_SELECTOR) ? (el as HTMLInputElement) : null;
+  };
+  const showThumbBadge = (slider: HTMLInputElement): void => {
+    const formatted = updateLiveSliderReadout(slider, (devId, ctrlId) => host.deviceFacets[devId]?.find((item) => item.id === ctrlId) ?? null);
+    host.pipeline.updateSliderThumbBadge(slider, formatted, Boolean(formatted));
+  };
+  const hideThumbBadge = (slider: HTMLInputElement): void => host.pipeline.updateSliderThumbBadge(slider, "", false);
 
-  host.root.querySelectorAll<HTMLElement>("[data-tvsource]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const pair = splitControlId(btn.dataset.tvsource);
-      if (pair) applyTvSource(pair[0], pair[1]);
-    });
-  });
-
-  host.root.querySelectorAll<HTMLSelectElement>("[data-tvsource-select]").forEach((select) => {
-    select.addEventListener("change", () => {
-      if (select.dataset.tvsourceSelect && select.value) applyTvSource(select.dataset.tvsourceSelect, select.value);
-    });
-  });
-
-  host.root.querySelectorAll<HTMLButtonElement>("[data-copy-fault]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
+  const onPointerDown = (e: Event): void => {
+    const slider = liveSliderFrom(e.target);
+    if (!slider) return;
+    host.pointerIsDown = true;
+    showThumbBadge(slider);
+  };
+  const onInput = (e: Event): void => {
+    const slider = liveSliderFrom(e.target);
+    if (!slider) return;
+    host.pointerIsDown = true;
+    showThumbBadge(slider);
+  };
+  const onRelease = (e: Event): void => {
+    const slider = liveSliderFrom(e.target);
+    if (slider) hideThumbBadge(slider);
+  };
+  const onChangeCapture = (e: Event): void => {
+    const slider = liveSliderFrom(e.target);
+    if (!slider) return;
+    host.pointerIsDown = false;
+    hideThumbBadge(slider);
+    flushDeferredCloudRender(host);
+  };
+  const onChange = (e: Event): void => {
+    const { splitControlId, facetFor, confirmHighRisk } = entry.callbacks;
+    const el = e.target as HTMLElement | null;
+    if (!el) return;
+    const ds = el.dataset;
+    if (el.tagName === "INPUT") {
+      const slider = el as HTMLInputElement;
+      if (ds.coverpos) {
+        const dev = host.devices.find((d) => d.id === ds.coverpos);
+        if (!dev || dev.kind.kind !== "cover" || !dev.kind.positionWritable || !dev.isOnline) return;
+        const clamped = Math.max(0, Math.min(100, Math.round(Number(slider.value))));
+        const command: DeviceCommand = { kind: "setNumberValue", entityId: dev.kind.entityId, value: clamped };
+        const confirmed = coverPositionRequiresConfirmation(dev.kind.subtype, dev.kind.positionPercent, clamped);
+        if (confirmed && !confirmHighRisk(dev.id, command, t("将{name}位置调到 {percent}%", { name: dev.name, percent: clamped }))) {
+          slider.value = String(Math.round(dev.kind.positionPercent ?? 0));
+          return;
+        }
+        void submitSliderWrite(host, {
+          slotKey: `${dev.id}.coverpos`,
+          device: dev,
+          command,
+          summary: t("已将{name}位置设为 {percent}%", { name: dev.name, percent: snapCoverPosition(clamped) }),
+          revalidateBeforeSend: () => queuedCoverPositionRefusal(host, dev.id, clamped, confirmed),
+        });
+        return;
+      }
+      if (ds.humidity) {
+        const dev = host.devices.find((d) => d.id === ds.humidity);
+        if (!dev || dev.kind.kind !== "humidifier" || !dev.kind.humidityWritable || !dev.isOnline) return;
+        const min = dev.kind.minHumidity;
+        const percent = Math.max(min, Math.min(Math.max(min + 1, dev.kind.maxHumidity), Math.round(Number(slider.value))));
+        void host.executeSingleCommand(dev, { kind: "setHumidity", entityId: dev.kind.entityId, percent }, t("已将{name}目标湿度设为 {percent}%", { name: dev.name, percent }));
+      }
+      return;
+    }
+    if (el.tagName !== "SELECT") return;
+    const select = el as HTMLSelectElement;
+    if (ds.facetPortion !== undefined) {
+      const pair = splitControlId(ds.facetPortion);
+      const found = pair ? facetFor(pair[0], pair[1]) : null;
+      if (!pair || !found) return;
+      setSelectedPortionForControl(pair[0], found.control, Number(select.value));
+      host.render();
+    } else if (ds.appliancemodeSelect && select.value) {
+      const dev = host.devices.find((d) => d.id === ds.appliancemodeSelect);
+      if (!dev || !dev.isOnline || dev.kind.kind !== "appliance" || !dev.kind.modeWritable) return;
+      const mode = select.value;
+      const command: DeviceCommand = { kind: "setSelectOption", entityId: dev.kind.modeEntityId, option: mode };
+      if (dev.kind.heats && !dev.kind.isOn && applianceModeStartsHeating(mode) && !confirmHighRisk(dev.id, command, t("切换到{mode}", { mode: localizeApplianceMode(mode) }))) {
+        if (select.isConnected) select.value = dev.kind.currentMode && dev.kind.availableModes.includes(dev.kind.currentMode) ? dev.kind.currentMode : "";
+        return;
+      }
+      void host.executeSingleCommand(dev, command, t("已将{name}设为{mode}", { name: dev.name, mode: localizeApplianceMode(mode) }));
+    } else if (ds.humidifiermodeSelect && select.value) {
+      applyHumidifierMode(ds.humidifiermodeSelect, select.value);
+    } else if (ds.tvsourceSelect && select.value) {
+      applyTvSource(ds.tvsourceSelect, select.value);
+    }
+  };
+  const onClick = (e: Event): void => {
+    const { splitControlId, splitChoice, confirmHighRisk } = entry.callbacks;
+    const raw = e.target as Element | null;
+    const btn = raw && typeof raw.closest === "function" ? raw.closest<HTMLElement>(DETAIL_CLICK_SELECTOR) : null;
+    if (!btn || !root.contains(btn)) return;
+    const ds = btn.dataset;
+    if (ds.covermotor !== undefined) {
+      const choice = splitChoice(ds.covermotor);
+      if (!choice) return;
+      const [id, rawAction, description] = choice;
+      if (rawAction !== "open" && rawAction !== "close" && rawAction !== "stop") return;
+      const dev = host.devices.find((d) => d.id === id);
+      if (!dev || dev.kind.kind !== "cover" || !dev.isOnline || !description) return;
+      const command: DeviceCommand = { kind: "setSelectOption", entityId: dev.kind.entityId, option: description };
+      if (coverMotorRequiresConfirmation(dev.kind.subtype, rawAction) && !confirmHighRisk(dev.id, command, t("{action}{name}", { action: coverActionTitle(description, dev.kind.subtype), name: dev.name }))) return;
+      const intent: DeviceIntent | undefined = rawAction === "stop" ? undefined : { targetId: dev.id, operation: { kind: "power", isOn: rawAction === "open" } };
+      const summary = rawAction === "stop" ? t("已暂停{name}", { name: dev.name }) : rawAction === "open" ? t("已打开{name}", { name: dev.name }) : t("已关闭{name}", { name: dev.name });
+      void host.executeSingleCommand(dev, command, summary, intent);
+    } else if (ds.pluglock) {
+      const dev = host.devices.find((d) => d.id === ds.pluglock);
+      if (!dev || dev.kind.kind !== "plug" || !dev.kind.childLockEntityId || !dev.isOnline) return;
+      const nextLocked = !dev.kind.isChildLocked;
+      void host.executeSingleCommand(dev, { kind: "setSwitch", entityId: dev.kind.childLockEntityId, isOn: nextLocked }, t("已{action}{name}按键锁", { action: nextLocked ? t("开启") : t("关闭"), name: dev.name }));
+    } else if (ds.moreSettingsToggle) {
       e.stopPropagation();
-      const text = btn.dataset.copyFault ?? "";
-      if (!text) return;
-      void writeFaultTextToClipboard(text).then(() => {
+      toggleMoreSettingsExpanded(ds.moreSettingsToggle);
+      host.render();
+    } else if (ds.moreSettingsRest) {
+      e.stopPropagation();
+      toggleMoreSettingsRest(ds.moreSettingsRest);
+      host.render();
+    } else if (ds.openFacetSettings !== undefined) {
+      e.stopPropagation();
+      host.openSettingsSheet("safety");
+      root.querySelector<HTMLElement>("#settings-allow-advanced-facets")?.focus();
+    } else if (ds.facetReveal !== undefined) {
+      e.stopPropagation();
+      const rawVal = ds.facetReveal;
+      const sep = rawVal.indexOf("|");
+      const deviceId = sep >= 0 ? rawVal.slice(0, sep) : rawVal;
+      const controlId = sep >= 0 ? rawVal.slice(sep + 1) : "";
+      if (!deviceId) return;
+      revealFacetRow(deviceId, controlId, host.deviceFacets[deviceId] ?? []);
+      host.render();
+      const targetEl = controlId
+        ? root.querySelector<HTMLElement>(`#${cssEscape(facetRowDomId(deviceId, controlId))}`)
+        : root.querySelector<HTMLElement>(`[data-tile-id="${cssEscape(deviceId)}"] .cc-facet-section`);
+      targetEl?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      const focusable =
+        targetEl?.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled])") ??
+        root.querySelector<HTMLElement>(`[data-open-facet-settings="${cssEscape(deviceId)}"]`) ??
+        root.querySelector<HTMLElement>(`[data-more-settings-toggle="${cssEscape(deviceId)}"]`);
+      focusable?.focus({ preventScroll: true });
+    } else if (ds.humidifiermode !== undefined) {
+      const pair = splitControlId(ds.humidifiermode);
+      if (pair) applyHumidifierMode(pair[0], pair[1]);
+    } else if (ds.tvsource !== undefined) {
+      const pair = splitControlId(ds.tvsource);
+      if (pair) applyTvSource(pair[0], pair[1]);
+    } else if (ds.copyFault) {
+      e.stopPropagation();
+      void writeFaultTextToClipboard(ds.copyFault).then(() => {
         if (!btn.isConnected) return;
         btn.textContent = t("已复制");
         btn.dataset.copied = "true";
@@ -930,11 +621,43 @@ export function bindDetailDrawerEvents(
           delete btn.dataset.copied;
         }, 1500);
       });
-    });
-  });
+    }
+  };
 
-  bindSpeakerCommandBars(host, confirmHighRisk);
-  bindCollapsedInlineSliders(host, confirmHighRisk);
+  root.addEventListener("pointerdown", onPointerDown);
+  root.addEventListener("input", onInput);
+  root.addEventListener("pointerup", onRelease);
+  root.addEventListener("pointercancel", onRelease);
+  root.addEventListener("blur", onRelease, true);
+  root.addEventListener("change", onChangeCapture, true);
+  root.addEventListener("change", onChange);
+  root.addEventListener("click", onClick);
+  entry.dispose = () => {
+    root.removeEventListener("pointerdown", onPointerDown);
+    root.removeEventListener("input", onInput);
+    root.removeEventListener("pointerup", onRelease);
+    root.removeEventListener("pointercancel", onRelease);
+    root.removeEventListener("blur", onRelease, true);
+    root.removeEventListener("change", onChangeCapture, true);
+    root.removeEventListener("change", onChange);
+    root.removeEventListener("click", onClick);
+    if (delegatedDetailByRoot.get(root)?.host === host) delegatedDetailByRoot.delete(root);
+  };
+  delegatedDetailByRoot.set(root, entry);
+  host.pipeline.registerRootCleanup(entry.dispose);
+}
+
+/**
+ * Binds live slider drag readouts + gesture guard, cover / plug drawer controls, and MoreSettings
+ * 2-stage folding / alert reveal / portion selection.
+ */
+export function bindDetailDrawerEvents(
+  host: MenuMijiaWindowsApp,
+  callbacks: DetailDrawerBindCallbacks,
+): void {
+  ensureDelegatedDetailDrawerEvents(host, callbacks);
+  bindSpeakerCommandBars(host, callbacks.confirmHighRisk);
+  bindCollapsedInlineSliders(host, callbacks.confirmHighRisk);
   bindTvMediaEvents(host);
 }
 

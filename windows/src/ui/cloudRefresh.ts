@@ -1133,121 +1133,54 @@ export function cloudSnapshotIsStale(
     );
   }
 
-export function cloudPanelStructureFingerprint(host: MenuMijiaWindowsApp): string {
-    const kindChipsForPanel = kindChips(
-      host.devices,
-      host.listCut,
-      host.settings.hideOfflineDevices,
-      { layout: host.layout },
-    );
-    const quickActions =
-      host.settings.showQuickActionsBar && host.settings.connectionMode !== "demo"
-        ? availableQuickActions(foldGrouped(host, filterByListCut(host.devices, host.listCut, false, { layout: host.layout }))).map(
-            (action) => action.id,
-          )
-        : null;
-    return JSON.stringify({
-      homes: host.homes,
-      scenes: host.scenes,
-      quickActions,
-      kindChips: kindChipsForPanel,
-      kindRowVisible: showsKindRow(kindChipsForPanel, host.listCut),
-      groupOwners: [...host.groupOwnerByMemberDid],
-      sensorHistory: structuralSensorHistoryKey(host),
-      activityStack: structuralActivityStackKey(host),
-      allOffTargets: host.settings.connectionMode === "homeAssistant" ? null : host.allOffTargets.map((device) => device.id),
-      devices: host.devices.map((device) => {
-        const kind = device.kind;
-        const capabilities =
-          kind.kind === "light"
-            ? [
-                kind.availableEffects,
-                [...getUnsupportedLightEffects(host, device.id)],
-                kind.minKelvin,
-                kind.maxKelvin,
-                kind.powerWritable !== false,
-                kind.brightnessWritable !== false,
-                kind.colorWritable !== false,
-              ]
-            : kind.kind === "climate"
-              ? [kind.availableModes, kind.availableFanModes, kind.minTemp, kind.maxTemp, kind.step]
-              : kind.kind === "fan"
-                ? [kind.availablePresetModes]
-                : kind.kind === "vacuum"
-                  ? [kind.availableModes]
-                  : kind.kind === "camera"
-                    ? [kind.availableNightShots, kind.motionDetectionEntityId]
-                    : kind.kind === "cover"
-                      ? [
-                          kind.subtype,
-                          kind.positionWritable,
-                          kind.openDescription,
-                          kind.closeDescription,
-                          kind.pauseDescription,
-                        ]
-                      : kind.kind === "appliance"
-                        ? [
-                            kind.powerPresent,
-                            kind.powerWritable,
-                            kind.availableModes,
-                            kind.modeWritable,
-                            kind.temperatureWritable,
-                            kind.minTemp,
-                            kind.maxTemp,
-                            kind.step,
-                            kind.symbolName,
-                            kind.heats,
-                          ]
-                        : kind.kind === "speaker"
-                          ? [
-                              kind.volumeWritable,
-                              kind.muteSwitchEntityId,
-                              kind.sleepModeEntityId,
-                              kind.ttsActionId,
-                              kind.directiveActionId,
-                              kind.playMusicButtonId,
-                              kind.stopAlarmButtonId,
-                            ]
-                          : kind.kind === "tv"
-                            ? [kind.volumeWritable, kind.volumePresent, kind.muteSwitchEntityId, kind.availableSources, kind.turnOnButtonId, kind.powerWritable]
-                            : kind.kind === "humidifier"
-                              ? [kind.powerWritable, kind.humidityWritable, kind.minHumidity, kind.maxHumidity, kind.step, kind.availableModes, kind.modeWritable]
-                              : kind.kind === "plug"
-                            ? (() => {
-                                const hasPower =
-                                  kind.powerWatts !== null &&
-                                  kind.powerWatts !== undefined &&
-                                  Number.isFinite(kind.powerWatts);
-                                const hasEnergy =
-                                  kind.energyKwh !== null &&
-                                  kind.energyKwh !== undefined &&
-                                  Number.isFinite(kind.energyKwh);
-                                return [hasPower, hasEnergy];
-                              })()
-                            : [];
-        const facetIds = (host.deviceFacets[device.id] ?? []).map((facet) => [
-          facet.id,
-          facet.kind,
-          facet.isWritable,
-        ]);
-        return {
-          id: device.id,
-          name: device.name,
-          roomId: device.roomId,
-          roomName: device.roomName,
-          model: device.model,
-          isOnline: device.isOnline,
-          category: kind.kind,
-          capabilities,
-          ...(facetIds.length > 0 ? { facetIds } : {}),
-          sensorShape:
-            kind.kind === "sensor"
-              ? [kind.temperature !== null, kind.humidity !== null, kind.battery !== null]
-              : null,
-        };
-      }),
-    });
+function structuralCapabilitiesForDevice(host: MenuMijiaWindowsApp, device: SmartDevice): unknown[] {
+  const k = device.kind;
+  switch (k.kind) {
+    case "light":
+      return [k.availableEffects, [...getUnsupportedLightEffects(host, device.id)], k.minKelvin, k.maxKelvin, k.powerWritable !== false, k.brightnessWritable !== false, k.colorWritable !== false];
+    case "climate": return [k.availableModes, k.availableFanModes, k.minTemp, k.maxTemp, k.step];
+    case "fan": return [k.availablePresetModes];
+    case "vacuum": return [k.availableModes];
+    case "camera": return [k.availableNightShots, k.motionDetectionEntityId];
+    case "cover": return [k.subtype, k.positionWritable, k.openDescription, k.closeDescription, k.pauseDescription];
+    case "appliance": return [k.powerPresent, k.powerWritable, k.availableModes, k.modeWritable, k.temperatureWritable, k.minTemp, k.maxTemp, k.step, k.symbolName, k.heats];
+    case "speaker": return [k.volumeWritable, k.muteSwitchEntityId, k.sleepModeEntityId, k.ttsActionId, k.directiveActionId, k.playMusicButtonId, k.stopAlarmButtonId];
+    case "tv": return [k.volumeWritable, k.volumePresent, k.muteSwitchEntityId, k.availableSources, k.turnOnButtonId, k.powerWritable];
+    case "humidifier": return [k.powerWritable, k.humidityWritable, k.minHumidity, k.maxHumidity, k.step, k.availableModes, k.modeWritable];
+    case "plug": return [k.powerWatts != null && Number.isFinite(k.powerWatts), k.energyKwh != null && Number.isFinite(k.energyKwh)];
+    default: return [];
   }
+}
+
+export function cloudPanelStructureFingerprint(host: MenuMijiaWindowsApp): string {
+  const kindChipsForPanel = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
+  const quickActions =
+    host.settings.showQuickActionsBar && host.settings.connectionMode !== "demo"
+      ? availableQuickActions(foldGrouped(host, filterByListCut(host.devices, host.listCut, false, { layout: host.layout }))).map((action) => action.id)
+      : null;
+  return JSON.stringify({
+    homes: host.homes,
+    scenes: host.scenes,
+    quickActions,
+    kindChips: kindChipsForPanel,
+    kindRowVisible: showsKindRow(kindChipsForPanel, host.listCut),
+    groupOwners: [...host.groupOwnerByMemberDid],
+    sensorHistory: structuralSensorHistoryKey(host),
+    activityStack: structuralActivityStackKey(host),
+    allOffTargets: host.settings.connectionMode === "homeAssistant" ? null : host.allOffTargets.map((device) => device.id),
+    devices: host.devices.map((device) => {
+      const k = device.kind;
+      const facetIds = (host.deviceFacets[device.id] ?? []).map((facet) => [facet.id, facet.kind, facet.isWritable]);
+      return {
+        id: device.id, name: device.name, roomId: device.roomId, roomName: device.roomName,
+        model: device.model, isOnline: device.isOnline, category: k.kind,
+        capabilities: structuralCapabilitiesForDevice(host, device),
+        ...(facetIds.length > 0 ? { facetIds } : {}),
+        sensorShape: k.kind === "sensor" ? [k.temperature !== null, k.humidity !== null, k.battery !== null] : null,
+      };
+    }),
+  });
+}
 
 export function patchCloudPresentation(
   host: MenuMijiaWindowsApp,
