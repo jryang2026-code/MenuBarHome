@@ -47,6 +47,7 @@ const CONNECT_PER_ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
 const REGISTRY_CACHE_TTL: Duration = Duration::from_secs(300);
 const MAX_QUEUED_STATE_EVENTS: usize = 128;
 const STATE_EVENT_BATCH_WINDOW: Duration = Duration::from_millis(50);
+const MAX_ACTIVE_STATE_EVENT_BATCH: usize = 256;
 const MAX_DEFERRED_STATE_EVENTS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -108,11 +109,13 @@ fn build_state_changed_batch_dispatch_script(events: &[HaStateChangedEvent]) -> 
 }
 
 fn is_urgent_background_state_event(event: &HaStateChangedEvent) -> bool {
-    event.entity_id.starts_with("event.") || event.entity_id.starts_with("binary_sensor.")
+    event.entity_id.starts_with("event.")
+        || event.entity_id.starts_with("binary_sensor.")
+        || event.entity_id.starts_with("lock.")
 }
 
-fn coalesce_state_changed_event(
-    pending: &mut HashMap<String, HaStateChangedEvent>,
+fn coalesce_active_batch_event(
+    batch: &mut HashMap<String, HaStateChangedEvent>,
     latest_generation: &mut u64,
     event: HaStateChangedEvent,
 ) {
@@ -120,21 +123,36 @@ fn coalesce_state_changed_event(
         return;
     }
     if event.generation > *latest_generation {
-        pending.clear();
+        batch.clear();
         *latest_generation = event.generation;
     }
-    if pending.len() >= MAX_DEFERRED_STATE_EVENTS && !pending.contains_key(&event.entity_id) {
-        if let Some(evict_key) = pending
+    batch.insert(event.entity_id.clone(), event);
+}
+
+fn coalesce_deferred_state_event(
+    deferred: &mut HashMap<String, HaStateChangedEvent>,
+    latest_generation: &mut u64,
+    event: HaStateChangedEvent,
+) {
+    if event.generation < *latest_generation {
+        return;
+    }
+    if event.generation > *latest_generation {
+        deferred.clear();
+        *latest_generation = event.generation;
+    }
+    if deferred.len() >= MAX_DEFERRED_STATE_EVENTS && !deferred.contains_key(&event.entity_id) {
+        if let Some(evict_key) = deferred
             .iter()
             .find(|(_, ev)| !is_urgent_background_state_event(ev))
             .map(|(k, _)| k.clone())
         {
-            pending.remove(&evict_key);
+            deferred.remove(&evict_key);
         } else {
             return;
         }
     }
-    pending.insert(event.entity_id.clone(), event);
+    deferred.insert(event.entity_id.clone(), event);
 }
 
 fn emit_state_changed_batch_to_webview(app: &AppHandle, events: &[HaStateChangedEvent]) {
@@ -343,12 +361,12 @@ impl HaConnections {
 
                 let mut batch: HashMap<String, HaStateChangedEvent> = HashMap::new();
                 if let Some(ev) = first_event {
-                    coalesce_state_changed_event(&mut batch, &mut latest_generation, ev);
+                    coalesce_active_batch_event(&mut batch, &mut latest_generation, ev);
                     let deadline = Instant::now() + STATE_EVENT_BATCH_WINDOW;
-                    loop {
+                    while batch.len() < MAX_ACTIVE_STATE_EVENT_BATCH {
                         match select(pin!(rx.recv()), pin!(tokio::time::sleep_until(deadline))).await {
                             Either::Left((Some(next_ev), _)) => {
-                                coalesce_state_changed_event(&mut batch, &mut latest_generation, next_ev);
+                                coalesce_active_batch_event(&mut batch, &mut latest_generation, next_ev);
                             }
                             Either::Left((None, _)) => {
                                 if !batch.is_empty() {
@@ -382,7 +400,7 @@ impl HaConnections {
                         if is_urgent_background_state_event(&ev) {
                             urgent.push(ev);
                         } else {
-                            coalesce_state_changed_event(&mut deferred, &mut latest_generation, ev);
+                            coalesce_deferred_state_event(&mut deferred, &mut latest_generation, ev);
                         }
                     }
                     if !urgent.is_empty() {
@@ -2592,10 +2610,10 @@ mod tests {
             assert!(batch_script.contains(HA_STATE_CHANGED_EVENT) && !batch_script.contains("JSON.parse(") && !batch_script.contains('\u{2028}'));
             let mut coalesced = HashMap::new();
             let mut latest_gen = 0u64;
-            coalesce_state_changed_event(&mut coalesced, &mut latest_gen, ev1.clone());
+            coalesce_active_batch_event(&mut coalesced, &mut latest_gen, ev1.clone());
             let mut ev1_newer = ev1.clone();
             ev1_newer.new_state = json!({"entity_id": "light.study", "state": "off", "attributes": {}});
-            coalesce_state_changed_event(&mut coalesced, &mut latest_gen, ev1_newer);
+            coalesce_active_batch_event(&mut coalesced, &mut latest_gen, ev1_newer);
             assert_eq!(coalesced.len(), 1);
             assert_eq!(coalesced["light.study"].new_state["state"], "off");
 
@@ -2606,6 +2624,44 @@ mod tests {
             connections.configure(None).await.unwrap();
         });
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn state_event_batch_preserves_overflow_and_bypasses_urgent_domains() {
+        let make_event = |entity_id: &str, state: &str, generation: u64| HaStateChangedEvent {
+            entity_id: entity_id.to_string(),
+            new_state: json!({"entity_id": entity_id, "state": state, "attributes": {}}),
+            old_state: Value::Null,
+            generation,
+        };
+
+        assert!(is_urgent_background_state_event(&make_event("event.front_doorbell", "2026-12-05T10:00:00Z", 1)));
+        assert!(is_urgent_background_state_event(&make_event("binary_sensor.kitchen_smoke", "on", 1)));
+        assert!(is_urgent_background_state_event(&make_event("lock.front_door", "unlocked", 1)));
+        assert!(!is_urgent_background_state_event(&make_event("light.study", "on", 1)));
+        assert!(!is_urgent_background_state_event(&make_event("sensor.living_room_temp", "24.5", 1)));
+
+        let mut active = HashMap::new();
+        let mut active_gen = 0u64;
+        for i in 0..(MAX_ACTIVE_STATE_EVENT_BATCH + 8) {
+            let entity_id = format!("event.urgent_{i}");
+            coalesce_active_batch_event(&mut active, &mut active_gen, make_event(&entity_id, "ring", 1));
+        }
+        assert_eq!(active.len(), MAX_ACTIVE_STATE_EVENT_BATCH + 8);
+
+        let mut deferred = HashMap::new();
+        let mut deferred_gen = 0u64;
+        for i in 0..(MAX_DEFERRED_STATE_EVENTS + 8) {
+            let entity_id = format!("light.lamp_{i}");
+            coalesce_deferred_state_event(&mut deferred, &mut deferred_gen, make_event(&entity_id, "on", 1));
+        }
+        assert_eq!(deferred.len(), MAX_DEFERRED_STATE_EVENTS);
+        assert!(deferred.contains_key(&format!("light.lamp_{}", MAX_DEFERRED_STATE_EVENTS + 7)));
+
+        coalesce_deferred_state_event(&mut deferred, &mut deferred_gen, make_event("light.new_gen", "off", 2));
+        assert_eq!(deferred.len(), 1);
+        assert_eq!(deferred_gen, 2);
+        assert!(deferred.contains_key("light.new_gen"));
     }
 
     #[test]
