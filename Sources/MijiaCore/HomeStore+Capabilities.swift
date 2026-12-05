@@ -373,6 +373,43 @@ extension HomeStore {
         }
     }
 
+    private func clearDeviceTransientWriteState(for deviceId: String) {
+        releaseReadBackEcho(for: deviceId)
+        cancelFacetWrites(for: deviceId)
+        cancelDebouncedWrites(for: deviceId, recomputeRow: false)
+        clearOptimisticLockEntries(for: deviceId)
+        clearOptimisticRevisions(for: deviceId)
+        manualWriteSessions.removeValue(forKey: deviceId)
+    }
+
+    private func pruneDisabledDeviceState(for removedId: String, removeBackend: Bool) {
+        clearDeviceTransientWriteState(for: removedId)
+        deviceFacets.removeValue(forKey: removedId)
+        deviceTransportDiagnostics.removeValue(forKey: removedId)
+        if removeBackend { deviceBackends.removeValue(forKey: removedId) }
+        lastReportedDevices.removeValue(forKey: removedId)
+        lastReportedFacets.removeValue(forKey: removedId)
+    }
+
+    private func filterPairedDeviceFacets(for pairedId: String, suppress: (FacetControl) -> Bool) {
+        guard let existingFacets = deviceFacets[pairedId] else { return }
+        let keptFacets = existingFacets.filter { !suppress($0) }
+        guard keptFacets.count != existingFacets.count else { return }
+        cancelFacetWrites(for: pairedId)
+        if keptFacets.isEmpty {
+            deviceFacets.removeValue(forKey: pairedId)
+        } else {
+            deviceFacets[pairedId] = keptFacets
+        }
+    }
+
+    private func applyDisconnectedIfNoActiveBackends() {
+        guard activeBackends.isEmpty else { return }
+        connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
+        connectedBackends = []
+        sourceStatuses = [:]
+    }
+
     private func applyHADisabledRuntimeState() {
         // Synchronously seal off reads, writes, and events on the active dual provider before any
         // async shutdown task runs so no refresh or history fetch can slip through the window.
@@ -418,44 +455,19 @@ extension HomeStore {
         scenes = []
 
         for removedId in disabledDeviceIds {
-            releaseReadBackEcho(for: removedId)
-            cancelFacetWrites(for: removedId)
-            cancelDebouncedWrites(for: removedId, recomputeRow: false)
-            clearOptimisticLockEntries(for: removedId)
-            clearOptimisticRevisions(for: removedId)
-            manualWriteSessions.removeValue(forKey: removedId)
-            deviceFacets.removeValue(forKey: removedId)
-            deviceTransportDiagnostics.removeValue(forKey: removedId)
-            deviceBackends.removeValue(forKey: removedId)
-            lastReportedDevices.removeValue(forKey: removedId)
-            lastReportedFacets.removeValue(forKey: removedId)
+            pruneDisabledDeviceState(for: removedId, removeBackend: true)
         }
 
         let retainedPairedIds = pairedDeviceIDs.subtracting(disabledDeviceIds)
         for pairedId in retainedPairedIds {
             let canFailOverToMi = hasEnabledMiSource && pinnedSource(for: pairedId) != .homeAssistant
             if deviceBackends[pairedId] == .homeAssistant || pinnedSource(for: pairedId) == .homeAssistant {
-                releaseReadBackEcho(for: pairedId)
-                cancelFacetWrites(for: pairedId)
-                cancelDebouncedWrites(for: pairedId, recomputeRow: false)
-                clearOptimisticLockEntries(for: pairedId)
-                clearOptimisticRevisions(for: pairedId)
-                manualWriteSessions.removeValue(forKey: pairedId)
+                clearDeviceTransientWriteState(for: pairedId)
                 if canFailOverToMi {
                     deviceBackends[pairedId] = .xiaomiCloud
                 }
             }
-            if let existingFacets = deviceFacets[pairedId] {
-                let keptFacets = existingFacets.filter { !shouldSuppressHAFacet($0) }
-                if keptFacets.count != existingFacets.count {
-                    cancelFacetWrites(for: pairedId)
-                    if keptFacets.isEmpty {
-                        deviceFacets.removeValue(forKey: pairedId)
-                    } else {
-                        deviceFacets[pairedId] = keptFacets
-                    }
-                }
-            }
+            filterPairedDeviceFacets(for: pairedId, suppress: shouldSuppressHAFacet)
         }
 
         devices.removeAll { disabledDeviceIds.contains($0.id) || isHAExclusivelyOwnedRow($0) }
@@ -479,11 +491,6 @@ extension HomeStore {
         let shutdownBefore = providerShutdownTask
         if activeDualProvider != nil || provider.haWebSocketProvider != nil || haProviderFactory != nil {
             rebuildLiveProvider()
-            if activeBackends.isEmpty {
-                connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
-                connectedBackends = []
-                sourceStatuses = [:]
-            }
         } else if let dual = provider as? DualSourceHomeProvider {
             syncHistoryConnectionScopes()
             let previousShutdown = providerShutdownTask
@@ -491,21 +498,14 @@ extension HomeStore {
                 await previousShutdown?.value
                 await dual.setSourceProvider(nil, for: .homeAssistant)
             }
-            if activeBackends.isEmpty {
-                connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
-                connectedBackends = []
-                sourceStatuses = [:]
-            }
         } else {
             syncHistoryConnectionScopes()
             if activeBackends.isEmpty {
                 eventTask?.cancel()
                 shutdownCurrentProvider()
-                connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
-                connectedBackends = []
-                sourceStatuses = [:]
             }
         }
+        applyDisconnectedIfNoActiveBackends()
         trackHATeardownIfNeeded(before: shutdownBefore)
     }
 
@@ -541,16 +541,7 @@ extension HomeStore {
         if let home = selectedMiHomeId, MiAccountScope.isOwned(home, by: id) { selectedMiHomeId = nil }
 
         for removedId in disabledDeviceIds {
-            releaseReadBackEcho(for: removedId)
-            cancelFacetWrites(for: removedId)
-            cancelDebouncedWrites(for: removedId, recomputeRow: false)
-            clearOptimisticLockEntries(for: removedId)
-            clearOptimisticRevisions(for: removedId)
-            manualWriteSessions.removeValue(forKey: removedId)
-            deviceFacets.removeValue(forKey: removedId)
-            deviceTransportDiagnostics.removeValue(forKey: removedId)
-            lastReportedDevices.removeValue(forKey: removedId)
-            lastReportedFacets.removeValue(forKey: removedId)
+            pruneDisabledDeviceState(for: removedId, removeBackend: false)
         }
 
         // Surviving dual-source paired cards fail over to Home Assistant; cancel in-flight MIoT writes
@@ -558,25 +549,10 @@ extension HomeStore {
         let retainedPairedIds = pairedDeviceIDs.subtracting(disabledDeviceIds)
         for pairedId in retainedPairedIds {
             if deviceBackends[pairedId] == .xiaomiCloud, isPairedCardServedByEnabledHA(pairedId) {
-                releaseReadBackEcho(for: pairedId)
-                cancelFacetWrites(for: pairedId)
-                cancelDebouncedWrites(for: pairedId, recomputeRow: false)
-                clearOptimisticLockEntries(for: pairedId)
-                clearOptimisticRevisions(for: pairedId)
-                manualWriteSessions.removeValue(forKey: pairedId)
+                clearDeviceTransientWriteState(for: pairedId)
                 deviceBackends[pairedId] = .homeAssistant
             }
-            if let existingFacets = deviceFacets[pairedId] {
-                let keptFacets = existingFacets.filter { !shouldSuppressMiotFacet($0) }
-                if keptFacets.count != existingFacets.count {
-                    cancelFacetWrites(for: pairedId)
-                    if keptFacets.isEmpty {
-                        deviceFacets.removeValue(forKey: pairedId)
-                    } else {
-                        deviceFacets[pairedId] = keptFacets
-                    }
-                }
-            }
+            filterPairedDeviceFacets(for: pairedId) { shouldSuppressMiotFacet($0) }
         }
 
         devices.removeAll { disabledDeviceIds.contains($0.id) || isMiOwnedRow($0, accountId: id) }
@@ -594,11 +570,6 @@ extension HomeStore {
 
         if activeDualProvider != nil || provider is MiAccountsProvider {
             rebuildLiveProvider()
-            if activeBackends.isEmpty {
-                connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
-                connectedBackends = []
-                sourceStatuses = [:]
-            }
         } else if let dual = provider as? DualSourceHomeProvider {
             syncHistoryConnectionScopes()
             let shouldRemoveMiSource = !hasEnabledMiSource
@@ -610,19 +581,10 @@ extension HomeStore {
                     await dual.setSourceProvider(nil, for: .xiaomiCloud)
                 }
             }
-            if activeBackends.isEmpty {
-                connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
-                connectedBackends = []
-                sourceStatuses = [:]
-            }
         } else {
             syncHistoryConnectionScopes()
-            if activeBackends.isEmpty {
-                connectionStatus = .disconnected(L10n.tr("连接已停用", "Connection turned off"))
-                connectedBackends = []
-                sourceStatuses = [:]
-            }
         }
+        applyDisconnectedIfNoActiveBackends()
     }
 
     // MARK: - Host Control Write Gate
@@ -915,7 +877,9 @@ extension HomeStore {
             }
         }
         if changed { persistIndexedDevices() }
-        _ = recordMiotDidAccountScopes(from: currentDevices, facetsByDeviceId: deviceFacets)
+        if !isApplyingProviderSnapshot {
+            _ = recordMiotDidAccountScopes(from: currentDevices, facetsByDeviceId: deviceFacets)
+        }
     }
 
     func syncIndexedScenes(from currentScenes: [HomeScene]) {

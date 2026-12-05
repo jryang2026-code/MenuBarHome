@@ -263,68 +263,26 @@ public final class HomeStore {
 
     public let userDefaults: UserDefaults
 
-    public var hideOfflineDevices: Bool {
-        didSet {
-            HomePreferences.hideOfflineDevices.save(hideOfflineDevices, to: userDefaults)
-        }
-    }
-
+    public var hideOfflineDevices: Bool { didSet { HomePreferences.hideOfflineDevices.save(hideOfflineDevices, to: userDefaults) } }
     /// Hide lights that belong to a Mi light group while the group card itself is on screen (#189).
-    public var hideGroupedLights: Bool {
-        didSet {
-            HomePreferences.hideGroupedLights.save(hideGroupedLights, to: userDefaults)
-        }
-    }
-
+    public var hideGroupedLights: Bool { didSet { HomePreferences.hideGroupedLights.save(hideGroupedLights, to: userDefaults) } }
     /// Allow 更多设置 writes outside the low-risk whitelist (#5). Off by default: the facet engine
     /// only opens brightness, mode and fan-level until the owner opts in.
-    public var allowAdvancedFacetWrites: Bool {
-        didSet { HomePreferences.allowAdvancedFacetWrites.save(allowAdvancedFacetWrites, to: userDefaults) }
-    }
-
+    public var allowAdvancedFacetWrites: Bool { didSet { HomePreferences.allowAdvancedFacetWrites.save(allowAdvancedFacetWrites, to: userDefaults) } }
     public var enableGlobalHotkey: Bool {
         didSet {
             HomePreferences.enableGlobalHotkey.save(enableGlobalHotkey, to: userDefaults)
             onGlobalHotkeyPreferenceChanged?(enableGlobalHotkey)
         }
     }
-
-    public var isCompactGridMode: Bool {
-        didSet { HomePreferences.isCompactGridMode.save(isCompactGridMode, to: userDefaults) }
-    }
-
-    public var showQuickActionsBar: Bool {
-        didSet { HomePreferences.showQuickActionsBar.save(showQuickActionsBar, to: userDefaults) }
-    }
-
-    public var showHomeSummaryRow: Bool {
-        didSet { HomePreferences.showHomeSummaryRow.save(showHomeSummaryRow, to: userDefaults) }
-    }
-
-    public var favoriteDeviceIds: Set<String> {
-        didSet {
-            HomePreferences.favoriteDeviceIds.save(favoriteDeviceIds, to: userDefaults)
-        }
-    }
-
-    public var favoriteOrder: [String] {
-        didSet {
-            HomePreferences.favoriteOrder.save(favoriteOrder, to: userDefaults)
-        }
-    }
-
-    public var hiddenDeviceIds: Set<String> {
-        didSet {
-            HomePreferences.hiddenDeviceIds.save(hiddenDeviceIds, to: userDefaults)
-        }
-    }
-
+    public var isCompactGridMode: Bool { didSet { HomePreferences.isCompactGridMode.save(isCompactGridMode, to: userDefaults) } }
+    public var showQuickActionsBar: Bool { didSet { HomePreferences.showQuickActionsBar.save(showQuickActionsBar, to: userDefaults) } }
+    public var showHomeSummaryRow: Bool { didSet { HomePreferences.showHomeSummaryRow.save(showHomeSummaryRow, to: userDefaults) } }
+    public var favoriteDeviceIds: Set<String> { didSet { HomePreferences.favoriteDeviceIds.save(favoriteDeviceIds, to: userDefaults) } }
+    public var favoriteOrder: [String] { didSet { HomePreferences.favoriteOrder.save(favoriteOrder, to: userDefaults) } }
+    public var hiddenDeviceIds: Set<String> { didSet { HomePreferences.hiddenDeviceIds.save(hiddenDeviceIds, to: userDefaults) } }
     /// Per-device choice for 全关; a missing entry means the default from `joinsAllOffByDefault` (#23).
-    public var allOffOverrides: [String: Bool] {
-        didSet {
-            HomePreferences.allOffOverrides.save(allOffOverrides, to: userDefaults)
-        }
-    }
+    public var allOffOverrides: [String: Bool] { didSet { HomePreferences.allOffOverrides.save(allOffOverrides, to: userDefaults) } }
 
     public var menuBarDisplayMode: MenuBarDisplayMode {
         didSet {
@@ -471,50 +429,20 @@ public final class HomeStore {
     var isSessionToastSuspended = false
 
     /// Persisted flag set once the user finishes or dismisses the first-launch onboarding guide.
-    public var hasCompletedOnboarding: Bool = false {
-        didSet {
-            userDefaults.set(hasCompletedOnboarding, forKey: "has_completed_onboarding")
-        }
-    }
-
+    public var hasCompletedOnboarding: Bool = false { didSet { userDefaults.set(hasCompletedOnboarding, forKey: "has_completed_onboarding") } }
     /// First-run guide's launch-at-login checkbox. Checked until the user clears it (#281).
-    public var launchAtLoginOnboardingChoice: Bool = true {
-        didSet {
-            userDefaults.set(
-                launchAtLoginOnboardingChoice,
-                forKey: Self.launchAtLoginOnboardingChoiceKey
-            )
-        }
-    }
-
+    public var launchAtLoginOnboardingChoice: Bool = true { didSet { userDefaults.set(launchAtLoginOnboardingChoice, forKey: Self.launchAtLoginOnboardingChoiceKey) } }
     /// True once the guide left the connect step and applied that checkbox to macOS (#281).
-    public internal(set) var hasAppliedLaunchAtLoginOnboardingChoice: Bool = false {
-        didSet {
-            userDefaults.set(
-                hasAppliedLaunchAtLoginOnboardingChoice,
-                forKey: Self.launchAtLoginChoiceAppliedKey
-            )
-        }
-    }
-
+    public internal(set) var hasAppliedLaunchAtLoginOnboardingChoice: Bool = false { didSet { userDefaults.set(hasAppliedLaunchAtLoginOnboardingChoice, forKey: Self.launchAtLoginChoiceAppliedKey) } }
     /// The app injects its real login-item adapter here. Core owns the onboarding rule, the app
     /// owns the ServiceManagement call (#281, ADR-0003).
     public var launchAtLoginSystem: LaunchAtLoginSystem?
-
     /// Last observed `SMAppService` state. Never persisted, so Settings cannot show a remembered
     /// preference as the system's real state (#281).
     public var launchAtLoginStatus: LaunchAtLoginStatus = .notRegistered
-
     /// Result of the last register/unregister attempt. Persisted so the manual hint survives a
     /// relaunch until macOS reports the item enabled (#281).
-    public var launchAtLoginRegistrationFailed: Bool = false {
-        didSet {
-            userDefaults.set(
-                launchAtLoginRegistrationFailed,
-                forKey: Self.launchAtLoginRegistrationFailedKey
-            )
-        }
-    }
+    public var launchAtLoginRegistrationFailed: Bool = false { didSet { userDefaults.set(launchAtLoginRegistrationFailed, forKey: Self.launchAtLoginRegistrationFailedKey) } }
 
     /// Transient flag allowing the user to reopen the onboarding guide from Settings at any time.
     public var isShowingOnboarding: Bool = false
@@ -783,48 +711,31 @@ public final class HomeStore {
         }
         if !isHAConnectionEnabled {
             switch sourceState(.xiaomiCloud) {
-            case .connected:
-                return L10n.tr("米家云已连接（HA 已停用）", "Xiaomi Cloud connected (HA turned off)")
-            case .connecting:
-                return L10n.tr("米家云连接中（HA 已停用）", "Xiaomi Cloud connecting (HA turned off)")
-            case .offline:
-                return L10n.tr("米家云未连接（HA 已停用）", "Xiaomi Cloud offline (HA turned off)")
+            case .connected: return L10n.tr("米家云已连接（HA 已停用）", "Xiaomi Cloud connected (HA turned off)")
+            case .connecting: return L10n.tr("米家云连接中（HA 已停用）", "Xiaomi Cloud connecting (HA turned off)")
+            case .offline: return L10n.tr("米家云未连接（HA 已停用）", "Xiaomi Cloud offline (HA turned off)")
             }
         }
         if !hasEnabledMiSource {
             switch sourceState(.homeAssistant) {
-            case .connected:
-                return L10n.tr("HA 已连接（米家云已停用）", "HA connected (Xiaomi Cloud turned off)")
-            case .connecting:
-                return L10n.tr("HA 连接中（米家云已停用）", "HA connecting (Xiaomi Cloud turned off)")
-            case .offline:
-                return L10n.tr("HA 未连接（米家云已停用）", "HA offline (Xiaomi Cloud turned off)")
+            case .connected: return L10n.tr("HA 已连接（米家云已停用）", "HA connected (Xiaomi Cloud turned off)")
+            case .connecting: return L10n.tr("HA 连接中（米家云已停用）", "HA connecting (Xiaomi Cloud turned off)")
+            case .offline: return L10n.tr("HA 未连接（米家云已停用）", "HA offline (Xiaomi Cloud turned off)")
             }
         }
         if case .disconnected = connectionStatus {
             return L10n.tr("HA 与 米家云均未连接", "Home Assistant and Xiaomi Cloud are both offline")
         }
-        let ha = sourceState(.homeAssistant)
-        let mi = sourceState(.xiaomiCloud)
-        switch (ha, mi) {
-        case (.connected, .connected):
-            return L10n.tr("HA + 米家云已连接", "HA + Xiaomi Cloud connected")
-        case (.connected, .offline):
-            return L10n.tr("HA 已连接（米家云离线已自动兜底）", "HA connected (Xiaomi Cloud offline, automatic fallback)")
-        case (.offline, .connected):
-            return L10n.tr("米家云已连接（HA 离线已自动兜底）", "Xiaomi Cloud connected (HA offline, automatic fallback)")
-        case (.connected, .connecting):
-            return L10n.tr("HA 已连接 · 米家云连接中", "HA connected · Xiaomi Cloud connecting")
-        case (.connecting, .connected):
-            return L10n.tr("米家云已连接 · HA 连接中", "Xiaomi Cloud connected · HA connecting")
-        case (.connecting, .offline):
-            return L10n.tr("HA 连接中 · 米家云未连接", "HA connecting · Xiaomi Cloud offline")
-        case (.offline, .connecting):
-            return L10n.tr("米家云连接中 · HA 未连接", "Xiaomi Cloud connecting · HA offline")
-        case (.connecting, .connecting):
-            return L10n.tr("HA 与 米家云连接中…", "Home Assistant and Xiaomi Cloud connecting…")
-        case (.offline, .offline):
-            return L10n.tr("HA 与 米家云均未连接", "Home Assistant and Xiaomi Cloud are both offline")
+        switch (sourceState(.homeAssistant), sourceState(.xiaomiCloud)) {
+        case (.connected, .connected): return L10n.tr("HA + 米家云已连接", "HA + Xiaomi Cloud connected")
+        case (.connected, .offline): return L10n.tr("HA 已连接（米家云离线已自动兜底）", "HA connected (Xiaomi Cloud offline, automatic fallback)")
+        case (.offline, .connected): return L10n.tr("米家云已连接（HA 离线已自动兜底）", "Xiaomi Cloud connected (HA offline, automatic fallback)")
+        case (.connected, .connecting): return L10n.tr("HA 已连接 · 米家云连接中", "HA connected · Xiaomi Cloud connecting")
+        case (.connecting, .connected): return L10n.tr("米家云已连接 · HA 连接中", "Xiaomi Cloud connected · HA connecting")
+        case (.connecting, .offline): return L10n.tr("HA 连接中 · 米家云未连接", "HA connecting · Xiaomi Cloud offline")
+        case (.offline, .connecting): return L10n.tr("米家云连接中 · HA 未连接", "Xiaomi Cloud connecting · HA offline")
+        case (.connecting, .connecting): return L10n.tr("HA 与 米家云连接中…", "Home Assistant and Xiaomi Cloud connecting…")
+        case (.offline, .offline): return L10n.tr("HA 与 米家云均未连接", "Home Assistant and Xiaomi Cloud are both offline")
         }
     }
 
@@ -1042,6 +953,8 @@ public final class HomeStore {
     @ObservationIgnored var lastCoverPositions: [String: Int] = [:]
     public static let deviceAliasesKey = ViewPreferenceKeys.deviceAliases
     @ObservationIgnored var rawDeviceNames: [String: String] = [:]
+    @ObservationIgnored var cachedDeviceAliasesRaw: String?
+    @ObservationIgnored var cachedDeviceAliases: [String: String] = [:]
     @ObservationIgnored var lastHistoryRecordAt: Date?
 
     @ObservationIgnored var safetyMonitor: SafetyMonitor

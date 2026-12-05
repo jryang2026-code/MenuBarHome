@@ -311,6 +311,21 @@ extension HomeStore {
             var snapshot = rawSnapshot
             let snapshotEpoch = rawSnapshot.miAccountsEpoch
             _ = recordMiotDidAccountScopes(from: rawSnapshot.devices, facetsByDeviceId: rawSnapshot.deviceFacets)
+            func pruneSuppressedDevices(_ disabledIds: Set<String>) {
+                snapshot.devices.removeAll { disabledIds.contains($0.id) }
+                snapshot.environmentReadings.removeAll { disabledIds.contains($0.id) }
+                for id in disabledIds {
+                    snapshot.deviceFacets.removeValue(forKey: id)
+                    snapshot.deviceBackends.removeValue(forKey: id)
+                    snapshot.deviceTransportDiagnostics.removeValue(forKey: id)
+                }
+            }
+            func pruneSuppressedFacets(for deviceId: String, suppress: (FacetControl) -> Bool) {
+                guard let existing = snapshot.deviceFacets[deviceId] else { return }
+                let kept = existing.filter { !suppress($0) }
+                if kept.isEmpty { snapshot.deviceFacets.removeValue(forKey: deviceId) }
+                else if kept.count != existing.count { snapshot.deviceFacets[deviceId] = kept }
+            }
             let suppressHA = homeBackend != .demo
                 && !isHAConnectionEnabled
                 && (hasHASource || explicitlyDisabledConnections.contains(.homeAssistant))
@@ -319,52 +334,30 @@ extension HomeStore {
                     let effectiveBackend = snapshot.deviceBackends[device.id] ?? deviceBackends[device.id]
                     let isPairedWithEnabledMi = hasEnabledMiSource
                         && (snapshot.pairedDeviceIDs.contains(device.id) || pairedDeviceIDs.contains(device.id))
-                    if isPairedWithEnabledMi {
-                        return nil
-                    }
-                    if effectiveBackend == .homeAssistant {
-                        return device.id
-                    }
-                    if effectiveBackend == nil,
-                       device.accountId == nil,
+                    if isPairedWithEnabledMi { return nil }
+                    if effectiveBackend == .homeAssistant { return device.id }
+                    if effectiveBackend == nil, device.accountId == nil,
                        (homeBackend == .homeAssistant || indexedDevicesById[device.id]?.connection == .homeAssistant) {
                         return device.id
                     }
                     return nil
                 })
-                snapshot.devices.removeAll { disabledHADeviceIds.contains($0.id) }
+                pruneSuppressedDevices(disabledHADeviceIds)
                 snapshot.scenes.removeAll { MiCloudScene.accountID(for: $0.entityId) == nil }
                 snapshot.sourceStatuses.removeValue(forKey: .homeAssistant)
                 snapshot.localNetworkBlockedFeatures.remove(.homeAssistant)
                 snapshot.activeBackends.remove(.homeAssistant)
-                snapshot.environmentReadings.removeAll { disabledHADeviceIds.contains($0.id) }
-                for id in disabledHADeviceIds {
-                    snapshot.deviceFacets.removeValue(forKey: id)
-                    snapshot.deviceBackends.removeValue(forKey: id)
-                    snapshot.deviceTransportDiagnostics.removeValue(forKey: id)
-                }
                 for surviving in snapshot.devices {
                     let isPaired = snapshot.pairedDeviceIDs.contains(surviving.id) || pairedDeviceIDs.contains(surviving.id)
                     if snapshot.deviceBackends[surviving.id] == .homeAssistant,
-                       hasEnabledMiSource,
-                       isPaired,
-                       pinnedSource(for: surviving.id) != .homeAssistant {
+                       hasEnabledMiSource, isPaired, pinnedSource(for: surviving.id) != .homeAssistant {
                         snapshot.deviceBackends[surviving.id] = .xiaomiCloud
                     }
-                    if let existingFacets = snapshot.deviceFacets[surviving.id] {
-                        let kept = existingFacets.filter { !shouldSuppressHAFacet($0) }
-                        if kept.isEmpty {
-                            snapshot.deviceFacets.removeValue(forKey: surviving.id)
-                        } else if kept.count != existingFacets.count {
-                            snapshot.deviceFacets[surviving.id] = kept
-                        }
-                    }
+                    pruneSuppressedFacets(for: surviving.id, suppress: shouldSuppressHAFacet)
                 }
             }
             let hasSuppressedMiScope = !revokedMiAccountScopes.isEmpty
-                || miAccounts.contains {
-                    shouldSuppressMiAccountInSnapshot($0.id, snapshotEpoch: snapshotEpoch)
-                }
+                || miAccounts.contains { shouldSuppressMiAccountInSnapshot($0.id, snapshotEpoch: snapshotEpoch) }
                 || (!hasEnabledMiSource && (hasMiSource || !miAccounts.isEmpty))
             if hasSuppressedMiScope {
                 // Some MIoT rows carry no `accountId`; the persisted index still knows which account
@@ -373,9 +366,7 @@ extension HomeStore {
                 // a Xiaomi-backed paired row carrying a suppressed account's device content is dropped
                 // rather than relabeled to Home Assistant.
                 let disabledDeviceIds = Set(snapshot.devices.compactMap { device -> String? in
-                    if snapshot.deviceBackends[device.id] == .homeAssistant {
-                        return nil
-                    }
+                    if snapshot.deviceBackends[device.id] == .homeAssistant { return nil }
                     if let acc = device.accountId {
                         return shouldSuppressMiAccountInSnapshot(acc, snapshotEpoch: snapshotEpoch) ? device.id : nil
                     }
@@ -390,25 +381,11 @@ extension HomeStore {
                     }
                     return nil
                 })
-                snapshot.devices.removeAll { disabledDeviceIds.contains($0.id) }
-                snapshot.rooms.removeAll {
-                    MiAccountScope.owner(of: $0.id).map { shouldSuppressMiAccountInSnapshot($0, snapshotEpoch: snapshotEpoch) } ?? false
-                }
-                snapshot.homes.removeAll {
-                    $0.accountId.map { shouldSuppressMiAccountInSnapshot($0, snapshotEpoch: snapshotEpoch) } ?? false
-                }
-                snapshot.accountStatuses = snapshot.accountStatuses.filter {
-                    !shouldSuppressMiAccountInSnapshot($0.key, snapshotEpoch: snapshotEpoch)
-                }
-                snapshot.freshAccountIds = snapshot.freshAccountIds.filter {
-                    !shouldSuppressMiAccountInSnapshot($0, snapshotEpoch: snapshotEpoch)
-                }
-                snapshot.environmentReadings.removeAll { disabledDeviceIds.contains($0.id) }
-                for id in disabledDeviceIds {
-                    snapshot.deviceFacets.removeValue(forKey: id)
-                    snapshot.deviceBackends.removeValue(forKey: id)
-                    snapshot.deviceTransportDiagnostics.removeValue(forKey: id)
-                }
+                pruneSuppressedDevices(disabledDeviceIds)
+                snapshot.rooms.removeAll { MiAccountScope.owner(of: $0.id).map { shouldSuppressMiAccountInSnapshot($0, snapshotEpoch: snapshotEpoch) } ?? false }
+                snapshot.homes.removeAll { $0.accountId.map { shouldSuppressMiAccountInSnapshot($0, snapshotEpoch: snapshotEpoch) } ?? false }
+                snapshot.accountStatuses = snapshot.accountStatuses.filter { !shouldSuppressMiAccountInSnapshot($0.key, snapshotEpoch: snapshotEpoch) }
+                snapshot.freshAccountIds = snapshot.freshAccountIds.filter { !shouldSuppressMiAccountInSnapshot($0, snapshotEpoch: snapshotEpoch) }
                 for index in snapshot.devices.indices {
                     let survivingId = snapshot.devices[index].id
                     if snapshot.deviceBackends[survivingId] == .homeAssistant,
@@ -417,14 +394,7 @@ extension HomeStore {
                         snapshot.devices[index].accountId = nil
                         snapshot.devices[index].accountLabel = nil
                     }
-                    if let existingFacets = snapshot.deviceFacets[survivingId] {
-                        let kept = existingFacets.filter { !shouldSuppressMiotFacet($0, snapshotEpoch: snapshotEpoch) }
-                        if kept.isEmpty {
-                            snapshot.deviceFacets.removeValue(forKey: survivingId)
-                        } else if kept.count != existingFacets.count {
-                            snapshot.deviceFacets[survivingId] = kept
-                        }
-                    }
+                    pruneSuppressedFacets(for: survivingId) { shouldSuppressMiotFacet($0, snapshotEpoch: snapshotEpoch) }
                 }
             }
             isApplyingProviderSnapshot = true
@@ -482,11 +452,15 @@ extension HomeStore {
             if scenesChanged { scenes = snapshot.scenes }
 
             let now = optimisticNow()
+            let continuousNow = ContinuousClock.now
             var merged: [SmartDevice] = []
+            merged.reserveCapacity(snapshot.devices.count)
             let existingById = Dictionary(self.devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
             var reportedDevices: [String: SmartDevice] = [:]
+            reportedDevices.reserveCapacity(snapshot.devices.count)
             var reportedFacets = snapshot.deviceFacets
+            let hasFieldWriteEpochs = !fieldWriteEpochs.isEmpty
             for device in snapshot.devices {
                 var incoming = device
                 rawDeviceNames[incoming.id] = incoming.name
@@ -507,10 +481,14 @@ extension HomeStore {
                     }
                 }
                 let captured = snapshot.devicePollCapturedEpochs[incoming.id]
-                let staleFields = Set(fieldWriteEpochs.compactMap { key, epoch -> OptimisticField? in
-                    guard key.deviceId == incoming.id, let captured, captured < epoch else { return nil }
-                    return key.field
-                })
+                let staleFields: Set<OptimisticField> = if hasFieldWriteEpochs, let captured {
+                    Set(fieldWriteEpochs.compactMap { key, epoch -> OptimisticField? in
+                        guard key.deviceId == incoming.id, captured < epoch else { return nil }
+                        return key.field
+                    })
+                } else {
+                    []
+                }
                 if !staleFields.contains(.coverPosition), case .cover(var cover) = incoming.kind {
                     let reported = cover.reportedPositionPercent ?? cover.positionPercent
                     let previousPosition = lastCoverPositions[incoming.id]
@@ -530,7 +508,7 @@ extension HomeStore {
                 } else {
                     reportedDevices[incoming.id] = device
                 }
-                pruneExpiredOptimisticLocks(for: incoming.id, at: now)
+                pruneExpiredOptimisticLocks(for: incoming.id, at: now, continuousNow: continuousNow)
                 // A primary power toggle is waiting for this read-back, so an older primary-power
                 // lock must not hide the device's own property snapshot while unrelated field locks
                 // stay intact. A cover tap has no property read-back to wait for: its commanded
@@ -542,12 +520,12 @@ extension HomeStore {
                     readBackNeedsSnapshot = waitingDeviceIds.contains(incoming.id)
                         || readBackTickets.isInFlight(incoming.id)
                 }
-                if readBackNeedsSnapshot {
+                if readBackNeedsSnapshot && !optimisticFieldLocks.isEmpty {
                     for field in OptimisticField.primaryPowerFields(for: incoming.kind).subtracting(staleFields) {
                         optimisticFieldLocks.removeValue(forKey: .field(incoming.id, field))
                     }
                 }
-                var lockedFields = activeLockedFields(for: incoming.id, at: now)
+                var lockedFields = activeLockedFields(for: incoming.id, at: now, continuousNow: continuousNow)
                 if lockedFields.contains(.coverPosition), !staleFields.contains(.coverPosition),
                    let local = existingById[incoming.id],
                    coverTravelTakesOver(deviceId: incoming.id, local: local, incoming: incoming) {
@@ -578,14 +556,20 @@ extension HomeStore {
             // facet's local value until the lock expires or a read-back confirms it (#5).
             lastReportedDevices = reportedDevices
             var nextFacets: [String: [FacetControl]] = [:]
+            let hasFacetWriteEpochs = !facetWriteEpochs.isEmpty
             for device in snapshot.devices {
-                var lockedControlIds = activeLockedFacetControlIds(for: device.id, at: now)
+                var lockedControlIds = activeLockedFacetControlIds(for: device.id, at: now, continuousNow: continuousNow)
                 let captured = snapshot.facetPollCapturedEpochs[device.id]
-                let staleControls = Set((snapshot.deviceFacets[device.id] ?? []).compactMap { facet -> String? in
-                    guard let captured, let epoch = facetWriteEpochs[Self.facetLockKey(device.id, facet.id)],
-                          captured < epoch else { return nil }
-                    return facet.id
-                })
+                let staleControls: Set<String> = if hasFacetWriteEpochs, let captured,
+                                                    let incomingDeviceFacets = snapshot.deviceFacets[device.id] {
+                    Set(incomingDeviceFacets.compactMap { facet -> String? in
+                        guard let epoch = facetWriteEpochs[Self.facetLockKey(device.id, facet.id)],
+                              captured < epoch else { return nil }
+                        return facet.id
+                    })
+                } else {
+                    []
+                }
                 lockedControlIds.formUnion(staleControls)
                 if !staleControls.isEmpty {
                     let baseline = lastReportedFacets[device.id] ?? []
@@ -595,7 +579,7 @@ extension HomeStore {
                 }
                 if case .generic(let spec) = device.kind,
                    let powerControlId = spec.powerControl?.id,
-                   activeLockedFields(for: device.id, at: now).contains(.power) {
+                   activeLockedFields(for: device.id, at: now, continuousNow: continuousNow).contains(.power) {
                     lockedControlIds.insert(powerControlId)
                 }
                 if let incoming = snapshot.deviceFacets[device.id] {
@@ -855,11 +839,27 @@ extension HomeStore {
             if let data = try? JSONEncoder().encode(overrides),
                let raw = String(data: data, encoding: .utf8) {
                 userDefaults.set(raw, forKey: Self.deviceAliasesKey)
+                cachedDeviceAliasesRaw = raw
+                cachedDeviceAliases = overrides
+            } else {
+                cachedDeviceAliasesRaw = nil
+                cachedDeviceAliases = overrides
             }
-        } else if let raw = userDefaults.string(forKey: Self.deviceAliasesKey),
-                  let decoded = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8)) {
-            aliases = decoded
+        } else if let raw = userDefaults.string(forKey: Self.deviceAliasesKey) {
+            if raw == cachedDeviceAliasesRaw {
+                aliases = cachedDeviceAliases
+            } else if let decoded = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8)) {
+                cachedDeviceAliasesRaw = raw
+                cachedDeviceAliases = decoded
+                aliases = decoded
+            } else {
+                cachedDeviceAliasesRaw = raw
+                cachedDeviceAliases = [:]
+                aliases = [:]
+            }
         } else {
+            cachedDeviceAliasesRaw = nil
+            cachedDeviceAliases = [:]
             aliases = [:]
         }
         for idx in result.indices {

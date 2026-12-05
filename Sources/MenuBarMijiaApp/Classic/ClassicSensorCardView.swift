@@ -346,13 +346,31 @@ struct ClassicSensorCardView: View {
         .background(Capsule(style: .continuous).fill(track))
     }
 
+    private func chartTabPill<Label: View>(
+        isSelected: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button {
+            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion), action)
+        } label: {
+            label()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background {
+                    if isSelected {
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                    }
+                }
+                .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func metricTab(_ kind: SensorMetricKind, title: String, symbol: String, tint: Color) -> some View {
         let isSelected = selectedMetric == kind
-        return Button {
-            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                selectedMetric = kind
-            }
-        } label: {
+        return chartTabPill(isSelected: isSelected, action: { selectedMetric = kind }) {
             HStack(spacing: 3.5) {
                 Image(systemName: symbol)
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
@@ -361,17 +379,7 @@ struct ClassicSensorCardView: View {
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? fg : muted)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background {
-                if isSelected {
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10))
-                }
-            }
-            .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(.plain)
     }
 
     private var windowPicker: some View {
@@ -385,25 +393,11 @@ struct ClassicSensorCardView: View {
 
     private func windowTab(_ window: SensorHistoryWindow, title: String) -> some View {
         let isSelected = selectedWindow == window
-        return Button {
-            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                selectedWindow = window
-            }
-        } label: {
+        return chartTabPill(isSelected: isSelected, action: { selectedWindow = window }) {
             Text(title)
                 .font(.system(size: DesignTokens.TypeSize.caption, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? fg : muted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background {
-                    if isSelected {
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10))
-                    }
-                }
-                .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(.plain)
     }
 
     private func readoutBar(points: [SensorHistoryPoint]) -> some View {

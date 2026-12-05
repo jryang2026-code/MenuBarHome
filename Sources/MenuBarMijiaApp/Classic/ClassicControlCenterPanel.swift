@@ -101,7 +101,9 @@ public struct ClassicControlCenterPanel: View {
             .onChange(of: store.toastNotice?.id) { _, _ in handleToastNotice() }
             // Frequently opened utility: show immediately, including keyboard invocation.
             .onReceive(NotificationCenter.default.publisher(for: MenuBarPanelController.didShowNotification)) { _ in
-                LaunchAtLoginCoordinator.live(store: store).refresh()
+                Task { @MainActor in
+                    LaunchAtLoginCoordinator.live(store: store).refresh()
+                }
                 prioritySnapshot = .capture(from: store)
                 isPresented = true
                 // A warm reopen keeps this view alive, so scenes that loaded while hidden still get
@@ -162,8 +164,8 @@ public struct ClassicControlCenterPanel: View {
 
             groupPromptOverlay
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onChange(of: store.devices.map(\.id)) { _, _ in pruneStalePrompts() }
-                .onChange(of: store.localLightGroups.map(\.id)) { _, _ in pruneStalePrompts() }
+                .onChange(of: deviceIdsFingerprint) { _, _ in pruneStalePrompts() }
+                .onChange(of: localLightGroupIdsFingerprint) { _, _ in pruneStalePrompts() }
 
             if store.isShowingMiReauth {
                 miReauthOverlay
@@ -212,7 +214,7 @@ public struct ClassicControlCenterPanel: View {
             }
         }
         // Room preferences survive a room disappearing; only the open prompt cannot.
-        .onChange(of: store.rooms.map(\.id)) { _, ids in handleRoomIds(ids) }
+        .onChange(of: roomIdsFingerprint) { _, _ in handleRoomIds(store.rooms.map(\.id)) }
         // Another home, account, or server brings another room set: a draft or open prompt must never cross that boundary.
         .onChange(of: homeContextSignature) { _, _ in handleHomeContextChange() }
         .onChange(of: hasVisibleOfflineDevices) { _, hasOffline in if !hasOffline { isOfflineDrawerExpanded = false } }
@@ -320,6 +322,26 @@ public struct ClassicControlCenterPanel: View {
         isLongTailExpanded = false
         isOfflineDrawerExpanded = false
         prioritySnapshot = .capture(from: store)
+    }
+
+    private static func idsFingerprint<S: Sequence>(_ ids: S) -> Int where S.Element == String {
+        var hasher = Hasher()
+        for id in ids {
+            hasher.combine(id)
+        }
+        return hasher.finalize()
+    }
+
+    private var deviceIdsFingerprint: Int {
+        Self.idsFingerprint(store.devices.lazy.map(\.id))
+    }
+
+    private var localLightGroupIdsFingerprint: Int {
+        Self.idsFingerprint(store.localLightGroups.lazy.map(\.id))
+    }
+
+    private var roomIdsFingerprint: Int {
+        Self.idsFingerprint(store.rooms.lazy.map(\.id))
     }
 
     private func pruneStalePrompts() {

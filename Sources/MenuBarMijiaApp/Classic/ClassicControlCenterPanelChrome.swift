@@ -372,46 +372,41 @@ extension ClassicControlCenterPanel {
         }
     }
 
+    private func scenePill(
+        symbol: String,
+        category: SceneVisualCategory,
+        title: String,
+        expand: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { action() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+                    .foregroundStyle(ScenePalette.tint(for: category))
+                Text(title)
+                    .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(ClassicPillActionButtonStyle())
+        .frame(maxWidth: expand ? .infinity : nil)
+    }
+
     func scenePillRow(expand: Bool) -> some View {
         HStack(spacing: 6) {
             ForEach(QuickAction.allCases) { action in
-                Button {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                        _ = store.executeQuickAction(action)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: action.sfSymbolName)
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                            .foregroundStyle(ScenePalette.tint(for: action.visualCategory))
-                        Text(action.title)
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
+                scenePill(symbol: action.sfSymbolName, category: action.visualCategory, title: action.title, expand: expand) {
+                    _ = store.executeQuickAction(action)
                 }
-                .buttonStyle(ClassicPillActionButtonStyle())
-                .frame(maxWidth: expand ? .infinity : nil)
             }
-
             ForEach(store.scenes) { scene in
-                Button {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                        _ = store.triggerScene(scene)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: scene.iconName)
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
-                            .foregroundStyle(ScenePalette.tint(for: scene.visualCategory))
-                        Text(scene.name)
-                            .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
+                scenePill(symbol: scene.iconName, category: scene.visualCategory, title: scene.name, expand: expand) {
+                    _ = store.triggerScene(scene)
                 }
-                .buttonStyle(ClassicPillActionButtonStyle())
-                .frame(maxWidth: expand ? .infinity : nil)
             }
         }
     }
@@ -843,6 +838,21 @@ extension ClassicControlCenterPanel {
         return store.homeBackend
     }
 
+    @ViewBuilder
+    private func emptyStateCopy(
+        title: String,
+        detail: String,
+        detailColor: Color = .secondary
+    ) -> some View {
+        Text(title)
+            .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
+            .foregroundStyle(.primary)
+        Text(detail)
+            .font(.system(size: DesignTokens.TypeSize.caption))
+            .foregroundStyle(detailColor)
+            .multilineTextAlignment(.center)
+    }
+
     var emptyStateView: some View {
         let diagnosisCopy = store.emptyPanelDiagnosis.map {
             EmptyPanelDiagnosisPresenter.copy(
@@ -862,31 +872,21 @@ extension ClassicControlCenterPanel {
                     .foregroundStyle((store.identityMigrationDiagnostic != nil || diagnosisCopy?.isWarning == true) ? .orange : .secondary)
             }
             if store.identityMigrationDiagnostic != nil {
-                Text(L10n.tr("配置或凭据读取受阻", "Could not read settings or credentials"))
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(store.isCorruptDisabledConnectionsDiagnostic
-                    ? L10n.tr("连接停用记录损坏，已暂停所有连接以防误连；请到「连接设置」手动启用所需连接恢复。", "The disabled-connections record is damaged, so all connections stay off. Open Connection Settings to turn on the connection you want.")
-                    : L10n.tr("暂时无法确认历史连接与凭据，已保持现有配置不变，不会清空或覆盖原设置。", "Existing connections or credentials could not be read. Your settings were left untouched."))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .multilineTextAlignment(.center)
-                Button(L10n.tr("重试读取", "Retry Reading")) {
-                    _ = store.retryIdentityMigration()
-                }
-                .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .orange))
-                .padding(.top, 2)
+                emptyStateCopy(
+                    title: L10n.tr("配置或凭据读取受阻", "Could not read settings or credentials"),
+                    detail: store.isCorruptDisabledConnectionsDiagnostic
+                        ? L10n.tr("连接停用记录损坏，已暂停所有连接以防误连；请到「连接设置」手动启用所需连接恢复。", "The disabled-connections record is damaged, so all connections stay off. Open Connection Settings to turn on the connection you want.")
+                        : L10n.tr("暂时无法确认历史连接与凭据，已保持现有配置不变，不会清空或覆盖原设置。", "Existing connections or credentials could not be read. Your settings were left untouched."),
+                    detailColor: .primary.opacity(0.85)
+                )
+                Button(L10n.tr("重试读取", "Retry Reading")) { _ = store.retryIdentityMigration() }
+                    .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .orange))
+                    .padding(.top, 2)
             } else if store.allConfiguredSourcesTurnedOff {
-                Text(L10n.tr("已停用当前连接", "Connections turned off"))
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(L10n.tr(
-                    "需要时可在连接设置中重新启用，收藏、别名与历史数据均已保留",
-                    "Turn a connection back on anytime in Settings. Favorites, aliases, and history are kept."
-                ))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                emptyStateCopy(
+                    title: L10n.tr("已停用当前连接", "Connections turned off"),
+                    detail: L10n.tr("需要时可在连接设置中重新启用，收藏、别名与历史数据均已保留", "Turn a connection back on anytime in Settings. Favorites, aliases, and history are kept.")
+                )
                 HStack(spacing: 8) {
                     Button(L10n.tr("连接设置", "Connection Settings")) {
                         SettingsWindowOpener.shared.show(tab: .connection)
@@ -895,19 +895,12 @@ extension ClassicControlCenterPanel {
                 }
                 .padding(.top, 2)
             } else if store.isSwitchingMiHome {
-                ProgressView()
-                    .controlSize(.small)
+                ProgressView().controlSize(.small)
                 Text(L10n.tr("正在切换家庭…", "Switching home…"))
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if let diagnosisCopy {
-                Text(diagnosisCopy.title)
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(diagnosisCopy.detail)
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                emptyStateCopy(title: diagnosisCopy.title, detail: diagnosisCopy.detail)
                 HStack(spacing: 8) {
                     Button(diagnosisCopy.actionTitle) {
                         EmptyPanelDiagnosisPresenter.perform(diagnosisCopy.action, store: store)
@@ -916,12 +909,9 @@ extension ClassicControlCenterPanel {
                         isSelected: true,
                         tintColor: diagnosisCopy.isWarning ? .orange : .accentColor
                     ))
-
                     if diagnosisCopy.showsResyncButton {
-                        Button(L10n.tr("重新同步", "Sync Again")) {
-                            store.refreshNow()
-                        }
-                        .buttonStyle(ClassicPillActionButtonStyle())
+                        Button(L10n.tr("重新同步", "Sync Again")) { store.refreshNow() }
+                            .buttonStyle(ClassicPillActionButtonStyle())
                     }
                 }
                 .padding(.top, 2)
@@ -934,138 +924,84 @@ extension ClassicControlCenterPanel {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Button(L10n.tr("显示全部设备", "Show All Devices")) {
-                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                        _ = store.selectRoom(nil)
-                    }
+                    withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { _ = store.selectRoom(nil) }
                 }
                 .buttonStyle(ClassicPillActionButtonStyle())
             } else if case .disconnected = store.connectionStatus {
                 if !store.hasConfiguredHomeSource {
-                    Text(L10n.tr("尚未连接智能家居平台", "No Smart Home Connected"))
-                        .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(L10n.tr(
-                        "用手机「米家」扫码即可直接同步，也可以连接 Home Assistant，或先体验离线演示",
-                        "Scan with the Mi Home app to sync right away, connect Home Assistant, or explore the offline demo first"
-                    ))
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                    emptyStateCopy(
+                        title: L10n.tr("尚未连接智能家居平台", "No Smart Home Connected"),
+                        detail: L10n.tr("用手机「米家」扫码即可直接同步，也可以连接 Home Assistant，或先体验离线演示", "Scan with the Mi Home app to sync right away, connect Home Assistant, or explore the offline demo first")
+                    )
                     VStack(spacing: ClassicDesign.Space.s) {
                         HStack(spacing: ClassicDesign.Space.s) {
                             Button(L10n.tr("米家扫码", "Mi Home QR")) {
-                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                                    store.reopenOnboarding(at: .connectMi)
-                                }
+                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.reopenOnboarding(at: .connectMi) }
                             }
                             .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
 
                             Button(L10n.tr("连接 Home Assistant", "Connect HA")) {
-                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                                    store.reopenOnboarding(at: .connectHA)
-                                }
+                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.reopenOnboarding(at: .connectHA) }
                             }
                             .buttonStyle(ClassicPillActionButtonStyle())
                         }
-
                         Button(L10n.tr("先体验演示", "Try Demo")) {
                             withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                                 store.switchBackend(.demo)
-                                store.showToast(L10n.tr(
-                                    "已进入演示模式，随时可以连接真实家庭",
-                                    "Demo mode on; connect a real home any time"
-                                ))
+                                store.showToast(L10n.tr("已进入演示模式，随时可以连接真实家庭", "Demo mode on; connect a real home any time"))
                             }
                         }
                         .buttonStyle(ClassicPillActionButtonStyle())
                     }
                     .padding(.top, 4)
                 } else {
-                    Text(
-                        store.isDualSourceActive
+                    emptyStateCopy(
+                        title: store.isDualSourceActive
                             ? L10n.tr("尚未连接到 Home Assistant 或米家云端", "Not connected to Home Assistant or Xiaomi Cloud")
                             : (disconnectedEmptyBackend == .xiaomiCloud
                                 ? L10n.tr("尚未登录米家云端账号", "Not signed in to Xiaomi Cloud")
-                                : L10n.tr("尚未连接到 Home Assistant", "Not connected to Home Assistant"))
-                    )
-                        .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(
-                        store.isDualSourceActive
+                                : L10n.tr("尚未连接到 Home Assistant", "Not connected to Home Assistant")),
+                        detail: store.isDualSourceActive
                             ? L10n.tr("请检查两端配置，或在设置中查看连接状态", "Check both configurations, or review connection status in Settings")
                             : (disconnectedEmptyBackend == .xiaomiCloud
                                 ? L10n.tr("无需额外部署服务器，使用手机「米家」App 扫码即可同步设备", "Scan with the Mi Home app on your phone to sync devices without a server")
                                 : L10n.tr("点击下方按钮配置服务器地址与令牌，或切换为手机米家扫码直连", "Configure your server URL and token below, or switch to Xiaomi Cloud QR login"))
                     )
-                        .font(.system(size: DesignTokens.TypeSize.caption))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
                     HStack(spacing: ClassicDesign.Space.s) {
                         Button(L10n.tr("打开新手引导", "Setup Guide")) {
-                            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
-                                store.reopenOnboarding()
-                            }
+                            withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.reopenOnboarding() }
                         }
                         .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-
-                        Button {
-                            presentSettingsWindow()
-                        } label: {
-                            Text(L10n.tr("设置", "Settings"))
-                        }
-                        .buttonStyle(ClassicPillActionButtonStyle())
+                        Button(L10n.tr("设置", "Settings")) { presentSettingsWindow() }
+                            .buttonStyle(ClassicPillActionButtonStyle())
                     }
                     .padding(.top, 4)
                 }
             } else if store.hasReceivedInitialSnapshot && store.devices.isEmpty,
                       let otherCount = store.otherMiHomesDeviceCountWhenSelectedEmpty {
-                // The chosen home is empty but the account has devices elsewhere: offer the switch
-                // instead of the "synced, nothing came back" report (#76, #67).
-                Text(L10n.tr("当前所选家庭暂无可显示的设备", "No devices to show in the selected home"))
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(L10n.tr(
-                    "其他家庭共有 \(otherCount) 台设备，切换为「全部家庭」即可查看。",
-                    "There are \(otherCount) devices in other homes. Switch to All Homes to view them."
-                ))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                emptyStateCopy(
+                    title: L10n.tr("当前所选家庭暂无可显示的设备", "No devices to show in the selected home"),
+                    detail: L10n.tr("其他家庭共有 \(otherCount) 台设备，切换为「全部家庭」即可查看。", "There are \(otherCount) devices in other homes. Switch to All Homes to view them.")
+                )
                 HStack(spacing: 8) {
                     Button(L10n.tr("显示全部家庭", "Show All Homes")) {
                         withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.selectMiHome(nil) }
                     }
                     .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-
-                    Button {
-                        presentSettingsWindow()
-                    } label: {
-                        Text(L10n.tr("设置", "Settings"))
-                    }
-                    .buttonStyle(ClassicPillActionButtonStyle())
+                    Button(L10n.tr("设置", "Settings")) { presentSettingsWindow() }
+                        .buttonStyle(ClassicPillActionButtonStyle())
                 }
                 .padding(.top, 2)
             } else if store.hasReceivedInitialSnapshot && store.devices.isEmpty {
-                // Synced but nothing came back: say so instead of spinning on "syncing" forever (#134).
-                Text(L10n.tr("同步完成，但没有拉取到可显示的设备", "Synced, but no devices to show"))
-                    .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(EmptyPanelDiagnosisPresenter.syncedButEmptyDetail(store: store))
-                    .font(.system(size: DesignTokens.TypeSize.caption))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                emptyStateCopy(
+                    title: L10n.tr("同步完成，但没有拉取到可显示的设备", "Synced, but no devices to show"),
+                    detail: EmptyPanelDiagnosisPresenter.syncedButEmptyDetail(store: store)
+                )
                 HStack(spacing: 8) {
-                    Button(L10n.tr("重新同步", "Sync Again")) {
-                        store.refreshNow()
-                    }
-                    .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
-
-                    Button {
-                        presentSettingsWindow()
-                    } label: {
-                        Text(L10n.tr("设置", "Settings"))
-                    }
-                    .buttonStyle(ClassicPillActionButtonStyle())
+                    Button(L10n.tr("重新同步", "Sync Again")) { store.refreshNow() }
+                        .buttonStyle(ClassicPillActionButtonStyle(isSelected: true, tintColor: .accentColor))
+                    Button(L10n.tr("设置", "Settings")) { presentSettingsWindow() }
+                        .buttonStyle(ClassicPillActionButtonStyle())
                 }
                 .padding(.top, 2)
             } else {
@@ -1239,10 +1175,6 @@ extension ClassicControlCenterPanel {
     @ViewBuilder
     var statusFooterControl: some View {
         PanelConnectionStatusControl(store: store)
-    }
-
-    func performPanelHealthAction(_ action: PanelHealthAction) {
-        PanelConnectionStatusPresentation.perform(action, store: store)
     }
 
     var statusFooterLabel: String {
