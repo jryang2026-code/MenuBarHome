@@ -8,7 +8,6 @@ import type {
 } from "../models.js";
 import {
   DEVICE_PROFILES,
-  MANUAL_CONTROL_FALLBACK_RULES,
   matchesMiotFacetPattern,
   type ManualControlRules,
 } from "../miCloud/facets.js";
@@ -330,9 +329,8 @@ function deescalatesHazard(operation: IntentOperation): boolean {
   return false;
 }
 
-/** The confirmation table from the shared `deviceProfiles.json`, mirroring `currentRules` (#26). */
-const MANUAL_CONTROL_RULES: ManualControlRules =
-  DEVICE_PROFILES.manualControlPolicy ?? MANUAL_CONTROL_FALLBACK_RULES;
+/** The confirmation table from `Shared/deviceProfiles.json`, mirroring `currentRules` (#26). */
+const MANUAL_CONTROL_RULES: ManualControlRules = DEVICE_PROFILES.manualControlPolicy;
 
 /** `Double(String)` decimal forms: sign, digits, an optional dot, an optional exponent. */
 const DECIMAL_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -512,7 +510,7 @@ export const ManualControlPolicy = {
     const isTargetTemperature =
       name === "target-temperature" || name.endsWith("-target-temperature");
     const isPower = ["on", "power", "power-switch"].includes(name) || name.endsWith("-power");
-    const coverServices = ["curtain", "window-opener", "airer", "clothes-airer", "garage-door"];
+    const coverServices = DEVICE_PROFILES.facets.coverServices;
     // A cover's `mode` calibrates or re-zeroes the motor, so it always asks (#5).
     if (isMode && (device.kind.kind === "cover" || coverServices.includes(service))) return true;
 
@@ -528,10 +526,7 @@ export const ManualControlPolicy = {
     const lowRiskTokens = new Set(rules.lowRiskTokens);
     const lowRiskHA =
       tokens.some((token) => lowRiskTokens.has(token)) ||
-      name.includes("night-light") ||
-      name.includes("child-lock") ||
-      name.includes("physical-controls-locked") ||
-      name.includes("auto-off");
+      (rules.lowRiskSubstrings ?? []).some((sub) => name.includes(sub));
     if (rules.lowRiskServices.includes(service) || lowRiskHA) return false;
 
     // A Home Assistant auxiliary switch uses the `switch` domain with a device-specific object id,

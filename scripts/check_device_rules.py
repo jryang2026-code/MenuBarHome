@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate Shared/deviceLabels.json and Shared/deviceClaims.json against both platforms.
+"""Validate Shared/*.json device rules and static tables against both platforms.
 
 Two shared documents, one gate:
 
@@ -42,6 +42,17 @@ SHARED_CLAIMS = ROOT / "Shared/deviceClaims.json"
 SWIFT_CLAIMS_COPY = ROOT / "Sources/MijiaCore/Resources/deviceClaims.json"
 SHARED_SPEC_PATCHES = ROOT / "Shared/specPatches.json"
 SWIFT_SPEC_PATCHES_COPY = ROOT / "Sources/MijiaCore/Resources/specPatches.json"
+SHARED_PROFILES = ROOT / "Shared/deviceProfiles.json"
+SWIFT_PROFILES_COPY = ROOT / "Sources/MijiaCore/Resources/deviceProfiles.json"
+SHARED_FALLBACK_SPECS = ROOT / "Shared/fallbackSpecs.json"
+SWIFT_FALLBACK_SPECS_COPY = ROOT / "Sources/MijiaCore/Resources/fallbackSpecs.json"
+SHARED_DOCUMENT_NAMES = (
+    "deviceLabels.json",
+    "deviceClaims.json",
+    "specPatches.json",
+    "deviceProfiles.json",
+    "fallbackSpecs.json",
+)
 SWIFT_SYNTH = ROOT / "Sources/MijiaCore/MiCloud/MiotSynthesizer.swift"
 TS_SYNTH = ROOT / "windows/src/core/miCloud/synthesis.ts"
 COVERAGE_GOLDEN = ROOT / "Tests/Fixtures/miot_coverage_golden.json"
@@ -67,6 +78,27 @@ SPEC_PATCH_REF_KEYS = frozenset({"siid", "piid"})
 SPEC_PATCH_PROP_KEYS = frozenset({"siid", "piid", "access", "unit", "valueRange", "valueList", "description", "note"})
 SPEC_PATCH_ACCESS = frozenset({"read", "write", "notify"})
 SPEC_PATCH_VALUE_ITEM_KEYS = frozenset({"value", "description"})
+DEVICE_PROFILES_VERSION = 2
+DEVICE_PROFILES_ROOT_KEYS = frozenset({
+    "version", "noise", "alerts", "facets", "manualControlPolicy",
+    "switchedLight", "overrides", "fallbackClaims", "appliances",
+})
+NOISE_KEYS = frozenset({"services", "properties", "keepInNoisyServices"})
+FACETS_KEYS = frozenset({"maxVisible", "highRiskTypes", "highRiskServices", "highValue", "lowRiskWrites", "coverServices"})
+MANUAL_POLICY_KEYS = frozenset({"strictlyHighRisk", "heatingService", "lowRiskServices", "lowRiskTokens", "lowRiskSubstrings"})
+SWITCHED_LIGHT_KEYS = frozenset({
+    "excludedModels", "excludedNameSubstrings", "excludedAsciiWords",
+    "positiveNameSubstrings", "positiveAsciiWords",
+})
+OVERRIDE_KEYS = frozenset({"models", "deviceTypes", "highlight", "readouts", "feeding"})
+APPLIANCE_KEYS = frozenset({"primary", "companions", "symbol", "roomReading", "heats"})
+FALLBACK_SPECS_ROOT_KEYS = frozenset({"rules", "fallback"})
+FALLBACK_RULE_KEYS = frozenset({"id", "modelAny", "modelSuffix", "nameAny", "spec"})
+FALLBACK_ENTRY_KEYS = frozenset({"id", "spec"})
+FALLBACK_SPEC_KEYS = frozenset({"type", "services"})
+FALLBACK_SERVICE_KEYS = frozenset({"iid", "type", "properties", "actions"})
+FALLBACK_PROP_KEYS = frozenset({"iid", "type", "format", "access", "valueRange", "valueList"})
+ASCII_WORD_RE = re.compile(r"^[a-z]+$")
 
 # Ratchets. `windowsDivergences` is a debt table and may only shrink: lower the budget in the same
 # change that removes an entry. A claim rung only one end renders is the same kind of debt, so a new
@@ -453,12 +485,27 @@ def validate_claims_document(
 
 
 def validate_resource_copies() -> list[str]:
-    """Both Swift packages must copy every shared document the runtime decodes.
+    """Both Swift packages must copy every shared document, and Windows must import Shared/ directly.
 
     `Package.swift` alone is not enough: `scripts/linux-check/Package.swift` lists its resources
-    again, and forgetting a document there traps on `DeviceClaims.shared` under `linux-core` (#440).
+    again, and forgetting a document there traps under `linux-core` (#440).
     """
     errs: list[str] = []
+    actual_shared = sorted(p.name for p in (ROOT / "Shared").glob("*.json"))
+    if set(actual_shared) != set(SHARED_DOCUMENT_NAMES):
+        errs.append(f"Shared/ JSON 文件集未同步门禁: 实际 {actual_shared}，预期 {list(SHARED_DOCUMENT_NAMES)}")
+    for name in SHARED_DOCUMENT_NAMES:
+        shared_path = ROOT / "Shared" / name
+        swift_path = ROOT / "Sources/MijiaCore/Resources" / name
+        if not shared_path.is_file():
+            errs.append(f"缺失共享文档: Shared/{name}")
+        elif not swift_path.is_file():
+            errs.append(f"缺失 Swift 资源副本: Sources/MijiaCore/Resources/{name}")
+        elif shared_path.read_bytes() != swift_path.read_bytes():
+            errs.append(f"副本不一致: Sources/MijiaCore/Resources/{name} 必须与 Shared/{name} 逐字节相同")
+    stray_win_json = sorted(p.name for p in (ROOT / "windows/src/core/miCloud").glob("*.json"))
+    if stray_win_json:
+        errs.append(f"Windows 目录残留重复 JSON 副本（应直接引用 Shared/）: {', '.join(stray_win_json)}")
     for label, path in (
         ("Package.swift", ROOT / "Package.swift"),
         ("scripts/linux-check/Package.swift", ROOT / "scripts/linux-check/Package.swift"),
@@ -468,8 +515,8 @@ def validate_resource_copies() -> list[str]:
         except OSError as exc:
             errs.append(f"{label} 不可读: {exc}")
             continue
-        for name in ("deviceLabels.json", "deviceClaims.json", "specPatches.json"):
-            if f'Resources/{name}' not in text:
+        for name in SHARED_DOCUMENT_NAMES:
+            if f"Resources/{name}" not in text:
                 errs.append(f"资源缺失: {label} 没有复制 Resources/{name}")
     return errs
 
@@ -588,6 +635,215 @@ def validate_spec_patches_document(document: Any) -> list[str]:
     return errs
 
 
+def _check_string_list(
+    value: Any,
+    scope: str,
+    errs: list[str],
+    *,
+    lowercase: bool = False,
+    ascii_alpha: bool = False,
+    service_name: bool = False,
+) -> list[str]:
+    if not isinstance(value, list) or not value:
+        errs.append(f"{scope} 必须是非空字符串数组")
+        return []
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or item != item.strip():
+            errs.append(f"{scope} 含空或首尾空白字符串: {item!r}")
+            continue
+        if lowercase and item != item.lower():
+            errs.append(f"{scope} 必须为小写: {item!r}")
+        if ascii_alpha and not ASCII_WORD_RE.match(item):
+            errs.append(f"{scope} 只能包含小写 ASCII 字母词: {item!r}")
+        if service_name and not SERVICE_NAME.match(item):
+            errs.append(f"{scope} 含非法服务名: {item!r}")
+        out.append(item)
+    if len(set(out)) != len(out):
+        errs.append(f"{scope} 含重复项")
+    return out
+
+
+def _check_keys(
+    obj: Any,
+    allowed: frozenset[str],
+    scope: str,
+    errs: list[str],
+    required: frozenset[str] | None = None,
+) -> bool:
+    if not isinstance(obj, dict):
+        errs.append(f"{scope} 必须是对象")
+        return False
+    req = allowed if required is None else required
+    extra, missing = set(obj) - allowed, req - set(obj)
+    if extra:
+        errs.append(f"{scope} 含未授权字段: {', '.join(sorted(extra))}")
+    if missing:
+        errs.append(f"{scope} 缺少必需字段: {', '.join(sorted(missing))}")
+    return not extra and not missing
+
+
+def _is_fallback_urn(urn: Any) -> bool:
+    parts = urn.split(":") if isinstance(urn, str) else []
+    return len(parts) >= 6 and parts[0] == "urn" and parts[1] == "miot-spec-v2" and parts[5] == "fallback"
+
+
+def validate_device_profiles_document(document: Any, ladder_services: set[str]) -> list[str]:
+    errs: list[str] = []
+    if not isinstance(document, dict):
+        return ["deviceProfiles.json 顶层必须是对象"]
+    _check_keys(document, DEVICE_PROFILES_ROOT_KEYS, "deviceProfiles.json", errs)
+    version = document.get("version")
+    if isinstance(version, bool) or version != DEVICE_PROFILES_VERSION:
+        errs.append(f"deviceProfiles.json version 必须是 {DEVICE_PROFILES_VERSION}，实际为 {version!r}")
+
+    if _check_keys(noise := document.get("noise"), NOISE_KEYS, "deviceProfiles.noise", errs):
+        for key in sorted(NOISE_KEYS):
+            _check_string_list(noise[key], f"deviceProfiles.noise.{key}", errs, lowercase=True)
+    if _check_keys(alerts := document.get("alerts"), frozenset({"words"}), "deviceProfiles.alerts", errs):
+        _check_string_list(alerts["words"], "deviceProfiles.alerts.words", errs, lowercase=True)
+    if _check_keys(facets := document.get("facets"), FACETS_KEYS, "deviceProfiles.facets", errs):
+        if not _is_positive_int(facets.get("maxVisible")):
+            errs.append("deviceProfiles.facets.maxVisible 必须是正整数")
+        for key in ("highRiskTypes", "highRiskServices", "highValue", "lowRiskWrites"):
+            _check_string_list(facets[key], f"deviceProfiles.facets.{key}", errs, lowercase=True)
+        _check_string_list(facets["coverServices"], "deviceProfiles.facets.coverServices", errs, service_name=True)
+    if _check_keys(policy := document.get("manualControlPolicy"), MANUAL_POLICY_KEYS, "deviceProfiles.manualControlPolicy", errs):
+        for key in sorted(MANUAL_POLICY_KEYS):
+            _check_string_list(policy[key], f"deviceProfiles.manualControlPolicy.{key}", errs, lowercase=True)
+    if _check_keys(sw := document.get("switchedLight"), SWITCHED_LIGHT_KEYS, "deviceProfiles.switchedLight", errs):
+        for key in ("excludedModels", "excludedNameSubstrings", "positiveNameSubstrings"):
+            _check_string_list(sw[key], f"deviceProfiles.switchedLight.{key}", errs, lowercase=True)
+        excl_words = set(_check_string_list(sw["excludedAsciiWords"], "deviceProfiles.switchedLight.excludedAsciiWords", errs, ascii_alpha=True))
+        pos_words = set(_check_string_list(sw["positiveAsciiWords"], "deviceProfiles.switchedLight.positiveAsciiWords", errs, ascii_alpha=True))
+        if overlap := excl_words & pos_words:
+            errs.append(f"deviceProfiles.switchedLight 正负 ASCII 词重叠: {', '.join(sorted(overlap))}")
+
+    overrides = document.get("overrides")
+    if not isinstance(overrides, list) or not overrides:
+        errs.append("deviceProfiles.overrides 必须是非空数组")
+    else:
+        for idx, item in enumerate(overrides):
+            scope = f"deviceProfiles.overrides[{idx}]"
+            if not _check_keys(item, OVERRIDE_KEYS, scope, errs, frozenset()):
+                continue
+            if "models" not in item and "deviceTypes" not in item:
+                errs.append(f"{scope} 必须至少指定 models 或 deviceTypes")
+            for key in ("models", "deviceTypes", "highlight", "readouts"):
+                if key in item:
+                    _check_string_list(item[key], f"{scope}.{key}", errs, lowercase=True)
+            if "feeding" in item and _check_keys(feed := item["feeding"], frozenset({"action", "fedToday"}), f"{scope}.feeding", errs):
+                if not isinstance(feed["action"], str) or not SERVICE_NAME.match(feed["action"]):
+                    errs.append(f"{scope}.feeding.action 非法: {feed['action']!r}")
+                _check_string_list(feed["fedToday"], f"{scope}.feeding.fedToday", errs, lowercase=True)
+
+    fallback_claims = document.get("fallbackClaims")
+    if not isinstance(fallback_claims, dict) or not fallback_claims:
+        errs.append("deviceProfiles.fallbackClaims 必须是非空对象")
+    else:
+        for dtype, services in fallback_claims.items():
+            if not isinstance(dtype, str) or not SERVICE_NAME.match(dtype):
+                errs.append(f"deviceProfiles.fallbackClaims 含非法设备类型: {dtype!r}")
+                continue
+            for svc in _check_string_list(services, f"deviceProfiles.fallbackClaims.{dtype}", errs, service_name=True):
+                if svc not in ladder_services:
+                    errs.append(f"deviceProfiles.fallbackClaims.{dtype} 引用了认领阶梯外的服务 {svc!r}")
+
+    appliances = document.get("appliances")
+    if not isinstance(appliances, dict) or not appliances:
+        errs.append("deviceProfiles.appliances 必须是非空对象")
+    else:
+        for dtype, app in appliances.items():
+            scope = f"deviceProfiles.appliances.{dtype}"
+            if not isinstance(dtype, str) or not SERVICE_NAME.match(dtype):
+                errs.append(f"{scope} 设备类型非法")
+                continue
+            if not _check_keys(app, APPLIANCE_KEYS, scope, errs, frozenset({"primary", "companions"})):
+                continue
+            _check_string_list(app["primary"], f"{scope}.primary", errs, service_name=True)
+            _check_string_list(app["companions"], f"{scope}.companions", errs, service_name=True)
+            if "symbol" in app and (not isinstance(app["symbol"], str) or not app["symbol"].strip()):
+                errs.append(f"{scope}.symbol 必须是非空字符串")
+            for bkey in ("roomReading", "heats"):
+                if bkey in app and not isinstance(app[bkey], bool):
+                    errs.append(f"{scope}.{bkey} 必须是布尔值")
+    return errs
+
+
+def _validate_fallback_spec_entry(spec: Any, scope: str, errs: list[str]) -> None:
+    if not _check_keys(spec, FALLBACK_SPEC_KEYS, scope, errs):
+        return
+    if not _is_fallback_urn(spec["type"]):
+        errs.append(f"{scope}.type 必须是带 :fallback: 厂商段的 MIoT URN: {spec['type']!r}")
+    services = spec["services"]
+    if not isinstance(services, list) or not services:
+        errs.append(f"{scope}.services 必须是非空数组")
+        return
+    seen_siids: set[int] = set()
+    for sidx, svc in enumerate(services):
+        sscope = f"{scope}.services[{sidx}]"
+        if not _check_keys(svc, FALLBACK_SERVICE_KEYS, sscope, errs):
+            continue
+        if not _is_positive_int(svc["iid"]) or svc["iid"] in seen_siids:
+            errs.append(f"{sscope}.iid 非法或重复: {svc['iid']!r}")
+        else:
+            seen_siids.add(svc["iid"])
+        if not _is_fallback_urn(svc["type"]):
+            errs.append(f"{sscope}.type 必须是 :fallback: URN: {svc['type']!r}")
+        if svc["actions"] != []:
+            errs.append(f"{sscope}.actions 必须为空数组（推测规格严禁暴露写动作）")
+        if not isinstance(svc["properties"], list):
+            errs.append(f"{sscope}.properties 必须是数组")
+            continue
+        seen_piids: set[int] = set()
+        for pidx, prop in enumerate(svc["properties"]):
+            pscope = f"{sscope}.properties[{pidx}]"
+            if not _check_keys(prop, FALLBACK_PROP_KEYS, pscope, errs, frozenset({"iid", "type", "format", "access"})):
+                continue
+            if not _is_positive_int(prop["iid"]) or prop["iid"] in seen_piids:
+                errs.append(f"{pscope}.iid 非法或重复: {prop['iid']!r}")
+            else:
+                seen_piids.add(prop["iid"])
+            if not _is_fallback_urn(prop["type"]):
+                errs.append(f"{pscope}.type 必须是 :fallback: URN: {prop['type']!r}")
+            if prop["access"] != ["read"]:
+                errs.append(f"{pscope}.access 必须严格只读 ['read']，实际为 {prop['access']!r}")
+
+
+def validate_fallback_specs_document(document: Any) -> list[str]:
+    errs: list[str] = []
+    if not isinstance(document, dict):
+        return ["fallbackSpecs.json 顶层必须是对象"]
+    _check_keys(document, FALLBACK_SPECS_ROOT_KEYS, "fallbackSpecs.json", errs)
+    rules = document.get("rules")
+    if not isinstance(rules, list) or not rules:
+        errs.append("fallbackSpecs.rules 必须是非空数组")
+    else:
+        seen_ids: set[str] = set()
+        for idx, rule in enumerate(rules):
+            scope = f"fallbackSpecs.rules[{idx}]"
+            if not _check_keys(rule, FALLBACK_RULE_KEYS, scope, errs, frozenset({"id", "spec"})):
+                continue
+            rid = rule["id"]
+            if not isinstance(rid, str) or not SERVICE_NAME.match(rid):
+                errs.append(f"{scope}.id 非法: {rid!r}")
+            elif rid in seen_ids:
+                errs.append(f"fallbackSpecs.rules 重复 id: {rid}")
+            else:
+                seen_ids.add(rid)
+            if not any(k in rule for k in ("modelAny", "modelSuffix", "nameAny")):
+                errs.append(f"{scope} 必须至少包含 modelAny/modelSuffix/nameAny 之一")
+            for mkey in ("modelAny", "modelSuffix", "nameAny"):
+                if mkey in rule:
+                    _check_string_list(rule[mkey], f"{scope}.{mkey}", errs, lowercase=True)
+            _validate_fallback_spec_entry(rule["spec"], f"{scope}.spec", errs)
+    if _check_keys(fallback := document.get("fallback"), FALLBACK_ENTRY_KEYS, "fallbackSpecs.fallback", errs):
+        if not isinstance(fallback["id"], str) or not SERVICE_NAME.match(fallback["id"]):
+            errs.append(f"fallbackSpecs.fallback.id 非法: {fallback['id']!r}")
+        _validate_fallback_spec_entry(fallback["spec"], "fallbackSpecs.fallback.spec", errs)
+    return errs
+
+
 def validate_divergence_ratchet(golden: Any, ladder_services: set[str]) -> list[str]:
     errs: list[str] = []
     if not isinstance(golden, dict):
@@ -702,6 +958,35 @@ def run_self_test() -> int:
         "schemaVersion": 1,
         "models": {"a.b.c": {"hideProperties": [{"siid": 2, "piid": 1}], "properties": [{"siid": 2, "piid": 1, "unit": "celsius"}]}},
     }))
+
+    ladder_set = {entry["service"] for entry in claims["ladder"]}
+    profiles = load_strict_json(SHARED_PROFILES.read_text("utf-8"))
+    assert not validate_device_profiles_document(profiles, ladder_set), "基线 deviceProfiles 应通过"
+    bad_profiles = copy.deepcopy(profiles)
+    bad_profiles["extra"] = 1
+    assert any("未授权字段" in e for e in validate_device_profiles_document(bad_profiles, ladder_set))
+    bad_profiles = copy.deepcopy(profiles)
+    bad_profiles["version"] = 99
+    assert any("version" in e for e in validate_device_profiles_document(bad_profiles, ladder_set))
+    bad_profiles = copy.deepcopy(profiles)
+    bad_profiles["switchedLight"]["positiveAsciiWords"].append("plug")
+    assert any("正负 ASCII 词重叠" in e for e in validate_device_profiles_document(bad_profiles, ladder_set))
+    bad_profiles = copy.deepcopy(profiles)
+    bad_profiles["fallbackClaims"]["relay"].append("ghost-service")
+    assert any("认领阶梯外的服务" in e for e in validate_device_profiles_document(bad_profiles, ladder_set))
+
+    fallback_specs = load_strict_json(SHARED_FALLBACK_SPECS.read_text("utf-8"))
+    assert not validate_fallback_specs_document(fallback_specs), "基线 fallbackSpecs 应通过"
+    bad_fb = copy.deepcopy(fallback_specs)
+    bad_fb["rules"][0]["spec"]["services"][0]["properties"][0]["access"] = ["read", "write"]
+    assert any("严格只读" in e for e in validate_fallback_specs_document(bad_fb))
+    bad_fb = copy.deepcopy(fallback_specs)
+    bad_fb["rules"][0]["spec"]["type"] = "urn:miot-spec-v2:device:light:0000A001:vendor:1"
+    assert any(":fallback:" in e for e in validate_fallback_specs_document(bad_fb))
+    bad_fb = copy.deepcopy(fallback_specs)
+    bad_fb["rules"].append(copy.deepcopy(bad_fb["rules"][0]))
+    assert any("重复 id" in e for e in validate_fallback_specs_document(bad_fb))
+
     print("✅ check_device_rules.py --self-test 通过")
     return 0
 
@@ -715,17 +1000,20 @@ def main() -> int:
     try:
         document, swift_icons, ts_icons, fixture = load_inputs()
         errors = validate_document(document, swift_icons, ts_icons, fixture)
-        if SHARED.read_bytes() != SWIFT_COPY.read_bytes():
-            errors.append("副本不一致: Sources/MijiaCore/Resources/deviceLabels.json 必须与 Shared/deviceLabels.json 逐字节相同")
         claims, swift_builders, ts_source, golden = load_claim_inputs()
         errors.extend(validate_claims_document(claims, swift_builders, ts_source, golden))
         errors.extend(validate_resource_copies())
-        if SHARED_CLAIMS.read_bytes() != SWIFT_CLAIMS_COPY.read_bytes():
-            errors.append("副本不一致: Sources/MijiaCore/Resources/deviceClaims.json 必须与 Shared/deviceClaims.json 逐字节相同")
         spec_patches = load_strict_json(SHARED_SPEC_PATCHES.read_text("utf-8"))
         errors.extend(validate_spec_patches_document(spec_patches))
-        if SHARED_SPEC_PATCHES.read_bytes() != SWIFT_SPEC_PATCHES_COPY.read_bytes():
-            errors.append("副本不一致: Sources/MijiaCore/Resources/specPatches.json 必须与 Shared/specPatches.json 逐字节相同")
+        ladder_services = {
+            entry["service"]
+            for entry in claims.get("ladder", [])
+            if isinstance(entry, dict) and isinstance(entry.get("service"), str)
+        }
+        profiles = load_strict_json(SHARED_PROFILES.read_text("utf-8"))
+        errors.extend(validate_device_profiles_document(profiles, ladder_services))
+        fallback_specs = load_strict_json(SHARED_FALLBACK_SPECS.read_text("utf-8"))
+        errors.extend(validate_fallback_specs_document(fallback_specs))
     except Exception as exc:  # noqa: BLE001 - the message is the gate output
         print(f"❌ 设备规则门禁解析失败：{exc}", file=sys.stderr)
         return 1
@@ -739,6 +1027,7 @@ def main() -> int:
     print(
         f"✅ 共享设备规则校验通过：{facets} 条 facet 标题、{len(document['deviceTypes'])} 个设备类型、"
         f"{icons} 个语义图标 id、{len(claims['ladder'])} 条认领阶梯、"
+        f"{len(fallback_specs['rules'])} 条兜底规格规则、"
         f"{len(golden['windowsDivergences'])} 条双端差异"
         f"（预算 {WINDOWS_DIVERGENCE_BUDGET}）。"
     )

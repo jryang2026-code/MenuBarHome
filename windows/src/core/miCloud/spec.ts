@@ -1,6 +1,6 @@
 import { currentLanguage } from "../i18n.js";
 import type { MiDeviceRecord } from "./client.js";
-import fallbackSpecs from "./fallbackSpecs.json";
+import fallbackSpecs from "../../../../Shared/fallbackSpecs.json";
 import type { HttpTransport } from "./session.js";
 import { applySpecPatches, SPEC_PATCHES, type SpecPatchesDocument } from "./specPatches.js";
 import {
@@ -294,7 +294,7 @@ const FALLBACK_SPEC_DOCUMENT = fallbackSpecs as {
 
 /**
  * Guessed specs are read-only until a released model spec replaces them (#154).
- * The model/name table lives in `fallbackSpecs.json` so adding a pattern is data.
+ * The model/name table lives in `Shared/fallbackSpecs.json` so adding a pattern is data.
  */
 export function inferFallbackSpec(record: Pick<MiDeviceRecord, "model" | "name">): MiotDeviceSpec {
   const model = record.model.toLowerCase();

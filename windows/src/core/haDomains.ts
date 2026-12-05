@@ -790,8 +790,6 @@ export function auxiliaryEntitiesForCover(
 
 const ISO_TIMESTAMP_STATE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
 const MAINTENANCE_BUTTON_ID = /(?:^|_)(?:reboot|restart|reset|identify|calibrate)(?:_|$)/;
-const LOW_RISK_HA_TOKENS = new Set(["led", "indicator", "buzzer", "mute", "display", "screen"]);
-const LOW_RISK_HA_SUBSTRINGS = ["night-light", "child-lock", "physical-controls-locked", "auto-off"];
 
 function isHighRiskHADevice(device: SmartDevice): boolean {
   const category = deviceCategory(device);
@@ -802,8 +800,8 @@ function isHighRiskHADevice(device: SmartDevice): boolean {
   return false;
 }
 
-function isLowRiskHAFacetName(name: string, facetsProfile: DeviceProfiles["facets"]): boolean {
-  for (const pattern of facetsProfile.lowRiskWrites) {
+function isLowRiskHAFacetName(name: string, profiles: DeviceProfiles): boolean {
+  for (const pattern of profiles.facets.lowRiskWrites) {
     if (
       matchesMiotFacetPattern(name, [pattern]) ||
       matchesMiotFacetPattern(name, [`*-${pattern}`])
@@ -811,9 +809,10 @@ function isLowRiskHAFacetName(name: string, facetsProfile: DeviceProfiles["facet
       return true;
     }
   }
+  const lowRiskTokens = new Set(profiles.manualControlPolicy.lowRiskTokens);
   const tokens = name.split("-").filter(Boolean);
-  if (tokens.some((token) => LOW_RISK_HA_TOKENS.has(token))) return true;
-  return LOW_RISK_HA_SUBSTRINGS.some((sub) => name.includes(sub));
+  if (tokens.some((token) => lowRiskTokens.has(token))) return true;
+  return profiles.manualControlPolicy.lowRiskSubstrings.some((sub) => name.includes(sub));
 }
 
 function buildSyntheticPrimaryHAFacets(
@@ -1077,7 +1076,7 @@ function buildSingleHAFacet(
   const highRiskDevice = isHighRiskHADevice(device);
   const highRiskType = matchesMiotFacetPattern(device.model, profiles.facets.highRiskTypes);
   const writesByDefault =
-    writable && !highRiskDevice && !highRiskType && isLowRiskHAFacetName(name, profiles.facets);
+    writable && !highRiskDevice && !highRiskType && isLowRiskHAFacetName(name, profiles);
 
   const rawFriendly = typeof state.attributes.friendly_name === "string" ? state.attributes.friendly_name.trim() : "";
   const title = rawFriendly.length > 0 ? rawFriendly : null;

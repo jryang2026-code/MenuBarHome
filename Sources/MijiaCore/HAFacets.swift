@@ -76,7 +76,7 @@ public enum HAFacetEngine {
         let writesByDefault = writable
             && !highRiskDevice
             && !highRiskType
-            && isLowRiskName(name, profiles: profiles.facets)
+            && isLowRiskName(name, profiles: profiles)
 
         let rawFriendly = state.attributes["friendly_name"]?.stringValue
         let friendly = rawFriendly?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -191,22 +191,21 @@ public enum HAFacetEngine {
     }
 
     /// MIoT's low-risk names (`brightness`, `mode`, `fan-level`) plus the Home Assistant switch
-    /// tokens that never move the appliance's main function. A full object id matches a pattern as
-    /// a suffix (`living-fan-mode` matches `*-mode`).
-    private static let lowRiskTokens: Set<Substring> = ["led", "indicator", "buzzer", "mute", "display", "screen"]
-    private static let lowRiskSubstrings = ["night-light", "child-lock", "physical-controls-locked", "auto-off"]
-
-    private static func isLowRiskName(_ name: String, profiles: DeviceProfiles.Facets) -> Bool {
-        if profiles.lowRiskWrites.contains(where: { pattern in
+    /// tokens/substrings in `Shared/deviceProfiles.json` (`manualControlPolicy`) that never move
+    /// the appliance's main function. A full object id matches a pattern as a suffix
+    /// (`living-fan-mode` matches `*-mode`).
+    private static func isLowRiskName(_ name: String, profiles: DeviceProfiles) -> Bool {
+        if profiles.facets.lowRiskWrites.contains(where: { pattern in
             MiotFacetEngine.matches(name, pattern: pattern)
                 || MiotFacetEngine.matches(name, pattern: "*-\(pattern)")
         }) {
             return true
         }
-        if name.split(separator: "-").contains(where: { lowRiskTokens.contains($0) }) {
+        let lowRiskTokens = Set(profiles.manualControlPolicy.lowRiskTokens)
+        if name.split(separator: "-").contains(where: { lowRiskTokens.contains(String($0)) }) {
             return true
         }
-        return lowRiskSubstrings.contains { name.contains($0) }
+        return profiles.manualControlPolicy.lowRiskSubstrings.contains { name.contains($0) }
     }
 
     /// The same high-value list and cap the MIoT drawer uses, matched against the normalized

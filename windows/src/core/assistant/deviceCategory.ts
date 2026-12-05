@@ -1,4 +1,5 @@
 import { deviceCardShape, type DeviceCardShape, type SmartDevice } from "../models.js";
+import { DEVICE_PROFILES } from "../miCloud/facets.js";
 import { toSimplifiedChinese } from "./chineseIntentTables.js";
 
 export type IntentCategory = "light" | "climate" | "heater" | "fan" | "airPurifier" | "dehumidifier" | "diffuser" | "plug" | "vacuum" | "tv" | "camera" | "valve" | "cover" | "other";
@@ -74,41 +75,16 @@ export function isHeaterDevice(dev: SmartDevice): boolean {
   );
 }
 
-/** Model substrings that disqualify a `plug` card from being treated as a switched light. */
-const SWITCHED_LIGHT_EXCLUDED_MODELS = [
-  ".diffuser.", "kettle", "waterdispenser", "cooker", "fryer", "oven", "microwave", "healthpot",
-  "heater", "blanket", "bhf_light", "ptc", "steril", "germicid", "disinfect", "mosquito", "inskil", "valve", "lock",
-] as const;
-
-/** Name substrings (never bare "暖") that disqualify a `plug` card from switched-light classification. */
-const SWITCHED_LIGHT_EXCLUDED_NAME_SUBSTRINGS = [
-  "插座", "插排", "排插", "插线板", "延长线", "转换器", "插头", "转接", "拖板", "排苏",
-  "power strip", "powerstrip", "smart plug", "smartplug",
-  "杀菌", "消毒", "紫外", "臭氧", "浴霸", "取暖", "电暖", "暖风", "暖气", "暖灯", "暖炉",
-  "加热", "发热", "电热", "热水", "保温", "烤", "红外", "热风", "烘干", "干衣",
-  "灭蚊", "驱蚊", "诱蚊", "捕蚊", "灭虫", "杀虫", "捕虫", "诱虫",
-  "指示灯", "信号灯", "讯号灯", "警示灯", "警报灯",
-  "车库", "门锁", "阀门", "水壶", "饮水", "饭煲", "饭锅", "电锅", "炸锅", "烤箱", "微波",
-  "养生壶", "晾衣", "晒衣", "卷门", "开窗", "摄像", "监控", "扫地", "路由", "网关",
-] as const;
-
-const SWITCHED_LIGHT_EXCLUDED_ASCII_WORDS = new Set([
-  "plug", "plugs", "outlet", "outlets", "socket", "sockets", "uv", "uva", "uvb", "uvc",
-  "ultraviolet", "germicidal", "sterilizer", "steriliser", "sterilization", "sterilisation",
-  "disinfect", "disinfection", "ozone", "heat", "heater", "heating", "warmer", "warming",
-  "infrared", "ir", "ptc", "bath", "mosquito", "insect", "bug", "zapper", "indicator",
-  "garage", "lock", "valve", "kettle", "cooker", "oven", "fryer", "microwave", "camera",
-  "vacuum", "router", "gateway",
-]);
-
-const SWITCHED_LIGHT_POSITIVE_ASCII_WORDS = new Set([
-  "light", "lights", "lighting", "lamp", "lamps", "bulb", "bulbs", "downlight", "downlights",
-  "spotlight", "spotlights", "lightstrip", "lightstrips", "chandelier", "sconce", "lantern", "pendant",
-]);
+const SWITCHED_LIGHT_EXCLUDED_ASCII_WORDS: ReadonlySet<string> = new Set(
+  DEVICE_PROFILES.switchedLight.excludedAsciiWords,
+);
+const SWITCHED_LIGHT_POSITIVE_ASCII_WORDS: ReadonlySet<string> = new Set(
+  DEVICE_PROFILES.switchedLight.positiveAsciiWords,
+);
 
 /**
  * True when a writable `plug` (smart wall switch / relay) semantically represents a room light,
- * matching macOS `SmartDevice.isSwitchedLight`.
+ * matching macOS `SmartDevice.isSwitchedLight` via `Shared/deviceProfiles.json` (`switchedLight`).
  */
 export function isSwitchedLightDevice(dev: SmartDevice): boolean {
   if (
@@ -119,21 +95,22 @@ export function isSwitchedLightDevice(dev: SmartDevice): boolean {
     return false;
   }
 
+  const rules = DEVICE_PROFILES.switchedLight;
   const lowerModel = dev.model.toLowerCase();
-  if (SWITCHED_LIGHT_EXCLUDED_MODELS.some((hint) => lowerModel.includes(hint))) {
+  if (rules.excludedModels.some((hint) => lowerModel.includes(hint))) {
     return false;
   }
 
   const lowerName = toSimplifiedChinese(dev.name.trim()).toLowerCase();
   const asciiWords = new Set(lowerName.split(/[^a-z]+/).filter(Boolean));
-  if (SWITCHED_LIGHT_EXCLUDED_NAME_SUBSTRINGS.some((sub) => lowerName.includes(sub))) {
+  if (rules.excludedNameSubstrings.some((sub) => lowerName.includes(sub))) {
     return false;
   }
   for (const word of asciiWords) {
     if (SWITCHED_LIGHT_EXCLUDED_ASCII_WORDS.has(word)) return false;
   }
 
-  if (lowerName.includes("灯") || lowerName.includes("照明")) {
+  if (rules.positiveNameSubstrings.some((sub) => lowerName.includes(sub))) {
     return true;
   }
   for (const word of asciiWords) {

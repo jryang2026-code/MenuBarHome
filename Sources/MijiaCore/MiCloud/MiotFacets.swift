@@ -1,9 +1,10 @@
 import Foundation
 
-/// Data-driven rules for generic MIoT facets (#303).
-/// The document is `Resources/deviceProfiles.json`, byte-identical to
-/// `windows/src/core/miCloud/deviceProfiles.json`.
+/// Data-driven rules for generic MIoT facets and shared safety/classification tables (#303).
+/// The canonical document is `Shared/deviceProfiles.json`; macOS ships a byte-identical copy in
+/// `Resources/deviceProfiles.json` and Windows imports `Shared/deviceProfiles.json` directly.
 public struct DeviceProfiles: Codable, Equatable, Sendable {
+    public static let supportedVersion = 2
     public struct Noise: Codable, Equatable, Sendable {
         public var services: [String]
         public var properties: [String]
@@ -52,49 +53,44 @@ public struct DeviceProfiles: Codable, Equatable, Sendable {
         public var highRiskServices: [String]
         public var highValue: [String]
         public var lowRiskWrites: [String]
+        /// Cover services whose `mode` calibrates or re-zeroes the motor (#5).
+        public var coverServices: [String]
     }
 
     /// The confirmation table behind `ManualControlPolicy` (#26). Patterns use the same glob
     /// syntax as `facets`: `strictlyHighRisk` matches device types and services that ask even for
     /// an off direction, `heatingService` names services whose power-on and hotter targets can
-    /// hurt, and `lowRiskServices`/`lowRiskTokens` never ask.
+    /// hurt, and `lowRiskServices`/`lowRiskTokens`/`lowRiskSubstrings` never ask.
     public struct ManualControlRules: Codable, Equatable, Sendable {
         public var strictlyHighRisk: [String]
         public var heatingService: [String]
         public var lowRiskServices: [String]
         public var lowRiskTokens: [String]
+        public var lowRiskSubstrings: [String]
 
         public init(
             strictlyHighRisk: [String],
             heatingService: [String],
             lowRiskServices: [String],
-            lowRiskTokens: [String]
+            lowRiskTokens: [String],
+            lowRiskSubstrings: [String] = []
         ) {
             self.strictlyHighRisk = strictlyHighRisk
             self.heatingService = heatingService
             self.lowRiskServices = lowRiskServices
             self.lowRiskTokens = lowRiskTokens
+            self.lowRiskSubstrings = lowRiskSubstrings
         }
+    }
 
-        /// Mirrors the bundled document, so a document that predates the field keeps the #143
-        /// confirmation behaviour instead of silently letting every write through.
-        public static let defaults = ManualControlRules(
-            strictlyHighRisk: [
-                "lock", "*-lock", "germicidal-lamp", "alertor", "garbage-disposal",
-                "router", "gateway", "repeater", "lock-*", "*-valve", "*disposal*",
-                "*alarm*", "*steriliz*", "*router*", "*wifi*", "*wlan*", "*gateway*",
-                "*repeater*",
-            ],
-            heatingService: [
-                "heater", "ptc", "floor-heat", "heating", "water-heater",
-                "electric-water-heater", "gas-water-heater",
-            ],
-            lowRiskServices: [
-                "indicator-light", "night-light", "buzzer", "speaker",
-                "physical-controls-locked",
-            ],
-            lowRiskTokens: ["led", "indicator", "buzzer", "mute", "display", "screen"]
-        )
+    /// Keyword tables used to decide when a writable `.plug` wall-switch card represents an
+    /// ordinary room light rather than a hazardous load (`SmartDevice.isSwitchedLight`).
+    public struct SwitchedLightRules: Codable, Equatable, Sendable {
+        public var excludedModels: [String]
+        public var excludedNameSubstrings: [String]
+        public var excludedAsciiWords: [String]
+        public var positiveNameSubstrings: [String]
+        public var positiveAsciiWords: [String]
     }
 
     /// Device type → the services one appliance card merges. `primary` is the one carrying the
@@ -128,9 +124,10 @@ public struct DeviceProfiles: Codable, Equatable, Sendable {
     public var noise: Noise
     public var alerts: Alerts
     public var facets: Facets
-    /// The manual-control confirmation table (#26). Optional so documents without it still
-    /// decode and fall back to `ManualControlRules.defaults`.
-    public var manualControlPolicy: ManualControlRules?
+    /// The manual-control confirmation table (#26).
+    public var manualControlPolicy: ManualControlRules
+    /// Wall-switch light classification rules shared with Windows (`deviceCategory.ts`).
+    public var switchedLight: SwitchedLightRules
     /// Device family → its own highlight, readout and feeding rules (#7).
     public var overrides: [Override]
     /// Device type → services that may claim it when the type names none of its own services
@@ -147,39 +144,15 @@ public struct DeviceProfiles: Codable, Equatable, Sendable {
         guard let data = bundledData(), let profiles = try? decode(data) else {
             preconditionFailure("deviceProfiles.json is missing from the MijiaCore bundle")
         }
+        guard profiles.version == supportedVersion else {
+            preconditionFailure("deviceProfiles.json version \(profiles.version) is not \(supportedVersion)")
+        }
         return profiles
     }()
 
-    /// Bytes of the bundled document, so a test can prove it matches the Windows file.
+    /// Bytes of the bundled document, so a test can prove it matches `Shared/deviceProfiles.json`.
     static func bundledData() -> Data? {
-        var urls: [URL] = []
-        #if !os(macOS)
-        if let url = Bundle.module.url(forResource: "deviceProfiles", withExtension: "json", subdirectory: "Resources") {
-            urls.append(url)
-        }
-        if let url = Bundle.module.url(forResource: "deviceProfiles", withExtension: "json") {
-            urls.append(url)
-        }
-        if let root = Bundle.module.resourceURL {
-            urls.append(root.appendingPathComponent("Resources/deviceProfiles.json"))
-            urls.append(root.appendingPathComponent("deviceProfiles.json"))
-        }
-        #endif
-        for base in L10n.translationSearchBases {
-            urls.append(base.appendingPathComponent("Resources/deviceProfiles.json"))
-            urls.append(base.appendingPathComponent("deviceProfiles.json"))
-            for name in L10n.resourceDirectoryNames(in: base) {
-                let bundle = base.appendingPathComponent(name)
-                urls.append(bundle.appendingPathComponent("Resources/deviceProfiles.json"))
-                urls.append(bundle.appendingPathComponent("Contents/Resources/Resources/deviceProfiles.json"))
-                urls.append(bundle.appendingPathComponent("Contents/Resources/deviceProfiles.json"))
-                urls.append(bundle.appendingPathComponent("deviceProfiles.json"))
-            }
-        }
-        for url in urls {
-            if let data = try? Data(contentsOf: url), !data.isEmpty { return data }
-        }
-        return nil
+        BundledResourceData.load(named: "deviceProfiles")
     }
 }
 
@@ -606,9 +579,7 @@ public enum MiotFacetEngine {
                 options: facet.options ?? [],
                 range: facet.range,
                 isWritable: facet.isWritable,
-                writesByDefault: facet.writesByDefault && !(facet.name == "mode" && [
-                    "curtain", "window-opener", "airer", "clothes-airer", "garage-door"
-                ].contains(facet.serviceName)),
+                writesByDefault: facet.writesByDefault && !(facet.name == "mode" && profiles.facets.coverServices.contains(facet.serviceName)),
                 isHighValue: facet.highValue,
                 target: target
             )

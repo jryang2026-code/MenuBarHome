@@ -271,7 +271,7 @@ public struct MiotDeviceSpec: Codable, Equatable, Sendable {
 
     /// Fallback spec for legacy Xiaomi models whose miot-spec.org instance remains in `debug`
     /// status (e.g. `yunmi.kettle.v1`) and is omitted from the `status=released` index.
-    /// The table lives in `Resources/fallbackSpecs.json`, shared byte-for-byte with Windows, and
+    /// The canonical table lives in `Shared/fallbackSpecs.json` (`Resources/fallbackSpecs.json`), and
     /// every guessed property stays read-only (#154, #26).
     public static func inferFallbackSpec(model: String) -> MiotDeviceSpec? {
         MiotFallbackSpec.spec(for: model)

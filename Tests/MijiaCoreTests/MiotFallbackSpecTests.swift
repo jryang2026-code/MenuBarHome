@@ -3,11 +3,11 @@ import Testing
 @testable import MijiaCore
 
 struct MiotFallbackSpecTests {
-    @Test("The bundled table is the Windows table (#185)")
-    func sameBytesAsWindows() throws {
+    @Test("Bundled fallbackSpecs.json matches Shared/fallbackSpecs.json byte for byte (#185)")
+    func sameBytesAsShared() throws {
         let bundled = try #require(MiotFallbackSpec.bundledData())
-        let windows = try Data(contentsOf: repoFile("windows/src/core/miCloud/fallbackSpecs.json"))
-        #expect(bundled == windows)
+        let shared = try Data(contentsOf: repoFile("Shared/fallbackSpecs.json"))
+        #expect(bundled == shared)
     }
 
     @Test("Model, name, suffix, and default match the Windows cases (#185)")
