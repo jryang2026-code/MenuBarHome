@@ -10,15 +10,22 @@ Reference for `Sources/MijiaCore/Update*.swift`, `Sources/MenuBarMijiaApp/Update
 
 `AppUpdater.stageUpdate` runs these in sequence and stops at the first failure:
 
-1. Download `MenuBarHome-<version>.dmg` into a `com.jryang1997.MenuBarMijia.update-*` staging root.
-2. Fetch the signed manifest `MenuBarHome-<version>.update.json` and its detached
-   `.update.json.ed25519.sig` from the same release.
+1. Download `MenuBarHome-<version>-<arch>.dmg` (`arm64` or `x86_64` when paired with
+   `MenuBarHome-<version>-macos.update.json`, or universal `MenuBarHome-<version>.dmg` as fallback)
+   into a `com.jryang1997.MenuBarMijia.update-*` staging root.
+2. Fetch the corresponding signed manifest (`MenuBarHome-<version>-macos.update.json` for single-arch
+   DMGs, `MenuBarHome-<version>.update.json` for universal fallback) and its detached `.ed25519.sig`
+   from the same release.
 3. `UpdateManifest.accept`: Ed25519 signature under a pinned public key, `key_id` must name that
    key, the signed version must equal the requested release, it must be newer than the running
-   build, `min_from` must be satisfied, and the package's streamed SHA-256 must match.
+   build, `min_from` must be satisfied, `targetArchitecture` must match any arch-specific DMG
+   (`arch_packages.macos_arm64` / `macos_x86_64`), and the package's streamed SHA-256 (and byte
+   length via `SHA256Digest.hashFileWithSize`) must match.
 4. Unpack (DMG attach with backoff, or `ditto` for ZIP) into the staging root.
-5. Bundle identity: `CFBundleIdentifier` and `CFBundleShortVersionString` must match the signed
-   manifest version.
+5. Bundle identity & slice check: `CFBundleIdentifier` and `CFBundleShortVersionString` must match
+   the signed manifest version, and `MachOArchInspector` verifies the executable's Mach-O `cputype`
+   supports the running Mac's native architecture (`MacArchitecture.current`, upgrading Rosetta 2
+   installs to native `arm64`).
 6. `codesign --verify --strict --deep -R=<requirement>` where the requirement pins the leaf
    certificate SHA-1 from the running app's `MijiaCodeSignCertSHA1`.
 7. Only then is `VerifiedStagedApp` constructed. It is the sole token `installStagedUpdateAndRelaunch`
@@ -83,8 +90,11 @@ executing it.
   carry an optional `rollout_percentage` (0–100) either as a top-level JSON integer
   (`rollout_percentage` / `rolloutPercentage`) or as an HTML comment in the release `body`
   (`<!-- rollout_percentage: 25 -->` or `<!-- rollout: 25 -->`). Missing defaults to `100`.
-  - The signed `.update.json` manifest schema is intentionally unchanged so older clients continue
-    to verify releases without rejecting unknown keys.
+  - The primary `MenuBarHome-<version>.update.json` manifest keeps its exact 4-key v1 schema
+    (`version`, `min_from`, `key_id`, `files`) so shipped `<= v1.5.0` macOS and Windows clients
+    continue to verify universal DMG / EXE / MSI packages without `.malformed` rejections; single-arch
+    macOS DMGs (`MenuBarHome-<version>-arm64.dmg`, `-x86_64.dmg`) are signed in the companion
+    `MenuBarHome-<version>-macos.update.json` manifest under the same offline Ed25519 key.
   - Each installation generates a random local install ID once (`UserDefaults` on macOS,
     `localStorage` on Windows), never derived from hardware or account data and never sent over
     the network.

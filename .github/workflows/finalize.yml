@@ -81,17 +81,21 @@ jobs:
           fi
           echo "✅ ${RELEASE_TAG} 是未发布的草稿"
 
-      - name: Download the 10 draft assets
+      - name: Download the 16 draft assets
         env:
           RELEASE_VERSION: ${{ steps.check.outputs.version }}
         run: |
           set -euo pipefail
           dmg="MenuBarHome-${RELEASE_VERSION}.dmg"
+          dmg_arm64="MenuBarHome-${RELEASE_VERSION}-arm64.dmg"
+          dmg_x86_64="MenuBarHome-${RELEASE_VERSION}-x86_64.dmg"
           exe="MenuBarHome-${RELEASE_VERSION}-windows-x64-setup.exe"
           msi="MenuBarHome-${RELEASE_VERSION}-windows-x64.msi"
           required_sigs=(
             "MenuBarHome-${RELEASE_VERSION}.update.json"
             "MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig"
+            "MenuBarHome-${RELEASE_VERSION}-macos.update.json"
+            "MenuBarHome-${RELEASE_VERSION}-macos.update.json.ed25519.sig"
           )
 
           mapfile -t draft_assets < <(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' | tr -d '\r')
@@ -112,10 +116,14 @@ jobs:
               echo "  --min-from <x.y.z> \\"
               echo "  dist/$dmg \\"
               echo "  dist/$exe \\"
-              echo "  dist/$msi"
+              echo "  dist/$msi \\"
+              echo "  --dmg-arm64 dist/$dmg_arm64 \\"
+              echo "  --dmg-x86-64 dist/$dmg_x86_64"
               echo "gh release upload ${RELEASE_TAG} \\"
               echo "  dist/MenuBarHome-${RELEASE_VERSION}.update.json \\"
-              echo "  dist/MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig"
+              echo "  dist/MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig \\"
+              echo "  dist/MenuBarHome-${RELEASE_VERSION}-macos.update.json \\"
+              echo "  dist/MenuBarHome-${RELEASE_VERSION}-macos.update.json.ed25519.sig"
               echo '```'
               echo "上传签名后重新触发本工作流。"
             } >> "$GITHUB_STEP_SUMMARY"
@@ -155,7 +163,7 @@ jobs:
               exit 1
             fi
           done < "$RUNNER_TEMP/remote-assets.txt"
-          echo "✅ 10 个附件与服务端摘要一致"
+          echo "✅ 16 个附件与服务端摘要一致"
 
       - name: Publish the draft (no rebuild, no asset overwrite)
         run: |
@@ -177,8 +185,8 @@ jobs:
           {
             echo "### 已发布 ${RELEASE_TAG}"
             echo "- 提交：${{ steps.check.outputs.commit }}"
-            echo "- 附件：DMG/EXE/MSI + 各自 .sha256 + 两端 SPDX SBOM + 更新清单与清单签名（共 10 个）"
-            echo "- Ed25519：使用 UpdateChecker.swift 内置公钥验证清单签名，check-fields 再把清单和三个安装包对上"
+            echo "- 附件：通用/arm64/x86_64 DMG + EXE/MSI + 各自 .sha256 + 两端 SPDX SBOM + 双更新清单与签名（共 16 个）"
+            echo "- Ed25519：使用 UpdateChecker.swift 内置公钥验证双清单签名，check-fields 核对全部 5 个安装包"
             echo "- 私钥：未进入 GitHub；CI 全程只做验证"
             echo "- 大陆镜像：由 mirror-mainland job 独立完成，失败不影响本发布"
           } >> "$GITHUB_STEP_SUMMARY"

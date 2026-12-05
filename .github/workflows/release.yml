@@ -229,18 +229,22 @@ jobs:
         run: |
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
-          # 只有 DMG、.sha256 与 SBOM：Ed25519 私钥不进 CI，签名必须由维护者在可信机器离线完成。
+          # 通用 DMG + arm64/x86_64 单架构 DMG 与各自 .sha256：Ed25519 私钥不进 CI，签名由维护者离线完成。
           for file in \
             "dist/MenuBarHome-${version}.dmg" \
-            "dist/MenuBarHome-${version}.dmg.sha256"
+            "dist/MenuBarHome-${version}.dmg.sha256" \
+            "dist/MenuBarHome-${version}-arm64.dmg" \
+            "dist/MenuBarHome-${version}-arm64.dmg.sha256" \
+            "dist/MenuBarHome-${version}-x86_64.dmg" \
+            "dist/MenuBarHome-${version}-x86_64.dmg.sha256"
           do
             if [ ! -s "$file" ]; then
               echo "❌ 缺少发布附件：$file" >&2
               exit 1
             fi
           done
-          if [ -e "dist/MenuBarHome-${version}.dmg.ed25519.sig" ]; then
-            echo "❌ CI 不应产出 Ed25519 签名：私钥必须留在可信机器上（issue #17）。" >&2
+          if compgen -G "dist/*.ed25519.sig" >/dev/null || compgen -G "dist/*.update.json" >/dev/null; then
+            echo "❌ CI 不应产出 Ed25519 签名或更新清单：私钥必须留在可信机器上（issue #17）。" >&2
             exit 1
           fi
           echo "ℹ️ 本次构建未签名更新清单；发布前需在可信机器上执行 scripts/sign_update.swift --min-from <x.y.z>。"
@@ -260,7 +264,10 @@ jobs:
       - name: Attest DMG build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/MenuBarHome-${{ needs.verify-tag.outputs.version }}.dmg
+          subject-path: |
+            dist/MenuBarHome-${{ needs.verify-tag.outputs.version }}.dmg
+            dist/MenuBarHome-${{ needs.verify-tag.outputs.version }}-arm64.dmg
+            dist/MenuBarHome-${{ needs.verify-tag.outputs.version }}-x86_64.dmg
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -543,7 +550,7 @@ jobs:
           name: windows-installers
           path: dist
 
-      - name: Validate the 8 unsigned-draft assets
+      - name: Validate the 12 unsigned-draft assets
         run: bash scripts/check_release.sh draft-assets "${RELEASE_VERSION}" dist
 
       - name: Verify the remote tag still points at the built commit
@@ -587,13 +594,17 @@ jobs:
             [ -n "$name" ] || continue
             case "$name" in
               "MenuBarHome-${RELEASE_VERSION}.dmg.ed25519.sig"|\
+              "MenuBarHome-${RELEASE_VERSION}-arm64.dmg.ed25519.sig"|\
+              "MenuBarHome-${RELEASE_VERSION}-x86_64.dmg.ed25519.sig"|\
               "MenuBarHome-${RELEASE_VERSION}-windows-x64-setup.exe.ed25519.sig"|\
               "MenuBarHome-${RELEASE_VERSION}-windows-x64.msi.ed25519.sig")
                 echo "❌ 草稿里还有旧的安装包签名 $name。请手动删除后再跑；本工作流不会删除 GitHub 附件。" >&2
                 exit 1
                 ;;
               "MenuBarHome-${RELEASE_VERSION}.update.json"|\
-              "MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig")
+              "MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig"|\
+              "MenuBarHome-${RELEASE_VERSION}-macos.update.json"|\
+              "MenuBarHome-${RELEASE_VERSION}-macos.update.json.ed25519.sig")
                 continue
                 ;;
             esac
@@ -604,9 +615,9 @@ jobs:
           done
 
           echo "draft_exists=true" >> "$GITHUB_OUTPUT"
-          echo "✅ 复用已存在的草稿 ${RELEASE_TAG}（只重传 8 个构建附件，不动清单和清单签名）"
+          echo "✅ 复用已存在的草稿 ${RELEASE_TAG}（只重传 12 个构建附件，不动清单和清单签名）"
 
-      - name: Create draft release with the 8 build assets
+      - name: Create draft release with the 12 build assets
         if: steps.existing.outputs.draft_exists == 'false'
         run: |
           set -euo pipefail
@@ -622,9 +633,9 @@ jobs:
         if: steps.existing.outputs.draft_exists == 'true'
         run: |
           set -euo pipefail
-          # 只重传这 8 个构建附件（含两端 SBOM）。清单和清单签名不在 dist/ 里，不会被覆盖，也不会被删除。
+          # 只重传这 12 个构建附件（含两端 SBOM）。清单和清单签名不在 dist/ 里，不会被覆盖，也不会被删除。
           had_sig=false
-          if gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' | tr -d '\r' | grep -qF "MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig"; then
+          if gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' | tr -d '\r' | grep -qE '\.(update\.json|ed25519\.sig)$'; then
             had_sig=true
           fi
           gh release upload "${RELEASE_TAG}" dist/* --clobber
@@ -632,7 +643,7 @@ jobs:
             # 安装包重新构建后字节会变，旧清单里的哈希随即失效。
             {
               echo "### ⚠️ 草稿里已有更新清单签名，但本次重新上传了安装包"
-              echo "请重新离线签名并覆盖 \`.update.json\` 与 \`.update.json.ed25519.sig\`，否则 Finalize Release 会失败。"
+              echo "请重新离线签名并覆盖 \`.update.json\`、\`-macos.update.json\` 及各自 \`.ed25519.sig\`，否则 Finalize Release 会失败。"
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::warning::草稿已含更新清单签名，安装包被重新构建后旧清单失效；请重新离线签名。"
           fi
@@ -641,7 +652,7 @@ jobs:
         run: |
           set -euo pipefail
           expected="$(cd dist && printf '%s\n' * | sort)"
-          actual="$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' | tr -d '\r' | sort | grep -vE '\.ed25519\.sig$' | grep -vFx "MenuBarHome-${RELEASE_VERSION}.update.json" || true)"
+          actual="$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' | tr -d '\r' | sort | grep -vE '\.ed25519\.sig$' | grep -vFx "MenuBarHome-${RELEASE_VERSION}.update.json" | grep -vFx "MenuBarHome-${RELEASE_VERSION}-macos.update.json" || true)"
           if [ "$actual" != "$expected" ]; then
             echo "❌ 草稿附件与本地构建产物不一致" >&2
             diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
@@ -659,7 +670,7 @@ jobs:
           while read -r name digest size; do
             [ -n "$name" ] || continue
             case "$name" in
-              *.ed25519.sig|"MenuBarHome-${RELEASE_VERSION}.update.json") continue ;;
+              *.ed25519.sig|"MenuBarHome-${RELEASE_VERSION}.update.json"|"MenuBarHome-${RELEASE_VERSION}-macos.update.json") continue ;;
             esac
             local_file="dist/${name}"
             local_size="$(wc -c < "$local_file" | tr -d '[:space:]')"
@@ -698,7 +709,7 @@ jobs:
           {
             echo "### ⏳ ${RELEASE_TAG} 草稿已就绪，等待离线 Ed25519 签名"
             echo "- 提交：${RELEASE_COMMIT}"
-            echo "- 草稿附件：DMG / EXE / MSI + 各自 .sha256 + 两端 SPDX SBOM（共 8 个）"
+            echo "- 草稿附件：通用/arm64/x86_64 DMG + EXE / MSI + 各自 .sha256 + 两端 SPDX SBOM（共 12 个）"
             if [ "${WINDOWS_SIGNED}" = "true" ]; then
               echo "- Windows Authenticode：已签名并校验通过"
             else
@@ -712,10 +723,14 @@ jobs:
             echo "  --min-from <x.y.z> \\"
             echo "  dist/MenuBarHome-${RELEASE_VERSION}.dmg \\"
             echo "  dist/MenuBarHome-${RELEASE_VERSION}-windows-x64-setup.exe \\"
-            echo "  dist/MenuBarHome-${RELEASE_VERSION}-windows-x64.msi"
+            echo "  dist/MenuBarHome-${RELEASE_VERSION}-windows-x64.msi \\"
+            echo "  --dmg-arm64 dist/MenuBarHome-${RELEASE_VERSION}-arm64.dmg \\"
+            echo "  --dmg-x86-64 dist/MenuBarHome-${RELEASE_VERSION}-x86_64.dmg"
             echo "gh release upload ${RELEASE_TAG} \\"
             echo "  dist/MenuBarHome-${RELEASE_VERSION}.update.json \\"
-            echo "  dist/MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig"
+            echo "  dist/MenuBarHome-${RELEASE_VERSION}.update.json.ed25519.sig \\"
+            echo "  dist/MenuBarHome-${RELEASE_VERSION}-macos.update.json \\"
+            echo "  dist/MenuBarHome-${RELEASE_VERSION}-macos.update.json.ed25519.sig"
             echo '```'
             echo "然后运行 **Finalize Release** 工作流（tag=${RELEASE_TAG}）完成严格校验并发布。"
           } >> "$GITHUB_STEP_SUMMARY"

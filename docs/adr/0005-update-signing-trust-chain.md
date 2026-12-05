@@ -54,6 +54,11 @@
 - 轮换与吊销操作手册见 [docs/security/update-signing-key-rotation.md](../security/update-signing-key-rotation.md)。
 - 公钥仍是编译期常量：轮换必须先发一个由当前受信密钥签名的 provisioning 版本，让客户端先信任新公钥，再用新公钥发下一版。
 
+## 修订（2026-12-06，#688：macOS 单架构 DMG 与伴随签名清单）
+
+- 已发布的 `<= v1.5.0` 双端客户端对 `MenuBarHome-<version>.update.json` 执行严格四键集合校验（`version`、`min_from`、`key_id`、`files`），向主清单直接追加字段会导致旧客户端报 `.malformed`。因此保留通用 `MenuBarHome-<version>.dmg` 与原四键主清单不变，同时发布单架构 `MenuBarHome-<version>-arm64.dmg` / `-x86_64.dmg` 及同一离线私钥签名的伴随清单 `MenuBarHome-<version>-macos.update.json`（含 `arch_packages.macos_arm64` / `macos_x86_64` 的文件名、SHA-256 与字节大小；草稿共 12 个待签构建附件，离线签名后由 `finalize.yml` 严格校验全部 16 个附件）。
+- 新版 macOS 客户端（含 Rosetta 2 下自动识别底层 `arm64`）优先下载并校验对应单架构 DMG，跨架构替换或 `arch_packages` 损坏一律失败关闭，缺失伴随清单的老版本回退至已签名的通用 DMG。
+
 ## 相关
 
 - #17（本 ADR 的来源）、#25（CI 权限与 release 覆盖风险）

@@ -204,7 +204,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      sha256: ${{ steps.cask.outputs.sha256 }}
+      sha256_arm64: ${{ steps.cask.outputs.sha256_arm64 }}
+      sha256_intel: ${{ steps.cask.outputs.sha256_intel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -396,7 +397,8 @@ jobs:
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
           BRANCH: ${{ steps.branch.outputs.branch }}
-          DMG_SHA256: ${{ needs.render.outputs.sha256 }}
+          DMG_SHA256_ARM64: ${{ needs.render.outputs.sha256_arm64 }}
+          DMG_SHA256_INTEL: ${{ needs.render.outputs.sha256_intel }}
         run: |
           set -euo pipefail
           cd tap
@@ -412,6 +414,7 @@ jobs:
           {
             echo "### 已更新 ${TAP_REPO}"
             echo "- cask：\`${TAP_CASK_PATH}\` → menubarhome ${VERSION}"
-            echo "- DMG SHA-256：\`${DMG_SHA256:-<未记录>}\`"
+            echo "- arm64 DMG SHA-256：\`${DMG_SHA256_ARM64:-<未记录>}\`"
+            echo "- x86_64 DMG SHA-256：\`${DMG_SHA256_INTEL:-<未记录>}\`"
             echo "- 安装：\`brew install --cask jryang2026-code/tap/menubarhome\`"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

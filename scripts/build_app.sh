@@ -82,17 +82,20 @@ swift build "${SWIFT_BUILD_ARGS[@]}"
 
 BIN_PATH="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)/MenuBarMijiaApp"
 BUILT_ARCHS="$(lipo -archs "$BIN_PATH" 2>/dev/null || true)"
-for arch in "${TARGET_ARCHS[@]}"; do
-    if ! printf '%s' "$BUILT_ARCHS" | grep -qw "$arch"; then
-        echo "❌ MenuBarMijiaApp 未包含期望二进制架构（当前：${BUILT_ARCHS:-<未知>}，期望：${TARGET_ARCHS[*]}）" >&2
-        exit 1
-    fi
-done
-APP_DIR="$ROOT/MenuBarHome.app"
-rm -rf "$ROOT/米家控制中心.app" "$ROOT/MenuMijia.app"  # 清理旧名字产物
+EXPECTED_ARCHS_SORTED="$(printf '%s\n' "${TARGET_ARCHS[@]}" | sort | tr '\n' ' ')"
+BUILT_ARCHS_SORTED="$(printf '%s' "$BUILT_ARCHS" | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')"
+if [ "$BUILT_ARCHS_SORTED" != "$EXPECTED_ARCHS_SORTED" ]; then
+    echo "❌ MenuBarMijiaApp 二进制架构集合不匹配（当前：${BUILT_ARCHS:-<未知>}，期望：${TARGET_ARCHS[*]}）" >&2
+    exit 1
+fi
+DEFAULT_APP_DIR="$ROOT/MenuBarHome.app"
+APP_DIR="${APP_DIR:-$DEFAULT_APP_DIR}"
+if [ "$APP_DIR" = "$DEFAULT_APP_DIR" ]; then
+    rm -rf "$ROOT/米家控制中心.app" "$ROOT/MenuMijia.app"  # 清理旧名字产物
+fi
 
 WAS_RUNNING=0
-if [ "${SKIP_RESTART:-0}" != "1" ]; then
+if [ "$APP_DIR" = "$DEFAULT_APP_DIR" ] && [ "${SKIP_RESTART:-0}" != "1" ]; then
     if pgrep -x MenuBarMijiaApp >/dev/null 2>&1; then
         WAS_RUNNING=1
         killall MenuBarMijiaApp 2>/dev/null || true
