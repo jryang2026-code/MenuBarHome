@@ -69,16 +69,23 @@ public struct SHA256Digest: Equatable, Hashable, Sendable, CustomStringConvertib
     }
 
     public static func hashFile(at fileURL: URL) throws -> SHA256Digest {
+        try hashFileWithSize(at: fileURL).digest
+    }
+
+    public static func hashFileWithSize(at fileURL: URL) throws -> (digest: SHA256Digest, sizeBytes: Int64) {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
         var hasher = SHA256()
+        var sizeBytes: Int64 = 0
         while true {
             let chunk = try handle.read(upToCount: 64 * 1024) ?? Data()
             if chunk.isEmpty { break }
             hasher.update(data: chunk)
+            let (next, overflow) = sizeBytes.addingReportingOverflow(Int64(chunk.count))
+            sizeBytes = overflow ? Int64.max : next
         }
         let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        return SHA256Digest(validatedHex: hex)
+        return (SHA256Digest(validatedHex: hex), sizeBytes)
     }
 
     public var description: String { hex }
@@ -444,15 +451,18 @@ public struct UpdateChecker: Sendable {
     }
 
     public let currentVersion: String
+    public let architecture: MacArchitecture
     private let transport: Transport
     private let maxMetadataBytes: Int64
 
     public init(
         currentVersion: String,
+        architecture: MacArchitecture = .current,
         transport: Transport? = nil,
         maxMetadataBytes: Int64 = Self.maxReleaseMetadataBytes
     ) {
         self.currentVersion = currentVersion
+        self.architecture = architecture
         self.maxMetadataBytes = maxMetadataBytes
         self.transport = transport ?? { request in
             try await UpdateHTTPStream.fetchData(
@@ -465,11 +475,13 @@ public struct UpdateChecker: Sendable {
 
     public init(
         currentVersion: String,
+        architecture: MacArchitecture = .current,
         session: URLSession,
         maxMetadataBytes: Int64 = Self.maxReleaseMetadataBytes
     ) {
         self.init(
             currentVersion: currentVersion,
+            architecture: architecture,
             transport: { request in
                 try await UpdateHTTPStream.fetchData(
                     for: request,
@@ -512,7 +524,7 @@ public struct UpdateChecker: Sendable {
         let shown = tag.lowercased().hasPrefix("v") ? String(tag.dropFirst()) : tag
         let notes = object["body"] as? String ?? ""
         let rawAssets = object["assets"] as? [[String: Any]] ?? []
-        let packageAsset = Self.selectPackageAsset(version: shown, from: rawAssets)
+        let packageAsset = Self.selectPackageAsset(version: shown, from: rawAssets, architecture: architecture)
         let rolloutPercentage = UpdateRollout.parseRolloutPercentage(fromReleaseObject: object)
         return AppRelease(
             version: shown,
@@ -541,54 +553,64 @@ public struct UpdateChecker: Sendable {
         return (data, response)
     }
 
-    /// GitHub release URL for one of the eight publish names. `browser_download_url` is not used.
+    /// GitHub release URL for one of the publishable release asset names. `browser_download_url` is not used.
     public static func releaseAssetURL(version: String, fileName: String) -> URL? {
         guard UpdateManifest.isReleaseVersionText(version) else { return nil }
         let allowed: Set<String> = [
             "MenuBarHome-\(version).dmg",
             "MenuBarHome-\(version).dmg.sha256",
+            "MenuBarHome-\(version)-arm64.dmg",
+            "MenuBarHome-\(version)-arm64.dmg.sha256",
+            "MenuBarHome-\(version)-x86_64.dmg",
+            "MenuBarHome-\(version)-x86_64.dmg.sha256",
             "MenuBarHome-\(version)-windows-x64-setup.exe",
             "MenuBarHome-\(version)-windows-x64-setup.exe.sha256",
             "MenuBarHome-\(version)-windows-x64.msi",
             "MenuBarHome-\(version)-windows-x64.msi.sha256",
             "MenuBarHome-\(version).update.json",
             "MenuBarHome-\(version).update.json.ed25519.sig",
+            "MenuBarHome-\(version)-macos.update.json",
+            "MenuBarHome-\(version)-macos.update.json.ed25519.sig",
         ]
         guard allowed.contains(fileName) else { return nil }
         return URL(string: "https://github.com/jryang2026-code/MenuBarHome/releases/download/v\(version)/\(fileName)")
     }
 
-    private static func selectPackageAsset(version: String, from rawAssets: [[String: Any]]) -> AppRelease.PackageAsset? {
-        let dmgName = "MenuBarHome-\(version).dmg"
-        let manifestName = "MenuBarHome-\(version).update.json"
-        guard let downloadURL = releaseAssetURL(version: version, fileName: dmgName) else {
-            return nil
-        }
-        var sawDMG = false
-        var sawManifest = false
-        var sizeBytes: Int64 = 0
+    static func selectPackageAsset(
+        version: String,
+        from rawAssets: [[String: Any]],
+        architecture: MacArchitecture = .current
+    ) -> AppRelease.PackageAsset? {
+        let archDMGName = architecture.packageFileName(version: version)
+        let archManifestName = "MenuBarHome-\(version)-macos.update.json"
+        let universalDMGName = "MenuBarHome-\(version).dmg"
+        let universalManifestName = "MenuBarHome-\(version).update.json"
+
+        var names: Set<String> = []
+        var sizeByName: [String: Int64] = [:]
         for item in rawAssets {
             guard let name = item["name"] as? String else { continue }
-            if name == dmgName {
-                sawDMG = true
-                if let int64Size = item["size"] as? Int64 {
-                    sizeBytes = int64Size
-                } else if let intSize = item["size"] as? Int {
-                    sizeBytes = Int64(intSize)
-                } else if let numberSize = item["size"] as? NSNumber {
-                    sizeBytes = numberSize.int64Value
+            names.insert(name)
+            if sizeByName[name] == nil {
+                if let int64Size = item["size"] as? Int64, int64Size >= 0 {
+                    sizeByName[name] = int64Size
+                } else if let intSize = item["size"] as? Int, intSize >= 0 {
+                    sizeByName[name] = Int64(intSize)
+                } else if let numberSize = item["size"] as? NSNumber, numberSize.int64Value >= 0 {
+                    sizeByName[name] = numberSize.int64Value
                 }
-            } else if name == manifestName {
-                sawManifest = true
             }
         }
-        guard sawDMG, sawManifest else { return nil }
-        return AppRelease.PackageAsset(
-            name: dmgName,
-            downloadURL: downloadURL,
-            sizeBytes: sizeBytes,
-            kind: .dmg
-        )
+
+        if names.contains(archDMGName), names.contains(archManifestName),
+           let archDownloadURL = releaseAssetURL(version: version, fileName: archDMGName) {
+            return .init(name: archDMGName, downloadURL: archDownloadURL, sizeBytes: sizeByName[archDMGName] ?? 0, kind: .dmg)
+        }
+        if names.contains(universalDMGName), names.contains(universalManifestName),
+           let universalDownloadURL = releaseAssetURL(version: version, fileName: universalDMGName) {
+            return .init(name: universalDMGName, downloadURL: universalDownloadURL, sizeBytes: sizeByName[universalDMGName] ?? 0, kind: .dmg)
+        }
+        return nil
     }
 }
 
@@ -1104,6 +1126,7 @@ public struct AppUpdater: Sendable {
 
     public init(
         currentVersion: String = UpdateChecker.bundleVersion,
+        architecture: MacArchitecture = .current,
         targetBundleURL: URL = Bundle.main.bundleURL,
         stagingBaseDirectory: URL = FileManager.default.temporaryDirectory,
         updateSigningPublicKeysBase64: [String] = UpdateChecker.updateSigningPublicKeysBase64,
@@ -1114,7 +1137,7 @@ public struct AppUpdater: Sendable {
         ownerPID: Int32 = ProcessInfo.processInfo.processIdentifier,
         isProcessAlive: @escaping @Sendable (Int32) -> Bool = Self.defaultIsProcessAlive
     ) {
-        self.checker = UpdateChecker(currentVersion: currentVersion, transport: driver.fetchData)
+        self.checker = UpdateChecker(currentVersion: currentVersion, architecture: architecture, transport: driver.fetchData)
         self.driver = driver
         self.targetBundleURL = targetBundleURL
         self.stagingBaseDirectory = stagingBaseDirectory
@@ -1151,14 +1174,19 @@ public struct AppUpdater: Sendable {
         guard let asset = release.packageAsset else {
             throw UpdateInstallError.missingPackageAsset
         }
-        guard let packageURL = UpdateChecker.releaseAssetURL(version: release.version, fileName: asset.name),
+        if let pkgArch = MacArchitecture.packageArchitecture(forFileName: asset.name, version: release.version),
+           pkgArch != checker.architecture {
+            throw Self.installError(for: .architectureMismatch(expected: checker.architecture.rawValue, actual: pkgArch.rawValue))
+        }
+        guard let manifestName = Self.manifestFileName(version: release.version, packageName: asset.name),
+              let packageURL = UpdateChecker.releaseAssetURL(version: release.version, fileName: asset.name),
               let manifestURL = UpdateChecker.releaseAssetURL(
                 version: release.version,
-                fileName: "MenuBarHome-\(release.version).update.json"
+                fileName: manifestName
               ),
               let signatureURL = UpdateChecker.releaseAssetURL(
                 version: release.version,
-                fileName: "MenuBarHome-\(release.version).update.json.ed25519.sig"
+                fileName: "\(manifestName).ed25519.sig"
               ) else {
             throw UpdateInstallError.updateSignatureInvalid("release asset name is not publishable")
         }
@@ -1198,7 +1226,7 @@ public struct AppUpdater: Sendable {
             throw error
         }
         if let attrs = try? FileManager.default.attributesOfItem(atPath: archiveURL.path),
-           let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+           let fileSize = Self.attributeFileSize(attrs[.size]),
            fileSize > Self.maxPackageDownloadBytes {
             try? FileManager.default.removeItem(at: archiveURL)
             throw UpdateChecker.CheckError.responseTooLarge(maxBytes: Self.maxPackageDownloadBytes)
@@ -1219,10 +1247,15 @@ public struct AppUpdater: Sendable {
         }
         // Stream the archive through SHA-256 instead of loading a multi-megabyte DMG into one `Data`.
         let packageDigest: SHA256Digest
+        let streamedFileSize: Int64
         do {
-            packageDigest = try SHA256Digest.hashFile(at: archiveURL)
+            (packageDigest, streamedFileSize) = try SHA256Digest.hashFileWithSize(at: archiveURL)
         } catch {
             throw UpdateInstallError.updateSignatureInvalid("cannot read the downloaded package")
+        }
+        if streamedFileSize > Self.maxPackageDownloadBytes {
+            try? FileManager.default.removeItem(at: archiveURL)
+            throw UpdateChecker.CheckError.responseTooLarge(maxBytes: Self.maxPackageDownloadBytes)
         }
         let decision = UpdateManifest.accept(
             manifestBytes: manifestBytes,
@@ -1231,7 +1264,9 @@ public struct AppUpdater: Sendable {
             releaseVersion: release.version,
             runningVersion: checker.currentVersion,
             packageName: asset.name,
-            packageDigest: packageDigest
+            packageDigest: packageDigest,
+            packageSizeBytes: streamedFileSize,
+            targetArchitecture: checker.architecture
         )
         let verified: UpdateManifest.VerifiedUpdate
         switch decision {
@@ -1246,7 +1281,15 @@ public struct AppUpdater: Sendable {
         try? FileManager.default.removeItem(at: archiveURL)
         try Task.checkCancellation()
 
-        try validateBundleMetadata(at: stagedBundleURL, expectedVersion: verified.versionText)
+        let isSingleArchPackage = MacArchitecture.packageArchitecture(
+            forFileName: verified.packageName,
+            version: verified.versionText
+        ) != nil
+        try validateBundleMetadata(
+            at: stagedBundleURL,
+            expectedVersion: verified.versionText,
+            requireExecutableArchCheck: isSingleArchPackage
+        )
         if Self.shouldStripQuarantine(currentAppIsAdHoc: Self.currentAppIsAdHoc()) {
             try await driver.stripQuarantine(stagedBundleURL)
         }
@@ -1440,6 +1483,17 @@ public struct AppUpdater: Sendable {
         return data
     }
 
+    static func manifestFileName(version: String, packageName: String) -> String? {
+        guard UpdateManifest.isReleaseVersionText(version) else { return nil }
+        if packageName == "MenuBarHome-\(version).dmg" {
+            return "MenuBarHome-\(version).update.json"
+        }
+        if MacArchitecture.packageArchitecture(forFileName: packageName, version: version) != nil {
+            return "MenuBarHome-\(version)-macos.update.json"
+        }
+        return nil
+    }
+
     private static func installError(for failure: UpdateManifest.Failure) -> UpdateInstallError {
         switch failure {
         case .signatureMissing:
@@ -1458,12 +1512,25 @@ public struct AppUpdater: Sendable {
             return .updateSignatureInvalid("update manifest is signed for a different version")
         case .notNewer:
             return .updateSignatureInvalid("update manifest is not newer than the installed version")
+        case .architectureMismatch:
+            return .updateSignatureInvalid("update package architecture does not match this Mac")
         case .unexpectedPackage:
             return .updateSignatureInvalid("update package is not listed in the manifest")
         }
     }
 
-    private func validateBundleMetadata(at appBundleURL: URL, expectedVersion: String) throws {
+    private static func attributeFileSize(_ raw: Any?) -> Int64? {
+        if let v = raw as? Int64 { return v }
+        if let v = raw as? Int { return Int64(v) }
+        if let v = raw as? UInt64 { return v <= UInt64(Int64.max) ? Int64(v) : Int64.max }
+        return (raw as? NSNumber)?.int64Value
+    }
+
+    private func validateBundleMetadata(
+        at appBundleURL: URL,
+        expectedVersion: String,
+        requireExecutableArchCheck: Bool = false
+    ) throws {
         let attributes = try FileManager.default.attributesOfItem(atPath: appBundleURL.path)
         let fileType = attributes[.type] as? FileAttributeType
         if fileType == .typeSymbolicLink || fileType != .typeDirectory {
@@ -1486,6 +1553,73 @@ public struct AppUpdater: Sendable {
                 throw UpdateInstallError.bundleVersionMismatch(found: rawFound, expected: expectedVersion)
             }
         }
+        if requireExecutableArchCheck || plist["CFBundleExecutable"] != nil {
+            guard let executableName = plist["CFBundleExecutable"] as? String,
+                  !executableName.isEmpty,
+                  executableName == executableName.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !executableName.contains("/"),
+                  !executableName.contains("\0"),
+                  executableName != ".",
+                  executableName != ".." else {
+                throw UpdateInstallError.updateSignatureInvalid("staged app bundle has an invalid CFBundleExecutable")
+            }
+            let executableURL = appBundleURL
+                .appendingPathComponent("Contents/MacOS", isDirectory: true)
+                .appendingPathComponent(executableName, isDirectory: false)
+            guard let execAttrs = try? FileManager.default.attributesOfItem(atPath: executableURL.path),
+                  (execAttrs[.type] as? FileAttributeType) == .typeRegular else {
+                throw UpdateInstallError.updateSignatureInvalid("staged app bundle executable is missing or a symbolic link")
+            }
+            guard MachOArchInspector.supportsArchitecture(checker.architecture, executableURL: executableURL) else {
+                throw UpdateInstallError.updateSignatureInvalid(
+                    "staged app binary does not support \(checker.architecture.rawValue)"
+                )
+            }
+        }
+    }
+}
+
+enum MachOArchInspector {
+    private static let mhMagic64: UInt32 = 0xfeed_facf
+    private static let fatMagic: UInt32 = 0xcafe_babe
+    private static let fatMagic64: UInt32 = 0xcafe_babf
+    private static let cpuTypeARM64: UInt32 = 0x0100_000c
+    private static let cpuTypeX86_64: UInt32 = 0x0100_0007
+
+    static func supportsArchitecture(_ architecture: MacArchitecture, executableURL: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: executableURL) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 4096) else { return false }
+        return supportsArchitecture(architecture, headerBytes: header)
+    }
+
+    static func supportsArchitecture(_ architecture: MacArchitecture, headerBytes data: Data) -> Bool {
+        let expectedCPU: UInt32 = architecture == .arm64 ? cpuTypeARM64 : cpuTypeX86_64
+        if readUInt32LE(data, offset: 0) == mhMagic64 {
+            return readUInt32LE(data, offset: 4) == expectedCPU
+        }
+        guard let magicBE = readUInt32BE(data, offset: 0), magicBE == fatMagic || magicBE == fatMagic64,
+              let count = readUInt32BE(data, offset: 4), count > 0, count <= 32 else {
+            return false
+        }
+        let stride = magicBE == fatMagic64 ? 32 : 20
+        for index in 0..<Int(count) {
+            guard let cpuType = readUInt32BE(data, offset: 8 + index * stride) else { return false }
+            if cpuType == expectedCPU { return true }
+        }
+        return false
+    }
+
+    private static func readUInt32LE(_ data: Data, offset: Int) -> UInt32? {
+        let b = data.startIndex + offset
+        guard offset >= 0, b + 4 <= data.endIndex else { return nil }
+        return UInt32(data[b]) | (UInt32(data[b + 1]) << 8) | (UInt32(data[b + 2]) << 16) | (UInt32(data[b + 3]) << 24)
+    }
+
+    private static func readUInt32BE(_ data: Data, offset: Int) -> UInt32? {
+        let b = data.startIndex + offset
+        guard offset >= 0, b + 4 <= data.endIndex else { return nil }
+        return (UInt32(data[b]) << 24) | (UInt32(data[b + 1]) << 16) | (UInt32(data[b + 2]) << 8) | UInt32(data[b + 3])
     }
 }
 

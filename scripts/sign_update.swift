@@ -28,7 +28,7 @@ enum SigningError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .usage:
-            return "用法：swift scripts/sign_update.swift --min-from <x.y.z> <DMG> [<EXE> <MSI>]（省略 EXE/MSI 即仅 macOS）；或 --verify <清单> <签名>"
+            return "用法：swift scripts/sign_update.swift --min-from <x.y.z> <DMG> [<EXE> <MSI>] [--dmg-arm64 <ARM64_DMG> --dmg-x86-64 <X86_64_DMG>]；或 --verify <清单> <签名>"
         case .missingKey:
             return "缺少环境变量 MENUBARMIJIA_UPDATE_SIGNING_KEY（32 字节 seed 的 base64 或 PKCS#8 PEM）"
         case .invalidKey(let detail):
@@ -127,21 +127,60 @@ func verify(manifestPath: String, signaturePath: String) throws {
     print("✅ 签名有效：\(manifestPath)")
 }
 
+func signManifestFile(at manifestURL: URL, using key: Curve25519.Signing.PrivateKey) throws -> URL {
+    let manifestBytes: Data
+    do {
+        manifestBytes = try Data(contentsOf: manifestURL)
+    } catch {
+        throw SigningError.invalidPackage(error.localizedDescription)
+    }
+    let signature = try key.signature(for: manifestBytes)
+    let signatureURL = URL(fileURLWithPath: manifestURL.path + ".ed25519.sig")
+    do {
+        try (signature.base64EncodedString() + "\n").write(to: signatureURL, atomically: true, encoding: .utf8)
+    } catch {
+        throw SigningError.writeFailed(error.localizedDescription)
+    }
+    return signatureURL
+}
+
 func main() throws {
     let arguments = Array(CommandLine.arguments.dropFirst())
     if arguments.count == 3, arguments[0] == "--verify" {
         try verify(manifestPath: arguments[1], signaturePath: arguments[2])
         return
     }
-    // 5 个参数：完整发布（DMG + EXE + MSI）；3 个参数：仅 macOS 发布（只有 DMG）。
-    guard arguments.count == 5 || arguments.count == 3, arguments[0] == "--min-from" else { throw SigningError.usage }
+    guard arguments.count >= 3, arguments[0] == "--min-from" else { throw SigningError.usage }
     let minFrom = arguments[1]
     guard isReleaseVersion(minFrom) else {
         throw SigningError.invalidPackage("--min-from 必须是 x.y.z")
     }
-    let dmgURL = URL(fileURLWithPath: arguments[2])
-    let exeURL = arguments.count == 5 ? URL(fileURLWithPath: arguments[3]) : nil
-    let msiURL = arguments.count == 5 ? URL(fileURLWithPath: arguments[4]) : nil
+    var positional: [String] = []
+    var explicitArmPath: String?
+    var explicitX86Path: String?
+    var index = 2
+    while index < arguments.count {
+        switch arguments[index] {
+        case "--dmg-arm64":
+            guard index + 1 < arguments.count, explicitArmPath == nil else { throw SigningError.usage }
+            explicitArmPath = arguments[index + 1]; index += 2
+        case "--dmg-x86-64":
+            guard index + 1 < arguments.count, explicitX86Path == nil else { throw SigningError.usage }
+            explicitX86Path = arguments[index + 1]; index += 2
+        case let flag where flag.hasPrefix("--"):
+            throw SigningError.usage
+        default:
+            positional.append(arguments[index]); index += 1
+        }
+    }
+    // 3 个位置参数：完整发布（DMG + EXE + MSI）；1 个位置参数：仅 macOS 发布（只有 DMG）。
+    guard positional.count == 3 || positional.count == 1 else { throw SigningError.usage }
+    guard (explicitArmPath == nil) == (explicitX86Path == nil) else {
+        throw SigningError.invalidPackage("--dmg-arm64 与 --dmg-x86-64 必须成对提供")
+    }
+    let dmgURL = URL(fileURLWithPath: positional[0])
+    let exeURL = positional.count == 3 ? URL(fileURLWithPath: positional[1]) : nil
+    let msiURL = positional.count == 3 ? URL(fileURLWithPath: positional[2]) : nil
     guard let rawKey = ProcessInfo.processInfo.environment["MENUBARMIJIA_UPDATE_SIGNING_KEY"] ?? readKeyFromKeychain() else {
         throw SigningError.missingKey
     }
@@ -154,6 +193,29 @@ func main() throws {
     }
 
     let version = try versionFromDMG(dmgURL)
+    let baseDir = dmgURL.deletingLastPathComponent()
+    let arm64Name = "MenuBarHome-\(version)-arm64.dmg"
+    let x86_64Name = "MenuBarHome-\(version)-x86_64.dmg"
+    let arm64DMGURL: URL?
+    let x86_64DMGURL: URL?
+    if let explicitArmPath, let explicitX86Path {
+        let armURL = URL(fileURLWithPath: explicitArmPath)
+        let x86URL = URL(fileURLWithPath: explicitX86Path)
+        guard armURL.lastPathComponent == arm64Name, x86URL.lastPathComponent == x86_64Name else {
+            throw SigningError.invalidPackage("单架构 DMG 文件名必须是 \(arm64Name) 与 \(x86_64Name)")
+        }
+        arm64DMGURL = armURL; x86_64DMGURL = x86URL
+    } else {
+        let armURL = baseDir.appendingPathComponent(arm64Name)
+        let x86URL = baseDir.appendingPathComponent(x86_64Name)
+        let hasArm = FileManager.default.fileExists(atPath: armURL.path)
+        let hasX86 = FileManager.default.fileExists(atPath: x86URL.path)
+        guard hasArm == hasX86 else {
+            throw SigningError.invalidPackage("目录中仅存在单个架构 DMG，必须同时提供 \(arm64Name) 与 \(x86_64Name)")
+        }
+        arm64DMGURL = hasArm ? armURL : nil; x86_64DMGURL = hasX86 ? x86URL : nil
+    }
+
     let exeName = "MenuBarHome-\(version)-windows-x64-setup.exe"
     let msiName = "MenuBarHome-\(version)-windows-x64.msi"
     if let exeURL, let msiURL {
@@ -161,10 +223,17 @@ func main() throws {
             throw SigningError.invalidPackage("EXE 与 MSI 必须带上与 DMG 相同的版本")
         }
     }
-    for package in [dmgURL, exeURL, msiURL].compactMap({ $0 }) {
+    for package in [dmgURL, arm64DMGURL, x86_64DMGURL, exeURL, msiURL].compactMap({ $0 }) {
         let leftover = package.appendingPathExtension("ed25519.sig")
         if FileManager.default.fileExists(atPath: leftover.path) {
             throw SigningError.invalidPackage("目录里还有旧的安装包签名 \(leftover.lastPathComponent)，请先删除")
+        }
+    }
+    let archManifestURL = baseDir.appendingPathComponent("MenuBarHome-\(version)-macos.update.json")
+    if arm64DMGURL == nil {
+        for stale in [archManifestURL, URL(fileURLWithPath: archManifestURL.path + ".ed25519.sig")]
+            where FileManager.default.fileExists(atPath: stale.path) {
+            throw SigningError.invalidPackage("目录中残留旧的单架构更新清单 \(stale.lastPathComponent)，请同时提供单架构 DMG 或先清理")
         }
     }
 
@@ -178,6 +247,9 @@ func main() throws {
         "--min-from", minFrom,
         "--dmg", dmgURL.path,
     ]
+    if let arm64DMGURL, let x86_64DMGURL {
+        encoder.arguments? += ["--dmg-arm64", arm64DMGURL.path, "--dmg-x86-64", x86_64DMGURL.path]
+    }
     if let exeURL, let msiURL {
         encoder.arguments? += ["--exe", exeURL.path, "--msi", msiURL.path]
     }
@@ -197,24 +269,15 @@ func main() throws {
         throw SigningError.invalidPackage(detail.isEmpty ? "update_manifest.py encode 失败" : detail)
     }
 
-    let manifestURL = dmgURL.deletingLastPathComponent()
-        .appendingPathComponent("MenuBarHome-\(version).update.json")
-    let manifestBytes: Data
-    do {
-        manifestBytes = try Data(contentsOf: manifestURL)
-    } catch {
-        throw SigningError.invalidPackage(error.localizedDescription)
-    }
-    let signature = try key.signature(for: manifestBytes)
-    let signatureURL = dmgURL.deletingLastPathComponent()
-        .appendingPathComponent("MenuBarHome-\(version).update.json.ed25519.sig")
-    do {
-        try (signature.base64EncodedString() + "\n").write(to: signatureURL, atomically: true, encoding: .utf8)
-    } catch {
-        throw SigningError.writeFailed(error.localizedDescription)
-    }
+    let manifestURL = baseDir.appendingPathComponent("MenuBarHome-\(version).update.json")
+    let signatureURL = try signManifestFile(at: manifestURL, using: key)
     print("✅ 已生成 \(manifestURL.path)")
     print("✅ 已生成 \(signatureURL.path)")
+    if arm64DMGURL != nil {
+        let archSigURL = try signManifestFile(at: archManifestURL, using: key)
+        print("✅ 已生成 \(archManifestURL.path)")
+        print("✅ 已生成 \(archSigURL.path)")
+    }
     print("   公钥（与 App 内置值一致）：\(publicKey)")
 }
 

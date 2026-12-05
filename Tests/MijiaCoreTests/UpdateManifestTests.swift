@@ -183,6 +183,120 @@ struct UpdateManifestTests {
         }
         #expect(verified.versionText == "1.0.10")
     }
+
+    @Test("Single-arch macOS DMGs verify against Ed25519-signed arch_packages and reject cross-arch substitution")
+    func singleArchPackagesVerifyAndRejectCrossArchSubstitution() throws {
+        let universal = Data("universal-dmg-payload".utf8)
+        let arm64Pkg = Data("arm64-dmg-payload".utf8)
+        let x86Pkg = Data("x86_64-dmg-payload-longer".utf8)
+        let signed = try signedMacOSArchManifest(
+            version: "1.6.0", universalPackage: universal, arm64Package: arm64Pkg, x86_64Package: x86Pkg
+        )
+        func verify(_ pkgName: String, _ bytes: Data, size: Int64? = nil, arch: MacArchitecture?) -> Result<UpdateManifest.VerifiedUpdate, UpdateManifest.Failure> {
+            UpdateManifest.accept(
+                manifestBytes: signed.bytes, signatureText: signed.signatureText, trustedPublicKeysBase64: [signed.publicKey],
+                releaseVersion: "1.6.0", runningVersion: "1.5.0", packageName: pkgName,
+                packageDigest: SHA256Digest.hash(bytes), packageSizeBytes: size, targetArchitecture: arch
+            )
+        }
+
+        if case .success(let verified) = verify("MenuBarHome-1.6.0-arm64.dmg", arm64Pkg, size: Int64(arm64Pkg.count), arch: .arm64) {
+            #expect(verified.packageName == "MenuBarHome-1.6.0-arm64.dmg")
+            #expect(verified.versionText == "1.6.0")
+        } else {
+            Issue.record("expected arm64 arch package to succeed")
+        }
+        if case .success(let verified) = verify("MenuBarHome-1.6.0-x86_64.dmg", x86Pkg, size: Int64(x86Pkg.count), arch: .x86_64) {
+            #expect(verified.packageName == "MenuBarHome-1.6.0-x86_64.dmg")
+        } else {
+            Issue.record("expected x86_64 arch package to succeed")
+        }
+        if case .success(let verified) = verify("MenuBarHome-1.6.0.dmg", universal, arch: .arm64) {
+            #expect(verified.packageName == "MenuBarHome-1.6.0.dmg")
+        } else {
+            Issue.record("expected universal fallback to succeed")
+        }
+
+        // Cross-arch substitution, nil targetArchitecture, wrong size, and swapped bytes all fail closed.
+        #expect(verify("MenuBarHome-1.6.0-x86_64.dmg", x86Pkg, arch: .arm64) == .failure(.architectureMismatch(expected: "arm64", actual: "x86_64")))
+        #expect(verify("MenuBarHome-1.6.0-arm64.dmg", arm64Pkg, arch: nil) == .failure(.architectureMismatch(expected: nil, actual: "arm64")))
+        #expect(verify("MenuBarHome-1.6.0-arm64.dmg", arm64Pkg, size: Int64(arm64Pkg.count + 1), arch: .arm64) == .failure(.malformed))
+        #expect(verify("MenuBarHome-1.6.0-arm64.dmg", universal, arch: .arm64) == .failure(.hashMismatch(
+            expected: SHA256Digest.hash(arm64Pkg).hex, actual: SHA256Digest.hash(universal).hex
+        )))
+
+        // Classic v1 manifest without arch_packages rejects arch DMG as unexpectedPackage.
+        let v1Signed = try signedUpdateManifest(version: "1.6.0", package: universal)
+        #expect(UpdateManifest.accept(
+            manifestBytes: v1Signed.bytes, signatureText: v1Signed.signatureText, trustedPublicKeysBase64: [v1Signed.publicKey],
+            releaseVersion: "1.6.0", runningVersion: "1.5.0", packageName: "MenuBarHome-1.6.0-arm64.dmg",
+            packageDigest: SHA256Digest.hash(arm64Pkg), targetArchitecture: .arm64
+        ) == .failure(.unexpectedPackage))
+    }
+
+    @Test("Malformed arch_packages fails closed for arch DMGs and falls back cleanly only to signed universal sha256")
+    func malformedArchPackagesFailsClosedForArchAndAllowsOnlySignedUniversal() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let pub = key.publicKey.rawRepresentation.base64EncodedString()
+        let universal = Data("signed-universal-bytes".utf8)
+        let universalHex = SHA256Digest.hash(universal).hex
+        let arm64Bytes = Data("arm64-bytes".utf8)
+        let arm64Hex = SHA256Digest.hash(arm64Bytes).hex
+
+        let malformedPayloads = [
+            "\"arch_packages\":\"not-an-object\"",
+            "\"arch_packages\":{}",
+            "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-1.6.0.dmg\",\"sha256\":\"\(arm64Hex)\",\"size\":11}}",
+            "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-1.6.0-arm64.dmg\",\"sha256\":\"not-hex\",\"size\":11}}",
+            "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-1.6.0-arm64.dmg\",\"sha256\":\"\(arm64Hex)\",\"size\":0}}",
+            "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-1.6.0-arm64.dmg\",\"sha256\":\"\(arm64Hex)\",\"size\":1.5}}",
+            "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-1.6.0-arm64.dmg\",\"sha256\":\"\(arm64Hex)\",\"size\":9223372036854775808}}",
+            "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-1.6.0-arm64.dmg\",\"sha256\":\"\(arm64Hex)\",\"size\":true}}",
+            "\"arch_packages\":{\"macos_typo\":{\"file\":\"MenuBarHome-1.6.0-arm64.dmg\",\"sha256\":\"\(arm64Hex)\",\"size\":11}}",
+        ]
+
+        for fragment in malformedPayloads {
+            let body = "{\"version\":\"1.6.0\",\"min_from\":\"1.0.0\",\"key_id\":\"\(pub)\","
+                + "\"files\":[{\"platform\":\"macos\",\"file\":\"MenuBarHome-1.6.0.dmg\",\"sha256\":\"\(universalHex)\"}],\(fragment)}\n"
+            let bytes = Data(body.utf8)
+            let sig = try key.signature(for: bytes).base64EncodedString() + "\n"
+            func check(_ pkgName: String, _ payload: Data) -> Result<UpdateManifest.VerifiedUpdate, UpdateManifest.Failure> {
+                UpdateManifest.accept(
+                    manifestBytes: bytes, signatureText: sig, trustedPublicKeysBase64: [pub],
+                    releaseVersion: "1.6.0", runningVersion: "1.5.0", packageName: pkgName,
+                    packageDigest: SHA256Digest.hash(payload), targetArchitecture: .arm64
+                )
+            }
+
+            #expect(check("MenuBarHome-1.6.0-arm64.dmg", arm64Bytes) == .failure(.malformed), "expected .malformed for \(fragment)")
+            if case .success(let verified) = check("MenuBarHome-1.6.0.dmg", universal) {
+                #expect(verified.packageName == "MenuBarHome-1.6.0.dmg")
+            } else {
+                Issue.record("expected signed universal DMG fallback to succeed for \(fragment)")
+            }
+            #expect(check("MenuBarHome-1.6.0.dmg", Data("wrong".utf8)) == .failure(.hashMismatch(
+                expected: universalHex, actual: SHA256Digest.hash(Data("wrong".utf8)).hex
+            )))
+        }
+
+        // Unknown future top-level keys and non-macOS arch_packages entries are ignored cleanly.
+        let futureBody = "{\"schema\":2,\"version\":\"1.6.0\",\"min_from\":\"1.0.0\",\"key_id\":\"\(pub)\","
+            + "\"files\":[{\"platform\":\"macos\",\"file\":\"MenuBarHome-1.6.0.dmg\",\"sha256\":\"\(universalHex)\"}],"
+            + "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-1.6.0-arm64.dmg\",\"sha256\":\"\(arm64Hex)\",\"size\":\(arm64Bytes.count)},"
+            + "\"windows_arm64\":{\"file\":\"MenuBarHome-1.6.0-windows-arm64.msi\",\"sha256\":\"\(arm64Hex)\"}}}\n"
+        let futureBytes = Data(futureBody.utf8)
+        let futureSig = try key.signature(for: futureBytes).base64EncodedString() + "\n"
+        let futureResult = UpdateManifest.accept(
+            manifestBytes: futureBytes, signatureText: futureSig, trustedPublicKeysBase64: [pub],
+            releaseVersion: "1.6.0", runningVersion: "1.5.0", packageName: "MenuBarHome-1.6.0-arm64.dmg",
+            packageDigest: SHA256Digest.hash(arm64Bytes), packageSizeBytes: Int64(arm64Bytes.count), targetArchitecture: .arm64
+        )
+        if case .success(let verified) = futureResult {
+            #expect(verified.packageName == "MenuBarHome-1.6.0-arm64.dmg")
+        } else {
+            Issue.record("expected forward-compatible manifest to succeed, got \(futureResult)")
+        }
+    }
 }
 
 struct SignedUpdateManifest: Sendable {
@@ -223,6 +337,24 @@ func signedUpdateManifest(
         package: package,
         packageName: "MenuBarHome-\(version).dmg"
     )
+}
+
+func signedMacOSArchManifest(
+    version: String, minFrom: String = "1.0.0",
+    universalPackage: Data = Data("universal-dmg".utf8),
+    arm64Package: Data = Data("arm64-dmg".utf8),
+    x86_64Package: Data = Data("x86_64-dmg".utf8),
+    keyID: String? = nil, signingKey: Curve25519.Signing.PrivateKey? = nil
+) throws -> SignedUpdateManifest {
+    let key = signingKey ?? Curve25519.Signing.PrivateKey()
+    let publicKey = key.publicKey.rawRepresentation.base64EncodedString()
+    let body = "{\"version\":\"\(version)\",\"min_from\":\"\(minFrom)\",\"key_id\":\"\(keyID ?? publicKey)\","
+        + "\"files\":[{\"platform\":\"macos\",\"file\":\"MenuBarHome-\(version).dmg\",\"sha256\":\"\(SHA256Digest.hash(universalPackage).hex)\"}],"
+        + "\"arch_packages\":{\"macos_arm64\":{\"file\":\"MenuBarHome-\(version)-arm64.dmg\",\"sha256\":\"\(SHA256Digest.hash(arm64Package).hex)\",\"size\":\(arm64Package.count)},"
+        + "\"macos_x86_64\":{\"file\":\"MenuBarHome-\(version)-x86_64.dmg\",\"sha256\":\"\(SHA256Digest.hash(x86_64Package).hex)\",\"size\":\(x86_64Package.count)}}}\n"
+    let bytes = Data(body.utf8)
+    let signatureText = try key.signature(for: bytes).base64EncodedString() + "\n"
+    return SignedUpdateManifest(bytes: bytes, signatureText: signatureText, publicKey: publicKey, package: arm64Package, packageName: "MenuBarHome-\(version)-arm64.dmg")
 }
 
 private func accept(
