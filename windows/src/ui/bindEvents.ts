@@ -1211,7 +1211,7 @@ function ensureDelegatedControlEvents(host: MenuMijiaWindowsApp): void {
     }
   };
   delegatedHostsByRoot.set(root, { host, dispose });
-  host.pipeline.registerRootCleanup(dispose);
+  host.registerDisposer(dispose);
 }
 
 export function bindEvents(host: MenuMijiaWindowsApp): void {

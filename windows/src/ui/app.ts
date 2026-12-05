@@ -813,6 +813,11 @@ export class MenuMijiaWindowsApp {
   private bindLifecycleRecovery(): void { bindLifecycleRecovery(this, { onPageHide: () => this.dispose() }); }
   private startTimerLoop(): void { startTimerLoop(this); }
 
+  /** Registers a root-lifetime teardown callback invoked only when the app is disposed. */
+  public registerDisposer(stop: () => void): void {
+    this.appDisposers.push(stop);
+  }
+
   /** Idempotently cancels lifecycle intervals, recovery timers, and global window listeners. */
   public dispose(): void {
     this.clearLayoutEditHint();
@@ -825,6 +830,7 @@ export class MenuMijiaWindowsApp {
     this.pipeline.eventScope.abort();
     this.clearPendingHighRisk();
     this.cancelAllOffHold();
+    clearUndoHoverPause(this);
     for (const stop of this.appDisposers.splice(0)) stop();
     if (this.cameraLive.activeLiveCameraId !== null) {
       this.cameraLive.closeCameraLiveView();

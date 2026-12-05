@@ -644,7 +644,7 @@ function ensureDelegatedDetailDrawerEvents(
     if (delegatedDetailByRoot.get(root)?.host === host) delegatedDetailByRoot.delete(root);
   };
   delegatedDetailByRoot.set(root, entry);
-  host.pipeline.registerRootCleanup(entry.dispose);
+  host.registerDisposer(entry.dispose);
 }
 
 /**

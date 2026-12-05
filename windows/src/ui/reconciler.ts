@@ -982,10 +982,6 @@ export class PanelRenderPipeline {
   private lastSensorWindowAnchor: string | null = null;
   private lastOwnedMorphEpoch = -1;
 
-  public registerRootCleanup(cleanup: () => void): void {
-    this.rootCleanups.add(cleanup);
-  }
-
   public recordTriggerOrigin(trigger: Element | DOMRect | null | undefined): void {
     if (!trigger) return;
     const rect = "getBoundingClientRect" in trigger && typeof trigger.getBoundingClientRect === "function"

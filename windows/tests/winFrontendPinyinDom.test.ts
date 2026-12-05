@@ -394,6 +394,58 @@ describe("DOM Reconciler Fast-Path & Sliding Tab Indicator Cache", () => {
     app.render();
     assert.equal(Boolean(document.querySelector('[data-scene-cmd="quick:softNightLight"]')), true);
   });
+
+  it("preserves delegated panel and detail-drawer handlers across ordinary panel dismissal and removes them on dispose", async () => {
+    const root = element<HTMLElement>("#app");
+    app = new MenuMijiaWindowsApp(root);
+
+    // Dismiss without an expanded drawer or transient split state so playDismiss
+    // calls pipeline.clearTransientState() without re-rendering, then re-present.
+    window.dispatchEvent(new window.CustomEvent("menumijia:panel-dismiss", { detail: { seq: 11, edge: "bottom" } }));
+    window.dispatchEvent(new window.CustomEvent("menumijia:panel-present", { detail: { edge: "bottom" } }));
+
+    // Delegated panel control (bindEvents.ts): power toggle on a light card still responds.
+    const lightBefore = app.devices.find((d) => d.kind.kind === "light");
+    assert.ok(lightBefore && lightBefore.kind.kind === "light");
+    const wasOn = lightBefore.kind.isOn;
+    const toggleBtn = root.querySelector<HTMLButtonElement>(`[data-toggle-device="${lightBefore.id}"]`);
+    assert.ok(toggleBtn);
+    toggleBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const lightAfter = app.devices.find((d) => d.id === lightBefore.id);
+    assert.ok(lightAfter && lightAfter.kind.kind === "light");
+    assert.equal(lightAfter.kind.isOn, !wasOn);
+
+    // Delegated detail-drawer control (detailDrawers.ts): expand drawer and verify
+    // live slider input updates pointerIsDown + live readout even after ordinary dismiss/present.
+    const expandBtn = root.querySelector<HTMLElement>(`[data-expand-device="${lightBefore.id}"]`);
+    assert.ok(expandBtn);
+    expandBtn.click();
+    assert.equal(app.expandedDeviceId, lightBefore.id);
+    const brightnessSlider = root.querySelector<HTMLInputElement>(`input[data-brightness="${lightBefore.id}"]`);
+    assert.ok(brightnessSlider);
+    brightnessSlider.value = "42";
+    brightnessSlider.dispatchEvent(new window.Event("input", { bubbles: true }));
+    assert.equal(app.pointerIsDown, true);
+    const sliderVal = brightnessSlider.closest(".cc-slider-group")?.querySelector<HTMLElement>(".cc-slider-label strong");
+    assert.equal(sliderVal?.textContent, "42%");
+    brightnessSlider.dispatchEvent(new window.Event("change", { bubbles: true }));
+    assert.equal(app.pointerIsDown, false);
+
+    // Delegated Settings button still responds after ordinary dismiss/present.
+    const settingsBtn = root.querySelector<HTMLButtonElement>("#btn-settings");
+    assert.ok(settingsBtn);
+    settingsBtn.click();
+    assert.equal(app.activeSheet, "settings");
+
+    // App disposal tears down delegated root listeners cleanly.
+    const appRef = app;
+    appRef.activeSheet = "none";
+    appRef.dispose();
+    app = null;
+    settingsBtn.click();
+    assert.equal(appRef.activeSheet, "none");
+  });
 });
 
 describe("Incremental HA Synthesis & SensorHistory Debounce", () => {
