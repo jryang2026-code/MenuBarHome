@@ -72,8 +72,6 @@ SWIFT_BUILD_ARGS=(
     -Xswiftc -cross-module-optimization
     -Xswiftc -Xfrontend
     -Xswiftc -internalize-at-link
-    -Xswiftc -Xfrontend
-    -Xswiftc -disable-reflection-names
     -Xlinker -dead_strip
     -Xlinker -dead_strip_dylibs
     -Xlinker -no_eh_labels
