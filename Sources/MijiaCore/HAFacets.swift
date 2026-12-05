@@ -193,6 +193,9 @@ public enum HAFacetEngine {
     /// MIoT's low-risk names (`brightness`, `mode`, `fan-level`) plus the Home Assistant switch
     /// tokens that never move the appliance's main function. A full object id matches a pattern as
     /// a suffix (`living-fan-mode` matches `*-mode`).
+    private static let lowRiskTokens: Set<Substring> = ["led", "indicator", "buzzer", "mute", "display", "screen"]
+    private static let lowRiskSubstrings = ["night-light", "child-lock", "physical-controls-locked", "auto-off"]
+
     private static func isLowRiskName(_ name: String, profiles: DeviceProfiles.Facets) -> Bool {
         if profiles.lowRiskWrites.contains(where: { pattern in
             MiotFacetEngine.matches(name, pattern: pattern)
@@ -200,12 +203,10 @@ public enum HAFacetEngine {
         }) {
             return true
         }
-        let tokens = Set(name.split(separator: "-").map(String.init))
-        if !tokens.isDisjoint(with: ["led", "indicator", "buzzer", "mute", "display", "screen"]) {
+        if name.split(separator: "-").contains(where: { lowRiskTokens.contains($0) }) {
             return true
         }
-        return ["night-light", "child-lock", "physical-controls-locked", "auto-off"]
-            .contains { name.contains($0) }
+        return lowRiskSubstrings.contains { name.contains($0) }
     }
 
     /// The same high-value list and cap the MIoT drawer uses, matched against the normalized

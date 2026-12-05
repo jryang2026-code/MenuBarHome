@@ -1114,7 +1114,7 @@ public final class HomeStore {
         let isTestEnvironment = testEnvironment
         self.isTestEnvironment = isTestEnvironment
         self.updater = updater ?? AppUpdater()
-        self.sensorHistory = SensorHistory(defaults: ud)
+        self.sensorHistory = SensorHistory(defaults: ud, persistDebounce: isTestEnvironment ? .zero : .seconds(5))
         // ≤1.0.6 mirrored credentials into plain `UserDefaults`; move them into the Keychain before any read (#16).
         if !isTestEnvironment && ud === UserDefaults.standard {
             KeychainHelper.migratePlaintextCredentialsToKeychain(defaults: ud, vault: credentialVault ?? .shared)

@@ -741,31 +741,34 @@ public enum MiotFacetEngine {
     }
 
     static func matches(_ value: String, pattern: String) -> Bool {
-        let pattern = Array(pattern)
-        let value = Array(value)
-        var patternIndex = 0
-        var valueIndex = 0
-        var starIndex = -1
-        var starValueIndex = 0
-        while valueIndex < value.count {
-            if patternIndex < pattern.count, pattern[patternIndex] == value[valueIndex] {
-                patternIndex += 1
-                valueIndex += 1
-            } else if patternIndex < pattern.count, pattern[patternIndex] == "*" {
-                starIndex = patternIndex
-                starValueIndex = valueIndex
-                patternIndex += 1
-            } else if starIndex >= 0 {
-                patternIndex = starIndex + 1
-                starValueIndex += 1
-                valueIndex = starValueIndex
+        let pUTF8 = pattern.utf8
+        if !pUTF8.contains(UInt8(ascii: "*")) {
+            return value == pattern
+        }
+        let vUTF8 = value.utf8
+        var pIdx = pUTF8.startIndex
+        var vIdx = vUTF8.startIndex
+        var starIdx: String.UTF8View.Index?
+        var starValueIdx = vUTF8.startIndex
+        while vIdx < vUTF8.endIndex {
+            if pIdx < pUTF8.endIndex, pUTF8[pIdx] == vUTF8[vIdx] {
+                pIdx = pUTF8.index(after: pIdx)
+                vIdx = vUTF8.index(after: vIdx)
+            } else if pIdx < pUTF8.endIndex, pUTF8[pIdx] == UInt8(ascii: "*") {
+                starIdx = pIdx
+                starValueIdx = vIdx
+                pIdx = pUTF8.index(after: pIdx)
+            } else if let star = starIdx {
+                pIdx = pUTF8.index(after: star)
+                starValueIdx = vUTF8.index(after: starValueIdx)
+                vIdx = starValueIdx
             } else {
                 return false
             }
         }
-        while patternIndex < pattern.count, pattern[patternIndex] == "*" {
-            patternIndex += 1
+        while pIdx < pUTF8.endIndex, pUTF8[pIdx] == UInt8(ascii: "*") {
+            pIdx = pUTF8.index(after: pIdx)
         }
-        return patternIndex == pattern.count
+        return pIdx == pUTF8.endIndex
     }
 }

@@ -5,8 +5,23 @@ import os
 
 /// Segment 3 of a MIoT URN (`urn:miot-spec-v2:property:brightness:0000000D:...` → `brightness`).
 func miotShortName(_ urn: String) -> String {
-    let parts = urn.split(separator: ":", omittingEmptySubsequences: false)
-    return parts.count > 3 ? String(parts[3]) : urn
+    let utf8 = urn.utf8
+    var colons = 0
+    var start = utf8.startIndex
+    var idx = utf8.startIndex
+    while idx < utf8.endIndex {
+        if utf8[idx] == UInt8(ascii: ":") {
+            colons += 1
+            let next = utf8.index(after: idx)
+            if colons == 3 {
+                start = next
+            } else if colons == 4 {
+                return String(urn[start..<idx])
+            }
+        }
+        idx = utf8.index(after: idx)
+    }
+    return colons == 3 ? String(urn[start...]) : urn
 }
 
 public struct MiotValueListItem: Codable, Equatable, Sendable {
@@ -39,7 +54,10 @@ public struct MiotValueListItem: Codable, Equatable, Sendable {
 
 public struct MiotProperty: Codable, Equatable, Sendable {
     public var iid: Int
-    public var type: String
+    public var type: String {
+        didSet { shortName = miotShortName(type) }
+    }
+    public private(set) var shortName: String
     public var description: String?
     public var format: String
     public var access: [String]
@@ -61,6 +79,7 @@ public struct MiotProperty: Codable, Equatable, Sendable {
     ) {
         self.iid = iid
         self.type = type
+        self.shortName = miotShortName(type)
         self.description = description
         self.format = format
         self.access = access
@@ -81,6 +100,7 @@ public struct MiotProperty: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         iid = try c.decode(Int.self, forKey: .iid)
         type = try c.decode(String.self, forKey: .type)
+        shortName = miotShortName(type)
         description = try? c.decode(String.self, forKey: .description)
         format = (try? c.decode(String.self, forKey: .format)) ?? "string"
         access = (try? c.decode([String].self, forKey: .access)) ?? []
@@ -93,7 +113,6 @@ public struct MiotProperty: Codable, Equatable, Sendable {
         comment = try? c.decode(String.self, forKey: .comment)
     }
 
-    public var shortName: String { miotShortName(type) }
     public var isReadable: Bool { access.contains("read") }
     public var isWritable: Bool { access.contains("write") }
     public var rangeMin: Double? { valueRange.flatMap { $0.count >= 2 ? $0[0] : nil } }
@@ -110,13 +129,17 @@ public struct MiotAction: Codable, Equatable, Sendable {
     public var inputProperties: [Int]
     enum CodingKeys: String, CodingKey { case iid, type, description; case inputProperties = "in" }
     public var iid: Int
-    public var type: String
+    public var type: String {
+        didSet { shortName = miotShortName(type) }
+    }
+    public private(set) var shortName: String
     public var description: String?
 
     public init(iid: Int, type: String, description: String? = nil, inputProperties: [Int] = []) {
         self.inputProperties = inputProperties
         self.iid = iid
         self.type = type
+        self.shortName = miotShortName(type)
         self.description = description
     }
 
@@ -124,16 +147,18 @@ public struct MiotAction: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         iid = try c.decode(Int.self, forKey: .iid)
         type = try c.decode(String.self, forKey: .type)
+        shortName = miotShortName(type)
         description = try c.decodeIfPresent(String.self, forKey: .description)
         inputProperties = try c.decodeIfPresent([Int].self, forKey: .inputProperties) ?? []
     }
-
-    public var shortName: String { miotShortName(type) }
 }
 
 public struct MiotEvent: Codable, Equatable, Sendable {
     public var iid: Int
-    public var type: String
+    public var type: String {
+        didSet { shortName = miotShortName(type) }
+    }
+    public private(set) var shortName: String
     public var description: String?
     public var arguments: [Int]
 
@@ -142,6 +167,7 @@ public struct MiotEvent: Codable, Equatable, Sendable {
     public init(iid: Int, type: String, description: String? = nil, arguments: [Int] = []) {
         self.iid = iid
         self.type = type
+        self.shortName = miotShortName(type)
         self.description = description
         self.arguments = arguments
     }
@@ -150,16 +176,18 @@ public struct MiotEvent: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         iid = try c.decode(Int.self, forKey: .iid)
         type = try c.decode(String.self, forKey: .type)
+        shortName = miotShortName(type)
         description = try c.decodeIfPresent(String.self, forKey: .description)
         arguments = try c.decodeIfPresent([Int].self, forKey: .arguments) ?? []
     }
-
-    public var shortName: String { miotShortName(type) }
 }
 
 public struct MiotService: Codable, Equatable, Sendable {
     public var iid: Int
-    public var type: String
+    public var type: String {
+        didSet { shortName = miotShortName(type) }
+    }
+    public private(set) var shortName: String
     public var description: String?
     public var properties: [MiotProperty]
     public var actions: [MiotAction]
@@ -177,6 +205,7 @@ public struct MiotService: Codable, Equatable, Sendable {
     ) {
         self.iid = iid
         self.type = type
+        self.shortName = miotShortName(type)
         self.description = description
         self.properties = properties
         self.actions = actions
@@ -187,13 +216,12 @@ public struct MiotService: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         iid = try c.decode(Int.self, forKey: .iid)
         type = try c.decode(String.self, forKey: .type)
+        shortName = miotShortName(type)
         description = try? c.decode(String.self, forKey: .description)
         properties = (try? c.decode([MiotProperty].self, forKey: .properties)) ?? []
         actions = (try? c.decode([MiotAction].self, forKey: .actions)) ?? []
         events = (try? c.decode([MiotEvent].self, forKey: .events)) ?? []
     }
-
-    public var shortName: String { miotShortName(type) }
 
     public func property(named name: String) -> MiotProperty? {
         properties.first { $0.shortName == name }
@@ -209,17 +237,29 @@ public struct MiotService: Codable, Equatable, Sendable {
 }
 
 public struct MiotDeviceSpec: Codable, Equatable, Sendable {
-    public var type: String
+    public var type: String {
+        didSet { shortName = miotShortName(type) }
+    }
+    public private(set) var shortName: String
     public var description: String?
     public var services: [MiotService]
 
+    enum CodingKeys: String, CodingKey { case type, description, services }
+
     public init(type: String, description: String? = nil, services: [MiotService]) {
         self.type = type
+        self.shortName = miotShortName(type)
         self.description = description
         self.services = services
     }
 
-    public var shortName: String { miotShortName(type) }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decode(String.self, forKey: .type)
+        shortName = miotShortName(type)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        services = try c.decode([MiotService].self, forKey: .services)
+    }
 
     public func service(iid: Int) -> MiotService? {
         services.first { $0.iid == iid }
@@ -434,8 +474,7 @@ public actor MiotSpecStore: MiotSpecSource {
             return (cachedIndex, true)
         }
         do {
-            let fetched = try await fetchInstanceIndexPayload()
-            let index = Self.parseInstanceIndex(fetched)
+            let (fetched, index) = try await fetchInstanceIndexPayload()
             writeCache(fetched, to: file)
             logger.info("MIoT instance index loaded: \(index.count, privacy: .public) models")
             return (index, true)
@@ -455,24 +494,24 @@ public actor MiotSpecStore: MiotSpecSource {
         }
     }
 
-    private func fetchInstanceIndexPayload() async throws -> Data {
+    private func fetchInstanceIndexPayload() async throws -> (Data, [String: String]) {
         do {
-            return try await fetchWithMirrorFallback(
+            let result = try await fetchWithMirrorFallback(
                 path: "miot-spec-v2/instances",
-                queryItems: [URLQueryItem(name: "status", value: "all")]
-            ) { payload in
-                Self.decodeValidInstanceIndex(payload) != nil
-            }
+                queryItems: [URLQueryItem(name: "status", value: "all")],
+                parse: Self.decodeValidInstanceIndex
+            )
+            return result
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             logger.warning("MIoT status=all index fetch failed, falling back to status=released: \(error.localizedDescription, privacy: .public)")
-            return try await fetchWithMirrorFallback(
+            let result = try await fetchWithMirrorFallback(
                 path: "miot-spec-v2/instances",
-                queryItems: [URLQueryItem(name: "status", value: "released")]
-            ) { payload in
-                Self.decodeValidInstanceIndex(payload) != nil
-            }
+                queryItems: [URLQueryItem(name: "status", value: "released")],
+                parse: Self.decodeValidInstanceIndex
+            )
+            return result
         }
     }
 
@@ -522,13 +561,12 @@ public actor MiotSpecStore: MiotSpecSource {
             return cachedSpec
         }
         do {
-            let fetched = try await fetchWithMirrorFallback(
+            let (fetched, spec) = try await fetchWithMirrorFallback(
                 path: "miot-spec-v2/instance",
                 queryItems: [URLQueryItem(name: "type", value: type)]
             ) { payload in
-                (try? JSONDecoder().decode(MiotDeviceSpec.self, from: payload)) != nil
+                try? JSONDecoder().decode(MiotDeviceSpec.self, from: payload)
             }
-            let spec = try JSONDecoder().decode(MiotDeviceSpec.self, from: fetched)
             writeCache(fetched, to: file)
             specByType[type] = spec
             // Translations are fetched only when this spec itself was fetched/refreshed, but the
@@ -625,13 +663,12 @@ public actor MiotSpecStore: MiotSpecSource {
             return
         }
         do {
-            let payload = try await fetchWithMirrorFallback(
+            let (payload, document) = try await fetchWithMirrorFallback(
                 path: "instance/v2/multiLanguage",
                 queryItems: [URLQueryItem(name: "urn", value: type)]
             ) { data in
-                (try? JSONDecoder().decode(MiotSpecMultiLanguage.self, from: data)) != nil
+                try? JSONDecoder().decode(MiotSpecMultiLanguage.self, from: data)
             }
-            let document = try JSONDecoder().decode(MiotSpecMultiLanguage.self, from: payload)
             writeCache(payload, to: file)
             storeTranslation(document, for: type)
         } catch is CancellationError {
@@ -643,11 +680,11 @@ public actor MiotSpecStore: MiotSpecSource {
         }
     }
 
-    private func fetchWithMirrorFallback(
+    private func fetchWithMirrorFallback<T>(
         path: String,
         queryItems: [URLQueryItem],
-        validate: (Data) -> Bool
-    ) async throws -> Data {
+        parse: (Data) -> T?
+    ) async throws -> (Data, T) {
         var lastError: any Error = MiCloudError.badResponse("mirror unavailable")
         for baseURL in mirrorBaseURLs {
             var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
@@ -659,11 +696,11 @@ public actor MiotSpecStore: MiotSpecSource {
                     lastError = MiCloudError.http(http.statusCode)
                     continue
                 }
-                guard validate(data) else {
+                guard let parsed = parse(data) else {
                     lastError = MiCloudError.badResponse("invalid spec payload")
                     continue
                 }
-                return data
+                return (data, parsed)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {

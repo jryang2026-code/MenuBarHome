@@ -264,6 +264,8 @@ public final class SensorHistory {
 
     private let defaults: UserDefaults
     private let calendar: Calendar
+    private let persistDebounce: Duration
+    private var persistTask: Task<Void, Never>?
     private var stored: SensorHistoryStored
     private var lastCloudFetchAt: [String: Date] = [:]
     private var loadingKeys: Set<String> = []
@@ -276,10 +278,12 @@ public final class SensorHistory {
     public init(
         defaults: UserDefaults = .standard,
         calendar: Calendar = .current,
-        connectionScope: String = "default"
+        connectionScope: String = "default",
+        persistDebounce: Duration = .zero
     ) {
         self.defaults = defaults
         self.calendar = calendar
+        self.persistDebounce = persistDebounce
         let normalizedScope = connectionScope.trimmingCharacters(in: .whitespacesAndNewlines)
         self.connectionScope = normalizedScope.isEmpty ? "default" : normalizedScope
         let loaded = Self.decode(from: defaults)
@@ -396,7 +400,7 @@ public final class SensorHistory {
 
         guard shouldPersist else { return }
         prune(now: now)
-        persist()
+        schedulePersist()
         revision &+= 1
     }
 
@@ -628,11 +632,20 @@ public final class SensorHistory {
     }
 
     public func clear() {
+        persistTask?.cancel()
+        persistTask = nil
         stored = SensorHistoryStored()
         lastCloudFetchAt.removeAll()
         loadingKeys.removeAll()
-        persist()
+        persistNow()
         revision &+= 1
+    }
+
+    public func flushPendingPersist() {
+        guard persistTask != nil else { return }
+        persistTask?.cancel()
+        persistTask = nil
+        persistNow()
     }
 
     // MARK: - Helpers & Persistence
@@ -664,7 +677,8 @@ public final class SensorHistory {
     }
 
     private func isSameHour(_ lhs: Date, _ rhs: Date) -> Bool {
-        abs(startOfHour(for: lhs).timeIntervalSince(startOfHour(for: rhs))) < 1
+        if lhs == rhs { return true }
+        return abs(startOfHour(for: lhs).timeIntervalSince(startOfHour(for: rhs))) < 1
     }
 
     private func prune(now: Date) {
@@ -699,7 +713,28 @@ public final class SensorHistory {
         }
     }
 
+    private func schedulePersist() {
+        guard persistDebounce > .zero else {
+            persistNow()
+            return
+        }
+        guard persistTask == nil else { return }
+        let delay = persistDebounce
+        persistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.persistTask = nil
+            self.persistNow()
+        }
+    }
+
     private func persist() {
+        persistTask?.cancel()
+        persistTask = nil
+        persistNow()
+    }
+
+    private func persistNow() {
         guard let data = try? JSONEncoder().encode(stored) else { return }
         defaults.set(data, forKey: Self.storageKey)
     }

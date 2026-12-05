@@ -137,10 +137,32 @@ public enum LocalIntentParser {
         return map
     }()
 
+    private static let sortedSceneVerbs = sceneVerbs.sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+    private static let sortedScopeWords = longestFirst(scopeWords)
+    private static let sortedCategoryWords = longestFirst(Set(categoryWords.keys))
+    private static let sortedOscillationWords = longestFirst(Set(oscillationWords.keys))
+    private static let sortedFanSpeedWords = longestFirst(Set(fanSpeedWords.keys))
+    private static let sortedCoverPositionWords = longestFirst(Set(coverPositionWords.keys))
+    private static let sortedBrightnessStepWords = longestFirst(Set(brightnessStepWords.keys))
+    private static let sortedTemperatureStepWords = longestFirst(Set(temperatureStepWords.keys))
+    private static let sortedLightEffectWords = longestFirst(Set(lightEffectWords.keys))
+    private static let sortedBrightnessWords = longestFirst(Set(brightnessWords.keys))
+    private static let sortedColorTemperatureWords = longestFirst(Set(colorTemperatureWords.keys))
+    private static let sortedHvacModeWords = longestFirst(Set(hvacModeWords.keys))
+    private static let sortedPowerVerbs = longestFirst(Set(powerVerbs.keys))
+    private static let sortedFillers = longestFirst(fillers)
+    private static let sortedEnglishFillers = englishFillers.sorted { $0.count > $1.count }
+
     public static func toSimplifiedChinese(_ input: String) -> String {
         guard !input.isEmpty else { return input }
-        let replaced = input.replacingOccurrences(of: "裝置", with: "设备")
-        return String(replaced.map { tradToSimpMap[$0] ?? $0 })
+        if input.utf8.allSatisfy({ $0 < 128 }) { return input }
+        let replaced = input.contains("裝置") ? input.replacingOccurrences(of: "裝置", with: "设备") : input
+        var changed = false
+        for ch in replaced where tradToSimpMap[ch] != nil {
+            changed = true
+            break
+        }
+        return changed ? String(replaced.map { tradToSimpMap[$0] ?? $0 }) : replaced
     }
 
     private static func normalizedText(_ utterance: String) -> String {
@@ -153,22 +175,33 @@ public enum LocalIntentParser {
         StateQuery.parse(normalizedText(utterance))
     }
 
+    private static let politePrefixRegex = try! NSRegularExpression(
+        pattern: #"^(?:请问一下|请问|请|帮我|麻烦你|麻烦|能不能|能否|可以|谢谢|我想要|那个(?=麻烦))+"#
+    )
+    private static let politeSuffixRegex = try! NSRegularExpression(pattern: #"谢谢$"#)
+    private static let politeQuestionPrefixRegex = try! NSRegularExpression(
+        pattern: #"^(?:请问(?:一下)?|请)?(?:可以|能不能|能否)"#
+    )
+    private static let politeActionPrefixRegex = try! NSRegularExpression(
+        pattern: #"^(?:把|将|打开|开启|关闭|关掉|关上|开|关|调|设|切)"#
+    )
+
     static func removingPoliteWrappers(_ text: String) -> String {
-        text.replacingOccurrences(
-            of: #"^(?:请问一下|请问|请|帮我|麻烦你|麻烦|能不能|能否|可以|谢谢|我想要|那个(?=麻烦))+"#,
-            with: "", options: .regularExpression
-        ).replacingOccurrences(of: #"谢谢$"#, with: "", options: .regularExpression)
+        let strippedPrefix = politePrefixRegex.stringByReplacingMatches(
+            in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: ""
+        )
+        return politeSuffixRegex.stringByReplacingMatches(
+            in: strippedPrefix, range: NSRange(location: 0, length: (strippedPrefix as NSString).length), withTemplate: ""
+        )
     }
 
     static func isPoliteActionQuestion(_ text: String) -> Bool {
         let action = removingPoliteWrappers(text)
         guard action.hasSuffix("吗"),
-              text.range(of: #"^(?:请问(?:一下)?|请)?(?:可以|能不能|能否)"#, options: .regularExpression) != nil else {
+              politeQuestionPrefixRegex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil else {
             return false
         }
-        return action.range(
-            of: #"^(?:把|将|打开|开启|关闭|关掉|关上|开|关|调|设|切)"#, options: .regularExpression
-        ) != nil
+        return politeActionPrefixRegex.firstMatch(in: action, range: NSRange(location: 0, length: (action as NSString).length)) != nil
     }
 
     // MARK: - Entry Point
@@ -217,16 +250,18 @@ public enum LocalIntentParser {
         let politeAction = removingPoliteWrappers(text)
         let deviceText = isPoliteActionQuestion(text) ? String(politeAction.dropLast()) : politeAction
 
-        let rawSceneCore = strippedRawSceneText(utterance)
-        let sceneCore = strippedSceneText(text)
-        let rawExactScenes = scenes.filter { !$0.name.isEmpty && strippedRawSceneText($0.name) == rawSceneCore }
-        if rawExactScenes.count == 1, let scene = rawExactScenes.first {
-            return scenePlan(scene)
-        }
-        if rawExactScenes.isEmpty {
-            let exactScenes = scenes.filter { !$0.name.isEmpty && strippedSceneText($0.name) == sceneCore }
-            if exactScenes.count == 1, let scene = exactScenes.first {
+        if !scenes.isEmpty {
+            let rawSceneCore = strippedRawSceneText(utterance)
+            let sceneCore = strippedSceneText(text)
+            let rawExactScenes = scenes.filter { !$0.name.isEmpty && strippedRawSceneText($0.name) == rawSceneCore }
+            if rawExactScenes.count == 1, let scene = rawExactScenes.first {
                 return scenePlan(scene)
+            }
+            if rawExactScenes.isEmpty {
+                let exactScenes = scenes.filter { !$0.name.isEmpty && strippedSceneText($0.name) == sceneCore }
+                if exactScenes.count == 1, let scene = exactScenes.first {
+                    return scenePlan(scene)
+                }
             }
         }
         if let plan = parseDeviceCommand(
@@ -248,15 +283,19 @@ public enum LocalIntentParser {
            ) {
             return plan
         }
-        if sceneCore.count >= 2 {
-            let rawContaining = scenes.filter { !$0.name.isEmpty && strippedRawSceneText($0.name).contains(rawSceneCore) }
-            if rawContaining.count == 1, let scene = rawContaining.first {
-                return sceneConfirmationPlan(scene)
-            }
-            if rawContaining.isEmpty {
-                let containing = scenes.filter { !$0.name.isEmpty && strippedSceneText($0.name).contains(sceneCore) }
-                if containing.count == 1, let scene = containing.first {
+        if !scenes.isEmpty {
+            let sceneCore = strippedSceneText(text)
+            if sceneCore.count >= 2 {
+                let rawSceneCore = strippedRawSceneText(utterance)
+                let rawContaining = scenes.filter { !$0.name.isEmpty && strippedRawSceneText($0.name).contains(rawSceneCore) }
+                if rawContaining.count == 1, let scene = rawContaining.first {
                     return sceneConfirmationPlan(scene)
+                }
+                if rawContaining.isEmpty {
+                    let containing = scenes.filter { !$0.name.isEmpty && strippedSceneText($0.name).contains(sceneCore) }
+                    if containing.count == 1, let scene = containing.first {
+                        return sceneConfirmationPlan(scene)
+                    }
                 }
             }
         }
@@ -310,7 +349,7 @@ public enum LocalIntentParser {
         var chars = Array(cleaned)
         var normChars = Array(toSimplifiedChinese(cleaned))
         let normJoined = String(normChars)
-        for verb in sceneVerbs.sorted(by: { $0.count > $1.count }) where normJoined.hasPrefix(verb) {
+        for verb in sortedSceneVerbs where normJoined.hasPrefix(verb) {
             chars.removeFirst(verb.count)
             normChars.removeFirst(verb.count)
             break
@@ -327,7 +366,7 @@ public enum LocalIntentParser {
         let normalized = toSimplifiedChinese(raw)
         var s = String(String.UnicodeScalarView(normalized.unicodeScalars.filter { !ignorable.contains($0) }))
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        for verb in sceneVerbs.sorted(by: { $0.count > $1.count }) where s.hasPrefix(verb) {
+        for verb in sortedSceneVerbs where s.hasPrefix(verb) {
             s.removeFirst(verb.count)
             break
         }
@@ -362,43 +401,43 @@ public enum LocalIntentParser {
         // 2. Rooms, scope, and category words
         let roomWords = Set(devices.map { toSimplifiedChinese($0.roomName) }).union(roomAliases.keys).filter { !$0.isEmpty }
         let matchedRooms = longestFirst(roomWords).filter { consume($0, from: &rest) }
-        let hasScope = !longestFirst(scopeWords).filter { consume($0, from: &rest) }.isEmpty
-        let categories = Set(longestFirst(Set(categoryWords.keys)).filter { consume($0, from: &rest) }.compactMap { categoryWords[$0] })
+        let hasScope = !sortedScopeWords.filter { consume($0, from: &rest) }.isEmpty
+        let categories = Set(sortedCategoryWords.filter { consume($0, from: &rest) }.compactMap { categoryWords[$0] })
 
         // 3. Operation words (phrases that contain power verbs or 调高/调低 go first)
-        for word in longestFirst(Set(oscillationWords.keys)) where consume(word, from: &rest) {
+        for word in sortedOscillationWords where consume(word, from: &rest) {
             ops.append(.oscillation(oscillationWords[word]!))
         }
-        for word in longestFirst(Set(fanSpeedWords.keys)) where consume(word, from: &rest) {
+        for word in sortedFanSpeedWords where consume(word, from: &rest) {
             ops.append(.fanSpeed(fanSpeedWords[word]!))
         }
-        for word in longestFirst(Set(coverPositionWords.keys)) where consume(word, from: &rest) {
+        for word in sortedCoverPositionWords where consume(word, from: &rest) {
             ops.append(.coverPosition(coverPositionWords[word]!))
         }
-        for word in longestFirst(Set(brightnessStepWords.keys)) where consume(word, from: &rest) {
+        for word in sortedBrightnessStepWords where consume(word, from: &rest) {
             ops.append(.brightnessStep(brightnessStepWords[word]!))
         }
-        for word in longestFirst(Set(temperatureStepWords.keys)) where consume(word, from: &rest) {
+        for word in sortedTemperatureStepWords where consume(word, from: &rest) {
             ops.append(.temperatureStep(temperatureStepWords[word]!))
         }
-        for word in longestFirst(Set(lightEffectWords.keys)) where consume(word, from: &rest) {
+        for word in sortedLightEffectWords where consume(word, from: &rest) {
             ops.append(.lightEffect(lightEffectWords[word]!))
         }
-        for word in longestFirst(Set(brightnessWords.keys)) where consume(word, from: &rest) {
+        for word in sortedBrightnessWords where consume(word, from: &rest) {
             ops.append(.brightness(brightnessWords[word]!))
         }
-        for word in longestFirst(Set(colorTemperatureWords.keys)) where consume(word, from: &rest) {
+        for word in sortedColorTemperatureWords where consume(word, from: &rest) {
             ops.append(.colorTemperature(colorTemperatureWords[word]!))
         }
-        for word in longestFirst(Set(hvacModeWords.keys)) where consume(word, from: &rest) {
+        for word in sortedHvacModeWords where consume(word, from: &rest) {
             ops.append(.hvacMode(hvacModeWords[word]!))
         }
-        for word in longestFirst(Set(powerVerbs.keys)) where consume(word, from: &rest) {
+        for word in sortedPowerVerbs where consume(word, from: &rest) {
             ops.append(.power(powerVerbs[word]!))
         }
 
         // 4. Fillers, then anything left over means we don't understand the utterance
-        for word in longestFirst(fillers) {
+        for word in sortedFillers {
             _ = consume(word, from: &rest)
         }
         var roomDeviceIds: Set<String> = []
@@ -804,13 +843,68 @@ public enum LocalIntentParser {
         return true
     }
 
-    private static func extractNumericOperations(_ text: inout String) -> [IntentOperation] {
-        // Relative degrees first, otherwise "调高2度" would read as an absolute 2°C.
-        let stepPattern = #"(调高|调低|升高|降低|升|降|高|低)(\d{1,2}|[零一二两三四五六七八九十]+)(?:度|℃|°C|°)"#
-        var ops: [IntentOperation] = []
-        if let regex = try? NSRegularExpression(pattern: stepPattern) {
+    private static let cnStepRegex = try! NSRegularExpression(
+        pattern: #"(调高|调低|升高|降低|升|降|高|低)(\d{1,2}|[零一二两三四五六七八九十]+)(?:度|℃|°C|°)"#
+    )
+    private static let cnFanRegex = try! NSRegularExpression(
+        pattern: #"(?:风速|(?<=风扇))(?:调到|调至|调为|设为|设置为|到|为)?(?:百分之([0-9]{1,3}|[零一二两三四五六七八九十百]+)(?![0-9%％])|([0-9]{1,3}|[零一二两三四五六七八九十百]+)[%％])"#
+    )
+    private static let cnCoverRegex = try! NSRegularExpression(
+        pattern: #"(?:(?<=窗帘|布帘|纱帘|卷帘|百叶窗|开窗器|车库门|晾衣架)(?:打开|开启|开到|开至|拉开到|拉开|拉到|拉至|关到|关至|合到|调到|调至|调为|设为|设置为|到|为)?|(?:开到|开至|拉开到|拉到|拉至|关到|关至|合到))(?:百分之([0-9]{1,3}|[零一二两三四五六七八九十百]+)(?![0-9%％])|([0-9]{1,3}|[零一二两三四五六七八九十百]+)[%％])"#
+    )
+    private static let cnNumericRules: [(NSRegularExpression, @Sendable (Double) -> IntentOperation)] = [
+        (try! NSRegularExpression(pattern: #"(\d{4})[kK]"#), { .colorTemperature(Int($0)) }),
+        (try! NSRegularExpression(pattern: #"亮度(?:调到|调至|调为|设为|设置为|到|为)?(\d{1,3})(?:%|％)?"#), { .brightness(Int($0)) }),
+        (try! NSRegularExpression(pattern: #"(\d{1,3})(?:%|％)"#), { .brightness(Int($0)) }),
+        (try! NSRegularExpression(pattern: #"(\d{1,2}(?:\.\d)?)(?:度|℃|°C|°)"#), { .targetTemperature($0) })
+    ]
+
+    private static func applyNumericRules(
+        _ rules: [(NSRegularExpression, @Sendable (Double) -> IntentOperation)],
+        to text: inout String,
+        into ops: inout [IntentOperation],
+        replacement: String
+    ) {
+        for (regex, make) in rules {
             let ns = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { continue }
+            for match in matches {
+                if let value = Double(ns.substring(with: match.range(at: 1))) {
+                    ops.append(make(value))
+                }
+            }
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(location: 0, length: ns.length),
+                withTemplate: replacement
+            )
+        }
+    }
+
+    private static func extractSpokenPercent(
+        using regex: NSRegularExpression,
+        from text: inout String,
+        into ops: inout [IntentOperation],
+        make: (Int) -> IntentOperation
+    ) {
+        let source = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: source.length))
+        for match in matches.reversed() {
+            let numberRange = match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1)
+            guard let percent = spokenNumber(source.substring(with: numberRange)),
+                  let range = Range(match.range, in: text) else { continue }
+            ops.append(make(percent))
+            text.replaceSubrange(range, with: String(consumed))
+        }
+    }
+
+    private static func extractNumericOperations(_ text: inout String) -> [IntentOperation] {
+        // Relative degrees first, otherwise "调高2度" would read as an absolute 2°C.
+        var ops: [IntentOperation] = []
+        do {
+            let ns = text as NSString
+            let matches = cnStepRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
             var stepMatched = false
             for match in matches {
                 let direction = ns.substring(with: match.range(at: 1))
@@ -821,57 +915,15 @@ public enum LocalIntentParser {
                 stepMatched = true
             }
             if stepMatched {
-                text = regex.stringByReplacingMatches(
+                text = cnStepRegex.stringByReplacingMatches(
                     in: text, range: NSRange(location: 0, length: ns.length), withTemplate: String(consumed)
                 )
             }
         }
         // Leave the fan name intact and consume its percentage before bare percentages become brightness.
-        let fanPattern = #"(?:风速|(?<=风扇))(?:调到|调至|调为|设为|设置为|到|为)?(?:百分之([0-9]{1,3}|[零一二两三四五六七八九十百]+)(?![0-9%％])|([0-9]{1,3}|[零一二两三四五六七八九十百]+)[%％])"#
-        if let regex = try? NSRegularExpression(pattern: fanPattern) {
-            let source = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: source.length))
-            for match in matches.reversed() {
-                let numberRange = match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1)
-                guard let percent = spokenNumber(source.substring(with: numberRange)),
-                      let range = Range(match.range, in: text) else { continue }
-                ops.append(.fanPercentage(percent))
-                text.replaceSubrange(range, with: String(consumed))
-            }
-        }
-        let coverPattern = #"(?:(?<=窗帘|布帘|纱帘|卷帘|百叶窗|开窗器|车库门|晾衣架)(?:打开|开启|开到|开至|拉开到|拉开|拉到|拉至|关到|关至|合到|调到|调至|调为|设为|设置为|到|为)?|(?:开到|开至|拉开到|拉到|拉至|关到|关至|合到))(?:百分之([0-9]{1,3}|[零一二两三四五六七八九十百]+)(?![0-9%％])|([0-9]{1,3}|[零一二两三四五六七八九十百]+)[%％])"#
-        if let regex = try? NSRegularExpression(pattern: coverPattern) {
-            let source = text as NSString
-            for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)).reversed() {
-                let numberRange = match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1)
-                guard let percent = spokenNumber(source.substring(with: numberRange)), let range = Range(match.range, in: text) else { continue }
-                ops.append(.coverPosition(percent))
-                text.replaceSubrange(range, with: String(consumed))
-            }
-        }
-        let patterns: [(String, (Double) -> IntentOperation)] = [
-            (#"(\d{4})[kK]"#, { .colorTemperature(Int($0)) }),
-            (#"亮度(?:调到|调至|调为|设为|设置为|到|为)?(\d{1,3})(?:%|％)?"#, { .brightness(Int($0)) }),
-            (#"(\d{1,3})(?:%|％)"#, { .brightness(Int($0)) }),
-            (#"(\d{1,2}(?:\.\d)?)(?:度|℃|°C|°)"#, { .targetTemperature($0) })
-        ]
-        for (pattern, make) in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let ns = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-            for match in matches {
-                if let value = Double(ns.substring(with: match.range(at: 1))) {
-                    ops.append(make(value))
-                }
-            }
-            if !matches.isEmpty {
-                text = regex.stringByReplacingMatches(
-                    in: text,
-                    range: NSRange(location: 0, length: ns.length),
-                    withTemplate: String(consumed)
-                )
-            }
-        }
+        extractSpokenPercent(using: cnFanRegex, from: &text, into: &ops, make: IntentOperation.fanPercentage)
+        extractSpokenPercent(using: cnCoverRegex, from: &text, into: &ops, make: IntentOperation.coverPosition)
+        applyNumericRules(cnNumericRules, to: &text, into: &ops, replacement: String(consumed))
         return ops
     }
 
@@ -933,6 +985,9 @@ public enum LocalIntentParser {
         "mode", "room", "temperature", "temp", "brightness", "level", "speed"
     ]
 
+    private static let enPunctRegex = try! NSRegularExpression(pattern: #"[,!?;:'"“”‘’。，！？、]+"#)
+    private static let enSpaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+
     private static func parseEnglishCommand(
         _ utterance: String,
         devices: [SmartDevice],
@@ -942,10 +997,13 @@ public enum LocalIntentParser {
         syllables: (String) -> [String]?,
         miss: inout LocalIntentMissReason
     ) -> IntentPlan? {
-        let lower = utterance.lowercased()
-            .replacingOccurrences(of: #"[,!?;:'"“”‘’。，！？、]+"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerRaw = utterance.lowercased()
+        let noPunct = enPunctRegex.stringByReplacingMatches(
+            in: lowerRaw, range: NSRange(location: 0, length: (lowerRaw as NSString).length), withTemplate: " "
+        )
+        let lower = enSpaceRegex.stringByReplacingMatches(
+            in: noPunct, range: NSRange(location: 0, length: (noPunct as NSString).length), withTemplate: " "
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !lower.isEmpty else { return nil }
 
         // Check scene activation ("activate sleep mode", "run focus scene")
@@ -1085,7 +1143,7 @@ public enum LocalIntentParser {
         }
 
         // 4. Fillers
-        for filler in englishFillers.sorted(by: { $0.count > $1.count }) {
+        for filler in sortedEnglishFillers {
             _ = consumeEnglishPhrase(filler, from: &rest)
         }
 
@@ -1201,25 +1259,70 @@ public enum LocalIntentParser {
         )
     }
 
+    private static func isLowerASCIIAlnum(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (v >= 97 && v <= 122) || (v >= 48 && v <= 57)
+    }
+
     private static func consumeEnglishPhrase(_ phrase: String, from text: inout String) -> Bool {
         guard !phrase.isEmpty else { return false }
-        let escaped = NSRegularExpression.escapedPattern(for: phrase)
-        let isASCIIWord = phrase.unicodeScalars.allSatisfy { $0.isASCII }
-        let pattern = isASCIIWord ? #"(?<![a-z0-9])"# + escaped + #"(?![a-z0-9])"# : escaped
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
-        let ns = text as NSString
-        let range = NSRange(location: 0, length: ns.length)
-        guard regex.firstMatch(in: text, range: range) != nil else { return false }
-        text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: " \(consumed) ")
+        let isASCIIWord = phrase.unicodeScalars.allSatisfy(\.isASCII)
+        let replacement = " \(consumed) "
+        if !isASCIIWord {
+            guard text.contains(phrase) else { return false }
+            text = text.replacingOccurrences(of: phrase, with: replacement)
+            return true
+        }
+        var searchStart = text.startIndex
+        var matchRanges: [Range<String.Index>] = []
+        while let range = text.range(of: phrase, range: searchStart..<text.endIndex) {
+            let beforeOK: Bool
+            if range.lowerBound == text.startIndex {
+                beforeOK = true
+            } else {
+                let prevIdx = text.unicodeScalars.index(before: range.lowerBound)
+                beforeOK = !isLowerASCIIAlnum(text.unicodeScalars[prevIdx])
+            }
+            let afterOK: Bool
+            if range.upperBound == text.endIndex {
+                afterOK = true
+            } else {
+                afterOK = !isLowerASCIIAlnum(text.unicodeScalars[range.upperBound])
+            }
+            if beforeOK && afterOK {
+                matchRanges.append(range)
+                searchStart = range.upperBound
+            } else {
+                searchStart = text.index(after: range.lowerBound)
+            }
+        }
+        guard !matchRanges.isEmpty else { return false }
+        for range in matchRanges.reversed() {
+            text.replaceSubrange(range, with: replacement)
+        }
         return true
     }
 
+    private static let enStepRegex = try! NSRegularExpression(
+        pattern: #"(?<![a-z])(increase|raise|up|decrease|lower|down)(?:\s+by)?\s+(\d{1,2})\s*(?:degrees?|deg|℃|°c|°)(?![a-z])"#
+    )
+    private static let enTrailingStepRegex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])(\d{1,2})\s*(?:degrees?|deg|℃|°c|°)\s+(warmer|hotter|higher|cooler|colder|lower)(?![a-z])"#
+    )
+    private static let enNumericRules: [(NSRegularExpression, @Sendable (Double) -> IntentOperation)] = [
+        (try! NSRegularExpression(pattern: #"(?<=\bfan)\s+(?:speed\s+)?(?:to\s+)?([0-9]{1,3})\s*(?:%|percent)(?![a-z0-9])"#), { .fanPercentage(Int($0)) }),
+        (try! NSRegularExpression(pattern: #"(?<=\b(?:curtains?|blinds?|shades?|drapes?|covers?|garage door|window opener))\s+(?:position\s+)?(?:to\s+)?([0-9]{1,3})\s*(?:%|percent)(?![a-z0-9])"#), { .coverPosition(Int($0)) }),
+        (try! NSRegularExpression(pattern: #"(?<![a-z0-9])(\d{4})\s*k(?![a-z0-9])"#), { .colorTemperature(Int($0)) }),
+        (try! NSRegularExpression(pattern: #"(?<![a-z0-9])(\d{1,3})\s*(?:%|percent)(?![a-z0-9])"#), { .brightness(Int($0)) }),
+        (try! NSRegularExpression(pattern: #"(?<![a-z0-9])(\d{1,2}(?:\.\d)?)\s*(?:degrees?\s*celsius|degrees?|deg|℃|°c|°)(?![a-z0-9])"#), { .targetTemperature($0) })
+    ]
+
     private static func extractEnglishNumericOperations(_ text: inout String) -> [IntentOperation] {
         var ops: [IntentOperation] = []
-        let stepPattern = #"(?<![a-z])(increase|raise|up|decrease|lower|down)(?:\s+by)?\s+(\d{1,2})\s*(?:degrees?|deg|℃|°c|°)(?![a-z])"#
-        if let regex = try? NSRegularExpression(pattern: stepPattern) {
+        let replacement = " \(consumed) "
+        do {
             let ns = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            let matches = enStepRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
             for match in matches {
                 let dir = ns.substring(with: match.range(at: 1))
                 if let amount = Double(ns.substring(with: match.range(at: 2))) {
@@ -1228,16 +1331,14 @@ public enum LocalIntentParser {
                 }
             }
             if !matches.isEmpty {
-                text = regex.stringByReplacingMatches(
-                    in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " \(consumed) "
+                text = enStepRegex.stringByReplacingMatches(
+                    in: text, range: NSRange(location: 0, length: ns.length), withTemplate: replacement
                 )
             }
         }
-
-        let trailingStepPattern = #"(?<![a-z0-9])(\d{1,2})\s*(?:degrees?|deg|℃|°c|°)\s+(warmer|hotter|higher|cooler|colder|lower)(?![a-z])"#
-        if let regex = try? NSRegularExpression(pattern: trailingStepPattern) {
+        do {
             let ns = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            let matches = enTrailingStepRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
             for match in matches {
                 if let amount = Double(ns.substring(with: match.range(at: 1))) {
                     let dir = ns.substring(with: match.range(at: 2))
@@ -1246,34 +1347,12 @@ public enum LocalIntentParser {
                 }
             }
             if !matches.isEmpty {
-                text = regex.stringByReplacingMatches(
-                    in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " \(consumed) "
+                text = enTrailingStepRegex.stringByReplacingMatches(
+                    in: text, range: NSRange(location: 0, length: ns.length), withTemplate: replacement
                 )
             }
         }
-
-        let patterns: [(String, (Double) -> IntentOperation)] = [
-            (#"(?<=\bfan)\s+(?:speed\s+)?(?:to\s+)?([0-9]{1,3})\s*(?:%|percent)(?![a-z0-9])"#, { .fanPercentage(Int($0)) }),
-            (#"(?<=\b(?:curtains?|blinds?|shades?|drapes?|covers?|garage door|window opener))\s+(?:position\s+)?(?:to\s+)?([0-9]{1,3})\s*(?:%|percent)(?![a-z0-9])"#, { .coverPosition(Int($0)) }),
-            (#"(?<![a-z0-9])(\d{4})\s*k(?![a-z0-9])"#, { .colorTemperature(Int($0)) }),
-            (#"(?<![a-z0-9])(\d{1,3})\s*(?:%|percent)(?![a-z0-9])"#, { .brightness(Int($0)) }),
-            (#"(?<![a-z0-9])(\d{1,2}(?:\.\d)?)\s*(?:degrees?\s*celsius|degrees?|deg|℃|°c|°)(?![a-z0-9])"#, { .targetTemperature($0) })
-        ]
-        for (pattern, make) in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let ns = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-            for match in matches {
-                if let val = Double(ns.substring(with: match.range(at: 1))) {
-                    ops.append(make(val))
-                }
-            }
-            if !matches.isEmpty {
-                text = regex.stringByReplacingMatches(
-                    in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " \(consumed) "
-                )
-            }
-        }
+        applyNumericRules(enNumericRules, to: &text, into: &ops, replacement: replacement)
         return ops
     }
 

@@ -130,19 +130,64 @@ public enum JSONValue: Codable, Equatable, Sendable {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
             self = .null
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
         } else if let b = try? container.decode(Bool.self) {
             self = .bool(b)
         } else if let n = try? container.decode(Double.self) {
             self = .number(n)
-        } else if let s = try? container.decode(String.self) {
-            self = .string(s)
-        } else if let a = try? container.decode([JSONValue].self) {
-            self = .array(a)
         } else if let o = try? container.decode([String: JSONValue].self) {
             self = .object(o)
+        } else if let a = try? container.decode([JSONValue].self) {
+            self = .array(a)
         } else {
             self = .null
         }
+    }
+
+    public static func decode(from data: Data) throws -> JSONValue {
+        let raw = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        return fromFoundation(raw)
+    }
+
+    public static func decodeObject(from data: Data) -> [String: JSONValue]? {
+        guard let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+              case .object(let dict) = fromFoundation(raw) else { return nil }
+        return dict
+    }
+
+    private static let nsBooleanTypeID = ObjectIdentifier(type(of: NSNumber(value: true)))
+
+    public static func fromFoundation(_ raw: Any) -> JSONValue {
+        if raw is NSNull { return .null }
+        if let s = raw as? String { return .string(s) }
+        if type(of: raw) == Bool.self, let b = raw as? Bool { return .bool(b) }
+        #if canImport(CoreFoundation) && !os(Linux)
+        if let num = raw as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return .bool(num.boolValue) }
+            return .number(num.doubleValue)
+        }
+        #else
+        if let num = raw as? NSNumber {
+            if ObjectIdentifier(type(of: num)) == nsBooleanTypeID { return .bool(num.boolValue) }
+            return .number(num.doubleValue)
+        }
+        if let i = raw as? Int { return .number(Double(i)) }
+        if let d = raw as? Double { return .number(d) }
+        #endif
+        if let dict = raw as? [String: Any] {
+            var out: [String: JSONValue] = [:]
+            out.reserveCapacity(dict.count)
+            for (k, v) in dict { out[k] = fromFoundation(v) }
+            return .object(out)
+        }
+        if let arr = raw as? [Any] {
+            var out: [JSONValue] = []
+            out.reserveCapacity(arr.count)
+            for item in arr { out.append(fromFoundation(item)) }
+            return .array(out)
+        }
+        return .null
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -303,17 +348,33 @@ public enum DeviceSynthesizer {
         states: [String: HAEntityState]
     ) -> SynthesizedHome {
         let areaNameById = Dictionary(areas.map { ($0.area_id, $0.name) }, uniquingKeysWith: { _, latest in latest })
-        let entityById = Dictionary(entities.map { ($0.entity_id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var seenEntityIds: Set<String> = []
-        let deduplicatedEntities = entities.compactMap { entry -> HAEntityEntry? in
-            guard seenEntityIds.insert(entry.entity_id).inserted else { return nil }
-            return entityById[entry.entity_id]
+        var entityIndexById: [String: Int] = [:]
+        entityIndexById.reserveCapacity(entities.count)
+        var deduplicatedEntities: [HAEntityEntry] = []
+        deduplicatedEntities.reserveCapacity(entities.count)
+        var entityById: [String: HAEntityEntry] = [:]
+        entityById.reserveCapacity(entities.count)
+        for entry in entities {
+            if let existingIndex = entityIndexById[entry.entity_id] {
+                deduplicatedEntities[existingIndex] = entry
+            } else {
+                entityIndexById[entry.entity_id] = deduplicatedEntities.count
+                deduplicatedEntities.append(entry)
+            }
+            entityById[entry.entity_id] = entry
         }
-        let deviceById = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        var seenDeviceIds: Set<String> = []
-        let deduplicatedDevices = devices.compactMap { entry -> HADeviceEntry? in
-            guard seenDeviceIds.insert(entry.id).inserted else { return nil }
-            return deviceById[entry.id]
+
+        var deviceIndexById: [String: Int] = [:]
+        deviceIndexById.reserveCapacity(devices.count)
+        var deduplicatedDevices: [HADeviceEntry] = []
+        deduplicatedDevices.reserveCapacity(devices.count)
+        for entry in devices {
+            if let existingIndex = deviceIndexById[entry.id] {
+                deduplicatedDevices[existingIndex] = entry
+            } else {
+                deviceIndexById[entry.id] = deduplicatedDevices.count
+                deduplicatedDevices.append(entry)
+            }
         }
 
         // Group active entities by device_id
@@ -925,12 +986,10 @@ public enum DeviceSynthesizer {
         // Prefer the integration's stable translation key; keep the entity-id substring as the
         // fallback for older fixtures and integrations that do not publish one (#307).
         func entityId(prefix: String, translationKeys: [String], legacyContains token: String) -> String? {
-            if let matched = eids.first(where: { eid in
-                guard eid.hasPrefix(prefix),
-                      let key = entities.first(where: { $0.entity_id == eid })?.translation_key else { return false }
-                return translationKeys.contains(key)
-            }) {
-                return matched
+            for entity in entities where entity.entity_id.hasPrefix(prefix) {
+                if let key = entity.translation_key, translationKeys.contains(key) {
+                    return entity.entity_id
+                }
             }
             return eids.first { $0.hasPrefix(prefix) && $0.contains(token) }
         }
@@ -1025,13 +1084,11 @@ public enum DeviceSynthesizer {
                     && (states[$0]?.attributes["device_class"]?.stringValue == "humidity"
                         || $0.contains("humidity"))
             }
-            let filterId = eids.first { eid in
+            let filterId = entities.first { entity in
+                let eid = entity.entity_id
                 guard eid.hasPrefix("sensor.") else { return false }
-                if entities.first(where: { $0.entity_id == eid })?.translation_key == "filter_life_remaining" {
-                    return true
-                }
-                return eid.contains("filter_life")
-            }
+                return entity.translation_key == "filter_life_remaining" || eid.contains("filter_life")
+            }?.entity_id
 
             let pm25 = pm25Id.flatMap { states[$0] }.flatMap { $0.isAvailable ? Double($0.state).flatMap(Self.roundedInt) : nil }
                 ?? st.attributes["pm25"]?.intValue
