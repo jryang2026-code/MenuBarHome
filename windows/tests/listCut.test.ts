@@ -12,85 +12,61 @@ import {
   type DeviceKindTag,
   type DeviceListCut,
 } from "../src/ui/listCut.js";
+import {
+  makeClimateDevice,
+  makeCoverDevice,
+  makeFanDevice,
+  makeLightDevice,
+  makeSensorDevice,
+  makeSpeakerDevice,
+  makeTvDevice,
+} from "./helpers/fixtures.js";
 
-function light(id: string, roomName: string, isOnline = true): SmartDevice {
-  return {
+const light = (id: string, roomName: string, isOnline = true, isOn = true): SmartDevice =>
+  makeLightDevice({
     id,
     name: id,
     roomId: roomName,
     roomName,
     model: "m",
     isOnline,
-    kind: {
-      kind: "light",
-      entityId: id,
-      isOn: true,
-      brightnessPercent: null,
-      colorTempKelvin: null,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      currentEffect: null,
-      availableEffects: [],
-    },
-  };
-}
+    entityId: id,
+    isOn,
+    brightnessPercent: null,
+    colorTempKelvin: null,
+  });
 
-function climate(id: string, name: string, roomName: string): SmartDevice {
-  return {
+const climate = (id: string, name: string, roomName: string, hvacMode = "heat"): SmartDevice =>
+  makeClimateDevice({
     id,
     name,
     roomId: roomName,
     roomName,
     model: "m",
-    isOnline: true,
-    kind: {
-      kind: "climate",
-      entityId: id,
-      isOn: true,
-      hvacMode: "heat",
-      availableModes: ["heat", "off"],
-      targetTemperature: 22,
-      currentTemperature: null,
-      minTemp: 16,
-      maxTemp: 30,
-      step: 1,
-      fanMode: null,
-      availableFanModes: [],
-    },
-  };
-}
+    entityId: id,
+    hvacMode,
+    availableModes: ["heat", "off"],
+    targetTemperature: 22,
+    currentTemperature: null,
+    fanMode: null,
+    availableFanModes: [],
+  });
 
-function fan(id: string, name: string, roomName: string): SmartDevice {
-  return {
+const fan = (id: string, name: string, roomName: string): SmartDevice =>
+  makeFanDevice({
     id,
     name,
     roomId: roomName,
     roomName,
     model: "m",
-    isOnline: true,
-    kind: {
-      kind: "fan",
-      entityId: id,
-      isOn: true,
-      percentage: 40,
-      presetMode: null,
-      availablePresetModes: [],
-      isOscillating: false,
-    },
-  };
-}
+    entityId: id,
+    percentage: 40,
+    presetMode: null,
+    availablePresetModes: [],
+  });
 
-function sensor(id: string, roomName: string): SmartDevice {
-  return {
-    id,
-    name: id,
-    roomId: roomName,
-    roomName,
-    model: "m",
-    isOnline: true,
-    kind: { kind: "sensor", temperature: 22, humidity: 40, battery: 90 },
-  };
-}
+const sensor = (id: string, roomName: string): SmartDevice =>
+  makeSensorDevice({ id, name: id, roomId: roomName, roomName, model: "m", temperature: 22, humidity: 40, battery: 90 });
 
 const heater = climate("climate.heater", "电暖器", "客厅");
 const purifier = fan("fan.purifier", "净化器", "书房");
@@ -148,94 +124,49 @@ describe("device list cut", () => {
   });
 
   it("matches the exact active devices counted by isActiveDevice and excludes offline, sensors, covers, standby, and hidden devices", () => {
-    const lightOff: SmartDevice = {
-      ...light("light.off", "客厅"),
-      kind: { ...light("light.off", "客厅").kind, kind: "light", entityId: "light.off", isOn: false, brightnessPercent: null, colorTempKelvin: null, minKelvin: 2700, maxKelvin: 6500, currentEffect: null, availableEffects: [] },
-    };
-    const climateModeOff: SmartDevice = {
-      ...climate("climate.off_mode", "书房空调", "书房"),
-      kind: {
-        kind: "climate",
-        entityId: "climate.off_mode",
-        isOn: true,
-        hvacMode: "off",
-        availableModes: ["heat", "off"],
-        targetTemperature: 22,
-        currentTemperature: null,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 1,
-        fanMode: null,
-        availableFanModes: [],
-      },
-    };
-    const openCurtain: SmartDevice = {
+    const lightOff = light("light.off", "客厅", true, false);
+    const climateModeOff = climate("climate.off_mode", "书房空调", "书房", "off");
+    const openCurtain = makeCoverDevice({
       id: "cover.open",
       name: "客厅窗帘",
       roomId: "客厅",
       roomName: "客厅",
       model: "lumi.curtain",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: "cover.open",
-        subtype: "curtain",
-        positionPercent: 60,
-        positionWritable: true,
-        openDescription: null,
-        closeDescription: null,
-        pauseDescription: null,
-        batteryPercent: null,
-        faultText: null,
-        motion: "stopped",
-      },
-    };
-    const standbyTv: SmartDevice = {
+      entityId: "cover.open",
+      positionPercent: 60,
+      openDescription: null,
+      closeDescription: null,
+      pauseDescription: null,
+      batteryPercent: null,
+    });
+    const standbyTv = makeTvDevice({
       id: "tv.standby",
       name: "客厅电视",
       roomId: "客厅",
       roomName: "客厅",
       model: "xiaomi.tv",
-      isOnline: true,
-      kind: {
-        kind: "tv",
-        mediaEntityId: "media_player.tv",
-        state: "standby",
-        isMuted: false,
-        volumePercent: 20,
-        volumeWritable: true,
-        volumePresent: true,
-        muteSwitchEntityId: null,
-        currentSource: null,
-        availableSources: [],
-        turnOnButtonId: null,
-        powerWritable: true,
-        playback: null,
-      },
-    };
-    const playingSpeaker: SmartDevice = {
+      mediaEntityId: "media_player.tv",
+      state: "standby",
+      volumePercent: 20,
+      volumeWritable: true,
+      volumePresent: true,
+      powerWritable: true,
+      playback: null,
+    });
+    const playingSpeaker = makeSpeakerDevice({
       id: "speaker.play",
       name: "小爱音箱",
       roomId: "书房",
       roomName: "书房",
       model: "xiaomi.wifispeaker",
-      isOnline: true,
-      kind: {
-        kind: "speaker",
-        mediaEntityId: "media_player.spk",
-        state: "playing",
-        isMuted: false,
-        volumePercent: 40,
-        volumeWritable: true,
-        muteSwitchEntityId: null,
-        sleepModeEntityId: null,
-        isSleepMode: false,
-        ttsActionId: null,
-        directiveActionId: null,
-        playMusicButtonId: null,
-        stopAlarmButtonId: null,
-      },
-    };
+      mediaEntityId: "media_player.spk",
+      state: "playing",
+      volumePercent: 40,
+      ttsActionId: null,
+      directiveActionId: null,
+      playMusicButtonId: null,
+      stopAlarmButtonId: null,
+    });
     const hiddenActive = light("light.hidden_on", "客厅");
     const devices = [
       purifier,

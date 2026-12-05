@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
+import { closeTestWindow, element, mountHADevices, mountTestWindow } from "./uiHarness.js";
+import { makeApplianceSpec, makeDevice } from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { deviceSvgIcon } from "../src/ui/deviceViews.js";
-import { homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import {
   catalogKeys,
   currentLanguage,
@@ -29,8 +29,6 @@ import {
   displayMiotValue,
   localizeApplianceMode,
   localizeApplianceStatus,
-  type ApplianceSpec,
-  type DeviceKind,
   type SpeakerSpec,
   type SmartDevice,
 } from "../src/core/models.js";
@@ -51,121 +49,6 @@ function withLang<T>(lang: AppLanguage, fn: () => T): T {
   } finally {
     setLanguage(prev);
   }
-}
-
-function makeDevice(
-  id: string,
-  kind: DeviceKind,
-  overrides: Partial<Omit<SmartDevice, "id" | "kind">> = {},
-): SmartDevice {
-  return {
-    id,
-    name: overrides.name ?? id,
-    roomId: overrides.roomId ?? "living",
-    roomName: overrides.roomName ?? "客厅",
-    model: overrides.model ?? "xiaomi.dev.v1",
-    isOnline: overrides.isOnline ?? true,
-    kind,
-  };
-}
-
-function makeApplianceSpec(overrides: Partial<ApplianceSpec> = {}): ApplianceSpec {
-  return {
-    kind: "appliance",
-    entityId: "select.washer_mode",
-    isOn: true,
-    powerPresent: true,
-    powerWritable: true,
-    currentMode: "Quick Wash",
-    availableModes: ["Quick Wash", "Delicate Wash", "Heavy Wash"],
-    modeWritable: true,
-    targetTemperature: null,
-    currentTemperature: null,
-    minTemp: 20,
-    maxTemp: 90,
-    step: 10,
-    temperatureWritable: false,
-    statusText: null,
-    faultText: null,
-    remainingMinutes: null,
-    startAction: null,
-    pauseAction: null,
-    stopAction: null,
-    powerEntityId: "switch.washer",
-    modeEntityId: "select.washer_mode",
-    temperatureEntityId: "climate.washer_temp",
-    light: null,
-    fanLevel: null,
-    currentHumidity: null,
-    symbolName: "washer",
-    roomReading: false,
-    heats: false,
-    ...overrides,
-  };
-}
-
-interface MountedHA {
-  readonly app: MenuMijiaWindowsApp;
-  readonly serviceCalls: Array<{
-    domain: string;
-    service: string;
-    entity_id: string;
-    data: Record<string, unknown>;
-  }>;
-}
-
-async function mountHADevices(
-  devices: SmartDevice[],
-  extraSettings: Record<string, unknown> = {},
-): Promise<MountedHA> {
-  const haBaseURL = "https://ha.example.test";
-  const haToken = "test-ha-token";
-  const serviceCalls: Array<{
-    domain: string;
-    service: string;
-    entity_id: string;
-    data: Record<string, unknown>;
-  }> = [];
-  const invoke = async (command: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-    if (command === "ha_execute") {
-      const call = args.command as {
-        domain: string;
-        service: string;
-        entity_id: string;
-        data: Record<string, unknown>;
-      };
-      serviceCalls.push(call);
-      return null;
-    }
-    if (command === "ha_snapshot") {
-      return { areas: [], devices: [], entities: [], states: [] };
-    }
-    return undefined;
-  };
-  Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-  localStorage.setItem(
-    "menumijia.windows.settings.v2",
-    JSON.stringify({
-      connectionMode: "homeAssistant",
-      hasCompletedOnboarding: true,
-      haBaseURL,
-      cachedHAHome: {
-        identity: homeAssistantIdentity(haBaseURL, haToken),
-        home: { devices, scenes: [], environmentReadings: [] },
-      },
-      ...extraSettings,
-    }),
-  );
-  const app = new MenuMijiaWindowsApp(element("#app"));
-  app.refreshDevices = async () => {};
-  app.refreshHADevices = async () => {};
-  await setImmediate();
-  await setImmediate();
-  app.settings.haToken = haToken;
-  app.devices = structuredClone(devices);
-  app.render();
-  await setImmediate();
-  return { app, serviceCalls };
 }
 
 beforeEach(() => {

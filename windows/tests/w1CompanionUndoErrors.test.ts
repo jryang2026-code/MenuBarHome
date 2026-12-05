@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import { closeTestWindow, deferred, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import { makeLightDevice, makePlugDevice } from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { switchSource } from "../src/ui/sourceSwitch.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
@@ -38,71 +39,33 @@ import {
 } from "../src/ui/speechGuard.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
 
-function deferred<T = void>(): {
-  promise: Promise<T>;
-  resolve: (value: T | PromiseLike<T>) => void;
-  reject: (reason?: unknown) => void;
-} {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function makeLight(
+const makeLight = (
   id: string,
   name: string,
   overrides: Partial<SmartDevice> & { isOn?: boolean } = {},
-): SmartDevice {
-  const { isOn = true, ...rest } = overrides;
-  return {
+): SmartDevice =>
+  makeLightDevice({
     id,
     name,
-    roomId: "room_study",
-    roomName: "书房",
-    model: "yeelink.light.lamp4",
-    isOnline: true,
-    kind: {
-      kind: "light",
-      entityId: `light.${id}`,
-      isOn,
-      brightnessPercent: 80,
-      colorTempKelvin: 4500,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      availableEffects: ["Reading", "Night"],
-      currentEffect: null,
-      powerWritable: true,
-      brightnessWritable: true,
-      colorWritable: true,
-    },
-    ...rest,
-  };
-}
+    colorTempKelvin: 4500,
+    availableEffects: ["Reading", "Night"],
+    powerWritable: true,
+    brightnessWritable: true,
+    colorWritable: true,
+    ...overrides,
+  });
 
-function makeHighRiskHeater(id = "plug.heater", name = "卧室电暖器"): SmartDevice {
-  return {
+const makeHighRiskHeater = (id = "plug.heater", name = "卧室电暖器"): SmartDevice =>
+  makePlugDevice({
     id,
     name,
     roomId: "room_bedroom",
     roomName: "卧室",
     model: "zhimi.heater.ma2",
-    isOnline: true,
-    kind: {
-      kind: "plug",
-      switchEntityId: `switch.${id}`,
-      isOn: false,
-      powerWatts: 0,
-      energyKwh: 0.4,
-      childLockEntityId: null,
-      isChildLocked: false,
-      powerWritable: true,
-    },
-  };
-}
+    powerWatts: 0,
+    energyKwh: 0.4,
+    powerWritable: true,
+  });
 
 let dom: Window | null = null;
 

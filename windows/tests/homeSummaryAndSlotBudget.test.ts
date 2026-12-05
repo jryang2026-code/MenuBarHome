@@ -15,6 +15,13 @@ import { setLanguage } from "../src/core/i18n.js";
 import type { SmartDevice } from "../src/core/models.js";
 import { buildPanelDeviceGridModel, type PanelSplitGridHost } from "../src/ui/panelSplitTiles.js";
 import { emptyLayoutPrefs } from "../src/ui/panelPrefs.js";
+import {
+  makeClimateDevice,
+  makeCoverDevice,
+  makeLightDevice,
+  makePlugDevice,
+  makeSensorDevice,
+} from "./helpers/fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.resolve(__dirname, "../../Tests/Fixtures");
@@ -63,90 +70,43 @@ interface SlotBudgetGolden {
 }
 
 function makeDevice(fixture: HomeSummaryGolden["cases"][number]["devices"][number]): SmartDevice {
-  const base = {
-    id: fixture.id,
-    name: fixture.id,
-    roomId: "living",
-    roomName: "客厅",
-    model: "",
-    isOnline: fixture.isOnline,
-  };
+  const base = { id: fixture.id, name: fixture.id, roomId: "living", roomName: "客厅", model: "", isOnline: fixture.isOnline };
   switch (fixture.kind) {
     case "light":
-      return {
-        ...base,
-        kind: {
-          kind: "light",
-          entityId: `light.${fixture.id}`,
-          isOn: fixture.isOn ?? false,
-          brightnessPercent: null,
-          colorTempKelvin: null,
-          minKelvin: 2700,
-          maxKelvin: 6500,
-          currentEffect: null,
-          availableEffects: [],
-        },
-      };
+      return makeLightDevice({ ...base, isOn: fixture.isOn ?? false, brightnessPercent: null, colorTempKelvin: null });
     case "plug":
-      return {
-        ...base,
-        kind: {
-          kind: "plug",
-          switchEntityId: `switch.${fixture.id}`,
-          isOn: fixture.isOn ?? false,
-          powerWatts: null,
-          childLockEntityId: null,
-          isChildLocked: false,
-        },
-      };
+      return makePlugDevice({ ...base, isOn: fixture.isOn ?? false });
     case "cover":
-      return {
+      return makeCoverDevice({
         ...base,
-        kind: {
-          kind: "cover",
-          entityId: `cover.${fixture.id}`,
-          subtype: "curtain",
-          positionPercent: fixture.positionPercent ?? null,
-          positionWritable: true,
-          openDescription: null,
-          closeDescription: null,
-          pauseDescription: null,
-          batteryPercent: null,
-          faultText: null,
-          motion: "stopped",
-        },
-      };
+        entityId: `cover.${fixture.id}`,
+        positionPercent: fixture.positionPercent ?? null,
+        openDescription: null,
+        closeDescription: null,
+        pauseDescription: null,
+        batteryPercent: null,
+      });
     case "climate":
-      return {
+      return makeClimateDevice({
         ...base,
-        kind: {
-          kind: "climate",
-          entityId: `climate.${fixture.id}`,
-          isOn: fixture.isOn ?? false,
-          hvacMode: fixture.isOn ? "cool" : "off",
-          availableModes: ["off", "cool"],
-          targetTemperature: 24,
-          currentTemperature: fixture.currentTemperature ?? null,
-          minTemp: 16,
-          maxTemp: 30,
-          step: 1,
-          fanMode: null,
-          availableFanModes: [],
-        },
-      };
+        entityId: `climate.${fixture.id}`,
+        isOn: fixture.isOn ?? false,
+        hvacMode: fixture.isOn ? "cool" : "off",
+        availableModes: ["off", "cool"],
+        targetTemperature: 24,
+        currentTemperature: fixture.currentTemperature ?? null,
+        fanMode: null,
+        availableFanModes: [],
+      });
     default:
-      return {
+      return makeSensorDevice({
         ...base,
-        kind: {
-          kind: "sensor",
-          temperature: fixture.temperature ?? null,
-          humidity: null,
-          battery: null,
-          safetyObservations: fixture.contactAlarming
-            ? [{ entityId: `contact.${fixture.id}`, kind: "contact", alarming: true }]
-            : [],
-        },
-      };
+        temperature: fixture.temperature ?? null,
+        battery: null,
+        safetyObservations: fixture.contactAlarming
+          ? [{ entityId: `contact.${fixture.id}`, kind: "contact", alarming: true }]
+          : [],
+      });
   }
 }
 

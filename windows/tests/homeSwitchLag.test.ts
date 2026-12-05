@@ -1,49 +1,26 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
+import { closeTestWindow, element, flushAsync as flushRounds, mountTestWindow, waitForCondition } from "./uiHarness.js";
+import {
+  decryptMiPayload as decryptMiRequestData,
+  jsonHttpResponse as jsonResponse,
+  makeMiSession,
+  makeSimpleLightSpec,
+} from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { makeMiAccount, MiAccountScope, miAccountId } from "../src/core/miAccountsStore.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
-import type { HttpResponse, MiSession, MiotDeviceSpec } from "../src/core/miCloudClient.js";
+import type { MiSession } from "../src/core/miCloudClient.js";
 
-const TEST_SSECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
-const SESSION_A: MiSession = {
-  userId: "30001",
-  cUserId: "c30001",
-  ssecurity: TEST_SSECURITY,
-  serviceToken: "tokA",
-  passToken: "",
-  region: "cn",
-};
-const SESSION_B: MiSession = {
-  userId: "30002",
-  cUserId: "c30002",
-  ssecurity: TEST_SSECURITY,
-  serviceToken: "tokB",
-  passToken: "",
-  region: "de",
-};
+const SESSION_A: MiSession = makeMiSession({ userId: "30001", cUserId: "c30001", serviceToken: "tokA" });
+const SESSION_B: MiSession = makeMiSession({ userId: "30002", cUserId: "c30002", serviceToken: "tokB", region: "de" });
 
-const SPEC_TYPE = "urn:miot-spec-v2:device:light:0000A001:switch-test:1";
+const SPEC = makeSimpleLightSpec("switch-test");
+const SPEC_TYPE = SPEC.type;
 const MODEL = "yeelink.light.switch-test";
-const SPEC: MiotDeviceSpec = {
-  type: SPEC_TYPE,
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:light:00007802:switch-test:1",
-      properties: [
-        { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:switch-test:1", format: "bool", access: ["read", "write"] },
-      ],
-      actions: [],
-    },
-  ],
-};
 
 interface Deferred {
   readonly promise: Promise<void>;
@@ -57,38 +34,12 @@ function makeDeferred(): Deferred {
   let resolveEntered!: () => void;
   const promise = new Promise<void>((resolve) => { resolvePromise = resolve; });
   const entered = new Promise<void>((resolve) => { resolveEntered = resolve; });
-  return {
-    promise,
-    entered,
-    markEntered: () => resolveEntered(),
-    release: () => resolvePromise(),
-  };
+  return { promise, entered, markEntered: () => resolveEntered(), release: () => resolvePromise() };
 }
 
-function jsonResponse(payload: unknown, status = 200): HttpResponse {
-  return { status, headers: {}, body: JSON.stringify(payload) };
-}
-
-function decryptMiRequestData(body: string): Record<string, unknown> {
-  const params = new URLSearchParams(body);
-  const nonce = params.get("_nonce") ?? "";
-  const encrypted = params.get("data") ?? "";
-  const signed = MiCloudCrypto.signedNonce(TEST_SSECURITY, nonce);
-  return JSON.parse(MiCloudCrypto.decryptResponse(encrypted, signed)) as Record<string, unknown>;
-}
-
-async function flushAsync(rounds = 8): Promise<void> {
-  for (let i = 0; i < rounds; i += 1) await setImmediate();
-}
-
-async function waitFor(predicate: () => boolean, label: string): Promise<void> {
-  const deadline = performance.now() + 5_000;
-  while (performance.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail(`timed out waiting for ${label}`);
-}
+const flushAsync = (rounds = 8): Promise<void> => flushRounds(rounds);
+const waitFor = (predicate: () => boolean, label: string): Promise<void> =>
+  waitForCondition(predicate, `timed out waiting for ${label}`, 5_000);
 
 let dom: Window;
 

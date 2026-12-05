@@ -8,7 +8,6 @@ import "./dom.js";
 import { signOutXiaomiAccount } from "../src/ui/appLifecycle.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { isWorkstationLockBlockingControl, isWorkstationLocked } from "../src/ui/transport.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import {
   MiCloudClient,
   MiCloudError,
@@ -31,75 +30,17 @@ import { deviceStatusSummary } from "../src/core/models.js";
 import { cloudRefreshDue, cloudRefreshIntervalMs } from "../src/core/pollingPolicy.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
+import {
+  LIGHT_SPEC_RAW,
+  decryptMiPayload,
+  makeMiSession,
+  okMiResponse as okResponse,
+} from "./helpers/fixtures.js";
 
 const SETTINGS_KEY = "menumijia.windows.settings.v2";
 const LIGHT_MODEL = "yeelink.light.lamp4";
-
-const SESSION_A: MiSession = {
-  userId: "88001122",
-  cUserId: "c-88001122",
-  ssecurity: "AQIDBAUGBwgJCgsMDQ4PEA==",
-  serviceToken: "synthetic-service-token-alpha",
-  passToken: "",
-  region: "cn",
-};
-
-const SESSION_B: MiSession = {
-  ...SESSION_A,
-  serviceToken: "synthetic-service-token-beta",
-};
-
-const LIGHT_SPEC_RAW = {
-  type: "urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:light:00007802:yeelink-lamp4:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:on:00000006:yeelink-lamp4:1",
-          format: "bool",
-          access: ["read", "write"],
-        },
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:property:brightness:0000000D:yeelink-lamp4:1",
-          format: "uint8",
-          access: ["read", "write"],
-          valueRange: [1, 100, 1],
-        },
-      ],
-    },
-  ],
-};
-
-function parseFormBody(body: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of body.split("&")) {
-    const idx = part.indexOf("=");
-    if (idx > 0) {
-      out[decodeURIComponent(part.slice(0, idx))] = decodeURIComponent(part.slice(idx + 1));
-    }
-  }
-  return out;
-}
-
-function decryptMiPayload(body: string, ssecurity = SESSION_A.ssecurity): Record<string, unknown> {
-  const form = parseFormBody(body);
-  const nonce = form["_nonce"] ?? "";
-  const data = form["data"] ?? "";
-  const signed = MiCloudCrypto.signedNonce(ssecurity, nonce);
-  return JSON.parse(MiCloudCrypto.decryptResponse(data, signed)) as Record<string, unknown>;
-}
-
-function okResponse(result: unknown): { status: number; headers: Record<string, string>; body: string } {
-  return {
-    status: 200,
-    headers: {},
-    body: JSON.stringify({ code: 0, message: "ok", result }),
-  };
-}
+const SESSION_A: MiSession = makeMiSession({ userId: "88001122", serviceToken: "synthetic-service-token-alpha" });
+const SESSION_B: MiSession = { ...SESSION_A, serviceToken: "synthetic-service-token-beta" };
 
 let dom: Window | null = null;
 

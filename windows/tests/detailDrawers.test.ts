@@ -4,110 +4,47 @@ import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
 import { assertMissing } from "./dom.js";
-import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
-import { MenuMijiaWindowsApp } from "../src/ui/app.js";
+import {
+  clickElement as click,
+  closeTestWindow,
+  element,
+  mountHADevices as mountWithHADevices,
+  mountTestWindow,
+  suppressDailyUpdateCheck,
+} from "./uiHarness.js";
+import {
+  makeClimateDevice,
+  makeCoverDevice,
+  makeFacetControl,
+  makeGenericDevice,
+  makeLightDevice,
+  makePlugDevice,
+} from "./helpers/fixtures.js";
 import { switchSource } from "../src/ui/sourceSwitch.js";
-import { homeAssistantIdentity } from "../src/core/homeAssistant.js";
 import type { FacetControl, SmartDevice } from "../src/core/models.js";
 
 let dom: Window;
-
-async function click(selector: string): Promise<void> {
-  element(selector).click();
-  await setImmediate();
-}
 
 function makeFacet(overrides: Partial<FacetControl> & Pick<FacetControl, "id" | "name">): FacetControl {
   const serviceId = Number(overrides.id.split(".")[0]) || 2;
   const propPart = overrides.id.split(".")[1] ?? "1";
   const isAction = propPart.startsWith("a");
   const itemIid = Number(isAction ? propPart.slice(1) : propPart) || 1;
-  return {
-    id: overrides.id,
-    kind: overrides.kind ?? "toggle",
-    serviceName: overrides.serviceName ?? "setting",
-    name: overrides.name,
-    title: overrides.title ?? null,
-    value: overrides.value ?? false,
-    unit: overrides.unit ?? null,
-    scale: overrides.scale ?? null,
-    range: overrides.range ?? null,
-    options: overrides.options ?? [],
-    isWritable: overrides.isWritable ?? true,
-    writesByDefault: overrides.writesByDefault ?? false,
-    isHighValue: overrides.isHighValue ?? false,
-    target:
-      overrides.target !== undefined
-        ? overrides.target
-        : isAction
-          ? { kind: "action", entityId: `miot:dev:${serviceId}:${itemIid}` }
-          : { kind: "property", entityId: `miot:dev:${serviceId}`, piid: itemIid },
-    ...(overrides.arguments ? { arguments: overrides.arguments } : {}),
-    ...(overrides.portionArgumentIndex !== undefined
-      ? { portionArgumentIndex: overrides.portionArgumentIndex }
-      : {}),
-    ...(overrides.fedToday !== undefined ? { fedToday: overrides.fedToday } : {}),
-    ...(overrides.isConfirmedWrite !== undefined
-      ? { isConfirmedWrite: overrides.isConfirmedWrite }
-      : {}),
-  };
-}
-
-interface MountedHA {
-  readonly app: MenuMijiaWindowsApp;
-  readonly serviceCalls: Array<{ domain: string; service: string; entity_id: string; data: Record<string, unknown> }>;
-}
-
-async function mountWithHADevices(
-  devices: SmartDevice[],
-  extraSettings: Record<string, unknown> = {},
-): Promise<MountedHA> {
-  const haBaseURL = "https://ha.example.test";
-  const haToken = "test-ha-token";
-  const serviceCalls: Array<{ domain: string; service: string; entity_id: string; data: Record<string, unknown> }> = [];
-  const invoke = async (command: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-    if (command === "ha_execute") {
-      const call = args.command as { domain: string; service: string; entity_id: string; data: Record<string, unknown> };
-      serviceCalls.push(call);
-      return null;
-    }
-    if (command === "ha_snapshot") {
-      return { areas: [], devices: [], entities: [], states: [] };
-    }
-    return undefined;
-  };
-  Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
-  localStorage.setItem(
-    "menumijia.windows.settings.v2",
-    JSON.stringify({
-      connectionMode: "homeAssistant",
-      hasCompletedOnboarding: true,
-      haBaseURL,
-      cachedHAHome: {
-        identity: homeAssistantIdentity(haBaseURL, haToken),
-        home: { devices, scenes: [], environmentReadings: [] },
-      },
-      ...extraSettings,
-    }),
-  );
-  const app = new MenuMijiaWindowsApp(element("#app"));
-  app.refreshDevices = async () => {};
-  app.refreshHADevices = async () => {};
-  await setImmediate();
-  await setImmediate();
-  app.settings.haToken = haToken;
-  app.devices = structuredClone(devices);
-  app.render();
-  await setImmediate();
-  return { app, serviceCalls };
+  return makeFacetControl({
+    serviceName: "setting",
+    value: false,
+    writesByDefault: false,
+    isHighValue: false,
+    target: isAction
+      ? { kind: "action", entityId: `miot:dev:${serviceId}:${itemIid}` }
+      : { kind: "property", entityId: `miot:dev:${serviceId}`, piid: itemIid },
+    ...overrides,
+  });
 }
 
 beforeEach(() => {
   dom = mountTestWindow();
-  localStorage.setItem(
-    "menumijia.windows.update.v1",
-    JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-  );
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {
@@ -117,63 +54,37 @@ afterEach(async () => {
 describe("Cover, Plug, Generic, and Climate Swing Detail Drawers", () => {
   it("never offers an empty detail drawer for bare plug, bare cover, or bare generic cards", async () => {
     const bareDevices: SmartDevice[] = [
-      {
+      makePlugDevice({
         id: "bare_plug",
         name: "墙壁插座",
         roomId: "living",
-        roomName: "客厅",
         model: "chuangmi.plug.v1",
-        isOnline: true,
-        kind: {
-          kind: "plug",
-          switchEntityId: "switch.wall_plug",
-          isOn: false,
-          powerWatts: null,
-          energyKwh: null,
-          childLockEntityId: null,
-          isChildLocked: false,
-        },
-      },
-      {
+        switchEntityId: "switch.wall_plug",
+        energyKwh: null,
+      }),
+      makeCoverDevice({
         id: "bare_cover",
         name: "只读卷帘",
         roomId: "living",
-        roomName: "客厅",
         model: "cover.ro",
-        isOnline: true,
-        kind: {
-          kind: "cover",
-          entityId: "cover.ro",
-          subtype: "curtain",
-          positionPercent: 50,
-          positionWritable: false,
-          openDescription: null,
-          closeDescription: null,
-          pauseDescription: null,
-          batteryPercent: null,
-          faultText: null,
-          motion: "stopped",
-        },
-      },
-      {
+        entityId: "cover.ro",
+        positionPercent: 50,
+        positionWritable: false,
+        openDescription: null,
+        closeDescription: null,
+        pauseDescription: null,
+        batteryPercent: null,
+      }),
+      makeGenericDevice({
         id: "bare_generic",
         name: "鱼缸只读卡",
         roomId: "living",
-        roomName: "客厅",
         model: "xiaomi.fishtank.v1",
-        isOnline: true,
-        kind: {
-          kind: "generic",
-          deviceType: "fish-tank",
-          typeTitle: "鱼缸",
-          isOn: false,
-          powerControl: null,
-          isReadOnly: true,
-          readouts: ["水温 25°C"],
-          alerts: [],
-          symbolName: null,
-        },
-      },
+        deviceType: "fish-tank",
+        typeTitle: "鱼缸",
+        readouts: ["水温 25°C"],
+        alerts: [],
+      }),
     ];
 
     const { app } = await mountWithHADevices(bareDevices);
@@ -192,27 +103,8 @@ describe("Cover, Plug, Generic, and Climate Swing Detail Drawers", () => {
       id: string,
       name: string,
       subtype: Extract<SmartDevice["kind"], { kind: "cover" }>["subtype"],
-    ): SmartDevice => ({
-      id,
-      name,
-      roomId: "living",
-      roomName: "客厅",
-      model: "lumi.curtain.v1",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: `cover.${id}`,
-        subtype,
-        positionPercent: 40,
-        positionWritable: true,
-        openDescription: "Open",
-        closeDescription: "Close",
-        pauseDescription: "Pause",
-        batteryPercent: 86,
-        faultText: null,
-        motion: "stopped",
-      },
-    });
+    ): SmartDevice =>
+      makeCoverDevice({ id, name, roomId: "living", entityId: `cover.${id}`, subtype, batteryPercent: 86 });
 
     const unknownCover = makeCover("unknown_act", "未知执行器", "curtain");
     (unknownCover.kind as { subtype: unknown }).subtype = "unknown-custom";
@@ -299,27 +191,8 @@ describe("Cover, Plug, Generic, and Climate Swing Detail Drawers", () => {
       name: string,
       subtype: Extract<SmartDevice["kind"], { kind: "cover" }>["subtype"],
       positionPercent: number,
-    ): SmartDevice => ({
-      id,
-      name,
-      roomId: "living",
-      roomName: "客厅",
-      model: "lumi.curtain.v1",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: `cover.${id}`,
-        subtype,
-        positionPercent,
-        positionWritable: true,
-        openDescription: "Open",
-        closeDescription: "Close",
-        pauseDescription: "Pause",
-        batteryPercent: null,
-        faultText: null,
-        motion: "stopped",
-      },
-    });
+    ): SmartDevice =>
+      makeCoverDevice({ id, name, roomId: "living", entityId: `cover.${id}`, subtype, positionPercent, batteryPercent: null });
 
     const { app, serviceCalls } = await mountWithHADevices([
       makeCover("curtain_drag", "客厅窗帘", "curtain", 40),
@@ -377,23 +250,18 @@ describe("Cover, Plug, Generic, and Climate Swing Detail Drawers", () => {
 
   it("renders plug live W / kWh metrics and child-lock toggle end-to-end", async () => {
     const { serviceCalls } = await mountWithHADevices([
-      {
+      makePlugDevice({
         id: "desk_plug",
         name: "书桌插座",
         roomId: "study",
         roomName: "书房",
         model: "cuco.plug.cp2",
-        isOnline: true,
-        kind: {
-          kind: "plug",
-          switchEntityId: "switch.desk_plug",
-          isOn: true,
-          powerWatts: 135,
-          energyKwh: 2.48,
-          childLockEntityId: "switch.desk_plug_lock",
-          isChildLocked: false,
-        },
-      },
+        switchEntityId: "switch.desk_plug",
+        isOn: true,
+        powerWatts: 135,
+        energyKwh: 2.48,
+        childLockEntityId: "switch.desk_plug_lock",
+      }),
     ]);
 
     await click('[data-expand-device="desk_plug"]');
@@ -415,30 +283,18 @@ describe("Cover, Plug, Generic, and Climate Swing Detail Drawers", () => {
 
   it("renders climate swingMode pills and dispatches climate.set_swing_mode end-to-end", async () => {
     const { app, serviceCalls } = await mountWithHADevices([
-      {
+      makeClimateDevice({
         id: "living_ac",
         name: "客厅空调",
         roomId: "living",
-        roomName: "客厅",
         model: "xiaomi.aircondition.mc5",
-        isOnline: true,
-        kind: {
-          kind: "climate",
-          entityId: "climate.living_ac",
-          isOn: true,
-          hvacMode: "cool",
-          availableModes: ["off", "cool", "heat"],
-          targetTemperature: 24,
-          currentTemperature: 27,
-          minTemp: 16,
-          maxTemp: 30,
-          step: 1,
-          fanMode: "auto",
-          availableFanModes: ["auto", "high"],
-          swingMode: "off",
-          availableSwingModes: ["off", "vertical", "horizontal"],
-        },
-      },
+        entityId: "climate.living_ac",
+        targetTemperature: 24,
+        currentTemperature: 27,
+        availableFanModes: ["auto", "high"],
+        swingMode: "off",
+        availableSwingModes: ["off", "vertical", "horizontal"],
+      }),
     ]);
 
     await click('[data-expand-device="living_ac"]');
@@ -458,25 +314,18 @@ describe("Cover, Plug, Generic, and Climate Swing Detail Drawers", () => {
   });
 
   it("renders generic red alert banner and jumps to & expands MoreSettings including secondary fold", async () => {
-    const genericDevice: SmartDevice = {
+    const genericDevice = makeGenericDevice({
       id: "fish_tank",
       name: "智能鱼缸",
       roomId: "living",
-      roomName: "客厅",
       model: "xiaomi.fishtank.v1",
-      isOnline: true,
-      kind: {
-        kind: "generic",
-        deviceType: "fish-tank",
-        typeTitle: "鱼缸",
-        isOn: true,
-        powerControl: null,
-        isReadOnly: false,
-        readouts: ["水温 25.4°C"],
-        alerts: ["水泵状态：堵塞"],
-        symbolName: null,
-      },
-    };
+      deviceType: "fish-tank",
+      typeTitle: "鱼缸",
+      isOn: true,
+      isReadOnly: false,
+      readouts: ["水温 25.4°C"],
+      alerts: ["水泵状态：堵塞"],
+    });
     const facets: FacetControl[] = [
       makeFacet({
         id: "2.4",
@@ -534,25 +383,17 @@ describe("Cover, Plug, Generic, and Climate Swing Detail Drawers", () => {
 describe("FeedAction, MoreSettings 2-Stage Folding, and Live Slider Readouts", () => {
   it("executes parameterized FeedAction with portion selector and fedToday confirmation, exempt from allowAdvancedFacetWrites and without undo banner", async () => {
     const dispatched: Array<{ command: unknown }> = [];
-    const feeder: SmartDevice = {
+    const feeder = makeGenericDevice({
       id: "pet_feeder",
       name: "智能喂食器",
       roomId: "living",
-      roomName: "客厅",
       model: "mmgg.feeder.inland",
-      isOnline: true,
-      kind: {
-        kind: "generic",
-        deviceType: "pet-feeder",
-        typeTitle: "宠物喂食器",
-        isOn: true,
-        powerControl: null,
-        isReadOnly: false,
-        readouts: [],
-        alerts: [],
-        symbolName: null,
-      },
-    };
+      deviceType: "pet-feeder",
+      typeTitle: "宠物喂食器",
+      isOn: true,
+      isReadOnly: false,
+      alerts: [],
+    });
     const feedFacet = makeFacet({
       id: "2.a1",
       kind: "button",
@@ -633,25 +474,17 @@ describe("FeedAction, MoreSettings 2-Stage Folding, and Live Slider Readouts", (
   });
 
   it("folds >6 secondary facets, disambiguates duplicate titles, links to Settings, and resets on close/blur/backend switch (§13)", async () => {
-    const devA: SmartDevice = {
+    const devA = makeGenericDevice({
       id: "purifier_1",
       name: "客厅净化器",
       roomId: "living",
-      roomName: "客厅",
       model: "zhimi.airp.v1",
-      isOnline: true,
-      kind: {
-        kind: "generic",
-        deviceType: "air-purifier",
-        typeTitle: "净化器",
-        isOn: true,
-        powerControl: null,
-        isReadOnly: false,
-        readouts: [],
-        alerts: [],
-        symbolName: null,
-      },
-    };
+      deviceType: "air-purifier",
+      typeTitle: "净化器",
+      isOn: true,
+      isReadOnly: false,
+      alerts: [],
+    });
     const devB: SmartDevice = {
       ...devA,
       id: "study_dev",
@@ -735,47 +568,27 @@ describe("FeedAction, MoreSettings 2-Stage Folding, and Live Slider Readouts", (
   });
 
   it("updates slider labels (%, K, °C, facet value) live on input while deferring queueBackgroundRender until change", async () => {
-    const light: SmartDevice = {
+    const light = makeLightDevice({
       id: "study_lamp",
       name: "书房台灯",
       roomId: "study",
-      roomName: "书房",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.study_lamp",
-        isOn: true,
-        brightnessPercent: 50,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-    const ac: SmartDevice = {
+      entityId: "light.study_lamp",
+      brightnessPercent: 50,
+    });
+    const ac = makeClimateDevice({
       id: "study_ac",
       name: "书房空调",
       roomId: "study",
       roomName: "书房",
       model: "xiaomi.ac.v1",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: "climate.study_ac",
-        isOn: true,
-        hvacMode: "cool",
-        availableModes: ["off", "cool"],
-        targetTemperature: 26,
-        currentTemperature: 28,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 0.5,
-        fanMode: null,
-        availableFanModes: [],
-      },
-    };
+      entityId: "climate.study_ac",
+      availableModes: ["off", "cool"],
+      targetTemperature: 26,
+      currentTemperature: 28,
+      step: 0.5,
+      fanMode: null,
+      availableFanModes: [],
+    });
 
     const { app, serviceCalls } = await mountWithHADevices([light, ac], { climatePanel: false });
     app.deviceFacets = {
@@ -864,68 +677,41 @@ describe("FeedAction, MoreSettings 2-Stage Folding, and Live Slider Readouts", (
   });
 
   it("reverts plug child-lock, cover position, and climate swingMode UI state on Undo", async () => {
-    const plug: SmartDevice = {
+    const plug = makePlugDevice({
       id: "undo_plug",
       name: "书桌插座",
       roomId: "study",
       roomName: "书房",
       model: "cuco.plug.cp1",
-      isOnline: true,
-      kind: {
-        kind: "plug",
-        switchEntityId: "switch.undo_plug",
-        isOn: true,
-        powerWatts: 18,
-        energyKwh: null,
-        childLockEntityId: "switch.undo_plug_lock",
-        isChildLocked: false,
-      },
-    };
-    const curtain: SmartDevice = {
+      switchEntityId: "switch.undo_plug",
+      isOn: true,
+      powerWatts: 18,
+      energyKwh: null,
+      childLockEntityId: "switch.undo_plug_lock",
+    });
+    const curtain = makeCoverDevice({
       id: "undo_curtain",
       name: "卧室窗帘",
       roomId: "study",
       roomName: "书房",
-      model: "lumi.curtain.v1",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: "cover.undo_curtain",
-        subtype: "curtain",
-        positionPercent: 40,
-        positionWritable: true,
-        motion: "stopped",
-        faultText: null,
-        openDescription: "Open",
-        closeDescription: "Close",
-        pauseDescription: "Pause",
-        batteryPercent: null,
-      },
-    };
-    const ac: SmartDevice = {
+      entityId: "cover.undo_curtain",
+      batteryPercent: null,
+    });
+    const ac = makeClimateDevice({
       id: "undo_ac",
       name: "卧室空调",
       roomId: "study",
       roomName: "书房",
       model: "xiaomi.ac.v1",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: "climate.undo_ac",
-        isOn: true,
-        hvacMode: "cool",
-        availableModes: ["off", "cool"],
-        targetTemperature: 25,
-        currentTemperature: 26,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 1,
-        fanMode: null,
-        availableFanModes: [],
-        swingMode: "off",
-        availableSwingModes: ["off", "vertical", "both"],
-      },
-    };
+      entityId: "climate.undo_ac",
+      availableModes: ["off", "cool"],
+      targetTemperature: 25,
+      currentTemperature: 26,
+      fanMode: null,
+      availableFanModes: [],
+      swingMode: "off",
+      availableSwingModes: ["off", "vertical", "both"],
+    });
 
     const { serviceCalls } = await mountWithHADevices([plug, curtain, ac], { climatePanel: false });
 
@@ -989,51 +775,33 @@ describe("FeedAction, MoreSettings 2-Stage Folding, and Live Slider Readouts", (
   });
 
   it("preserves prior lastUndoAction when a feed action fails and omits empty mode pills on swing-only climate strips", async () => {
-    const swingOnlyAc: SmartDevice = {
+    const swingOnlyAc = makeClimateDevice({
       id: "swing_only_ac",
       name: "新风摆风器",
       roomId: "living",
-      roomName: "客厅",
       model: "xiaomi.ac.swing",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: "miot:swing_only_ac:2:1",
-        isOn: true,
-        hvacMode: "off",
-        availableModes: ["off"],
-        targetTemperature: 24,
-        currentTemperature: 25,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 1,
-        fanMode: null,
-        availableFanModes: [],
-        powerWritable: false,
-        temperatureWritable: false,
-        swingMode: "off",
-        availableSwingModes: ["off", "vertical"],
-      },
-    };
-    const feeder: SmartDevice = {
+      entityId: "miot:swing_only_ac:2:1",
+      hvacMode: "off",
+      availableModes: ["off"],
+      targetTemperature: 24,
+      currentTemperature: 25,
+      fanMode: null,
+      availableFanModes: [],
+      powerWritable: false,
+      temperatureWritable: false,
+      swingMode: "off",
+      availableSwingModes: ["off", "vertical"],
+    });
+    const feeder = makeGenericDevice({
       id: "feeder_fail",
       name: "喂食器",
       roomId: "living",
-      roomName: "客厅",
       model: "mmgg.feeder.petfeeder",
-      isOnline: true,
-      kind: {
-        kind: "generic",
-        deviceType: "pet-feeder",
-        typeTitle: "喂食器",
-        isOn: false,
-        powerControl: null,
-        readouts: [],
-        alerts: [],
-        symbolName: null,
-        isReadOnly: false,
-      },
-    };
+      deviceType: "pet-feeder",
+      typeTitle: "喂食器",
+      isReadOnly: false,
+      alerts: [],
+    });
 
     const { app } = await mountWithHADevices([swingOnlyAc, feeder], { climatePanel: true });
     app.deviceFacets = {

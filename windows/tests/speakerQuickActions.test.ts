@@ -1,68 +1,72 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
+import {
+  decryptMiPayload,
+  loadMiotFixtureSpec,
+  makeMiSession,
+  makeSpeakerDevice as makeSpeakerDeviceFixture,
+  stubMiCloudRuntime,
+} from "./helpers/fixtures.js";
 import { DeviceDeduplicator, commandTargetBackend } from "../src/core/dualSourceProvider.js";
 import { HomeAssistantSynthesizer, parseCachedHAHome } from "../src/core/homeAssistant.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { MI_ACCOUNT_CAPABILITY_STORAGE_KEY, collectEntityIdsForDevice, miAccountScope } from "../src/core/miAccountControl.js";
 import { makeMiAccount, mergeMiAccountSnapshots, miAccountId } from "../src/core/miAccountsStore.js";
 import type { HttpTransport, MiSession } from "../src/core/miCloud/session.js";
-import { parseMiotDeviceSpec, type MiotDeviceSpec } from "../src/core/miCloud/spec.js";
+import type { MiotDeviceSpec } from "../src/core/miCloud/spec.js";
 import { resolveSpeakerActionIds } from "../src/core/miCloud/speakerActions.js";
 import { MiotSynthesizer } from "../src/core/miCloud/synthesis.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import { deviceAcceptsControlWrites, hasDetailDrawer, type SmartDevice, type SpeakerSpec } from "../src/core/models.js";
 import { cancelDelayedReadBack } from "../src/core/optimisticLock.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { cancelEchoReadBack, deviceOwningEntityId } from "../src/ui/commandDispatch.js";
 import { renderDeviceDrawer } from "../src/ui/deviceViews.js";
 
-const soundProFixtureRaw = JSON.parse(
-  readFileSync(resolve(process.cwd(), "../Tests/Fixtures/miot/xiaomi.wifispeaker.l17a.json"), "utf8"),
-) as unknown;
+const loadSoundProSpec = (): MiotDeviceSpec => loadMiotFixtureSpec("xiaomi.wifispeaker.l17a.json");
 
-function loadSoundProSpec(): MiotDeviceSpec {
-  const spec = parseMiotDeviceSpec(soundProFixtureRaw);
-  assert.ok(spec, "xiaomi.wifispeaker.l17a fixture must parse");
-  return spec;
-}
+const TEST_MI_SESSION: MiSession = makeMiSession({
+  userId: "10001",
+  serviceToken: "test-service-token",
+  ssecurity: Buffer.alloc(16, 7).toString("base64"),
+  cUserId: "c_10001",
+});
 
-const TEST_MI_SESSION: MiSession = {
-  userId: "10001", serviceToken: "test-service-token",
-  ssecurity: Buffer.alloc(16, 7).toString("base64"), passToken: "", cUserId: "c_10001", region: "cn",
-};
-
-function makeSpeakerDevice(overrides: Partial<SpeakerSpec> = {}, deviceOverrides: Partial<SmartDevice> = {}): SmartDevice {
-  return {
-    id: "sp_pro", name: "客厅小爱", roomId: "room_living", roomName: "客厅",
-    model: "xiaomi.wifispeaker.l17a", isOnline: true, ...deviceOverrides,
-    kind: {
-      kind: "speaker", mediaEntityId: "miot:sp_pro:2", state: "idle", volumePercent: 35, isMuted: false,
-      muteSwitchEntityId: "miot:sp_pro:2", sleepModeEntityId: "miot:sp_pro:7", isSleepMode: false, volumeWritable: true,
-      ttsActionId: "miot-action:sp_pro:7:3", directiveActionId: "miot-action:sp_pro:7:4",
-      playMusicButtonId: "miot-action:sp_pro:7:5", stopAlarmButtonId: "miot-action:sp_pro:6:1",
-      ...overrides,
-    },
-  };
-}
+const makeSpeakerDevice = (
+  overrides: Partial<SpeakerSpec> = {},
+  deviceOverrides: Partial<Omit<SmartDevice, "kind">> = {},
+): SmartDevice =>
+  makeSpeakerDeviceFixture({
+    id: "sp_pro",
+    name: "客厅小爱",
+    muteSwitchEntityId: "miot:sp_pro:2",
+    sleepModeEntityId: "miot:sp_pro:7",
+    ttsActionId: "miot-action:sp_pro:7:3",
+    directiveActionId: "miot-action:sp_pro:7:4",
+    playMusicButtonId: "miot-action:sp_pro:7:5",
+    stopAlarmButtonId: "miot-action:sp_pro:6:1",
+    ...deviceOverrides,
+    ...overrides,
+  });
 
 function cachedSpeakerPayload(id: string, kindExtra: Record<string, unknown> = {}) {
   return {
     identity: "http://ha.local:8123",
     home: {
-      devices: [{
-        id, name: "音箱", roomId: "living", roomName: "客厅", model: "xiaomi.wifispeaker.lx06", isOnline: true,
-        kind: {
-          kind: "speaker", mediaEntityId: "media_player.xiaoai", state: "idle", volumePercent: 30, isMuted: false,
-          muteSwitchEntityId: null, sleepModeEntityId: null, isSleepMode: false, volumeWritable: true,
-          ...kindExtra,
-        },
-      }],
+      devices: [
+        makeSpeakerDeviceFixture({
+          id,
+          name: "音箱",
+          roomId: "living",
+          model: "xiaomi.wifispeaker.lx06",
+          mediaEntityId: "media_player.xiaoai",
+          volumePercent: 30,
+          ...(kindExtra as Partial<SpeakerSpec>),
+        }),
+      ],
       rooms: [{ id: "living", name: "客厅", deviceCount: 1 }],
       environmentReadings: [],
       scenes: [],
@@ -70,27 +74,8 @@ function cachedSpeakerPayload(id: string, kindExtra: Record<string, unknown> = {
   };
 }
 
-function decodeMiFormParams(body: string): Record<string, unknown> {
-  const form = new URLSearchParams(body);
-  const signed = MiCloudCrypto.signedNonce(TEST_MI_SESSION.ssecurity, form.get("_nonce") ?? "");
-  return JSON.parse(MiCloudCrypto.decryptResponse(form.get("data") ?? "", signed)) as Record<string, unknown>;
-}
-
-function stubMiCloudRuntime(
-  app: MenuMijiaWindowsApp,
-  specsByModel: Readonly<Record<string, MiotDeviceSpec>>,
-  transport: HttpTransport,
-): void {
-  const mockResolver = {
-    resolve: async (rec: { readonly model: string }) => specsByModel[rec.model]!,
-    resolveForDevices: async () => ({ ...specsByModel }),
-    exportCachedSpecs: () => ({ ...specsByModel }),
-    exportKnownModelTypes: () => ({}),
-  };
-  const runtimeApp = app as unknown as { transport: HttpTransport; specResolver: typeof mockResolver };
-  runtimeApp.transport = transport;
-  runtimeApp.specResolver = mockResolver;
-}
+const decodeMiFormParams = (body: string): Record<string, unknown> =>
+  decryptMiPayload(body, TEST_MI_SESSION.ssecurity);
 
 describe("Speaker quick action buttons (playMusicButtonId / stopAlarmButtonId) — core parity", () => {
   it("synthesizes playMusicButtonId and stopAlarmButtonId on MIoT specs only when zero-input actions exist on intelligent-speaker / clock", () => {

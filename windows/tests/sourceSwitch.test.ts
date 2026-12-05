@@ -3,70 +3,41 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  closeTestWindow,
+  element,
+  flushAsync as flushRounds,
+  installCssEscape,
+  mountTestWindow,
+  suppressDailyUpdateCheck,
+} from "./uiHarness.js";
+import {
+  TEST_MI_SSECURITY as TEST_SSECURITY,
+  decryptMiPayload as decryptMiRequestData,
+  jsonHttpResponse as jsonResponse,
+  makeMiSession,
+  makeSimpleLightSpec,
+} from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { makeMiAccount } from "../src/core/miAccountsStore.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import { clearCachedXiaomiTopology } from "../src/core/pollingPolicy.js";
-import type { HttpResponse, MiSession, MiotDeviceSpec } from "../src/core/miCloudClient.js";
+import type { MiSession } from "../src/core/miCloudClient.js";
 
 let dom: Window;
 
-async function flushAsync(rounds = 4): Promise<void> {
-  for (let i = 0; i < rounds; i += 1) await setImmediate();
-}
+const flushAsync = (rounds = 4): Promise<void> => flushRounds(rounds);
 
-const TEST_SSECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
 /** The session that lives in the OS credential store before the QR login. */
-const OLD_SESSION: MiSession = {
-  userId: "20001",
-  cUserId: "c20001",
-  ssecurity: TEST_SSECURITY,
-  serviceToken: "tok-old",
-  passToken: "",
-  region: "cn",
-};
-
-function jsonResponse(payload: unknown, status = 200): HttpResponse {
-  return {
-    status,
-    headers: {},
-    body: JSON.stringify(payload),
-  };
-}
-
-function decryptMiRequestData(body: string): Record<string, unknown> {
-  const params = new URLSearchParams(body);
-  const nonce = params.get("_nonce") ?? "";
-  const encrypted = params.get("data") ?? "";
-  const signed = MiCloudCrypto.signedNonce(TEST_SSECURITY, nonce);
-  return JSON.parse(MiCloudCrypto.decryptResponse(encrypted, signed)) as Record<string, unknown>;
-}
-
-const LIGHT_SPEC: MiotDeviceSpec = {
-  type: "urn:miot-spec-v2:device:light:0002A001:test-qr:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:light:00007802:test-qr:1",
-      properties: [
-        { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:test-qr:1", format: "bool", access: ["read", "write"] },
-      ],
-      actions: [],
-    },
-  ],
-};
+const OLD_SESSION: MiSession = makeMiSession({ userId: "20001", cUserId: "c20001", serviceToken: "tok-old" });
+const LIGHT_SPEC = makeSimpleLightSpec("test-qr");
 
 beforeEach(() => {
   dom = mountTestWindow({ stubInterval: true });
   installCssEscape();
   setLanguage("zh-Hans");
-  localStorage.setItem(
-    "menumijia.windows.update.v1",
-    JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-  );
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {

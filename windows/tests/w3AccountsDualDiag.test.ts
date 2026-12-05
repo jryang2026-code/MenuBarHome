@@ -11,7 +11,6 @@ import {
   setHostDualSourceEnabled, setHostHAInvokeOverride, setHostMiAccounts,
 } from "../src/ui/cloudRefresh.js";
 import { setLanguage } from "../src/core/i18n.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import {
   MI_SESSION_WARNING_LEAD_MS,
   maskedMiUserId,
@@ -23,7 +22,7 @@ import {
 } from "../src/core/miCloudClient.js";
 import {
   CredentialVault, WIN32_CRED_MAX_BLOB_BYTES, assertCredentialBlobWithinLimit, credentialBlobByteLength,
-  miAccountSessionCredentialName, sanitizeSettingsForStorage, type SecureInvoke,
+  miAccountSessionCredentialName, sanitizeSettingsForStorage,
 } from "../src/core/secureStore.js";
 import {
   MI_ACCOUNTS_INDEX_STORAGE_KEY, MiAccountScope, MiAccountsStore,
@@ -43,139 +42,43 @@ import {
 } from "../src/core/pollingPolicy.js";
 import { clearHostSessionAndDualSourceState } from "../src/ui/appLifecycle.js";
 import { homeProviderFor } from "../src/ui/commandDispatch.js";
+import {
+  LIGHT_SPEC_RAW,
+  TEST_MI_SSECURITY as SECURITY,
+  decryptMiPayload,
+  makeInMemorySecureStore as makeInMemoryInvoke,
+  makeMiSession,
+  okMiResponse as okMi,
+  parseMiCookieRequest as cookieHeaderAccount,
+} from "./helpers/fixtures.js";
 import { appDiagnosticsLog, redactSensitiveText, renderDiagnosticsSummary } from "../src/core/diagnosticsSummary.js";
 import type { CameraSpec, SmartDevice, SynthesizedHome } from "../src/core/models.js";
 
-const SECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
-
-const SESSION_CN_PRIMARY: MiSession = {
+const SESSION_CN_PRIMARY: MiSession = makeMiSession({
   userId: "100200300",
-  cUserId: "c-100200300",
-  ssecurity: SECURITY,
   serviceToken: "tok-cn-primary-alpha",
   passToken: "should-be-stripped-pass-1",
   region: "cn",
-};
+});
 
-const SESSION_SG_SECONDARY: MiSession = {
+const SESSION_SG_SECONDARY: MiSession = makeMiSession({
   userId: "550066007",
-  cUserId: "c-550066007",
-  ssecurity: SECURITY,
   serviceToken: "tok-sg-secondary-beta",
   passToken: "should-be-stripped-pass-2",
   region: "sg",
-};
+});
 
-const SESSION_FAMILY_CN: MiSession = {
+const SESSION_FAMILY_CN: MiSession = makeMiSession({
   userId: "998877665",
-  cUserId: "c-998877665",
-  ssecurity: SECURITY,
   serviceToken: "tok-cn-family-gamma",
   passToken: "should-be-stripped-pass-3",
   region: "cn",
-};
+});
 
 const LIGHT_MODEL = "yeelink.light.lamp4";
 const COOKER_MODEL = "chunmi.cooker.normal2";
 const SPEAKER_MODEL = "xiaomi.wifispeaker.lx06";
 const CAMERA_MODEL = "isa.camera.hlc7";
-
-const LIGHT_SPEC_RAW = {
-  type: "urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:light:00007802:yeelink-lamp4:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:on:00000006:yeelink-lamp4:1",
-          format: "bool",
-          access: ["read", "write"],
-        },
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:property:brightness:0000000D:yeelink-lamp4:1",
-          format: "uint8",
-          access: ["read", "write"],
-          valueRange: [1, 100, 1],
-        },
-      ],
-      actions: [],
-    },
-  ],
-};
-
-function makeInMemoryInvoke(options: {
-  initial?: Record<string, string>;
-  failOnSet?: Set<string>;
-  failOnDelete?: Set<string>;
-} = {}): {
-  invoke: SecureInvoke;
-  data: Map<string, string>;
-  writes: Array<[string, string]>;
-  deletes: string[];
-} {
-  const data = new Map<string, string>(Object.entries(options.initial ?? {}));
-  const writes: Array<[string, string]> = [];
-  const deletes: string[] = [];
-  const invoke: SecureInvoke = async <T>(cmd: string, args: Record<string, unknown>): Promise<T | null> => {
-    const name = String(args["name"] ?? "");
-    if (cmd === "secure_store_get") {
-      return ((data.get(name) ?? null) as unknown) as T | null;
-    }
-    if (cmd === "secure_store_set") {
-      if (options.failOnSet?.has(name)) {
-        throw new Error(`simulated set failure for ${name}`);
-      }
-      const value = String(args["value"] ?? "");
-      writes.push([name, value]);
-      data.set(name, value);
-      return null;
-    }
-    if (cmd === "secure_store_delete") {
-      if (options.failOnDelete?.has(name)) {
-        throw new Error(`simulated delete failure for ${name}`);
-      }
-      deletes.push(name);
-      data.delete(name);
-      return null;
-    }
-    if (cmd === "secure_store_list_mi_account_slots") {
-      const slots = [...data.keys()]
-        .filter((key) => key.startsWith("mi_session_"))
-        .map((key) => key.slice("mi_session_".length));
-      return slots as unknown as T;
-    }
-    return null;
-  };
-  return { invoke, data, writes, deletes };
-}
-
-function decryptMiPayload(body: string, ssecurity = SECURITY): Record<string, unknown> {
-  const fields = new URLSearchParams(body);
-  const nonce = fields.get("_nonce") ?? "";
-  const data = fields.get("data") ?? "";
-  const plain = MiCloudCrypto.decryptResponse(data, MiCloudCrypto.signedNonce(ssecurity, nonce));
-  return JSON.parse(plain) as Record<string, unknown>;
-}
-
-function okMi(result: unknown): HttpResponse {
-  return { status: 200, headers: {}, body: JSON.stringify({ code: 0, message: "ok", result }) };
-}
-
-function cookieHeaderAccount(req: HttpRequest): { userId: string; serviceToken: string; host: string; path: string } {
-  const url = new URL(req.url);
-  const cookie = req.headers?.["Cookie"] ?? req.headers?.["cookie"] ?? "";
-  const userMatch = /userId=([^;\s]+)/.exec(cookie);
-  const tokMatch = /serviceToken=([^;\s]+)/.exec(cookie);
-  return {
-    userId: userMatch?.[1] ?? "",
-    serviceToken: tokMatch?.[1] ?? "",
-    host: url.host,
-    path: url.pathname.replace(/^\/app\//, ""),
-  };
-}
 
 let dom: Window | null = null;
 

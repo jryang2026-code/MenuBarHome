@@ -24,8 +24,6 @@ import {
   canRefreshDevicesInBackground,
   disposeAppLifecycle,
   startTimerLoop,
-  type LifecycleEventTarget,
-  type LifecycleScheduler,
   type ResumeRecoveryHost,
 } from "../src/ui/appLifecycle.js";
 import { getHostActivityCenter } from "../src/ui/activityStackView.js";
@@ -35,119 +33,23 @@ import { finishAllMiAccountsSignedOutOnHost } from "../src/ui/connectionsAndDiag
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import type { SmartDevice } from "../src/core/models.js";
+import {
+  FakeEventTarget,
+  FakeLifecycleScheduler as FakeScheduler,
+  makeLightDevice,
+  makeMiSession,
+} from "./helpers/fixtures.js";
 
-const MI_SESSION: MiSession = {
+const MI_SESSION: MiSession = makeMiSession({
   userId: "123456789",
   cUserId: "c_uid",
   ssecurity: Buffer.from("0123456789abcdef").toString("base64"),
   serviceToken: "secret_service_token_value",
   passToken: "secret_pass_token_value",
-  region: "cn",
-};
+});
 
-function makeLight(id: string, name: string, isOn = false): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: "living",
-    roomName: "客厅",
-    model: "yeelink.light.ceiling1",
-    isOnline: true,
-    kind: {
-      kind: "light",
-      entityId: id,
-      isOn,
-      brightnessPercent: 60,
-      colorTempKelvin: 4000,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      currentEffect: null,
-      availableEffects: [],
-    },
-  };
-}
-
-class FakeEventTarget implements LifecycleEventTarget {
-  private readonly map = new Map<string, Set<(e: Event) => void>>();
-  addEventListener(type: string, fn: (e: Event) => void): void {
-    let set = this.map.get(type);
-    if (!set) {
-      set = new Set();
-      this.map.set(type, set);
-    }
-    set.add(fn);
-  }
-  removeEventListener(type: string, fn: (e: Event) => void): void {
-    this.map.get(type)?.delete(fn);
-  }
-  dispatch(type: string, detail?: unknown): void {
-    const evt = { type, detail } as unknown as Event;
-    for (const fn of [...(this.map.get(type) ?? [])]) fn(evt);
-  }
-}
-
-class FakeScheduler implements LifecycleScheduler {
-  private nowMs = 10_000;
-  private nextId = 1;
-  private readonly timeouts = new Map<number, { at: number; fn: () => void }>();
-  private readonly intervals = new Map<number, { every: number; next: number; fn: () => void }>();
-  now = () => this.nowMs;
-  setTimeout = (fn: () => void, ms: number) => {
-    const id = this.nextId++;
-    this.timeouts.set(id, { at: this.nowMs + Math.max(0, ms), fn });
-    return id;
-  };
-  clearTimeout = (id: unknown) => {
-    this.timeouts.delete(id as number);
-  };
-  setInterval = (fn: () => void, ms: number) => {
-    const id = this.nextId++;
-    this.intervals.set(id, { every: ms, next: this.nowMs + ms, fn });
-    return id;
-  };
-  clearInterval = (id: unknown) => {
-    this.intervals.delete(id as number);
-  };
-  get activeTimers(): number {
-    return this.timeouts.size + this.intervals.size;
-  }
-  advance(ms: number): void {
-    const target = this.nowMs + ms;
-    while (true) {
-      let earliest = target + 1;
-      let kind: "t" | "i" | null = null;
-      let chosenId = -1;
-      for (const [id, t] of this.timeouts) {
-        if (t.at < earliest) {
-          earliest = t.at;
-          kind = "t";
-          chosenId = id;
-        }
-      }
-      for (const [id, it] of this.intervals) {
-        if (it.next < earliest) {
-          earliest = it.next;
-          kind = "i";
-          chosenId = id;
-        }
-      }
-      if (!kind || earliest > target) break;
-      this.nowMs = earliest;
-      if (kind === "t") {
-        const t = this.timeouts.get(chosenId);
-        this.timeouts.delete(chosenId);
-        t?.fn();
-      } else {
-        const it = this.intervals.get(chosenId);
-        if (it) {
-          it.next += it.every;
-          it.fn();
-        }
-      }
-    }
-    this.nowMs = target;
-  }
-}
+const makeLight = (id: string, name: string, isOn = false): SmartDevice =>
+  makeLightDevice({ id, name, roomId: "living", roomName: "客厅", model: "yeelink.light.ceiling1", entityId: id, isOn, brightnessPercent: 60 });
 
 describe("Slice 5A: Windows sleep/display events, HA real-time push & MiCloud SWR", () => {
   let dom: Window | null = null;

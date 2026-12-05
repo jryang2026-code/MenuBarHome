@@ -3,7 +3,21 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 
 import "./dom.js";
-import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  closeTestWindow,
+  deferred as createDeferred,
+  installCssEscape,
+  mountTestWindow,
+  type Deferred,
+} from "./uiHarness.js";
+import {
+  TEST_CAMERA_P2P_SPEC as CAM_SPEC,
+  TEST_LIGHT_SPEC as LIGHT_SPEC,
+  TEST_PLUG_SPEC as PLUG_SPEC,
+  makeMiSession,
+  miApiPath as reqPath,
+  okMiResponse as okMi,
+} from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { createTransport } from "../src/ui/transport.js";
 import {
@@ -66,7 +80,6 @@ import {
 } from "../src/core/miAccountControl.js";
 import {
   MiotSpecResolver,
-  parseMiotDeviceSpec,
   type HttpRequest,
   type HttpResponse,
   type HttpTransport,
@@ -77,79 +90,13 @@ import { fetchHomeAssistantSensorHistory } from "../src/core/sensorHistory.js";
 import { syncSensorHistoryHost } from "../src/ui/sensorHistoryView.js";
 import { devicePrimaryEntityId, type SmartDevice } from "../src/core/models.js";
 
-const SEC = "AQIDBAUGBwgJCgsMDQ4PEA==";
-const SESS_A: MiSession = { userId: "10001", cUserId: "c1", ssecurity: SEC, serviceToken: "tok-a", passToken: "", region: "cn" };
+const SESS_A: MiSession = makeMiSession({ userId: "10001", cUserId: "c1", serviceToken: "tok-a" });
 const ACC_A = makeMiAccount(SESS_A).id;
 const HA_URL = "https://ha.example.test:8123";
 const HA_SCOPE = "ha:https://ha.example.test:8123";
 const LIGHT_MODEL = "yeelink.light.lamp4";
 const PLUG_MODEL = "chuangmi.plug.v3";
 const CAM_MODEL = "isa.camera.hlc7";
-
-const LIGHT_SPEC = parseMiotDeviceSpec({
-  type: "urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
-  services: [{
-    iid: 2,
-    type: "urn:miot-spec-v2:service:light:00007802:yeelink-lamp4:1",
-    properties: [
-      { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:yeelink-lamp4:1", format: "bool", access: ["read", "write"] },
-      { iid: 2, type: "urn:miot-spec-v2:property:brightness:0000000D:yeelink-lamp4:1", format: "uint8", access: ["read", "write"], valueRange: [1, 100, 1] },
-    ],
-    actions: [],
-  }],
-})!;
-const PLUG_SPEC = parseMiotDeviceSpec({
-  type: "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-v3:1",
-  services: [{
-    iid: 2,
-    type: "urn:miot-spec-v2:service:switch:0000780C:chuangmi-v3:1",
-    properties: [{ iid: 1, type: "urn:miot-spec-v2:property:on:00000006:chuangmi-v3:1", format: "bool", access: ["read", "write"] }],
-    actions: [],
-  }],
-})!;
-const CAM_SPEC = parseMiotDeviceSpec({
-  type: "urn:miot-spec-v2:device:camera:0000A01C:isa-hlc7:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:camera-control:0000782F:isa-hlc7:1",
-      properties: [{ iid: 1, type: "urn:miot-spec-v2:property:on:00000006:isa-hlc7:1", format: "bool", access: ["read", "write"] }],
-      actions: [],
-    },
-    {
-      iid: 9,
-      type: "urn:miot-spec-v2:service:p2p-stream:00007881:isa-hlc7:1",
-      properties: [],
-      actions: [
-        { iid: 1, type: "urn:miot-spec-v2:action:start-p2p-stream:00002839:isa-hlc7:1" },
-        { iid: 2, type: "urn:miot-spec-v2:action:stop-stream:00002822:isa-hlc7:1" },
-      ],
-    },
-  ],
-})!;
-
-interface Deferred<T> {
-  readonly promise: Promise<T>;
-  resolve(value: T): void;
-  reject(reason?: unknown): void;
-}
-
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-const okMi = (result: unknown): HttpResponse => ({
-  status: 200,
-  headers: {},
-  body: JSON.stringify({ code: 0, message: "ok", result }),
-});
-const reqPath = (req: HttpRequest): string => new URL(req.url).pathname.replace(/^\/(?:app\/)?/, "");
 
 function makeHaSnapshotPayload(overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
   return {

@@ -2,8 +2,22 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
-import type { DoorbellCoordinatorScheduler } from "../src/core/doorbell.js";
+import {
+  closeTestWindow,
+  createCloudTestApp as createCloudApp,
+  element,
+  installCssEscape,
+  mountTestWindow,
+  toggleCheckbox as toggleCheck,
+} from "./uiHarness.js";
+import {
+  FakeTimeoutScheduler as FakeDoorbellScheduler,
+  makeCameraDevice,
+  makePlugDevice,
+  makeSensorDevice,
+  type PlugFixtureOptions,
+  type SensorFixtureOptions,
+} from "./helpers/fixtures.js";
 import { setLanguage } from "../src/core/i18n.js";
 import {
   makeMiAccount,
@@ -27,155 +41,39 @@ import {
   recordSafetyAlerts,
   tickSafetyAndHealth,
 } from "../src/ui/activityStackView.js";
-import { MenuMijiaWindowsApp } from "../src/ui/app.js";
-import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import {
   SAFETY_GUARD_PREFS_KEY,
   loadSafetyGuardPrefs,
 } from "../src/ui/safetySettingsView.js";
+import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { syncSensorHistoryHost } from "../src/ui/sensorHistoryView.js";
-
-class FakeDoorbellScheduler implements DoorbellCoordinatorScheduler {
-  private nextId = 1;
-  private readonly tasks = new Map<number, { dueMs: number; fn: () => void }>();
-  public nowMs = 1_000_000;
-
-  public setTimeout(handler: () => void, delayMs: number): ReturnType<typeof setTimeout> {
-    const id = this.nextId++;
-    this.tasks.set(id, { dueMs: this.nowMs + delayMs, fn: handler });
-    return id as unknown as ReturnType<typeof setTimeout>;
-  }
-
-  public clearTimeout(handle: ReturnType<typeof setTimeout>): void {
-    this.tasks.delete(handle as unknown as number);
-  }
-
-  public advanceBy(ms: number): void {
-    this.nowMs += ms;
-    for (const [id, task] of [...this.tasks.entries()]) {
-      if (task.dueMs <= this.nowMs) {
-        this.tasks.delete(id);
-        task.fn();
-      }
-    }
-  }
-}
 
 let dom: Window;
 
-function toggleCheck(selector: string, checked: boolean): void {
-  const input = element<HTMLInputElement>(selector);
-  input.checked = checked;
-  input.dispatchEvent(new window.Event("change", { bubbles: true }));
-}
+const makePlug = (o: PlugFixtureOptions = {}): SmartDevice =>
+  makePlugDevice({
+    id: "plug.heater",
+    name: "取暖器插座",
+    isOn: true,
+    powerWatts: 1900,
+    energyKwh: 5.0,
+    powerWritable: true,
+    ...o,
+  });
 
-function makePlug(overrides: {
-  id?: string;
-  name?: string;
-  roomName?: string;
-  isOnline?: boolean;
-  isOn?: boolean;
-  powerWatts?: number | null;
-  energyKwh?: number | null;
-} = {}): SmartDevice {
-  const id = overrides.id ?? "plug.heater";
-  return {
-    id,
-    name: overrides.name ?? "取暖器插座",
-    roomId: "room_living",
-    roomName: overrides.roomName ?? "客厅",
-    model: "chuangmi.plug.212a01",
-    isOnline: overrides.isOnline ?? true,
-    kind: {
-      kind: "plug",
-      switchEntityId: `switch.${id}`,
-      isOn: overrides.isOn ?? true,
-      powerWatts: overrides.powerWatts !== undefined ? overrides.powerWatts : 1900,
-      energyKwh: overrides.energyKwh !== undefined ? overrides.energyKwh : 5.0,
-      childLockEntityId: null,
-      isChildLocked: false,
-      powerWritable: true,
-    },
-  };
-}
-
-function makeSensor(overrides: {
-  id?: string;
-  name?: string;
-  roomName?: string;
-  temperature?: number | null;
-  humidity?: number | null;
-  battery?: number | null;
-} = {}): SmartDevice {
-  return {
-    id: overrides.id ?? "sensor.th",
-    name: overrides.name ?? "主卧温湿度计",
+const makeSensor = (o: SensorFixtureOptions = {}): SmartDevice =>
+  makeSensorDevice({
+    name: "主卧温湿度计",
     roomId: "room_bed",
-    roomName: overrides.roomName ?? "主卧",
-    model: "miaomiaoce.sensor_ht.t2",
-    isOnline: true,
-    kind: {
-      kind: "sensor",
-      temperature: overrides.temperature !== undefined ? overrides.temperature : 25.5,
-      humidity: overrides.humidity !== undefined ? overrides.humidity : 52,
-      battery: overrides.battery !== undefined ? overrides.battery : 88,
-    },
-  };
-}
+    roomName: "主卧",
+    temperature: 25.5,
+    humidity: 52,
+    battery: 88,
+    ...o,
+  });
 
-function makeCamera(id = "ha:cam_front", name = "玄关门铃摄像头"): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: "area_entry",
-    roomName: "玄关",
-    model: "ha.camera.doorbell",
-    isOnline: true,
-    kind: {
-      kind: "camera",
-      entityId: "camera.front_door",
-      isOn: true,
-      nightShot: null,
-      availableNightShots: [],
-      motionDetectionEntityId: null,
-      isMotionDetectionOn: null,
-      streamEntityId: "camera.front_door",
-      snapshotPath: "/api/camera_proxy/camera.front_door",
-      powerWritable: true,
-    },
-  };
-}
-
-function createCloudApp(extraSettings: Record<string, unknown> = {}): MenuMijiaWindowsApp {
-  const { connectionMode, ...restSettings } = extraSettings;
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      interfaceLanguage: "zh-Hans",
-      selectedHomeId: "home-main",
-      ...restSettings,
-    }),
-  );
-  const app = new MenuMijiaWindowsApp(element("#app"));
-  app.refreshDevices = async () => {};
-  app.refreshHADevices = async () => {};
-  app.settings.connectionMode =
-    (connectionMode as "xiaomiCloud" | "homeAssistant" | "demo" | undefined) ?? "xiaomiCloud";
-  if (app.settings.connectionMode === "xiaomiCloud" && !extraSettings.miSession) {
-    app.settings.miSession = {
-      userId: "10086",
-      serviceToken: "tok",
-      ssecurity: "AQIDBAUGBwgJCgsMDQ4PEA==",
-      cUserId: "c10086",
-      passToken: "pass",
-      region: "cn",
-    };
-  }
-  app.cloudValuesStale = false;
-  return app;
-}
+const makeCamera = (id = "ha:cam_front", name = "玄关门铃摄像头"): SmartDevice =>
+  makeCameraDevice({ id, name, model: "ha.camera.doorbell" });
 
 beforeEach(() => {
   dom = mountTestWindow({ stubInterval: true });

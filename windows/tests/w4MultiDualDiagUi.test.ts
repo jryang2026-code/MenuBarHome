@@ -32,7 +32,6 @@ import {
 } from "../src/ui/connectionsAndDiagView.js";
 import { hasPendingMiVaultDeletion } from "../src/ui/speechGuard.js";
 import { setLanguage } from "../src/core/i18n.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import {
   MiotSpecResolver,
   maskedMiUserId,
@@ -61,148 +60,37 @@ import {
   storeCachedXiaomiTopology,
 } from "../src/core/pollingPolicy.js";
 
-const SECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
+import {
+  CAMERA_SPEC_RAW as PAIRED_CAMERA_SPEC_RAW,
+  LIGHT_SPEC_RAW,
+  PLUG_SPEC_RAW,
+  decryptMiPayload,
+  makeInMemorySecureStore as makeSharedSecureStore,
+  makeMiSession,
+  okMiResponse as okMi,
+  parseMiCookieRequest as cookieHeaderAccount,
+} from "./helpers/fixtures.js";
 
-const SESSION_CN_PRIMARY: MiSession = {
+const SESSION_CN_PRIMARY: MiSession = makeMiSession({
   userId: "100200300",
-  cUserId: "c-100200300",
-  ssecurity: SECURITY,
   serviceToken: "tok-cn-primary-w4",
   passToken: "pass-should-strip-cn",
   region: "cn",
-};
+});
 
-const SESSION_SG_SECONDARY: MiSession = {
+const SESSION_SG_SECONDARY: MiSession = makeMiSession({
   userId: "550066007",
-  cUserId: "c-550066007",
-  ssecurity: SECURITY,
   serviceToken: "tok-sg-secondary-w4",
   passToken: "pass-should-strip-sg",
   region: "sg",
-};
+});
 
 const LIGHT_MODEL = "yeelink.light.lamp4";
 const PLUG_MODEL = "chuangmi.plug.v3";
 const CAMERA_MODEL = "isa.camera.hlc7";
 
-const LIGHT_SPEC_RAW = {
-  type: "urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:light:00007802:yeelink-lamp4:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:on:00000006:yeelink-lamp4:1",
-          format: "bool",
-          access: ["read", "write"],
-        },
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:property:brightness:0000000D:yeelink-lamp4:1",
-          format: "uint8",
-          access: ["read", "write"],
-          valueRange: [1, 100, 1],
-        },
-      ],
-      actions: [],
-    },
-  ],
-};
-
-const PLUG_SPEC_RAW = {
-  type: "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-v3:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:switch:0000780C:chuangmi-v3:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:on:00000006:chuangmi-v3:1",
-          format: "bool",
-          access: ["read", "write"],
-        },
-      ],
-      actions: [],
-    },
-  ],
-};
-
-const PAIRED_CAMERA_SPEC_RAW = {
-  type: "urn:miot-spec-v2:device:camera:0000A01C:isa-hlc7:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:camera-control:0000782F:isa-hlc7:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:on:00000006:isa-hlc7:1",
-          format: "bool",
-          access: ["read", "write"],
-        },
-      ],
-      actions: [],
-    },
-  ],
-};
-
-function makeInMemorySecureStore(initial: Record<string, string> = {}): {
-  invoke: SecureInvoke;
-  data: Map<string, string>;
-  deletes: string[];
-} {
-  const data = new Map<string, string>(Object.entries(initial));
-  const deletes: string[] = [];
-  const invoke: SecureInvoke = async <T>(cmd: string, args: Record<string, unknown>): Promise<T | null> => {
-    const name = String(args["name"] ?? "");
-    if (cmd === "secure_store_get") {
-      return ((data.get(name) ?? null) as unknown) as T | null;
-    }
-    if (cmd === "secure_store_set") {
-      data.set(name, String(args["value"] ?? ""));
-      return null;
-    }
-    if (cmd === "secure_store_delete") {
-      deletes.push(name);
-      data.delete(name);
-      return null;
-    }
-    if (cmd === "secure_store_list_mi_account_slots") {
-      const slots = [...data.keys()]
-        .filter((key) => key.startsWith("mi_session_"))
-        .map((key) => key.slice("mi_session_".length));
-      return slots as unknown as T;
-    }
-    return null;
-  };
-  return { invoke, data, deletes };
-}
-
-function decryptMiPayload(body: string, ssecurity = SECURITY): Record<string, unknown> {
-  const fields = new URLSearchParams(body);
-  const nonce = fields.get("_nonce") ?? "";
-  const data = fields.get("data") ?? "";
-  const plain = MiCloudCrypto.decryptResponse(data, MiCloudCrypto.signedNonce(ssecurity, nonce));
-  return JSON.parse(plain) as Record<string, unknown>;
-}
-
-function okMi(result: unknown): HttpResponse {
-  return { status: 200, headers: {}, body: JSON.stringify({ code: 0, message: "ok", result }) };
-}
-
-function cookieHeaderAccount(req: HttpRequest): { userId: string; host: string; path: string } {
-  const url = new URL(req.url);
-  const cookie = req.headers?.["Cookie"] ?? req.headers?.["cookie"] ?? "";
-  const userMatch = /userId=([^;\s]+)/.exec(cookie);
-  return {
-    userId: userMatch?.[1] ?? "",
-    host: url.host,
-    path: url.pathname.replace(/^\/app\//, ""),
-  };
-}
+const makeInMemorySecureStore = (initial: Record<string, string> = {}) =>
+  makeSharedSecureStore({ initial });
 
 async function settleUi(turns = 6): Promise<void> {
   for (let i = 0; i < turns; i += 1) {

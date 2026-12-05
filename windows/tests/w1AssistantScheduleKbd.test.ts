@@ -18,30 +18,12 @@ import {
 } from "../src/core/assistant/deviceCategory.js";
 import { HomeAssistantSynthesizer } from "../src/core/homeAssistant.js";
 import type { SmartDevice } from "../src/core/models.js";
+import { makeLightDevice } from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { handlePanelKey } from "../src/ui/panelKeyboard.js";
 
-function makeLight(id: string, name: string, room = "书房", isOn = false): SmartDevice {
-  return {
-    id,
-    name,
-    roomId: room,
-    roomName: room,
-    model: "yeelink.light.lamp4",
-    isOnline: true,
-    kind: {
-      kind: "light",
-      entityId: id,
-      isOn,
-      brightnessPercent: 60,
-      colorTempKelvin: 4000,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      currentEffect: null,
-      availableEffects: [],
-    },
-  };
-}
+const makeLight = (id: string, name: string, room = "书房", isOn = false): SmartDevice =>
+  makeLightDevice({ id, name, roomId: room, roomName: room, entityId: id, isOn, brightnessPercent: 60 });
 
 describe("A3c Home Assistant humidifier.* and valve.* category alignment", () => {
   const haHome = HomeAssistantSynthesizer.synthesize({

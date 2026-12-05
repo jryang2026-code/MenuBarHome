@@ -1,14 +1,27 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
+import { closeTestWindow, element, mountTestWindow, suppressDailyUpdateCheck } from "./uiHarness.js";
+import {
+  TEST_LIGHT_SPEC,
+  decryptMiPayload,
+  loadMiotFixtureSpec,
+  makeCameraDevice,
+  makeClimateDevice,
+  makeFacetControl,
+  makeFanDevice,
+  makeGenericDevice,
+  makeLightDevice,
+  makeMiSession,
+  makePlugDevice,
+  makeSpeakerDevice,
+  stubMiCloudRuntime,
+} from "./helpers/fixtures.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { MiCloudError, type HttpTransport, type MiSession } from "../src/core/miCloud/session.js";
-import { parseMiotDeviceSpec, type MiotDeviceSpec } from "../src/core/miCloud/spec.js";
+import type { MiotDeviceSpec } from "../src/core/miCloud/spec.js";
 import {
   SPEAKER_TEXT_MAX_LENGTH,
   buildSpeakerTextCommand,
@@ -17,7 +30,6 @@ import {
 } from "../src/core/miCloud/speakerActions.js";
 import { MiotCommandMapper } from "../src/core/miCloud/command.js";
 import { MiotSynthesizer } from "../src/core/miCloud/synthesis.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import type { FacetControl, SmartDevice } from "../src/core/models.js";
 import {
   cancelDelayedReadBack,
@@ -36,57 +48,17 @@ import {
   scheduleEchoReadBack,
 } from "../src/ui/commandDispatch.js";
 
-const soundProFixtureRaw = JSON.parse(
-  readFileSync(resolve(process.cwd(), "../Tests/Fixtures/miot/xiaomi.wifispeaker.l17a.json"), "utf8"),
-) as unknown;
+const loadSoundProSpec = (): MiotDeviceSpec => loadMiotFixtureSpec("xiaomi.wifispeaker.l17a.json");
 
-function loadSoundProSpec(): MiotDeviceSpec {
-  const spec = parseMiotDeviceSpec(soundProFixtureRaw);
-  assert.ok(spec, "xiaomi.wifispeaker.l17a fixture must parse");
-  return spec;
-}
-
-const TEST_MI_SESSION: MiSession = {
+const TEST_MI_SESSION: MiSession = makeMiSession({
   userId: "10001",
   serviceToken: "test-service-token",
   ssecurity: Buffer.alloc(16, 7).toString("base64"),
-  passToken: "",
   cUserId: "c_10001",
-  region: "cn",
-};
-
-function stubMiCloudRuntime(
-  app: MenuMijiaWindowsApp,
-  specsByModel: Readonly<Record<string, MiotDeviceSpec>>,
-  transport: HttpTransport,
-): void {
-  const mockResolver: Pick<
-    MenuMijiaWindowsApp["specResolver"],
-    "resolve" | "resolveForDevices" | "exportCachedSpecs" | "exportKnownModelTypes"
-  > = {
-    resolve: async (rec: { readonly model: string }) => specsByModel[rec.model]!,
-    resolveForDevices: async () => ({ ...specsByModel }),
-    exportCachedSpecs: () => ({ ...specsByModel }),
-    exportKnownModelTypes: () => ({}),
-  };
-  const runtimeApp = app as unknown as {
-    transport: HttpTransport;
-    specResolver: typeof mockResolver;
-  };
-  runtimeApp.transport = transport;
-  runtimeApp.specResolver = mockResolver;
-}
+});
 
 function decodeMiFormParams(body: string): { path: string; dataJson: Record<string, unknown> } {
-  const form = new URLSearchParams(body);
-  const nonce = form.get("_nonce") ?? "";
-  const dataEnc = form.get("data") ?? "";
-  const signed = MiCloudCrypto.signedNonce(TEST_MI_SESSION.ssecurity, nonce);
-  const decrypted = MiCloudCrypto.decryptResponse(dataEnc, signed);
-  return {
-    path: "",
-    dataJson: JSON.parse(decrypted) as Record<string, unknown>,
-  };
+  return { path: "", dataJson: decryptMiPayload(body, TEST_MI_SESSION.ssecurity) };
 }
 
 function encodeMiResponse(_body: string, payload: unknown): string {
@@ -98,10 +70,7 @@ let dom: Window | null = null;
 beforeEach(() => {
   setLanguage("zh-Hans");
   dom = mountTestWindow();
-  localStorage.setItem(
-    "menumijia.windows.update.v1",
-    JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-  );
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {
@@ -294,27 +263,14 @@ describe("Wave 2 A4: Speaker dual-mode drawer UI & Xiaomi Cloud action dispatch"
 
   it("renders toggleable Speak/Command pills, submits via Enter & Send button, clears input, and localizes in 3 languages", async () => {
     const spec = loadSoundProSpec();
-    const speakerDev: SmartDevice = {
+    const speakerDev = makeSpeakerDevice({
       id: "sp_pro",
       name: "客厅小爱",
-      roomId: "room_living",
-      roomName: "客厅",
-      model: "xiaomi.wifispeaker.l17a",
-      isOnline: true,
-      kind: {
-        kind: "speaker",
-        mediaEntityId: "miot:sp_pro:2",
-        state: "idle",
-        volumePercent: 35,
-        isMuted: false,
-        muteSwitchEntityId: "miot:sp_pro:2",
-        sleepModeEntityId: "miot:sp_pro:7",
-        isSleepMode: false,
-        volumeWritable: true,
-        ttsActionId: "miot-action:sp_pro:7:3",
-        directiveActionId: "miot-action:sp_pro:7:4",
-      },
-    };
+      muteSwitchEntityId: "miot:sp_pro:2",
+      sleepModeEntityId: "miot:sp_pro:7",
+      ttsActionId: "miot-action:sp_pro:7:3",
+      directiveActionId: "miot-action:sp_pro:7:4",
+    });
 
     const { app, actionCalls } = await mountSpeakerApp([speakerDev], {
       "xiaomi.wifispeaker.l17a": spec,
@@ -402,27 +358,16 @@ describe("Wave 2 A4: Speaker dual-mode drawer UI & Xiaomi Cloud action dispatch"
 
   it("renders a fixed single-mode badge when only ttsActionId is available, even on read-only volume speakers", async () => {
     const spec = loadSoundProSpec();
-    const ttsOnlySpeaker: SmartDevice = {
+    const ttsOnlySpeaker = makeSpeakerDevice({
       id: "sp_tts_only",
       name: "卧室音箱",
       roomId: "room_bed",
       roomName: "卧室",
-      model: "xiaomi.wifispeaker.l17a",
-      isOnline: true,
-      kind: {
-        kind: "speaker",
-        mediaEntityId: "miot:sp_tts_only:2",
-        state: "idle",
-        volumePercent: 20,
-        isMuted: false,
-        muteSwitchEntityId: null,
-        sleepModeEntityId: null,
-        isSleepMode: false,
-        volumeWritable: false,
-        ttsActionId: "miot-action:sp_tts_only:7:3",
-        directiveActionId: null,
-      },
-    };
+      volumePercent: 20,
+      volumeWritable: false,
+      ttsActionId: "miot-action:sp_tts_only:7:3",
+      directiveActionId: null,
+    });
 
     const { app, actionCalls } = await mountSpeakerApp(
       [{ ...ttsOnlySpeaker, isOnline: true }],
@@ -487,44 +432,24 @@ describe("Wave 2 A4: Xiaomi Light -704002000 unsupported effect dynamic memory &
     };
 
     const lights: SmartDevice[] = [
-      {
+      makeLightDevice({
         id: "lamp_a",
         name: "书房台灯",
-        roomId: "room_study",
-        roomName: "书房",
         model: "yeelink.light.lamp",
-        isOnline: true,
-        kind: {
-          kind: "light",
-          entityId: "miot:lamp_a:2",
-          isOn: true,
-          brightnessPercent: 80,
-          colorTempKelvin: 4000,
-          minKelvin: 2700,
-          maxKelvin: 6500,
-          currentEffect: "Day",
-          availableEffects: ["Day", "Flow", "Reading"],
-        },
-      },
-      {
+        entityId: "miot:lamp_a:2",
+        currentEffect: "Day",
+        availableEffects: ["Day", "Flow", "Reading"],
+      }),
+      makeLightDevice({
         id: "lamp_b",
         name: "客厅灯带",
         roomId: "room_living",
         roomName: "客厅",
         model: "yeelink.light.lamp",
-        isOnline: true,
-        kind: {
-          kind: "light",
-          entityId: "miot:lamp_b:2",
-          isOn: true,
-          brightnessPercent: 60,
-          colorTempKelvin: 4000,
-          minKelvin: 2700,
-          maxKelvin: 6500,
-          currentEffect: null,
-          availableEffects: ["Day", "Flow", "Reading"],
-        },
-      },
+        entityId: "miot:lamp_b:2",
+        brightnessPercent: 60,
+        availableEffects: ["Day", "Flow", "Reading"],
+      }),
     ];
 
     localStorage.setItem(
@@ -609,40 +534,16 @@ describe("Wave 2 A4: Xiaomi Light -704002000 unsupported effect dynamic memory &
 
 describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet Undo", () => {
   it("silently swallows cancellation errors and classifies 429, offline, and sessionExpired failures in applyCommand", async () => {
-    const lightDev: SmartDevice = {
+    const lightDev = makeLightDevice({
       id: "lamp_err",
       name: "吸顶灯",
       roomId: "room_living",
       roomName: "客厅",
       model: "yeelink.light.ceiling1",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "miot:lamp_err:2",
-        isOn: true,
-        brightnessPercent: 50,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-
-    const lightSpec: MiotDeviceSpec = {
-      type: "urn:miot-spec-v2:device:light:0000A001:yeelink-ceiling1:1",
-      services: [
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:service:light:00007802:yeelink-ceiling1:1",
-          properties: [
-            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:yeelink-ceiling1:1", format: "bool", access: ["read", "write"] },
-            { iid: 2, type: "urn:miot-spec-v2:property:brightness:0000000D:yeelink-ceiling1:1", format: "uint8", access: ["read", "write"], valueRange: [1, 100, 1] },
-          ],
-          actions: [],
-        },
-      ],
-    };
+      entityId: "miot:lamp_err:2",
+      brightnessPercent: 50,
+    });
+    const lightSpec = TEST_LIGHT_SPEC;
 
     localStorage.setItem(
       "menumijia.windows.settings.v2",
@@ -706,62 +607,31 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
   });
 
   it("performs lightweight single-device 2200ms echo read-back and invalidates stale generations on newer writes", async () => {
-    const lightSpec: MiotDeviceSpec = {
-      type: "urn:miot-spec-v2:device:light:0000A001:yeelink-ceiling1:1",
-      services: [
-        {
-          iid: 2,
-          type: "urn:miot-spec-v2:service:light:00007802:yeelink-ceiling1:1",
-          properties: [
-            { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:yeelink-ceiling1:1", format: "bool", access: ["read", "write"] },
-            { iid: 2, type: "urn:miot-spec-v2:property:brightness:0000000D:yeelink-ceiling1:1", format: "uint8", access: ["read", "write"], valueRange: [1, 100, 1] },
-          ],
-          actions: [],
-        },
-      ],
-    };
-
+    const lightSpec = TEST_LIGHT_SPEC;
     const devices: SmartDevice[] = [
-      {
+      makeLightDevice({
         id: "lamp_echo",
         name: "主灯",
         roomId: "room_living",
         roomName: "客厅",
         model: "yeelink.light.ceiling1",
-        isOnline: true,
-        kind: {
-          kind: "light",
-          entityId: "miot:lamp_echo:2",
-          isOn: true,
-          brightnessPercent: 20,
-          colorTempKelvin: null,
-          minKelvin: 2700,
-          maxKelvin: 6500,
-          currentEffect: null,
-          availableEffects: [],
-          colorWritable: false,
-        },
-      },
-      {
+        entityId: "miot:lamp_echo:2",
+        brightnessPercent: 20,
+        colorTempKelvin: null,
+        colorWritable: false,
+      }),
+      makeLightDevice({
         id: "lamp_sibling",
         name: "副灯",
         roomId: "room_living",
         roomName: "客厅",
         model: "yeelink.light.ceiling1",
-        isOnline: true,
-        kind: {
-          kind: "light",
-          entityId: "miot:lamp_sibling:2",
-          isOn: false,
-          brightnessPercent: 10,
-          colorTempKelvin: null,
-          minKelvin: 2700,
-          maxKelvin: 6500,
-          currentEffect: null,
-          availableEffects: [],
-          colorWritable: false,
-        },
-      },
+        entityId: "miot:lamp_sibling:2",
+        isOn: false,
+        brightnessPercent: 10,
+        colorTempKelvin: null,
+        colorWritable: false,
+      }),
     ];
 
     let reportedBrightness = 75;
@@ -874,95 +744,63 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
   });
 
   it("pushes reversible Facet writes (toggle, slider, select) onto Undo stack and restores prior value on performUndo", async () => {
-    const purifier: SmartDevice = {
+    const purifier = makeFanDevice({
       id: "purifier_1",
       name: "卧室净化器",
       roomId: "room_bed",
       roomName: "卧室",
       model: "zhimi.airpurifier.ma4",
-      isOnline: true,
-      kind: {
-        kind: "fan",
-        entityId: "miot:purifier_1:2",
-        isOn: true,
-        percentage: 50,
-        presetMode: "Auto",
-        availablePresetModes: ["Auto", "Silent"],
-        isOscillating: null,
-        swingWritable: false,
-      },
-    };
+      percentage: 50,
+      presetMode: "Auto",
+      availablePresetModes: ["Auto", "Silent"],
+      isOscillating: null,
+      swingWritable: false,
+    });
 
     const facets: Record<string, FacetControl[]> = {
       purifier_1: [
-        {
+        makeFacetControl({
           id: "3.1",
           kind: "toggle",
           name: "physical-controls-locked",
           title: "童锁",
           serviceName: "physical-controls-locked",
-          unit: null,
-          scale: null,
           value: false,
-          options: [],
-          range: null,
-          isWritable: true,
-          writesByDefault: true,
-          isHighValue: true,
           target: { kind: "property", entityId: "miot:purifier_1:3", piid: 1 },
-        },
-        {
+        }),
+        makeFacetControl({
           id: "4.1",
           kind: "slider",
           name: "led-brightness",
           title: "屏幕亮度",
           serviceName: "indicator-light",
           unit: "%",
-          scale: null,
           value: 30,
-          options: [],
           range: { min: 0, max: 100, step: 10 },
-          isWritable: true,
-          writesByDefault: true,
-          isHighValue: true,
           target: { kind: "property", entityId: "miot:purifier_1:4", piid: 1 },
-        },
-        {
+        }),
+        makeFacetControl({
           id: "5.1",
           kind: "select",
           name: "display-mode",
           title: "显示模式",
           serviceName: "screen",
-          unit: null,
-          scale: null,
           value: 0,
           options: [
             { value: 0, label: "亮屏" },
             { value: 1, label: "微光" },
             { value: 2, label: "息屏" },
           ],
-          range: null,
-          isWritable: true,
-          writesByDefault: true,
-          isHighValue: true,
           target: { kind: "property", entityId: "miot:purifier_1:5", piid: 1 },
-        },
-        {
+        }),
+        makeFacetControl({
           id: "6.a1",
           kind: "button",
           name: "reset-filter-life",
           title: "复位滤芯",
           serviceName: "filter",
-          unit: null,
-          scale: null,
-          value: null,
-          options: [],
-          range: null,
-          isWritable: true,
-          writesByDefault: true,
-          isHighValue: true,
           target: { kind: "action", entityId: "miot-action:purifier_1:6:1" },
-        },
+        }),
       ],
     };
 
@@ -1027,44 +865,29 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
   });
 
   it("asks before a single-device undo restores a heater's auxiliary switch", async () => {
-    const heater: SmartDevice = {
+    const heater = makeClimateDevice({
       id: "heater_1",
       name: "取暖器",
       roomId: "room_live",
       roomName: "客厅",
       model: "dmaker.heater.v1",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: "miot:heater_1:2",
-        isOn: true,
-        hvacMode: "heat",
-        availableModes: ["off", "heat"],
-        targetTemperature: 22,
-        currentTemperature: 20,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 1,
-        fanMode: null,
-        availableFanModes: [],
-      },
-    };
-    const auxiliary: FacetControl = {
+      entityId: "miot:heater_1:2",
+      hvacMode: "heat",
+      availableModes: ["off", "heat"],
+      targetTemperature: 22,
+      currentTemperature: 20,
+      fanMode: null,
+      availableFanModes: [],
+    });
+    const auxiliary = makeFacetControl({
       id: "3.1",
       kind: "toggle",
       name: "on",
       title: "辅助加热",
       serviceName: "auxiliary",
-      unit: null,
-      scale: null,
       value: 1,
-      options: [],
-      range: null,
-      isWritable: true,
-      writesByDefault: true,
-      isHighValue: true,
       target: { kind: "property", entityId: "miot:heater_1:3", piid: 1 },
-    };
+    });
 
     localStorage.setItem(
       "menumijia.windows.settings.v2",
@@ -1146,41 +969,26 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
       ],
     };
 
-    const splitKeyDevice: SmartDevice = {
+    const splitKeyDevice = makePlugDevice({
       id: "split_key_2",
       name: "走廊右健",
       roomId: "room_hall",
       roomName: "玄关",
       model: "lumi.switch.b2lacn02",
-      isOnline: true,
-      kind: {
-        kind: "plug",
-        switchEntityId: "miot:parent_1:3",
-        isOn: false,
-        powerWatts: null,
-        childLockEntityId: null,
-        isChildLocked: false,
-      },
-    };
+      switchEntityId: "miot:parent_1:3",
+    });
 
-    const splitGenericDevice: SmartDevice = {
+    const splitGenericDevice = makeGenericDevice({
       id: "split_gen_1",
       name: "副缸水泵",
       roomId: "room_hall",
       roomName: "玄关",
       model: "vendor.fishtank.v1",
-      isOnline: true,
-      kind: {
-        kind: "generic",
-        deviceType: "fish-tank",
-        typeTitle: "鱼缸",
-        isOn: false,
-        powerControl: null,
-        isReadOnly: false,
-        readouts: [],
-        symbolName: null,
-      },
-    };
+      deviceType: "fish-tank",
+      typeTitle: "鱼缸",
+      isOn: false,
+      isReadOnly: false,
+    });
 
     const getPropsParams: Array<Array<{ did: string; siid: number; piid: number }>> = [];
 
@@ -1233,25 +1041,19 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
     app.devices = [structuredClone(splitKeyDevice), structuredClone(splitGenericDevice)];
     app.deviceFacets = {
       split_gen_1: [
-        {
+        makeFacetControl({
           id: "4.2",
           kind: "select",
           name: "water-pump",
           title: "水泵档位",
           serviceName: "fish-tank",
-          unit: null,
-          scale: null,
           value: 0,
           options: [
             { value: 0, label: "Low" },
             { value: 1, label: "High" },
           ],
-          range: null,
-          isWritable: true,
-          writesByDefault: true,
-          isHighValue: true,
           target: { kind: "property", entityId: "miot:parent_generic:4", piid: 2 },
-        },
+        }),
       ],
     };
 
@@ -1308,25 +1110,20 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
       ],
     };
 
-    const hubCam: SmartDevice = {
+    const hubCam = makeCameraDevice({
       id: "cam_hub_1",
       name: "门外电池摄像机",
       roomId: "room_entry",
       roomName: "门口",
       model: "isa.camera.hlc8",
-      isOnline: true,
-      kind: {
-        kind: "camera",
-        entityId: "miot:cam_hub_1:2",
-        isOn: true,
-        nightShot: null,
-        availableNightShots: [],
-        motionDetectionEntityId: "miot:cam_hub_1:5",
-        isMotionDetectionOn: false,
-        streamEntityId: null,
-        supportsLiveView: false,
-      },
-    };
+      entityId: "miot:cam_hub_1:2",
+      motionDetectionEntityId: "miot:cam_hub_1:5",
+      isMotionDetectionOn: false,
+      streamEntityId: null,
+      snapshotPath: undefined,
+      supportsLiveView: false,
+      powerWritable: undefined,
+    });
 
     localStorage.setItem(
       "menumijia.windows.settings.v2",
@@ -1404,24 +1201,18 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
       ],
     };
 
-    const purifier: SmartDevice = {
+    const purifier = makeFanDevice({
       id: "purifier_retry",
       name: "书房净化器",
       roomId: "room_study",
       roomName: "书房",
       model: "zhimi.airpurifier.ma4",
-      isOnline: true,
-      kind: {
-        kind: "fan",
-        entityId: "miot:purifier_retry:2",
-        isOn: true,
-        percentage: 40,
-        presetMode: null,
-        availablePresetModes: [],
-        isOscillating: null,
-        swingWritable: false,
-      },
-    };
+      percentage: 40,
+      presetMode: null,
+      availablePresetModes: [],
+      isOscillating: null,
+      swingWritable: false,
+    });
 
     let failSetProps = false;
 
@@ -1466,22 +1257,15 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
     app.devices = [structuredClone(purifier)];
     app.deviceFacets = {
       purifier_retry: [
-        {
+        makeFacetControl({
           id: "3.1",
           kind: "toggle",
           name: "physical-controls-locked",
           title: "童锁",
           serviceName: "physical-controls-locked",
-          unit: null,
-          scale: null,
           value: false,
-          options: [],
-          range: null,
-          isWritable: true,
-          writesByDefault: true,
-          isHighValue: true,
           target: { kind: "property", entityId: "miot:purifier_retry:3", piid: 1 },
-        },
+        }),
       ],
     };
 

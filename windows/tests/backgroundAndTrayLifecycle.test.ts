@@ -18,8 +18,6 @@ import {
   disposeAppLifecycle,
   startTimerLoop,
   syncTimerLoopSchedule,
-  type LifecycleEventTarget,
-  type LifecycleScheduler,
   type ResumeRecoveryHost,
 } from "../src/ui/appLifecycle.js";
 import { saveSafetyGuardPrefs } from "../src/ui/safetySettingsView.js";
@@ -28,137 +26,10 @@ import { formatDynamicTraySummary } from "../src/ui/speechGuard.js";
 import { SENSOR_ALERT_KINDS, saveSensorAlertPolicy, type SensorAlertKind } from "../src/core/safetyAndHealth.js";
 import { CLOUD_REFRESH_HIDDEN_MS, CLOUD_REFRESH_VISIBLE_MS } from "../src/core/pollingPolicy.js";
 import { setLanguage } from "../src/core/i18n.js";
+import { FakeEventTarget, FakeLifecycleScheduler } from "./helpers/fixtures.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WINDOWS_DIR = resolve(TEST_DIR, "..");
-
-interface ScheduledTask {
-  readonly id: number;
-  readonly kind: "timeout" | "interval";
-  readonly handler: () => void;
-  readonly delayMs: number;
-  nextRunAtMs: number;
-  cancelled: boolean;
-}
-
-class FakeLifecycleScheduler implements LifecycleScheduler {
-  public currentMs: number;
-  public activeTimeoutCount = 0;
-  public activeIntervalCount = 0;
-  public totalIntervalsCreated = 0;
-  public totalIntervalsCleared = 0;
-  private nextId = 1;
-  private readonly tasks = new Map<number, ScheduledTask>();
-
-  constructor(initialMs = 10_000) {
-    this.currentMs = initialMs;
-  }
-
-  public readonly now = (): number => this.currentMs;
-
-  public readonly setTimeout = (handler: () => void, delayMs: number): number => {
-    const id = this.nextId++;
-    this.activeTimeoutCount += 1;
-    this.tasks.set(id, {
-      id,
-      kind: "timeout",
-      handler,
-      delayMs,
-      nextRunAtMs: this.currentMs + Math.max(0, delayMs),
-      cancelled: false,
-    });
-    return id;
-  };
-
-  public readonly clearTimeout = (handle: unknown): void => {
-    const task = this.tasks.get(handle as number);
-    if (!task || task.kind !== "timeout" || task.cancelled) return;
-    task.cancelled = true;
-    this.tasks.delete(task.id);
-    this.activeTimeoutCount -= 1;
-  };
-
-  public readonly setInterval = (handler: () => void, intervalMs: number): number => {
-    const id = this.nextId++;
-    this.activeIntervalCount += 1;
-    this.totalIntervalsCreated += 1;
-    this.tasks.set(id, {
-      id,
-      kind: "interval",
-      handler,
-      delayMs: Math.max(1, intervalMs),
-      nextRunAtMs: this.currentMs + Math.max(1, intervalMs),
-      cancelled: false,
-    });
-    return id;
-  };
-
-  public readonly clearInterval = (handle: unknown): void => {
-    const task = this.tasks.get(handle as number);
-    if (!task || task.kind !== "interval" || task.cancelled) return;
-    task.cancelled = true;
-    this.tasks.delete(task.id);
-    this.activeIntervalCount -= 1;
-    this.totalIntervalsCleared += 1;
-  };
-
-  public advanceBy(ms: number): void {
-    const targetMs = this.currentMs + ms;
-    while (true) {
-      let nextTask: ScheduledTask | null = null;
-      for (const task of this.tasks.values()) {
-        if (task.cancelled || task.nextRunAtMs > targetMs) continue;
-        if (!nextTask || task.nextRunAtMs < nextTask.nextRunAtMs || (task.nextRunAtMs === nextTask.nextRunAtMs && task.id < nextTask.id)) {
-          nextTask = task;
-        }
-      }
-      if (!nextTask) break;
-      this.currentMs = nextTask.nextRunAtMs;
-      if (nextTask.kind === "timeout") {
-        nextTask.cancelled = true;
-        this.tasks.delete(nextTask.id);
-        this.activeTimeoutCount -= 1;
-        nextTask.handler();
-      } else {
-        nextTask.nextRunAtMs += nextTask.delayMs;
-        nextTask.handler();
-      }
-    }
-    this.currentMs = targetMs;
-  }
-}
-
-class FakeEventTarget implements LifecycleEventTarget {
-  private readonly listeners = new Map<string, Set<(event: Event) => void>>();
-
-  public addEventListener(type: string, listener: (event: Event) => void): void {
-    let set = this.listeners.get(type);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(type, set);
-    }
-    set.add(listener);
-  }
-
-  public removeEventListener(type: string, listener: (event: Event) => void): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  public dispatch(type: string, event: Event = { type } as Event): void {
-    const set = this.listeners.get(type);
-    if (!set) return;
-    for (const listener of [...set]) {
-      listener(event);
-    }
-  }
-
-  public listenerCount(type?: string): number {
-    if (type !== undefined) return this.listeners.get(type)?.size ?? 0;
-    let total = 0;
-    for (const set of this.listeners.values()) total += set.size;
-    return total;
-  }
-}
 
 interface MockLifecycleHost extends ResumeRecoveryHost {
   settings: {

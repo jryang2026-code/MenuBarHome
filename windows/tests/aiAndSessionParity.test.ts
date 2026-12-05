@@ -3,7 +3,22 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  clickElement as click,
+  closeTestWindow,
+  deferred,
+  element,
+  installCssEscape,
+  mountTestWindow,
+  suppressDailyUpdateCheck,
+} from "./uiHarness.js";
+import {
+  makeClimateDevice,
+  makeLightDevice,
+  makeVacuumDevice,
+  type ClimateFixtureOptions,
+  type LightFixtureOptions,
+} from "./helpers/fixtures.js";
 import {
   IntentValidator,
 } from "../src/core/assistant.js";
@@ -25,122 +40,37 @@ import { assertMissing } from "./dom.js";
 
 let dom: Window;
 
-async function click(selector: string): Promise<void> {
-  element(selector).click();
-  await setImmediate();
-}
-
-function deferred<T = void>(): {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (reason?: unknown) => void;
-} {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function makeLight(overrides: {
-  id?: string;
-  name?: string;
-  roomId?: string;
-  roomName?: string;
-  isOnline?: boolean;
-  isOn?: boolean;
-  brightnessPercent?: number | null;
-  colorTempKelvin?: number | null;
-  availableEffects?: string[];
-  brightnessWritable?: boolean;
-  colorWritable?: boolean;
-} = {}): SmartDevice {
-  return {
-    id: overrides.id ?? "light.study",
-    name: overrides.name ?? "书房吸顶灯",
-    roomId: overrides.roomId ?? "room_study",
-    roomName: overrides.roomName ?? "书房",
+const makeLight = (overrides: LightFixtureOptions = {}): SmartDevice =>
+  makeLightDevice({
+    name: "书房吸顶灯",
     model: "yeelink.light.ceiling22",
-    isOnline: overrides.isOnline ?? true,
-    kind: {
-      kind: "light",
-      entityId: `light.${overrides.id ?? "study"}`,
-      isOn: overrides.isOn ?? true,
-      brightnessPercent: overrides.brightnessPercent !== undefined ? overrides.brightnessPercent : 80,
-      colorTempKelvin: overrides.colorTempKelvin !== undefined ? overrides.colorTempKelvin : 4200,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      currentEffect: null,
-      availableEffects: overrides.availableEffects ?? ["Day", "Night", "Reading"],
-      brightnessWritable: overrides.brightnessWritable ?? true,
-      colorWritable: overrides.colorWritable ?? true,
-    },
-  };
-}
+    entityId: `light.${overrides.id ?? "study"}`,
+    colorTempKelvin: 4200,
+    availableEffects: ["Day", "Night", "Reading"],
+    brightnessWritable: true,
+    colorWritable: true,
+    ...overrides,
+  });
 
-function makeClimate(overrides: {
-  id?: string;
-  name?: string;
-  roomId?: string;
-  roomName?: string;
-  isOn?: boolean;
-  hvacMode?: string;
-  availableModes?: readonly string[];
-} = {}): SmartDevice {
-  return {
-    id: overrides.id ?? "climate.bedroom",
-    name: overrides.name ?? "主卧空调",
-    roomId: overrides.roomId ?? "room_bedroom",
-    roomName: overrides.roomName ?? "主卧",
-    model: "xiaomi.aircondition.mc5",
-    isOnline: true,
-    kind: {
-      kind: "climate",
-      entityId: overrides.id ?? "climate.bedroom",
-      isOn: overrides.isOn ?? true,
-      hvacMode: overrides.hvacMode ?? "cool",
-      availableModes: overrides.availableModes ? [...overrides.availableModes] : ["off", "cool", "heat", "dry", "fan_only", "auto"],
-      targetTemperature: 25,
-      currentTemperature: 28,
-      minTemp: 16,
-      maxTemp: 30,
-      step: 1,
-      fanMode: "auto",
-      availableFanModes: ["auto", "low", "high"],
-    },
-  };
-}
+const makeClimate = (
+  overrides: Omit<ClimateFixtureOptions, "availableModes"> & { availableModes?: readonly string[] } = {},
+): SmartDevice => {
+  const { availableModes, ...rest } = overrides;
+  return makeClimateDevice({
+    entityId: overrides.id ?? "climate.bedroom",
+    availableModes: availableModes ? [...availableModes] : ["off", "cool", "heat", "dry", "fan_only", "auto"],
+    ...rest,
+  });
+};
 
-function makeVacuum(status: string): SmartDevice {
-  return {
-    id: "vacuum.main",
-    name: "扫拖机器人",
-    roomId: "room_living",
-    roomName: "客厅",
-    model: "roborock.vacuum.a15",
-    isOnline: true,
-    kind: {
-      kind: "vacuum",
-      entityId: "vacuum.main",
-      status,
-      battery: 92,
-      modeEntityId: null,
-      currentMode: null,
-      availableModes: [],
-    },
-  };
-}
+const makeVacuum = (status: string): SmartDevice =>
+  makeVacuumDevice({ entityId: "vacuum.main", status, battery: 92, currentMode: null, availableModes: [] });
 
 beforeEach(() => {
   dom = mountTestWindow();
   installCssEscape();
   setLanguage("zh-Hans");
-  localStorage.setItem(
-    "menumijia.windows.update.v1",
-    JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-  );
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {

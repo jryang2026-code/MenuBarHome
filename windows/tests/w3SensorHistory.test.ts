@@ -32,7 +32,6 @@ import {
   sharedSensorHistoryStore,
   startOfLocalDayMs,
   startOfLocalHourMs,
-  type StorageLike,
 } from "../src/core/sensorHistory.js";
 import { applyTemperatureUnit } from "../src/core/temperature.js";
 import { makeMiAccount } from "../src/core/miAccountsStore.js";
@@ -45,48 +44,10 @@ import {
   renderSensorHistorySection,
   resetSensorHistoryUiState,
 } from "../src/ui/sensorHistoryView.js";
+import { MemoryStorage as MapStorage, makeSensorDevice, type SensorFixtureOptions } from "./helpers/fixtures.js";
 
-class MapStorage implements StorageLike {
-  public readonly data = new Map<string, string>();
-  getItem(key: string): string | null {
-    return this.data.get(key) ?? null;
-  }
-  setItem(key: string, value: string): void {
-    this.data.set(key, value);
-  }
-  removeItem(key: string): void {
-    this.data.delete(key);
-  }
-}
-
-function makeSensor(
-  id: string,
-  overrides?: {
-    name?: string;
-    roomName?: string;
-    isOnline?: boolean;
-    temperature?: number | null;
-    humidity?: number | null;
-    battery?: number | null;
-    statusText?: string;
-  },
-): SmartDevice {
-  return {
-    id,
-    name: overrides?.name ?? "客厅温湿度计",
-    roomId: "room_living",
-    roomName: overrides?.roomName ?? "客厅",
-    model: "miaomiaoce.sensor_ht.t2",
-    isOnline: overrides?.isOnline ?? true,
-    kind: {
-      kind: "sensor",
-      temperature: overrides?.temperature !== undefined ? overrides.temperature : 24.5,
-      humidity: overrides?.humidity !== undefined ? overrides.humidity : 50,
-      battery: overrides?.battery !== undefined ? overrides.battery : 92,
-      ...(overrides?.statusText !== undefined ? { statusText: overrides.statusText } : {}),
-    },
-  };
-}
+const makeSensor = (id: string, overrides: SensorFixtureOptions = {}): SmartDevice =>
+  makeSensorDevice({ id, temperature: 24.5, humidity: 50, battery: 92, ...overrides });
 
 describe("SensorHistoryStore core bucketing, pruning & scope isolation", () => {
   it("sanitizes metrics with Number.isFinite and domain bounds", () => {
