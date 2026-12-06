@@ -124,7 +124,8 @@
       "anion",
       "uv",
       "target-humidity"
-    ]
+    ],
+    "coverServices": ["curtain", "window-opener", "airer", "clothes-airer", "garage-door"]
   },
   "manualControlPolicy": {
     "strictlyHighRisk": [
@@ -170,6 +171,36 @@
       "mute",
       "display",
       "screen"
+    ],
+    "lowRiskSubstrings": ["night-light", "child-lock", "physical-controls-locked", "auto-off"]
+  },
+  "switchedLight": {
+    "excludedModels": [
+      ".diffuser.", "kettle", "waterdispenser", "cooker", "fryer", "oven", "microwave",
+      "healthpot", "heater", "blanket", "bhf_light", "ptc", "steril", "germicid", "disinfect",
+      "mosquito", "inskil", "valve", "lock"
+    ],
+    "excludedNameSubstrings": [
+      "插座", "插排", "排插", "插线板", "延长线", "转换器", "插头", "转接", "拖板", "排苏", "power strip", "powerstrip",
+      "smart plug", "smartplug", "杀菌", "消毒", "紫外", "臭氧", "浴霸", "取暖", "电暖", "暖风", "暖气", "暖灯",
+      "暖炉", "加热", "发热", "电热", "热水", "保温", "烤", "红外", "热风", "烘干", "干衣", "灭蚊", "驱蚊", "诱蚊", "捕蚊",
+      "灭虫", "杀虫", "捕虫", "诱虫", "指示灯", "信号灯", "讯号灯", "警示灯", "警报灯", "车库", "门锁", "阀门", "水壶", "饮水",
+      "饭煲", "饭锅", "电锅", "炸锅", "烤箱", "微波", "养生壶", "晾衣", "晒衣", "卷门", "开窗", "摄像", "监控", "扫地", "路由",
+      "网关"
+    ],
+    "excludedAsciiWords": [
+      "plug", "plugs", "outlet", "outlets", "socket", "sockets", "uv", "uva", "uvb", "uvc",
+      "ultraviolet", "germicidal", "sterilizer", "steriliser", "sterilization", "sterilisation",
+      "disinfect", "disinfection", "ozone", "heat", "heater", "heating", "warmer", "warming",
+      "infrared", "ir", "ptc", "bath", "mosquito", "insect", "bug", "zapper", "indicator",
+      "garage", "lock", "valve", "kettle", "cooker", "oven", "fryer", "microwave", "camera",
+      "vacuum", "router", "gateway"
+    ],
+    "positiveNameSubstrings": ["灯", "照明"],
+    "positiveAsciiWords": [
+      "light", "lights", "lighting", "lamp", "lamps", "bulb", "bulbs", "downlight", "downlights",
+      "spotlight", "spotlights", "lightstrip", "lightstrips", "chandelier", "sconce", "lantern",
+      "pendant"
     ]
   },
   "overrides": [

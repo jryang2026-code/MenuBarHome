@@ -1228,36 +1228,25 @@ public enum DeviceKind: Equatable, Sendable {
         }
     }
 
-    public var isCover: Bool {
-        if case .cover = self { return true }
-        return false
-    }
-
-    public var isCamera: Bool {
-        if case .camera = self { return true }
-        return false
-    }
-
-    public var isGenericDevice: Bool {
-        if case .generic = self { return true }
-        return false
-    }
+    public var isCover: Bool { if case .cover = self { return true }; return false }
+    public var isCamera: Bool { if case .camera = self { return true }; return false }
+    public var isGenericDevice: Bool { if case .generic = self { return true }; return false }
 
     public var canTogglePower: Bool {
         switch self {
-        case .light(let spec): return spec.powerWritable
-        case .climate(let spec): return spec.powerWritable
-        case .fan(let spec): return spec.powerWritable
-        case .plug(let spec): return spec.powerWritable
-        case .camera(let spec): return spec.powerWritable
-        case .vacuum(let spec): return spec.actionsWritable
-        case .tv(let spec): return spec.powerWritable
-        case .speaker, .fridge, .sensor: return false
-        case .cover(let spec): return spec.canMove
-        case .appliance(let spec): return spec.powerPresent && spec.powerWritable
-        case .generic(let spec): return spec.powerControl != nil
-        case .humidifier(let spec): return spec.powerWritable
-        case .valve(let spec): return spec.canMove
+        case .light(let s): s.powerWritable
+        case .climate(let s): s.powerWritable
+        case .fan(let s): s.powerWritable
+        case .plug(let s): s.powerWritable
+        case .camera(let s): s.powerWritable
+        case .vacuum(let s): s.actionsWritable
+        case .tv(let s): s.powerWritable
+        case .speaker, .fridge, .sensor: false
+        case .cover(let s): s.canMove
+        case .appliance(let s): s.powerPresent && s.powerWritable
+        case .generic(let s): s.powerControl != nil
+        case .humidifier(let s): s.powerWritable
+        case .valve(let s): s.canMove
         }
     }
 
@@ -1438,50 +1427,27 @@ public struct SmartDevice: Identifiable, Equatable, Sendable {
     func applyingConfirmedPower(from requested: SmartDevice) -> SmartDevice {
         var next = self
         switch (next.kind, requested.kind) {
-        case (.light(var spec), .light(let want)):
-            spec.isOn = want.isOn
-            next.kind = .light(spec)
-        case (.climate(var spec), .climate(let want)):
-            spec.isOn = want.isOn
-            spec.hvacMode = want.hvacMode
-            next.kind = .climate(spec)
-        case (.fan(var spec), .fan(let want)):
-            spec.isOn = want.isOn
-            next.kind = .fan(spec)
-        case (.plug(var spec), .plug(let want)):
-            spec.isOn = want.isOn
-            next.kind = .plug(spec)
-        case (.camera(var spec), .camera(let want)):
-            spec.isOn = want.isOn
-            next.kind = .camera(spec)
-        case (.vacuum(var spec), .vacuum(let want)):
-            spec.status = want.status
-            next.kind = .vacuum(spec)
+        case (.light(var spec), .light(let want)): spec.isOn = want.isOn; next.kind = .light(spec)
+        case (.climate(var spec), .climate(let want)): spec.isOn = want.isOn; spec.hvacMode = want.hvacMode; next.kind = .climate(spec)
+        case (.fan(var spec), .fan(let want)): spec.isOn = want.isOn; next.kind = .fan(spec)
+        case (.plug(var spec), .plug(let want)): spec.isOn = want.isOn; next.kind = .plug(spec)
+        case (.camera(var spec), .camera(let want)): spec.isOn = want.isOn; next.kind = .camera(spec)
+        case (.vacuum(var spec), .vacuum(let want)): spec.status = want.status; next.kind = .vacuum(spec)
         case (.cover(var spec), .cover(let want)):
             spec.positionPercent = want.positionPercent
             spec.reportedPositionPercent = want.reportedPositionPercent
             spec.motion = want.motion
             spec.motionIsInferred = want.motionIsInferred
             next.kind = .cover(spec)
-        case (.tv(var spec), .tv(let want)):
-            spec.state = want.state
-            next.kind = .tv(spec)
-        case (.appliance(var spec), .appliance(let want)):
-            spec.isOn = want.isOn
-            next.kind = .appliance(spec)
+        case (.tv(var spec), .tv(let want)): spec.state = want.state; next.kind = .tv(spec)
+        case (.appliance(var spec), .appliance(let want)): spec.isOn = want.isOn; next.kind = .appliance(spec)
         case (.generic(var spec), .generic(let want)):
             spec.isOn = want.isOn
             spec.powerControl?.value = .bool(want.isOn)
             next.kind = .generic(spec)
-        case (.humidifier(var spec), .humidifier(let want)):
-            spec.isOn = want.isOn
-            next.kind = .humidifier(spec)
-        case (.valve(var spec), .valve(let want)):
-            spec.isOpen = want.isOpen
-            spec.motion = want.motion
-            next.kind = .valve(spec)
-        default:
-            return requested
+        case (.humidifier(var spec), .humidifier(let want)): spec.isOn = want.isOn; next.kind = .humidifier(spec)
+        case (.valve(var spec), .valve(let want)): spec.isOpen = want.isOpen; spec.motion = want.motion; next.kind = .valve(spec)
+        default: return requested
         }
         return next
     }
@@ -1540,59 +1506,39 @@ public struct SmartDevice: Identifiable, Equatable, Sendable {
     /// Offline devices or devices without a live reading are excluded.
     public var environmentReading: EnvironmentReading? {
         guard isOnline else { return nil }
-        switch kind {
-        case .sensor(let s):
-            guard s.temperature != nil || s.humidity != nil else { return nil }
-            let stripped = name.replacingOccurrences(of: "温湿度计", with: "")
-                .trimmingCharacters(in: .whitespaces)
+        func reading(
+            label rawLabel: String = name,
+            temperature: Double? = nil,
+            humidity: Double? = nil,
+            battery: Int? = nil
+        ) -> EnvironmentReading? {
+            guard temperature != nil || humidity != nil else { return nil }
+            let trimmed = rawLabel.trimmingCharacters(in: .whitespaces)
             return EnvironmentReading(
                 id: id,
-                label: stripped.isEmpty ? roomName : stripped,
+                label: trimmed.isEmpty ? roomName : trimmed,
                 roomName: roomName,
+                temperature: temperature,
+                humidity: humidity,
+                battery: battery
+            )
+        }
+        switch kind {
+        case .sensor(let s):
+            return reading(
+                label: name.replacingOccurrences(of: "温湿度计", with: ""),
                 temperature: s.temperature,
                 humidity: s.humidity,
                 battery: s.battery
             )
         case .fan(let f):
-            guard f.temperature != nil || f.humidity != nil else { return nil }
-            let trimmed = name.trimmingCharacters(in: .whitespaces)
-            return EnvironmentReading(
-                id: id,
-                label: trimmed.isEmpty ? roomName : trimmed,
-                roomName: roomName,
-                temperature: f.temperature,
-                humidity: f.humidity
-            )
+            return reading(temperature: f.temperature, humidity: f.humidity)
         case .climate(let c):
-            guard let temp = c.currentTemperature else { return nil }
-            let trimmed = name.trimmingCharacters(in: .whitespaces)
-            return EnvironmentReading(
-                id: id,
-                label: trimmed.isEmpty ? roomName : trimmed,
-                roomName: roomName,
-                temperature: temp,
-                humidity: nil
-            )
-        case .appliance(let a):
-            guard a.roomReading, a.currentTemperature != nil || a.currentHumidity != nil else { return nil }
-            let trimmed = name.trimmingCharacters(in: .whitespaces)
-            return EnvironmentReading(
-                id: id,
-                label: trimmed.isEmpty ? roomName : trimmed,
-                roomName: roomName,
-                temperature: a.currentTemperature,
-                humidity: a.currentHumidity
-            )
+            return reading(temperature: c.currentTemperature)
+        case .appliance(let a) where a.roomReading:
+            return reading(temperature: a.currentTemperature, humidity: a.currentHumidity)
         case .humidifier(let h):
-            guard let humidity = h.currentHumidity else { return nil }
-            let trimmed = name.trimmingCharacters(in: .whitespaces)
-            return EnvironmentReading(
-                id: id,
-                label: trimmed.isEmpty ? roomName : trimmed,
-                roomName: roomName,
-                temperature: nil,
-                humidity: humidity
-            )
+            return reading(humidity: h.currentHumidity)
         default:
             return nil
         }

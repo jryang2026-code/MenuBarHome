@@ -41,40 +41,37 @@ import {
   saveRoomOrderEditor,
 } from "../src/ui/roomOrderEditor.js";
 
-function makeLight(
+import {
+  makeCoverDevice,
+  makeFanDevice,
+  makeLightDevice,
+  makeVacuumDevice,
+} from "./helpers/fixtures.js";
+
+const makeLight = (
   id: string,
   name: string,
   roomId: string,
   roomName: string,
   overrides: Partial<SmartDevice> & { isOn?: boolean; brightnessPercent?: number; brightnessWritable?: boolean } = {},
-): SmartDevice {
-  const { isOn = true, brightnessPercent = 72, brightnessWritable = true, ...rest } = overrides;
-  return {
+): SmartDevice =>
+  makeLightDevice({
     id,
     name,
     roomId,
     roomName,
     model: "yeelink.light.ceiling22",
-    isOnline: true,
-    kind: {
-      kind: "light",
-      entityId: `miot:${id}:2`,
-      isOn,
-      brightnessPercent,
-      colorTempKelvin: 4200,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      availableEffects: ["Reading", "Night"],
-      currentEffect: null,
-      powerWritable: true,
-      brightnessWritable,
-      colorWritable: true,
-    },
-    ...rest,
-  };
-}
+    entityId: `miot:${id}:2`,
+    brightnessPercent: 72,
+    colorTempKelvin: 4200,
+    availableEffects: ["Reading", "Night"],
+    powerWritable: true,
+    brightnessWritable: true,
+    colorWritable: true,
+    ...overrides,
+  });
 
-function makeCover(
+const makeCover = (
   id: string,
   name: string,
   roomId: string,
@@ -82,73 +79,13 @@ function makeCover(
   positionPercent = 40,
   subtype: "curtain" | "clothes-airer" | "garage-door" = "curtain",
   positionWritable = true,
-): SmartDevice {
-  return {
-    id,
-    name,
-    roomId,
-    roomName,
-    model: "lumi.curtain.v1",
-    isOnline: true,
-    kind: {
-      kind: "cover",
-      entityId: `miot:${id}:2`,
-      subtype,
-      positionPercent,
-      positionWritable,
-      motion: "stopped",
-      openDescription: "Open",
-      closeDescription: "Close",
-      pauseDescription: "Pause",
-      batteryPercent: 88,
-      faultText: null,
-    },
-  };
-}
+): SmartDevice => makeCoverDevice({ id, name, roomId, roomName, positionPercent, subtype, positionWritable });
 
-function makeFan(id: string, name: string, roomId: string, roomName: string, percentage = 55): SmartDevice {
-  return {
-    id,
-    name,
-    roomId,
-    roomName,
-    model: "zhimi.fan.za5",
-    isOnline: true,
-    kind: {
-      kind: "fan",
-      entityId: `miot:${id}:2`,
-      isOn: true,
-      percentage,
-      presetMode: "Level 2",
-      availablePresetModes: ["Level 1", "Level 2", "Level 3"],
-      isOscillating: false,
-      powerWritable: true,
-      speedWritable: true,
-      swingWritable: true,
-    },
-  };
-}
+const makeFan = (id: string, name: string, roomId: string, roomName: string, percentage = 55): SmartDevice =>
+  makeFanDevice({ id, name, roomId, roomName, percentage, powerWritable: true, speedWritable: true, swingWritable: true });
 
-function makeVacuum(id: string, name: string, roomId: string, roomName: string): SmartDevice {
-  return {
-    id,
-    name,
-    roomId,
-    roomName,
-    model: "roborock.vacuum.a15",
-    isOnline: true,
-    kind: {
-      kind: "vacuum",
-      entityId: `miot:${id}:2`,
-      status: "docked",
-      battery: 95,
-      modeEntityId: null,
-      currentMode: "Balanced",
-      availableModes: ["Silent", "Balanced", "Turbo"],
-      actionsWritable: true,
-    },
-  };
-}
+const makeVacuum = (id: string, name: string, roomId: string, roomName: string): SmartDevice =>
+  makeVacuumDevice({ id, name, roomId, roomName, actionsWritable: true });
 
 describe("Wave 2 A14: RoomOrderDraft, Favorites, Hidden Devices, 4-Step Sizes & Inline Sliders", () => {
   describe("pure RoomOrderDraft & panelPrefs helpers", () => {

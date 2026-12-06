@@ -48,11 +48,6 @@ public struct AssistantEndpoint: Equatable, Sendable {
         return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
-    /// `domain` itself or one of its subdomains: `api.openrouter.ai` matches `openrouter.ai`, `openrouter.ai.evil.com` does not.
-    public func hostMatches(domain: String) -> Bool {
-        host == domain || host.hasSuffix("." + domain)
-    }
-
     /// Traffic never leaves this computer.
     public var isLoopback: Bool {
         if host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" {

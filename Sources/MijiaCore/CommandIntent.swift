@@ -96,61 +96,34 @@ public struct AssistantExecutionReceipt: Equatable, Sendable {
 // MARK: - Device Category Used by Both Resolvers
 
 extension SmartDevice {
-    private static let switchedLightExcludedModels: [String] = [
-        ".diffuser.", "kettle", "waterdispenser", "cooker", "fryer", "oven",
-        "microwave", "healthpot", "heater", "blanket", "bhf_light", "ptc",
-        "steril", "germicid", "disinfect", "mosquito", "inskil", "valve", "lock",
-    ]
-
-    private static let switchedLightExcludedSubstrings: [String] = [
-        "插座", "插排", "排插", "插线板", "延长线", "转换器", "插头", "转接", "拖板", "排苏",
-        "power strip", "powerstrip", "smart plug", "smartplug",
-        "杀菌", "消毒", "紫外", "臭氧", "浴霸", "取暖", "电暖", "暖风", "暖气", "暖灯", "暖炉",
-        "加热", "发热", "电热", "热水", "保温", "烤", "红外", "热风", "烘干", "干衣",
-        "灭蚊", "驱蚊", "诱蚊", "捕蚊", "灭虫", "杀虫", "捕虫", "诱虫",
-        "指示灯", "信号灯", "讯号灯", "警示灯", "警报灯",
-        "车库", "门锁", "阀门", "水壶", "饮水", "饭煲", "饭锅", "电锅", "炸锅", "烤箱", "微波", "养生壶",
-        "晾衣", "晒衣", "卷门", "开窗", "摄像", "监控", "扫地", "路由", "网关",
-    ]
-
-    private static let switchedLightExcludedAsciiWords: Set<String> = [
-        "plug", "plugs", "outlet", "outlets", "socket", "sockets",
-        "uv", "uva", "uvb", "uvc", "ultraviolet", "germicidal", "sterilizer", "steriliser", "sterilization", "sterilisation",
-        "disinfect", "disinfection", "ozone",
-        "heat", "heater", "heating", "warmer", "warming", "infrared", "ir", "ptc", "bath",
-        "mosquito", "insect", "bug", "zapper", "indicator",
-        "garage", "lock", "valve", "kettle", "cooker", "oven", "fryer", "microwave",
-        "camera", "vacuum", "router", "gateway",
-    ]
-
-    private static let switchedLightPositiveAsciiWords: Set<String> = [
-        "light", "lights", "lighting", "lamp", "lamps", "bulb", "bulbs",
-        "downlight", "downlights", "spotlight", "spotlights", "lightstrip", "lightstrips",
-        "chandelier", "sconce", "lantern", "pendant",
-    ]
+    private static let switchedLightExcludedAsciiWords: Set<String> =
+        Set(DeviceProfiles.current.switchedLight.excludedAsciiWords)
+    private static let switchedLightPositiveAsciiWords: Set<String> =
+        Set(DeviceProfiles.current.switchedLight.positiveAsciiWords)
 
     /// True when a writable wall-switch or relay `.plug` card represents a room light rather than a hazardous load.
+    /// Keyword tables live in `Shared/deviceProfiles.json` (`switchedLight`), shared with Windows `deviceCategory.ts`.
     public var isSwitchedLight: Bool {
         guard case .plug(let spec) = kind,
               spec.powerWritable,
               !spec.switchEntityId.hasPrefix("button.") else {
             return false
         }
+        let rules = DeviceProfiles.current.switchedLight
         let lowerModel = model.lowercased()
-        if Self.switchedLightExcludedModels.contains(where: { lowerModel.contains($0) }) {
+        if rules.excludedModels.contains(where: { lowerModel.contains($0) }) {
             return false
         }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerName = LocalIntentParser.toSimplifiedChinese(trimmed).lowercased()
         let asciiWords = Set(lowerName.split { !($0.isASCII && $0.isLetter) }.map(String.init))
-        if Self.switchedLightExcludedSubstrings.contains(where: { lowerName.contains($0) }) {
+        if rules.excludedNameSubstrings.contains(where: { lowerName.contains($0) }) {
             return false
         }
         if !asciiWords.isDisjoint(with: Self.switchedLightExcludedAsciiWords) {
             return false
         }
-        return lowerName.contains("灯")
-            || lowerName.contains("照明")
+        return rules.positiveNameSubstrings.contains(where: { lowerName.contains($0) })
             || !asciiWords.isDisjoint(with: Self.switchedLightPositiveAsciiWords)
     }
 }

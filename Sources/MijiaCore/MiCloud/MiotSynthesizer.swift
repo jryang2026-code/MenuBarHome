@@ -1494,16 +1494,23 @@ public enum MiotSynthesizer {
         return false
     }
 
+    private static let powerScaleRules: [(token: String, scale: Double, regex: NSRegularExpression)] = [
+        ("0.001", 0.001, try! NSRegularExpression(pattern: #"(?<![0-9.])0\.001(?:watt|w)(?![a-z])"#)),
+        ("0.01", 0.01, try! NSRegularExpression(pattern: #"(?<![0-9.])0\.01(?:watt|w)(?![a-z])"#)),
+        ("0.1", 0.1, try! NSRegularExpression(pattern: #"(?<![0-9.])0\.1(?:watt|w)(?![a-z])"#)),
+    ]
+
     /// Some released specs declare watt but document centiwatts in the comment (#129).
     /// Only explicit metadata changes the scale; magnitude and range-step never do.
     static func powerScale(for property: MiotProperty) -> Double? {
         let unit = (property.unit ?? "").lowercased().replacingOccurrences(of: " ", with: "")
         let comment = (property.comment ?? "").lowercased()
             .replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: " ", with: "")
-        for (token, scale) in [("0.001", 0.001), ("0.01", 0.01), ("0.1", 0.1)] {
-            let pattern = "(?<![0-9.])" + NSRegularExpression.escapedPattern(for: token) + "(?:watt|w)(?![a-z])"
-            if comment.range(of: pattern, options: .regularExpression) != nil || unit == token + "w" || unit == token + "watt" {
-                return scale
+        let commentRange = NSRange(location: 0, length: (comment as NSString).length)
+        for rule in powerScaleRules {
+            if unit == rule.token + "w" || unit == rule.token + "watt"
+                || (commentRange.length > 0 && rule.regex.firstMatch(in: comment, range: commentRange) != nil) {
+                return rule.scale
             }
         }
         switch unit {

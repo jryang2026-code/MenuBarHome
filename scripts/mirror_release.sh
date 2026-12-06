@@ -343,10 +343,26 @@ else
     exit 1
 fi
 
-uploaded=0
-skipped=0
+# Upload installers, checksums, and SBOMs before signed update manifests/signatures so a mirror
+# whose time budget runs low mid-sync never advertises a signed manifest whose DMG/EXE/MSI has not
+# landed yet.
+ordered_assets=()
+deferred_manifests=()
 for asset in "$asset_dir"/*; do
     [ -f "$asset" ] || continue
+    case "$(basename "$asset")" in
+        *.update.json|*.ed25519.sig) deferred_manifests+=("$asset") ;;
+        *) ordered_assets+=("$asset") ;;
+    esac
+done
+if [ "${#deferred_manifests[@]}" -gt 0 ]; then
+    ordered_assets+=("${deferred_manifests[@]}")
+fi
+
+uploaded=0
+skipped=0
+for asset in "${ordered_assets[@]:-}"; do
+    [ -n "$asset" ] && [ -f "$asset" ] || continue
     name="$(basename "$asset")"
     if [ "$(remaining)" -le 0 ]; then
         note "${target} 时间预算（${budget_seconds}s）用尽，剩余附件未同步；下次发布或手动重跑会补齐"

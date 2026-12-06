@@ -2,7 +2,7 @@
 #
 # 自有 tap 安装：brew install --cask jryang2026-code/tap/menubarhome
 # 本文件由 packaging/homebrew/update_cask.sh 从 packaging/homebrew/menubarhome.rb.tmpl 生成：
-# 版本号、URL、SHA-256 全部从「已发布的 vX.Y.Z」推导（脚本只接受 fixed 仓库 + X.Y.Z tag），
+# 版本号、单架构 URL（arm64 / x86_64）、SHA-256 全部从「已发布的 vX.Y.Z」推导（脚本只接受 fixed 仓库 + X.Y.Z tag），
 # 发版后由 .github/workflows/homebrew-tap.yml 同步到 jryang2026-code/homebrew-tap。
 # 手改生成结果会被 update_cask.sh --check 判成漂移；要改内容请改模板再重新生成。
 #
@@ -11,9 +11,16 @@
 # 也不使用 --no-quarantine：不替用户关掉隔离属性。公证完成后再考虑提交官方 homebrew/cask。
 cask "menubarhome" do
   version "@VERSION@"
-  sha256 "@SHA256@"
 
-  url "https://github.com/jryang2026-code/MenuBarHome/releases/download/v#{version}/MenuBarHome-#{version}.dmg"
+  on_arm do
+    sha256 "@SHA256_ARM64@"
+    url "https://github.com/jryang2026-code/MenuBarHome/releases/download/v#{version}/MenuBarHome-#{version}-arm64.dmg"
+  end
+  on_intel do
+    sha256 "@SHA256_INTEL@"
+    url "https://github.com/jryang2026-code/MenuBarHome/releases/download/v#{version}/MenuBarHome-#{version}-x86_64.dmg"
+  end
+
   name "MenuBarHome"
   desc "Menu bar control center for Mijia and Home Assistant devices"
   homepage "https://github.com/jryang2026-code/MenuBarHome"

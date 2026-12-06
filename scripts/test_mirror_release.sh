@@ -176,6 +176,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             state["fail_uploads"] = True
             self._reply(204)
             return
+        if path.endswith("/__reset_uploads"):
+            state["fail_uploads"] = False
+            self._reply(204)
+            return
         # Gitee takes the token in a form field (or a multipart part), GitCode in the query.
         token_given = "access_token" in query or b"access_token" in raw
         if not token_given:
@@ -346,6 +350,30 @@ GITCODE_TOKEN="t" GITCODE_MIRROR_REPO="owner/repo" bash "$SCRIPT" gitcode v9.0.0
     > "$work/inject.log" 2>&1
 check "含换行的 curl -K 字段被拒绝" grep -q '上传 evil 失败' "$work/inject.log"
 check "注入的换行没有产生额外上传" test "$(count_in "$work/requests.log" 'PUT /upload/v9.0.0/')" = "0"
+
+# 13. Single-arch DMGs and companion macOS update manifest/sig sync with installers uploaded before manifests.
+curl -sS -o /dev/null -X POST "${MIRROR_API_BASE}/__reset_uploads" 2>/dev/null || true
+mkdir -p "$work/arch-assets"
+for fname in \
+    "MenuBarHome-1.6.0.dmg" \
+    "MenuBarHome-1.6.0-arm64.dmg" \
+    "MenuBarHome-1.6.0-x86_64.dmg" \
+    "MenuBarHome-1.6.0.update.json" \
+    "MenuBarHome-1.6.0.update.json.ed25519.sig" \
+    "MenuBarHome-1.6.0-macos.update.json" \
+    "MenuBarHome-1.6.0-macos.update.json.ed25519.sig"
+do
+    printf 'ninebytes' > "$work/arch-assets/$fname"
+done
+rm -f "$work/requests.log"
+GITCODE_TOKEN="t" GITCODE_MIRROR_REPO="owner/repo" bash "$SCRIPT" gitcode v1.6.0 1.6.0 "$work/arch-assets" \
+    > "$work/arch.log" 2>&1
+check "单架构 DMG 与双更新清单全部上传成功" test "$?" = "0"
+check "全部 7 个单架构/通用与清单附件均 PUT 完成" test "$(count_in "$work/requests.log" 'PUT /upload/v1.6.0/')" = "7"
+last_put="$(grep '^PUT /upload/v1.6.0/' "$work/requests.log" | tail -n 1)"
+first_manifest_line="$(grep -n '^PUT /upload/v1.6.0/.*update\.json' "$work/requests.log" | head -n 1 | cut -d: -f1)"
+last_dmg_line="$(grep -n '^PUT /upload/v1.6.0/.*\.dmg$' "$work/requests.log" | tail -n 1 | cut -d: -f1)"
+check "所有 DMG 安装包先于更新清单与签名上传" test "${last_dmg_line:-999}" -lt "${first_manifest_line:-0}"
 
 if [ "$failures" -gt 0 ]; then
     echo "❌ 镜像自检未通过：${failures} 项" >&2

@@ -231,16 +231,20 @@ extension HomeStore {
         at now: Date,
         continuousNow: ContinuousClock.Instant = .now
     ) {
-        for (key, entry) in optimisticFieldLocks
-        where key.deviceId == deviceId && !isOptimisticEntryActive(entry, at: now, continuousNow: continuousNow) {
-            optimisticFieldLocks.removeValue(forKey: key)
+        if !optimisticFieldLocks.isEmpty {
+            for (key, entry) in optimisticFieldLocks
+            where key.deviceId == deviceId && !isOptimisticEntryActive(entry, at: now, continuousNow: continuousNow) {
+                optimisticFieldLocks.removeValue(forKey: key)
+            }
         }
-        let prefix = "\(deviceId).facet."
-        for (key, entry) in optimisticFacetLocks
-        where key.hasPrefix(prefix) && !isOptimisticEntryActive(entry, at: now, continuousNow: continuousNow) {
-            optimisticFacetLocks.removeValue(forKey: key)
+        if !optimisticFacetLocks.isEmpty {
+            let prefix = "\(deviceId).facet."
+            for (key, entry) in optimisticFacetLocks
+            where key.hasPrefix(prefix) && !isOptimisticEntryActive(entry, at: now, continuousNow: continuousNow) {
+                optimisticFacetLocks.removeValue(forKey: key)
+            }
         }
-        if optimisticFieldLocks[.field(deviceId, .coverPosition)] == nil {
+        if !coverCommandOrigins.isEmpty, optimisticFieldLocks[.field(deviceId, .coverPosition)] == nil {
             coverCommandOrigins.removeValue(forKey: deviceId)
         }
     }
@@ -251,6 +255,7 @@ extension HomeStore {
         at now: Date,
         continuousNow: ContinuousClock.Instant = .now
     ) -> Set<OptimisticField> {
+        guard !optimisticFieldLocks.isEmpty else { return [] }
         var fields: Set<OptimisticField> = []
         for (key, entry) in optimisticFieldLocks
         where key.deviceId == deviceId && isOptimisticEntryActive(entry, at: now, continuousNow: continuousNow) {
@@ -267,6 +272,7 @@ extension HomeStore {
         at now: Date,
         continuousNow: ContinuousClock.Instant = .now
     ) -> Set<String> {
+        guard !optimisticFacetLocks.isEmpty else { return [] }
         let prefix = "\(deviceId).facet."
         var controlIds: Set<String> = []
         for (key, entry) in optimisticFacetLocks
@@ -851,12 +857,13 @@ extension HomeStore {
         from previous: SmartDevice,
         to updated: SmartDevice?,
         lock: Duration?,
-        preserveManualDebounces: Bool = false
+        preserveManualDebounces: Bool = false,
+        additionalFields: Set<OptimisticField> = []
     ) -> OptimisticWrite {
         guard let updated, let idx = devices.firstIndex(where: { $0.id == previous.id && $0.isOnline }) else {
             return OptimisticWrite(deviceId: previous.id, previous: previous, revision: nil, isShown: false)
         }
-        let rawChanged = OptimisticField.changedFields(from: previous, to: updated)
+        let rawChanged = OptimisticField.changedFields(from: previous, to: updated).union(additionalFields)
         var changed = rawChanged
         if lock != nil && changed.isEmpty {
             let defaults = OptimisticField.primaryPowerFields(for: updated.kind)
@@ -1062,6 +1069,34 @@ extension HomeStore {
         guard !rejectWritesBlockedByMiSession() else { return nil }
         guard !rejectControlWhileLocked() else { return nil }
         return device
+    }
+
+    /// Convenience overload that derives `updated` from `mutate` instead of repeating the mutation twice.
+    func commitManualWrite(
+        from previous: SmartDevice,
+        command: DeviceCommand,
+        lock: Duration?,
+        debounceKey: String? = nil,
+        priorCoverOrigin: Int? = nil,
+        coverDrag: CoverDragPlan? = nil,
+        powersOffDevice: Bool = false,
+        habitIntents: [DeviceIntent] = [],
+        mutate: @escaping @Sendable (inout SmartDevice) -> Void
+    ) {
+        var updated = previous
+        mutate(&updated)
+        commitManualWrite(
+            from: previous,
+            to: updated,
+            command: command,
+            lock: lock,
+            debounceKey: debounceKey,
+            priorCoverOrigin: priorCoverOrigin,
+            coverDrag: coverDrag,
+            powersOffDevice: powersOffDevice,
+            habitIntents: habitIntents,
+            mutate: mutate
+        )
     }
 
     /// Show a card change immediately. Slider writes share one pending slot per field.

@@ -246,10 +246,13 @@ describe("MIoT facet engine (shared fixture)", () => {
     }
   });
 
-  it("ships the same deviceProfiles.json as macOS", () => {
-    const windows = readFileSync(resolve(process.cwd(), "src/core/miCloud/deviceProfiles.json"));
-    const macos = readFileSync(resolve(fixtures, "..", "..", "Sources/MijiaCore/Resources/deviceProfiles.json"));
-    assert.ok(windows.equals(macos));
+  it("ships Shared/deviceProfiles.json and Shared/fallbackSpecs.json byte-identical to macOS", () => {
+    const sharedProfiles = readFileSync(resolve(fixtures, "..", "..", "Shared/deviceProfiles.json"));
+    const macosProfiles = readFileSync(resolve(fixtures, "..", "..", "Sources/MijiaCore/Resources/deviceProfiles.json"));
+    assert.ok(sharedProfiles.equals(macosProfiles));
+    const sharedFallback = readFileSync(resolve(fixtures, "..", "..", "Shared/fallbackSpecs.json"));
+    const macosFallback = readFileSync(resolve(fixtures, "..", "..", "Sources/MijiaCore/Resources/fallbackSpecs.json"));
+    assert.ok(sharedFallback.equals(macosFallback));
   });
 
   it("synthesizes parameterized pet-food-out FeedAction with portions, fedToday, deduplication, and write-lock exemption (#7)", () => {

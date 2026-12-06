@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  closeTestWindow,
+  element,
+  flushAsync,
+  installCssEscape,
+  mountTestWindow,
+  suppressDailyUpdateCheck,
+} from "./uiHarness.js";
+import {
+  TEST_MI_SSECURITY as TEST_SSECURITY,
+  decryptMiPayload as decryptMiRequestData,
+  jsonHttpResponse as jsonResponse,
+  makeFacetControl,
+  makeMiSession,
+} from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { switchSource } from "../src/ui/sourceSwitch.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
@@ -17,54 +30,24 @@ import {
   MiCloudError,
   MiotCommandMapper,
   MiotSynthesizer,
-  type HttpResponse,
   type MiSession,
   type MiotDeviceSpec,
 } from "../src/core/miCloudClient.js";
 import { facetControls } from "../src/core/miCloud/facets.js";
 import { facetValue } from "../src/core/miotFacetText.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import { joinsAllOffByDefault, type ApplianceSpec, type FacetControl, type SmartDevice } from "../src/core/models.js";
 import { CredentialVault, serializeMiSession } from "../src/core/secureStore.js";
 
 let dom: Window;
 
-async function flushAsync(): Promise<void> {
-  await setImmediate();
-  await setImmediate();
-  await setImmediate();
-}
-
-const TEST_SSECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
-const TEST_SESSION: MiSession = {
-  userId: "10086",
-  cUserId: "c10086",
-  ssecurity: TEST_SSECURITY,
-  serviceToken: "tok-test",
-  passToken: "",
-  region: "cn",
-};
-
-const jsonResponse = (payload: unknown, status = 200): HttpResponse => ({
-  status,
-  headers: {},
-  body: JSON.stringify(payload),
-});
-
-function decryptMiRequestData(body: string): Record<string, unknown> {
-  const params = new URLSearchParams(body);
-  const nonce = params.get("_nonce") ?? "";
-  const encrypted = params.get("data") ?? "";
-  const signed = MiCloudCrypto.signedNonce(TEST_SSECURITY, nonce);
-  return JSON.parse(MiCloudCrypto.decryptResponse(encrypted, signed)) as Record<string, unknown>;
-}
+const TEST_SESSION: MiSession = makeMiSession({ userId: "10086", cUserId: "c10086", serviceToken: "tok-test" });
 
 beforeEach(() => {
   dom = mountTestWindow({ stubInterval: true });
   installCssEscape();
   resetMoreSettingsState();
   setLanguage("zh-Hans");
-  localStorage.setItem("menumijia.windows.update.v1", JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }));
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {
@@ -76,18 +59,30 @@ afterEach(async () => {
 describe("Release audit fixes — Core & MIoT parity", () => {
   it("F38: renderMoreSettings preserves exact decimal range step (0.05 / 0.01) instead of rounding to 1 decimal", () => {
     const controls: FacetControl[] = [
-      {
-        id: "2.1", kind: "slider", name: "water-level", title: "水位微调", serviceName: "fish-tank",
-        unit: null, scale: null, value: 0.25, options: [], range: { min: 0, max: 1, step: 0.05 },
-        isWritable: true, writesByDefault: true, isHighValue: true,
+      makeFacetControl({
+        id: "2.1",
+        kind: "slider",
+        name: "water-level",
+        title: "水位微调",
+        serviceName: "fish-tank",
+        value: 0.25,
+        range: { min: 0, max: 1, step: 0.05 },
+        writesByDefault: true,
+        isHighValue: true,
         target: { kind: "property", entityId: "miot:dev1:2", piid: 1 },
-      },
-      {
-        id: "2.2", kind: "slider", name: "gain", title: "精细增益", serviceName: "fish-tank",
-        unit: null, scale: null, value: 0.03, options: [], range: { min: 0, max: 0.5, step: 0.01 },
-        isWritable: true, writesByDefault: true, isHighValue: true,
+      }),
+      makeFacetControl({
+        id: "2.2",
+        kind: "slider",
+        name: "gain",
+        title: "精细增益",
+        serviceName: "fish-tank",
+        value: 0.03,
+        range: { min: 0, max: 0.5, step: 0.01 },
+        writesByDefault: true,
+        isHighValue: true,
         target: { kind: "property", entityId: "miot:dev1:2", piid: 2 },
-      },
+      }),
     ];
     toggleMoreSettingsExpanded("dev1");
     const html = renderMoreSettings({

@@ -11,162 +11,122 @@ import { IntentValidator } from "../src/core/assistant/intent.js";
 import { type ManualControlRules } from "../src/core/miCloud/facets.js";
 import type { FacetControl, SmartDevice } from "../src/core/models.js";
 import { markSwitchAsLight, setSwitchLightMarkStorage } from "../src/core/switchLightMarks.js";
+import {
+  makeApplianceDevice,
+  makeClimateDevice,
+  makeCoverDevice,
+  makeDevice,
+  makeFacetControl,
+  makeGenericDevice,
+  makePlugDevice,
+} from "./helpers/fixtures.js";
 
 /**
  * The Windows 更多设置 confirmation table, one row per macOS branch:
  * `MijiaCore.ManualControlPolicy.facetRequiresConfirmation` (`Sources/MijiaCore/ManualControlPolicy.swift`)
  * is the reference. Rows that Swift tests already pin name that test.
  */
-function device(kind: SmartDevice["kind"], overrides: Partial<SmartDevice> = {}): SmartDevice {
-  return {
-    id: `did_${kind.kind}`,
+const device = (kind: SmartDevice["kind"], overrides: Partial<SmartDevice> = {}): SmartDevice =>
+  makeDevice(overrides.id ?? `did_${kind.kind}`, kind, {
     name: kind.kind,
     roomId: "room",
     roomName: "Room",
     model: `vendor.${kind.kind}.v1`,
-    isOnline: true,
-    kind,
     ...overrides,
-  };
-}
+  });
 
-function generic(deviceType: string, overrides: Partial<SmartDevice> = {}): SmartDevice {
-  return device(
-    {
-      kind: "generic",
-      deviceType,
-      typeTitle: deviceType,
-      isOn: false,
-      powerControl: null,
-      isReadOnly: false,
-      readouts: [],
-      symbolName: null,
-    },
-    { id: `did_${deviceType}`, name: deviceType, model: `generic.${deviceType}`, ...overrides },
-  );
-}
+const generic = (deviceType: string, overrides: Partial<SmartDevice> = {}): SmartDevice =>
+  makeGenericDevice({
+    id: `did_${deviceType}`,
+    name: deviceType,
+    roomId: "room",
+    roomName: "Room",
+    model: `generic.${deviceType}`,
+    deviceType,
+    typeTitle: deviceType,
+    isReadOnly: false,
+    ...overrides,
+  });
 
 /** A climate card; `deviceCategory` decides heater by model and the four macOS name hints. */
-function climateDevice(name: string, model: string): SmartDevice {
-  return device(
-    {
-      kind: "climate",
-      entityId: "miot:climate:2",
-      isOn: false,
-      hvacMode: "off",
-      availableModes: ["off", "heat"],
-      targetTemperature: 22,
-      currentTemperature: 20,
-      minTemp: 16,
-      maxTemp: 30,
-      step: 1,
-      fanMode: null,
-      availableFanModes: [],
-    },
-    { id: `did_${model}`, name, model },
-  );
-}
+const climateDevice = (name: string, model: string): SmartDevice =>
+  makeClimateDevice({
+    id: `did_${model}`,
+    name,
+    roomId: "room",
+    roomName: "Room",
+    model,
+    entityId: "miot:climate:2",
+    isOn: false,
+    hvacMode: "off",
+    availableModes: ["off", "heat"],
+    targetTemperature: 22,
+    currentTemperature: 20,
+    fanMode: null,
+    availableFanModes: [],
+  });
 
-/** `deviceCategory` calls this a heater: a climate card whose model names a heater. */
-function heater(): SmartDevice {
-  return climateDevice("电暖器", "dmaker.heater.v1");
-}
+const heater = (): SmartDevice => climateDevice("电暖器", "dmaker.heater.v1");
 
 /** An appliance card; `heats` drives both the water-heater branch and the power hazard table. */
-function applianceDevice(name: string, model: string, heats: boolean): SmartDevice {
-  return device(
-    {
-      kind: "appliance",
-      entityId: "miot:water_heater:2",
-      isOn: true,
-      powerPresent: true,
-      powerWritable: true,
-      currentMode: "heat",
-      availableModes: ["off", "heat"],
-      modeWritable: true,
-      targetTemperature: 45,
-      currentTemperature: 44,
-      minTemp: 30,
-      maxTemp: 75,
-      step: 1,
-      temperatureWritable: true,
-      statusText: null,
-      faultText: null,
-      remainingMinutes: null,
-      startAction: null,
-      pauseAction: null,
-      stopAction: null,
-      powerEntityId: "miot:water_heater:2",
-      modeEntityId: "miot:water_heater:3",
-      temperatureEntityId: "miot:water_heater:4",
-      light: null,
-      fanLevel: null,
-      currentHumidity: null,
-      symbolName: null,
-      roomReading: false,
-      heats,
-    },
-    { id: `did_${model}`, name, model },
-  );
-}
+const applianceDevice = (name: string, model: string, heats: boolean): SmartDevice =>
+  makeApplianceDevice({
+    id: `did_${model}`,
+    name,
+    roomId: "room",
+    roomName: "Room",
+    model,
+    entityId: "miot:water_heater:2",
+    currentMode: "heat",
+    availableModes: ["off", "heat"],
+    targetTemperature: 45,
+    currentTemperature: 44,
+    minTemp: 30,
+    maxTemp: 75,
+    step: 1,
+    temperatureWritable: true,
+    powerEntityId: "miot:water_heater:2",
+    modeEntityId: "miot:water_heater:3",
+    temperatureEntityId: "miot:water_heater:4",
+    symbolName: null,
+    heats,
+  });
 
-/** An appliance card that heats water, so `spec.heats` drives the water-heater branch. */
-function waterHeater(): SmartDevice {
-  return applianceDevice("热水器", "xiaomi.waterheater.v1", true);
-}
+const waterHeater = (): SmartDevice => applianceDevice("热水器", "xiaomi.waterheater.v1", true);
 
-function plug(): SmartDevice {
-  return device(
-    {
-      kind: "plug",
-      switchEntityId: "miot:plug:2",
-      isOn: false,
-      powerWatts: null,
-      childLockEntityId: null,
-      isChildLocked: false,
-    },
-    { id: "did_plug", name: "插座", model: "chuangmi.plug.v3" },
-  );
-}
+const plug = (): SmartDevice =>
+  makePlugDevice({
+    id: "did_plug",
+    name: "插座",
+    roomId: "room",
+    roomName: "Room",
+    model: "chuangmi.plug.v3",
+    switchEntityId: "miot:plug:2",
+  });
 
-function curtain(): SmartDevice {
-  return device(
-    {
-      kind: "cover",
-      entityId: "miot:curtain:2",
-      subtype: "curtain",
-      positionPercent: 50,
-      positionWritable: true,
-      openDescription: null,
-      closeDescription: null,
-      pauseDescription: null,
-      batteryPercent: null,
-      faultText: null,
-      motion: "stopped",
-    },
-    { id: "did_curtain", name: "窗帘", model: "lumi.curtain.v1" },
-  );
-}
+const curtain = (): SmartDevice =>
+  makeCoverDevice({
+    id: "did_curtain",
+    name: "窗帘",
+    roomId: "room",
+    roomName: "Room",
+    entityId: "miot:curtain:2",
+    positionPercent: 50,
+    openDescription: null,
+    closeDescription: null,
+    pauseDescription: null,
+    batteryPercent: null,
+  });
 
-function facet(overrides: Partial<FacetControl> = {}): FacetControl {
-  return {
-    id: "2.2",
-    kind: "toggle",
-    name: "speed",
-    title: null,
+const facet = (overrides: Partial<FacetControl> = {}): FacetControl =>
+  makeFacetControl({
     serviceName: "vendor-service",
-    unit: null,
-    scale: null,
     value: 1,
-    options: [],
-    range: null,
-    isWritable: true,
     writesByDefault: false,
     isHighValue: false,
     target: { kind: "property", entityId: "miot:vendor:2", piid: 2 },
     ...overrides,
-  };
-}
+  });
 
 const offHeatOptions = [
   { value: 0, label: "Off" },

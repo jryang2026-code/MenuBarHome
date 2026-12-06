@@ -1,47 +1,30 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
+import { closeTestWindow, element, flushAsync as flushRounds, mountTestWindow, waitForCondition } from "./uiHarness.js";
+import {
+  decryptMiPayload as decryptMiRequestData,
+  jsonHttpResponse as jsonResponse,
+  makeMiSession,
+  makeSimpleLightSpec,
+} from "./helpers/fixtures.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { makeMiAccount, miAccountId } from "../src/core/miAccountsStore.js";
 import { decodeMiScenes, refreshMiScenes, sceneOwnerUid } from "../src/core/miCloud/scenes.js";
-import { MiCloudClient, type MiRoom } from "../src/core/miCloudClient.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
+import { MiCloudClient, type MiRoom, type MiSession } from "../src/core/miCloudClient.js";
 import { finishMiSceneConfirmation } from "../src/ui/sceneConfirmation.js";
 import { setHostDualSourceEnabled, setHostHAInvokeOverride } from "../src/ui/cloudRefresh.js";
-import type { HttpResponse, MiSession, MiotDeviceSpec } from "../src/core/miCloudClient.js";
 
-const TEST_SSECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
-const SESSION: MiSession = {
-  userId: "20001",
-  cUserId: "c20001",
-  ssecurity: TEST_SSECURITY,
-  serviceToken: "tok",
-  passToken: "",
-  region: "cn",
-};
+const SESSION: MiSession = makeMiSession({ userId: "20001", cUserId: "c20001", serviceToken: "tok" });
 const ACCOUNT_ID = miAccountId(SESSION);
 
-const SPEC_TYPE = "urn:miot-spec-v2:device:light:0000A001:scene-test:1";
+const SPEC = makeSimpleLightSpec("scene-test");
+const SPEC_TYPE = SPEC.type;
 const MODEL = "yeelink.light.scene-test";
-const SPEC: MiotDeviceSpec = {
-  type: SPEC_TYPE,
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:light:00007802:scene-test:1",
-      properties: [
-        { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:scene-test:1", format: "bool", access: ["read", "write"] },
-      ],
-      actions: [],
-    },
-  ],
-};
 
 const HOMES = [
   { id: "home-a", name: "A 家", uid: SESSION.userId, roomlist: [{ id: "room-a", name: "客厅", dids: ["dev-a"] }] },
@@ -58,30 +41,9 @@ let runSceneCalls = 0;
 
 let dom: Window;
 
-async function flushAsync(rounds = 6): Promise<void> {
-  for (let i = 0; i < rounds; i += 1) await setImmediate();
-}
-
-async function waitFor(predicate: () => boolean, label: string): Promise<void> {
-  const deadline = performance.now() + 5_000;
-  while (performance.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail(`timed out waiting for ${label}`);
-}
-
-function jsonResponse(payload: unknown, status = 200): HttpResponse {
-  return { status, headers: {}, body: JSON.stringify(payload) };
-}
-
-function decryptMiRequestData(body: string): Record<string, unknown> {
-  const params = new URLSearchParams(body);
-  const nonce = params.get("_nonce") ?? "";
-  const encrypted = params.get("data") ?? "";
-  const signed = MiCloudCrypto.signedNonce(TEST_SSECURITY, nonce);
-  return JSON.parse(MiCloudCrypto.decryptResponse(encrypted, signed)) as Record<string, unknown>;
-}
+const flushAsync = (rounds = 6): Promise<void> => flushRounds(rounds);
+const waitFor = (predicate: () => boolean, label: string): Promise<void> =>
+  waitForCondition(predicate, `timed out waiting for ${label}`, 5_000);
 
 function installCloudBackend(): void {
   Object.defineProperty(window, "__TAURI_INTERNALS__", {

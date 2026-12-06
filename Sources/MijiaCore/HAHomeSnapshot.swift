@@ -21,7 +21,9 @@ struct HAHomeSnapshot {
 
     private var areas: [HAAreaEntry] = []
     private var devices: [HADeviceEntry] = []
+    private var devicesById: [String: HADeviceEntry] = [:]
     private var entities: [HAEntityEntry] = []
+    private var entitiesById: [String: HAEntityEntry] = [:]
     private(set) var states: [String: HAEntityState] = [:]
     private(set) var stateCaptureEpochs: [String: ContinuousClock.Instant] = [:]
     private var pendingInitialResults: Set<Int> = [1, 2, 3, 4]
@@ -40,8 +42,8 @@ struct HAHomeSnapshot {
     ]
 
     func remoteProfile(for entityId: String) -> HARemoteProfile {
-        let entity = entities.first(where: { $0.entity_id == entityId })
-        let device = entity?.device_id.flatMap { devId in devices.first(where: { $0.id == devId }) }
+        let entity = entitiesById[entityId]
+        let device = entity?.device_id.flatMap { devicesById[$0] }
         let friendly = states[entityId]?.attributes["friendly_name"]?.stringValue ?? entity?.name ?? device?.name_by_user ?? device?.name
         return HARemoteProfile.infer(platform: entity?.platform, manufacturer: device?.manufacturer, model: device?.model, identifiers: device?.identifiers, entityId: entityId, friendlyName: friendly)
     }
@@ -81,11 +83,15 @@ struct HAHomeSnapshot {
             guard let result = message["result"] else { throw ReadError.invalidResponse }
             switch id {
             case 1:
-                areas = try decode([HAAreaEntry].self, from: result)
+                areas = try Self.parseAreas(from: result)
             case 2:
-                devices = try decode([HADeviceEntry].self, from: result)
+                let parsedDevices = try Self.parseDevices(from: result)
+                devices = parsedDevices
+                devicesById = Dictionary(parsedDevices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             case 3:
-                entities = try decode([HAEntityEntry].self, from: result)
+                let parsedEntities = try Self.parseEntities(from: result)
+                entities = parsedEntities
+                entitiesById = Dictionary(parsedEntities.map { ($0.entity_id, $0) }, uniquingKeysWith: { first, _ in first })
             case _ where id == 4 || isInitialStatesResult || isRefreshStatesResult:
                 guard case .array(let entries) = result else { throw ReadError.invalidResponse }
                 var nextStates: [String: HAEntityState] = [:]
@@ -220,7 +226,7 @@ struct HAHomeSnapshot {
         if let timestamp = DoorbellRing.timestamp(state), timestamp != doorbellTimestamps[entityId] {
             doorbellTimestamps[entityId] = timestamp
             if pendingInitialResults.isEmpty, isActiveEntity(entityId) {
-                let deviceId = entities.first { $0.entity_id == entityId }?.device_id ?? entityId
+                let deviceId = entitiesById[entityId]?.device_id ?? entityId
                 rings.append(DoorbellRing(deviceId: deviceId, entityId: entityId, firedAt: timestamp))
             }
         }
@@ -314,22 +320,83 @@ struct HAHomeSnapshot {
     }
 
     private func isActiveEntity(_ entityId: String) -> Bool {
-        guard let entry = entities.first(where: { $0.entity_id == entityId }) else { return true }
+        guard let entry = entitiesById[entityId] else { return true }
         guard entry.disabled_by == nil, entry.hidden_by == nil else { return false }
         if let deviceId = entry.device_id,
-           let device = devices.first(where: { $0.id == deviceId }),
+           let device = devicesById[deviceId],
            device.disabled_by != nil {
             return false
         }
         return true
     }
 
-    private func decode<T: Decodable>(_ type: T.Type, from value: JSONValue) throws -> T {
-        do {
-            let data = try JSONEncoder().encode(value)
-            return try JSONDecoder().decode(type, from: data)
-        } catch {
-            throw ReadError.invalidResponse
+    private static func parseAreas(from value: JSONValue) throws -> [HAAreaEntry] {
+        guard case .array(let items) = value else { throw ReadError.invalidResponse }
+        return try items.map { item in
+            guard case .object(let obj) = item,
+                  let areaId = obj["area_id"]?.stringValue,
+                  let name = obj["name"]?.stringValue else { throw ReadError.invalidResponse }
+            return HAAreaEntry(area_id: areaId, name: name)
+        }
+    }
+
+    private static func parseStringPairs(_ value: JSONValue?) throws -> [[String]]? {
+        guard let value, value != .null else { return nil }
+        guard case .array(let outer) = value else { throw ReadError.invalidResponse }
+        return try outer.map { row in
+            guard case .array(let inner) = row else { throw ReadError.invalidResponse }
+            return try inner.map { elem in
+                guard case .string(let s) = elem else { throw ReadError.invalidResponse }
+                return s
+            }
+        }
+    }
+
+    private static func optionalString(_ value: JSONValue?) throws -> String? {
+        guard let value, value != .null else { return nil }
+        guard case .string(let s) = value else { throw ReadError.invalidResponse }
+        return s
+    }
+
+    private static func parseDevices(from value: JSONValue) throws -> [HADeviceEntry] {
+        guard case .array(let items) = value else { throw ReadError.invalidResponse }
+        return try items.map { item in
+            guard case .object(let obj) = item,
+                  let id = obj["id"]?.stringValue else { throw ReadError.invalidResponse }
+            return HADeviceEntry(
+                id: id,
+                area_id: try optionalString(obj["area_id"]),
+                name: try optionalString(obj["name"]),
+                name_by_user: try optionalString(obj["name_by_user"]),
+                manufacturer: try optionalString(obj["manufacturer"]),
+                model: try optionalString(obj["model"]),
+                disabled_by: try optionalString(obj["disabled_by"]),
+                identifiers: try parseStringPairs(obj["identifiers"]),
+                connections: try parseStringPairs(obj["connections"]),
+                serial_number: try optionalString(obj["serial_number"]),
+                configuration_url: try optionalString(obj["configuration_url"])
+            )
+        }
+    }
+
+    private static func parseEntities(from value: JSONValue) throws -> [HAEntityEntry] {
+        guard case .array(let items) = value else { throw ReadError.invalidResponse }
+        return try items.map { item in
+            guard case .object(let obj) = item,
+                  let entityId = obj["entity_id"]?.stringValue else { throw ReadError.invalidResponse }
+            return HAEntityEntry(
+                entity_id: entityId,
+                device_id: try optionalString(obj["device_id"]),
+                area_id: try optionalString(obj["area_id"]),
+                name: try optionalString(obj["name"]),
+                original_name: try optionalString(obj["original_name"]),
+                platform: try optionalString(obj["platform"]),
+                entity_category: try optionalString(obj["entity_category"]),
+                disabled_by: try optionalString(obj["disabled_by"]),
+                hidden_by: try optionalString(obj["hidden_by"]),
+                unique_id: try optionalString(obj["unique_id"]),
+                translation_key: try optionalString(obj["translation_key"])
+            )
         }
     }
 

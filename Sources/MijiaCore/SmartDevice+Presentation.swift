@@ -463,6 +463,27 @@ public enum AirQualityLevel: String, CaseIterable, Sendable {
     /// The colour family a card paints the grade in.
     public enum Tone: Sendable { case good, moderate, poor }
 
+    private static func isPlainDecimalNumber(_ s: String) -> Bool {
+        var bytes = s.utf8[...]
+        guard let first = bytes.first else { return false }
+        if first == UInt8(ascii: "+") || first == UInt8(ascii: "-") {
+            bytes = bytes.dropFirst()
+        }
+        var digits = 0
+        var dots = 0
+        for b in bytes {
+            if b >= 48 && b <= 57 {
+                digits += 1
+            } else if b == UInt8(ascii: ".") {
+                dots += 1
+                if dots > 1 { return false }
+            } else {
+                return false
+            }
+        }
+        return digits > 0
+    }
+
     public init?(raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
@@ -473,7 +494,7 @@ public enum AirQualityLevel: String, CaseIterable, Sendable {
         case "heavy pollution", "heavy", "重度污染": self = .heavy
         case "hazardous", "严重污染": self = .hazardous
         default:
-            guard trimmed.range(of: "^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)$", options: .regularExpression) != nil,
+            guard Self.isPlainDecimalNumber(trimmed),
                   let parsed = Double(trimmed), parsed.isFinite, parsed >= 0,
                   let aqi = DeviceSynthesizer.roundedInt(parsed) else {
                 return nil

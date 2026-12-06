@@ -142,37 +142,43 @@ function parseHttpStatusFromMessage(message: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+const hasAny = (text: string, tokens: readonly string[]): boolean => tokens.some((tok) => text.includes(tok));
+
+const NETWORK_ERR_CODES = new Set([
+  "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ENOTFOUND",
+  "EHOSTUNREACH", "ENETUNREACH", "ECONNABORTED", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT",
+]);
+const RATE_LIMIT_LOWER = ["too many requests", "rate limit", "rate_limit", "ratelimit"];
+const RATE_LIMIT_RAW = ["请求过于频繁", "请求太频繁", "請求過於頻繁", "請求太頻繁", "限流"];
+const SIGNED_OUT_LOWER = ["notlogged", "not logged in", "not signed in", "sign in to mi home"];
+const SIGNED_OUT_RAW = ["未登录米家", "请先扫码登录米家", "未登入米家", "請先掃碼登入米家"];
+const SESSION_EXPIRED_LOWER = ["sessionexpired", "session expired", "servicetoken_expired", "token expired", "mi cloud command failed (2)", "mi cloud command failed (3)"];
+const SESSION_EXPIRED_RAW = ["米家登录已过期", "登录已过期", "米家云指令失败 (2)", "米家云指令失败 (3)", "米家登入已過期", "登入已過期", "米家雲指令失敗 (2)", "米家雲指令失敗 (3)"];
+const TOKEN_REJECTED_LOWER = ["unauthorized", "forbidden", "invalid_token", "invalid access token", "token rejected", "authentication rejected", "auth err"];
+const TOKEN_REJECTED_RAW = ["访问令牌无效", "令牌已失效", "令牌无效", "存取權杖無效", "訪問令牌無效", "權杖已失效", "權杖無效"];
+const OFFLINE_RAW = ["设备未响应或离线", "设备离线", "当前离线", "裝置未響應或離線", "裝置離線", "目前離線"];
+const NETWORK_LOWER = ["timeout", "timed out", "etimedout", "econnrefused", "econnreset", "enotfound", "ehostunreach", "enetunreach", "econnaborted", "connection refused", "socket hang up", "failed to fetch", "fetch failed", "networkerror", "network error"];
+const NETWORK_RAW = ["网络超时", "网络连接超时", "网络异常", "网络不可达", "连接超时", "網路逾時", "網路連線逾時", "網路異常", "網路不可達", "連線逾時", "網絡超時"];
+
 function classifyRawError(error: unknown, shape: ExtractedErrorShape): ClassifiedControlFailure | null {
-  if (isCancellationError(error)) {
-    return { kind: "cancelled", isCancellation: true };
-  }
+  if (isCancellationError(error)) return { kind: "cancelled", isCancellation: true };
 
   if (error instanceof MiCloudError) {
     if (isCloudRateLimitError(error)) return { kind: "rateLimited", isCancellation: false };
     switch (error.kind) {
-      case "notLoggedIn":
-        return { kind: "signedOut", isCancellation: false };
-      case "sessionExpired":
-        return { kind: "sessionExpired", isCancellation: false };
+      case "notLoggedIn": return { kind: "signedOut", isCancellation: false };
+      case "sessionExpired": return { kind: "sessionExpired", isCancellation: false };
       case "http":
-        if (error.code === 426) {
-          return { kind: "loginRefused", isCancellation: false };
-        }
-        if (typeof error.code === "number") {
-          return classifyHttpStatus(error.code, "sessionExpired");
-        }
+        if (error.code === 426) return { kind: "loginRefused", isCancellation: false };
+        if (typeof error.code === "number") return classifyHttpStatus(error.code, "sessionExpired");
         break;
       case "api":
-        if (error.code === 2 || error.code === 3) {
-          return { kind: "sessionExpired", isCancellation: false };
-        }
+        if (error.code === 2 || error.code === 3) return { kind: "sessionExpired", isCancellation: false };
         if (typeof error.code === "number" && error.code < 0) {
-          if (error.code === MIOT_DEVICE_OFFLINE_CODE) {
-            return { kind: "deviceOffline", isCancellation: false };
-          }
-          return { kind: "deviceRejected", code: error.code, isCancellation: false };
+          return error.code === MIOT_DEVICE_OFFLINE_CODE
+            ? { kind: "deviceOffline", isCancellation: false }
+            : { kind: "deviceRejected", code: error.code, isCancellation: false };
         }
-        // Positive envelope error codes are cloud-envelope errors, not device rejections.
         return null;
       case "badResponse":
         return null;
@@ -180,153 +186,44 @@ function classifyRawError(error: unknown, shape: ExtractedErrorShape): Classifie
   }
 
   if (typeof shape.code === "number") {
-    if (shape.code === MIOT_DEVICE_OFFLINE_CODE) {
-      return { kind: "deviceOffline", isCancellation: false };
-    }
-    if (shape.code === 2 || shape.code === 3) {
-      return { kind: "sessionExpired", isCancellation: false };
-    }
-    if (shape.code < 0) {
-      return { kind: "deviceRejected", code: shape.code, isCancellation: false };
-    }
+    if (shape.code === MIOT_DEVICE_OFFLINE_CODE) return { kind: "deviceOffline", isCancellation: false };
+    if (shape.code === 2 || shape.code === 3) return { kind: "sessionExpired", isCancellation: false };
+    if (shape.code < 0) return { kind: "deviceRejected", code: shape.code, isCancellation: false };
   }
 
-  if (typeof shape.code === "string") {
-    const upper = shape.code.toUpperCase();
-    if (
-      upper === "ETIMEDOUT" ||
-      upper === "ESOCKETTIMEDOUT" ||
-      upper === "ECONNREFUSED" ||
-      upper === "ECONNRESET" ||
-      upper === "ENOTFOUND" ||
-      upper === "EHOSTUNREACH" ||
-      upper === "ENETUNREACH" ||
-      upper === "ECONNABORTED" ||
-      upper === "EAI_AGAIN" ||
-      upper === "UND_ERR_CONNECT_TIMEOUT"
-    ) {
-      return { kind: "network", isCancellation: false };
-    }
+  if (typeof shape.code === "string" && NETWORK_ERR_CODES.has(shape.code.toUpperCase())) {
+    return { kind: "network", isCancellation: false };
   }
 
   const msg = shape.message;
   const lower = msg.toLowerCase();
   const isMijiaContext =
     error instanceof MiCloudError ||
-    lower.includes("mi cloud") ||
-    lower.includes("micloud") ||
-    lower.includes("mi home") ||
-    lower.includes("xiaomi") ||
-    lower.includes("miot") ||
+    hasAny(lower, ["mi cloud", "micloud", "mi home", "xiaomi", "miot"]) ||
     msg.includes("米家");
 
-  if (shape.status !== null) {
-    if (shape.status === 426 && isMijiaContext) {
-      return { kind: "loginRefused", isCancellation: false };
-    }
-    const byStatus = classifyHttpStatus(
-      shape.status,
-      isMijiaContext ? "sessionExpired" : "tokenRejected",
-    );
-    if (byStatus) return byStatus;
-  }
-
-  const embeddedStatus = parseHttpStatusFromMessage(msg);
-  if (embeddedStatus !== null) {
-    if (embeddedStatus === 426 && isMijiaContext) {
-      return { kind: "loginRefused", isCancellation: false };
-    }
-    const byEmbedded = classifyHttpStatus(
-      embeddedStatus,
-      isMijiaContext ? "sessionExpired" : "tokenRejected",
-    );
-    if (byEmbedded) return byEmbedded;
+  for (const code of [shape.status, parseHttpStatusFromMessage(msg)]) {
+    if (code === null) continue;
+    if (code === 426 && isMijiaContext) return { kind: "loginRefused", isCancellation: false };
+    const classified = classifyHttpStatus(code, isMijiaContext ? "sessionExpired" : "tokenRejected");
+    if (classified) return classified;
   }
 
   if (!msg) return null;
 
-  if (
-    /\b429\b/.test(lower) ||
-    lower.includes("too many requests") ||
-    lower.includes("rate limit") ||
-    lower.includes("rate_limit") ||
-    lower.includes("ratelimit") ||
-    msg.includes("请求过于频繁") ||
-    msg.includes("请求太频繁") ||
-    msg.includes("請求過於頻繁") ||
-    msg.includes("請求太頻繁") ||
-    msg.includes("限流")
-  ) {
+  if (/\b429\b/.test(lower) || hasAny(lower, RATE_LIMIT_LOWER) || hasAny(msg, RATE_LIMIT_RAW)) {
     return { kind: "rateLimited", isCancellation: false };
   }
-
-  if (
-    lower.includes("notlogged") ||
-    lower.includes("not logged in") ||
-    lower.includes("not signed in") ||
-    lower.includes("sign in to mi home") ||
-    msg.includes("未登录米家") ||
-    msg.includes("请先扫码登录米家") ||
-    msg.includes("未登入米家") ||
-    msg.includes("請先掃碼登入米家")
-  ) {
+  if (hasAny(lower, SIGNED_OUT_LOWER) || hasAny(msg, SIGNED_OUT_RAW)) {
     return { kind: "signedOut", isCancellation: false };
   }
-
-  if (
-    lower.includes("sessionexpired") ||
-    lower.includes("session expired") ||
-    lower.includes("servicetoken_expired") ||
-    lower.includes("token expired") ||
-    lower.includes("mi cloud command failed (2)") ||
-    lower.includes("mi cloud command failed (3)") ||
-    /\bcode\s*[:=]?\s*[23]\b/.test(lower) ||
-    msg.includes("米家登录已过期") ||
-    msg.includes("登录已过期") ||
-    msg.includes("米家云指令失败 (2)") ||
-    msg.includes("米家云指令失败 (3)") ||
-    msg.includes("米家登入已過期") ||
-    msg.includes("登入已過期") ||
-    msg.includes("米家雲指令失敗 (2)") ||
-    msg.includes("米家雲指令失敗 (3)")
-  ) {
+  if (/\bcode\s*[:=]?\s*[23]\b/.test(lower) || hasAny(lower, SESSION_EXPIRED_LOWER) || hasAny(msg, SESSION_EXPIRED_RAW)) {
     return { kind: "sessionExpired", isCancellation: false };
   }
-
-  if (
-    /\b(?:401|403)\b/.test(lower) ||
-    lower.includes("unauthorized") ||
-    lower.includes("forbidden") ||
-    lower.includes("invalid_token") ||
-    lower.includes("invalid access token") ||
-    lower.includes("token rejected") ||
-    lower.includes("authentication rejected") ||
-    lower.includes("auth err") ||
-    msg.includes("访问令牌无效") ||
-    msg.includes("令牌已失效") ||
-    msg.includes("令牌无效") ||
-    msg.includes("存取權杖無效") ||
-    msg.includes("訪問令牌無效") ||
-    msg.includes("權杖已失效") ||
-    msg.includes("權杖無效")
-  ) {
-    return {
-      kind: isMijiaContext ? "sessionExpired" : "tokenRejected",
-      isCancellation: false,
-    };
+  if (/\b(?:401|403)\b/.test(lower) || hasAny(lower, TOKEN_REJECTED_LOWER) || hasAny(msg, TOKEN_REJECTED_RAW)) {
+    return { kind: isMijiaContext ? "sessionExpired" : "tokenRejected", isCancellation: false };
   }
-
-  if (
-    msg.includes(String(MIOT_DEVICE_OFFLINE_CODE)) ||
-    /\boffline\b/.test(lower) ||
-    /\bunavailable\b/.test(lower) ||
-    msg.includes("设备未响应或离线") ||
-    msg.includes("设备离线") ||
-    msg.includes("当前离线") ||
-    msg.includes("裝置未響應或離線") ||
-    msg.includes("裝置離線") ||
-    msg.includes("目前離線")
-  ) {
+  if (msg.includes(String(MIOT_DEVICE_OFFLINE_CODE)) || /\b(?:offline|unavailable)\b/.test(lower) || hasAny(msg, OFFLINE_RAW)) {
     return { kind: "deviceOffline", isCancellation: false };
   }
 
@@ -337,43 +234,13 @@ function classifyRawError(error: unknown, shape: ExtractedErrorShape): Classifie
   if (negMijiaMatch?.[1]) {
     const negCode = Number.parseInt(negMijiaMatch[1], 10);
     if (Number.isFinite(negCode) && negCode < 0) {
-      if (negCode === MIOT_DEVICE_OFFLINE_CODE) {
-        return { kind: "deviceOffline", isCancellation: false };
-      }
-      return { kind: "deviceRejected", code: negCode, isCancellation: false };
+      return negCode === MIOT_DEVICE_OFFLINE_CODE
+        ? { kind: "deviceOffline", isCancellation: false }
+        : { kind: "deviceRejected", code: negCode, isCancellation: false };
     }
   }
 
-  if (
-    lower.includes("timeout") ||
-    lower.includes("timed out") ||
-    lower.includes("etimedout") ||
-    lower.includes("econnrefused") ||
-    lower.includes("econnreset") ||
-    lower.includes("enotfound") ||
-    lower.includes("ehostunreach") ||
-    lower.includes("enetunreach") ||
-    lower.includes("econnaborted") ||
-    lower.includes("connection refused") ||
-    lower.includes("socket hang up") ||
-    lower.includes("failed to fetch") ||
-    lower.includes("fetch failed") ||
-    lower.includes("networkerror") ||
-    lower.includes("network error") ||
-    /\bnetwork\b/.test(lower) ||
-    /\bunreachable\b/.test(lower) ||
-    msg.includes("网络超时") ||
-    msg.includes("网络连接超时") ||
-    msg.includes("网络异常") ||
-    msg.includes("网络不可达") ||
-    msg.includes("连接超时") ||
-    msg.includes("網路逾時") ||
-    msg.includes("網路連線逾時") ||
-    msg.includes("網路異常") ||
-    msg.includes("網路不可達") ||
-    msg.includes("連線逾時") ||
-    msg.includes("網絡超時")
-  ) {
+  if (/\b(?:network|unreachable)\b/.test(lower) || hasAny(lower, NETWORK_LOWER) || hasAny(msg, NETWORK_RAW)) {
     return { kind: "network", isCancellation: false };
   }
 

@@ -23,11 +23,20 @@ struct StateQuery {
     private let kind: Kind
     private let target: String
 
+    private static let statusWordsRegex = try! NSRegularExpression(
+        pattern: #"开着|亮着|关着|开了|关了|关好|关上|什么状态|温度|湿度|几度|几档"#
+    )
+    private static let mixedStatusQuestionRegex = try! NSRegularExpression(
+        pattern: #"(?:开着|亮着|关着|开了|关了|关好|关上|什么状态|温度|湿度|几度|几档)(?:了)?(?:吗|没有|没)"#
+    )
+    private static let vacuumWhereRegex = try! NSRegularExpression(pattern: #"扫地(?:机|机器人)在哪$"#)
+
     static func parse(_ text: String) -> StateQuery? {
+        if text.utf8.allSatisfy({ $0 < 128 }) { return nil }
         let polite = LocalIntentParser.removingPoliteWrappers(text)
         let asksWhether = polite.contains("是不是")
-        let question = polite.replacingOccurrences(of: "是不是", with: "")
-        let range = NSRange(question.startIndex..., in: question)
+        let question = asksWhether ? polite.replacingOccurrences(of: "是不是", with: "") : polite
+        let range = NSRange(location: 0, length: (question as NSString).length)
         for (kind, pattern) in patterns {
             if let match = pattern.firstMatch(in: question, range: range),
                let targetRange = Range(match.range(at: 1), in: question) {
@@ -38,11 +47,9 @@ struct StateQuery {
            let match = question.wholeMatch(of: /^(.+?)(?:开着|亮着|关着|打开了|关闭了|开了|关了)$/) {
             return StateQuery(kind: .status, target: String(match.output.1))
         }
-        let statusWords = #"开着|亮着|关着|开了|关了|关好|关上|什么状态|温度|湿度|几度|几档"#
-        let mixedStatusQuestion = #"(?:"# + statusWords + #")(?:了)?(?:吗|没有|没)"#
-        if (asksWhether && question.range(of: statusWords, options: .regularExpression) != nil)
-            || question.range(of: mixedStatusQuestion, options: .regularExpression) != nil
-            || question.range(of: #"扫地(?:机|机器人)在哪$"#, options: .regularExpression) != nil {
+        if (asksWhether && statusWordsRegex.firstMatch(in: question, range: range) != nil)
+            || mixedStatusQuestionRegex.firstMatch(in: question, range: range) != nil
+            || vacuumWhereRegex.firstMatch(in: question, range: range) != nil {
             return StateQuery(kind: .unsupported, target: "")
         }
         return nil

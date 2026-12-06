@@ -38,14 +38,23 @@ import {
   resolveMiAccountSelectionState,
   writeMiAccountSelectionMutation,
 } from "../src/core/miAccountControl.js";
-import { MiCloudError, MiotSpecResolver, parseMiotDeviceSpec, type HttpRequest, type HttpResponse, type HttpTransport, type MiSession } from "../src/core/miCloudClient.js";
+import { MiCloudError, MiotSpecResolver, parseMiotDeviceSpec, type HttpRequest, type HttpTransport, type MiSession } from "../src/core/miCloudClient.js";
 import { scheduleDelayedReadBack } from "../src/core/optimisticLock.js";
 import { getXiaomiBackoffUntilMs } from "../src/core/pollingPolicy.js";
 import { CredentialVault, type SecureInvoke } from "../src/core/secureStore.js";
+import {
+  TEST_CAMERA_P2P_SPEC as CAM_SPEC,
+  TEST_LIGHT_SPEC as LIGHT_SPEC,
+  TEST_PLUG_SPEC as PLUG_SPEC,
+  makeInMemorySecureStore,
+  makeMiSession,
+  miApiPath as reqPath,
+  okMiResponse as okMi,
+  parseMiCookieRequest,
+} from "./helpers/fixtures.js";
 
-const SEC = "AQIDBAUGBwgJCgsMDQ4PEA==";
-const SESS_A: MiSession = { userId: "10001", cUserId: "c1", ssecurity: SEC, serviceToken: "tok-a", passToken: "", region: "cn" };
-const SESS_B: MiSession = { userId: "20002", cUserId: "c2", ssecurity: SEC, serviceToken: "tok-b", passToken: "", region: "sg" };
+const SESS_A: MiSession = makeMiSession({ userId: "10001", cUserId: "c1", serviceToken: "tok-a" });
+const SESS_B: MiSession = makeMiSession({ userId: "20002", cUserId: "c2", serviceToken: "tok-b", region: "sg" });
 const ACC_A = makeMiAccount(SESS_A).id;
 const ACC_B = makeMiAccount(SESS_B).id;
 const LIGHT_MODEL = "yeelink.light.lamp4";
@@ -53,31 +62,6 @@ const HEATER_PLUG_MODEL = "chuangmi.plug.v3";
 const CAM_MODEL = "isa.camera.hlc7";
 const MOISTURE_MODEL = "bkxh.flood.yf02";
 
-const LIGHT_SPEC = parseMiotDeviceSpec({
-  type: "urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:1",
-  services: [{ iid: 2, type: "urn:miot-spec-v2:service:light:00007802:yeelink-lamp4:1", properties: [
-    { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:yeelink-lamp4:1", format: "bool", access: ["read", "write"] },
-    { iid: 2, type: "urn:miot-spec-v2:property:brightness:0000000D:yeelink-lamp4:1", format: "uint8", access: ["read", "write"], valueRange: [1, 100, 1] },
-  ], actions: [] }],
-})!;
-const PLUG_SPEC = parseMiotDeviceSpec({
-  type: "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-v3:1",
-  services: [{ iid: 2, type: "urn:miot-spec-v2:service:switch:0000780C:chuangmi-v3:1", properties: [
-    { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:chuangmi-v3:1", format: "bool", access: ["read", "write"] },
-  ], actions: [] }],
-})!;
-const CAM_SPEC = parseMiotDeviceSpec({
-  type: "urn:miot-spec-v2:device:camera:0000A01C:isa-hlc7:1",
-  services: [
-    { iid: 2, type: "urn:miot-spec-v2:service:camera-control:0000782F:isa-hlc7:1", properties: [
-      { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:isa-hlc7:1", format: "bool", access: ["read", "write"] },
-    ], actions: [] },
-    { iid: 9, type: "urn:miot-spec-v2:service:p2p-stream:00007881:isa-hlc7:1", properties: [], actions: [
-      { iid: 1, type: "urn:miot-spec-v2:action:start-p2p-stream:00002839:isa-hlc7:1" },
-      { iid: 2, type: "urn:miot-spec-v2:action:stop-stream:00002822:isa-hlc7:1" },
-    ] },
-  ],
-})!;
 const MOISTURE_SPEC = parseMiotDeviceSpec({
   type: "urn:miot-spec-v2:device:flood-sensor:0000A021:bkxh-yf02:1",
   description: "Flood Sensor",
@@ -99,25 +83,11 @@ const MOISTURE_SPEC = parseMiotDeviceSpec({
   ],
 })!;
 
-const okMi = (result: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify({ code: 0, message: "ok", result }) });
-const reqUser = (req: HttpRequest): string => /userId=([^;\s]+)/.exec(req.headers?.["Cookie"] ?? req.headers?.["cookie"] ?? "")?.[1] ?? "";
-const reqPath = (req: HttpRequest): string => new URL(req.url).pathname.replace(/^\/(?:app\/)?/, "");
+const reqUser = (req: HttpRequest): string => parseMiCookieRequest(req).userId;
 
 function makeSecure(): { invoke: SecureInvoke; data: Map<string, string>; tauriCalls: Array<{ cmd: string; args: Record<string, unknown> }> } {
-  const data = new Map<string, string>();
-  const tauriCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
-  const invoke: SecureInvoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> => {
-    tauriCalls.push({ cmd, args });
-    const name = String(args["name"] ?? "");
-    if (cmd === "secure_store_get") return ((data.get(name) ?? null) as unknown) as T | null;
-    if (cmd === "secure_store_set") { data.set(name, String(args["value"] ?? "")); return null; }
-    if (cmd === "secure_store_delete") { data.delete(name); return null; }
-    if (cmd === "secure_store_list_mi_account_slots") {
-      return [...data.keys()].filter((k) => k.startsWith("mi_session_")).map((k) => k.slice("mi_session_".length)) as unknown as T;
-    }
-    return null;
-  };
-  return { invoke, data, tauriCalls };
+  const store = makeInMemorySecureStore();
+  return { invoke: store.invoke, data: store.data, tauriCalls: store.calls };
 }
 
 function mountApp(transport: HttpTransport, secure = makeSecure()): MenuMijiaWindowsApp {

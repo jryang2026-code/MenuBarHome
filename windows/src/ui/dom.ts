@@ -30,6 +30,58 @@ export function hasMatchingDomShape(current: Node, desired: Node): boolean {
   return true;
 }
 
+export function syncSvgElement(current: Element, desired: Element): void {
+  const cChildren = current.childNodes;
+  const dChildren = desired.childNodes;
+  const len = cChildren.length;
+  if (len === dChildren.length && len <= 12) {
+    let identical = true;
+    for (let i = 0; i < len; i += 1) {
+      const c = cChildren[i]!;
+      const d = dChildren[i]!;
+      if (c.nodeType !== d.nodeType) {
+        identical = false;
+        break;
+      }
+      if (c.nodeType === 3) {
+        if (c.nodeValue !== d.nodeValue) {
+          identical = false;
+          break;
+        }
+        continue;
+      }
+      if (c.nodeType !== 1) {
+        identical = false;
+        break;
+      }
+      const cEl = c as Element;
+      const dEl = d as Element;
+      if (cEl.tagName !== dEl.tagName || cEl.childNodes.length !== 0 || dEl.childNodes.length !== 0) {
+        identical = false;
+        break;
+      }
+      const cAttrs = cEl.attributes;
+      const dAttrs = dEl.attributes;
+      if (cAttrs.length !== dAttrs.length) {
+        identical = false;
+        break;
+      }
+      for (let j = 0; j < dAttrs.length; j += 1) {
+        const attr = dAttrs[j]!;
+        if (cEl.getAttribute(attr.name) !== attr.value) {
+          identical = false;
+          break;
+        }
+      }
+      if (!identical) break;
+    }
+    if (identical) return;
+  }
+  if (current.innerHTML !== desired.innerHTML) {
+    current.innerHTML = desired.innerHTML;
+  }
+}
+
 export function morphMatchingDom(current: Node, desired: Node): void {
   domMorphDepth += 1;
   if (domMorphDepth === 1) domMorphEpoch += 1;
@@ -61,9 +113,7 @@ export function morphMatchingDom(current: Node, desired: Node): void {
       }
     }
     if (tag === "SVG") {
-      if (currentElement.innerHTML !== desiredElement.innerHTML) {
-        currentElement.innerHTML = desiredElement.innerHTML;
-      }
+      syncSvgElement(currentElement, desiredElement);
       return;
     }
     if (tag === "INPUT") {

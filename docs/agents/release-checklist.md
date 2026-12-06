@@ -14,6 +14,6 @@
 
 ## 2. 两阶段发布与签名/镜像顺序
 
-1. **阶段一（Draft）**：确认 `main` 远端 CI 全绿后，人工打并推送 `v<VERSION>` tag；`.github/workflows/release.yml` 构建双端安装包与 SPDX SBOM 并写入未发布草稿（8 个待签附件）。需本地 Apple 公证 DMG 时见 [`scripts/release.sh`](../../scripts/release.sh) 顶部说明。
-2. **阶段二（离线 Ed25519 签名）**：在可信本机下载草稿附件，按 [`docs/agents/in-app-update.md`](in-app-update.md) 与 `.github/workflows/finalize.yml` 提示使用离线私钥运行 `scripts/sign_update.swift`，上传 `.update.json` 与 `.update.json.ed25519.sig` 到该草稿（私钥永不进 GitHub）。
-3. **阶段三（Finalize 与镜像）**：手动触发 `.github/workflows/finalize.yml`，经 `scripts/check_release.sh` 校验全部 10 个附件与签名后公开 Release，随后 `mirror-mainland` 按 [`docs/agents/release-mirrors.md`](release-mirrors.md) 同步大陆镜像。严禁对已公开发布的 Release 使用 `--clobber` 覆盖附件。
+1. **阶段一（Draft）**：确认 `main` 远端 CI 全绿后，人工打并推送 `v<VERSION>` tag；`.github/workflows/release.yml` 构建双端安装包（含通用及 arm64/x86_64 单架构 DMG）与 SPDX SBOM 并写入未发布草稿（12 个待签附件）。需本地 Apple 公证 DMG 时见 [`scripts/release.sh`](../../scripts/release.sh) 顶部说明。
+2. **阶段二（离线 Ed25519 签名）**：在可信本机下载草稿附件，按 [`docs/agents/in-app-update.md`](in-app-update.md) 与 `.github/workflows/finalize.yml` 提示使用离线私钥运行 `scripts/sign_update.swift`，上传 `.update.json`、`-macos.update.json` 及各自 `.ed25519.sig` 到该草稿（私钥永不进 GitHub）。
+3. **阶段三（Finalize 与镜像）**：手动触发 `.github/workflows/finalize.yml`，经 `scripts/check_release.sh` 校验全部 16 个附件与签名后公开 Release，随后 `mirror-mainland` 按 [`docs/agents/release-mirrors.md`](release-mirrors.md) 同步大陆镜像。严禁对已公开发布的 Release 使用 `--clobber` 覆盖附件。

@@ -109,7 +109,9 @@ public enum DeviceDeduplicator {
             miLightGroupOwners: xiaomiCloud?.lightGroupOwners ?? [:]
         )
 
+        let miTrackIndex = MiTrackIndex(miCandidates: miCandidates)
         var draftCards: [DraftCard] = []
+        draftCards.reserveCapacity(haCandidates.count + miCandidates.count)
         for (haIndex, ha) in haCandidates.enumerated() {
             if let miIndex = pairing.miIndexForHA[haIndex] {
                 let mi = miCandidates[miIndex]
@@ -145,9 +147,8 @@ public enum DeviceDeduplicator {
                 // MAC with every track, so none of them pairs 1:1 with the HA copy. That copy is
                 // still the same physical device and must not appear as an extra card beside them.
                 if let haIdentity = ha.identity,
-                   isAlreadyShownByMiTracks(
+                   miTrackIndex.isAlreadyShown(
                        haIdentity,
-                       in: miCandidates,
                        requireFreshOnline: ha.device.isOnline && !ha.device.telemetryStale
                    ) {
                     continue
@@ -861,13 +862,13 @@ public enum DeviceDeduplicator {
             haCandidates: haCandidates,
             miCandidates: miCandidates,
             pairing: &pairing,
-            predicate: sharesDID
+            keys: \.dids
         )
         pairByHardwarePass(
             haCandidates: haCandidates,
             miCandidates: miCandidates,
             pairing: &pairing,
-            predicate: sharesMAC
+            keys: \.macAddresses
         )
     }
 
@@ -875,53 +876,115 @@ public enum DeviceDeduplicator {
         haCandidates: [Candidate],
         miCandidates: [Candidate],
         pairing: inout PairingState,
-        predicate: (DeviceSourceIdentity, DeviceSourceIdentity) -> Bool
+        keys: (DeviceSourceIdentity) -> [String]
     ) {
+        var miByKey: [String: [Int]] = [:]
+        miByKey.reserveCapacity(miCandidates.count)
+        for (miIndex, candidate) in miCandidates.enumerated() where !pairing.pairedMi.contains(miIndex) {
+            guard let identity = candidate.identity else { continue }
+            for key in keys(identity) {
+                miByKey[key, default: []].append(miIndex)
+            }
+        }
+        guard !miByKey.isEmpty else { return }
+
         for (haIndex, candidate) in haCandidates.enumerated() where !pairing.pairedHA.contains(haIndex) {
             guard let haIdentity = candidate.identity else { continue }
-            let matches = miCandidates.indices.filter { miIndex in
-                guard !pairing.pairedMi.contains(miIndex),
-                      let miIdentity = miCandidates[miIndex].identity else { return false }
-                return predicate(haIdentity, miIdentity)
+            var uniqueMatch: Int?
+            var ambiguous = false
+            for key in keys(haIdentity) {
+                guard let indices = miByKey[key] else { continue }
+                for miIndex in indices where !pairing.pairedMi.contains(miIndex) {
+                    if let existing = uniqueMatch {
+                        if existing != miIndex {
+                            ambiguous = true
+                            break
+                        }
+                    } else {
+                        uniqueMatch = miIndex
+                    }
+                }
+                if ambiguous { break }
             }
-            guard matches.count == 1 else { continue }
-            pairing.pair(ha: haIndex, mi: matches[0])
+            if !ambiguous, let match = uniqueMatch {
+                pairing.pair(ha: haIndex, mi: match)
+            }
         }
     }
 
-    private static func sharesDID(_ a: DeviceSourceIdentity, _ b: DeviceSourceIdentity) -> Bool {
-        !Set(a.dids).isDisjoint(with: b.dids)
-    }
+    /// Pre-indexed Mi candidates for O(1) dual-track curtain detection (replaces O(H*M) scans).
+    private struct MiTrackIndex {
+        private let miCandidates: [Candidate]
+        private let allByDID: [String: [Int]]
+        private let freshByDID: [String: [Int]]
+        private let allCurtainsByMAC: [String: [Int]]
+        private let freshCurtainsByMAC: [String: [Int]]
 
-    private static func sharesMAC(_ a: DeviceSourceIdentity, _ b: DeviceSourceIdentity) -> Bool {
-        !Set(a.macAddresses).isDisjoint(with: b.macAddresses)
-    }
-
-    /// True when one physical Mi device already shows as several cards (a dual-track curtain's
-    /// tracks), which is why the 1:1 pairing passes above never matched the HA copy. A gateway
-    /// MAC is also shared by unrelated sub-devices, so the MAC rule additionally requires curtain
-    /// tracks that share one did.
-    private static func isAlreadyShownByMiTracks(
-        _ haIdentity: DeviceSourceIdentity,
-        in miCandidates: [Candidate],
-        requireFreshOnline: Bool
-    ) -> Bool {
-        let eligible = requireFreshOnline
-            ? miCandidates.filter { $0.device.isOnline && !$0.device.telemetryStale }
-            : miCandidates
-        let identities = eligible.compactMap(\.identity)
-        if identities.filter({ sharesDID(haIdentity, $0) }).count >= 2 { return true }
-
-        let tracks = eligible.filter { candidate in
-            guard let identity = candidate.identity, sharesMAC(haIdentity, identity),
-                  case .cover(let spec) = candidate.device.kind else { return false }
-            return spec.subtype == .curtain
+        init(miCandidates: [Candidate]) {
+            self.miCandidates = miCandidates
+            var allByDID: [String: [Int]] = [:]
+            var freshByDID: [String: [Int]] = [:]
+            var allCurtainsByMAC: [String: [Int]] = [:]
+            var freshCurtainsByMAC: [String: [Int]] = [:]
+            allByDID.reserveCapacity(miCandidates.count)
+            freshByDID.reserveCapacity(miCandidates.count)
+            for (idx, candidate) in miCandidates.enumerated() {
+                guard let identity = candidate.identity else { continue }
+                let isFresh = candidate.device.isOnline && !candidate.device.telemetryStale
+                for did in identity.dids {
+                    allByDID[did, default: []].append(idx)
+                    if isFresh { freshByDID[did, default: []].append(idx) }
+                }
+                if case .cover(let spec) = candidate.device.kind, spec.subtype == .curtain {
+                    for mac in identity.macAddresses {
+                        allCurtainsByMAC[mac, default: []].append(idx)
+                        if isFresh { freshCurtainsByMAC[mac, default: []].append(idx) }
+                    }
+                }
+            }
+            self.allByDID = allByDID
+            self.freshByDID = freshByDID
+            self.allCurtainsByMAC = allCurtainsByMAC
+            self.freshCurtainsByMAC = freshCurtainsByMAC
         }
-        guard tracks.count >= 2, let first = tracks.first?.identity else { return false }
-        let sharedDIDs = tracks.dropFirst().reduce(Set(first.dids)) { shared, candidate in
-            shared.intersection(candidate.identity?.dids ?? [])
+
+        /// True when one physical Mi device already shows as several cards (a dual-track curtain's
+        /// tracks), which is why the 1:1 pairing passes above never matched the HA copy. A gateway
+        /// MAC is also shared by unrelated sub-devices, so the MAC rule additionally requires curtain
+        /// tracks that share one did.
+        func isAlreadyShown(_ haIdentity: DeviceSourceIdentity, requireFreshOnline: Bool) -> Bool {
+            let didIndex = requireFreshOnline ? freshByDID : allByDID
+            var firstMatch: Int?
+            for did in haIdentity.dids {
+                guard let indices = didIndex[did] else { continue }
+                for idx in indices {
+                    if let first = firstMatch {
+                        if first != idx { return true }
+                    } else {
+                        firstMatch = idx
+                    }
+                }
+            }
+
+            let curtainIndex = requireFreshOnline ? freshCurtainsByMAC : allCurtainsByMAC
+            guard !curtainIndex.isEmpty, !haIdentity.macAddresses.isEmpty else { return false }
+            var trackIndices: [Int] = []
+            for mac in haIdentity.macAddresses {
+                guard let indices = curtainIndex[mac] else { continue }
+                for idx in indices where !trackIndices.contains(idx) {
+                    trackIndices.append(idx)
+                }
+            }
+            guard trackIndices.count >= 2, let firstDIDs = miCandidates[trackIndices[0]].identity?.dids else {
+                return false
+            }
+            var sharedDIDs = Set(firstDIDs)
+            for idx in trackIndices.dropFirst() {
+                sharedDIDs.formIntersection(miCandidates[idx].identity?.dids ?? [])
+                if sharedDIDs.isEmpty { return false }
+            }
+            return !sharedDIDs.isEmpty
         }
-        return !sharedDIDs.isEmpty
     }
 
     private static func matchWitnessesByHardwareKeys(
@@ -930,21 +993,46 @@ public enum DeviceDeduplicator {
         miWitnesses: [DeviceSourceIdentity]
     ) -> (blockedHA: Set<Int>, remainingWitnesses: [DeviceSourceIdentity]) {
         guard !miWitnesses.isEmpty else { return ([], []) }
+        var witnessesByDID: [String: [Int]] = [:]
+        var witnessesByMAC: [String: [Int]] = [:]
+        witnessesByDID.reserveCapacity(miWitnesses.count)
+        witnessesByMAC.reserveCapacity(miWitnesses.count)
+        for (idx, witness) in miWitnesses.enumerated() {
+            for did in witness.dids { witnessesByDID[did, default: []].append(idx) }
+            for mac in witness.macAddresses { witnessesByMAC[mac, default: []].append(idx) }
+        }
+
         var blockedHA: Set<Int> = []
         var accountedWitnesses: Set<Int> = []
         for (haIndex, candidate) in haCandidates.enumerated() where !pairing.pairedHA.contains(haIndex) {
             guard let haIdentity = candidate.identity else { continue }
-            let didMatches = miWitnesses.indices.filter { sharesDID(haIdentity, miWitnesses[$0]) }
-            if !didMatches.isEmpty {
+            var matchedDID = false
+            for did in haIdentity.dids {
+                if let indices = witnessesByDID[did] {
+                    matchedDID = true
+                    accountedWitnesses.formUnion(indices)
+                }
+            }
+            if matchedDID {
                 blockedHA.insert(haIndex)
-                accountedWitnesses.formUnion(didMatches)
                 continue
             }
-            let macMatches = miWitnesses.indices.filter { sharesMAC(haIdentity, miWitnesses[$0]) }
-            if !macMatches.isEmpty {
+            var firstMACMatch: Int?
+            var multipleMACMatches = false
+            for mac in haIdentity.macAddresses {
+                guard let indices = witnessesByMAC[mac] else { continue }
+                for idx in indices {
+                    if let first = firstMACMatch {
+                        if first != idx { multipleMACMatches = true }
+                    } else {
+                        firstMACMatch = idx
+                    }
+                }
+            }
+            if let first = firstMACMatch {
                 blockedHA.insert(haIndex)
-                if macMatches.count == 1 {
-                    accountedWitnesses.insert(macMatches[0])
+                if !multipleMACMatches {
+                    accountedWitnesses.insert(first)
                 }
             }
         }

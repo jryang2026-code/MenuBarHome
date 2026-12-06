@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  clickElement as click,
+  closeTestWindow,
+  element as el,
+  installCssEscape,
+  mountTestWindow,
+} from "./uiHarness.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { DUAL_SOURCE_ENABLED_STORAGE_KEY } from "../src/core/dualSourceProvider.js";
 import { ALL_OFF_HOLD_MS, UNDO_BANNER_SECONDS, UNDO_BANNER_SECONDS_MULTI } from "../src/ui/appConstants.js";
@@ -28,17 +34,6 @@ import { resolveLegacyOnboardingFlag } from "../src/ui/settings.js";
 let dom: Window;
 
 const identity = (value: string): string => value;
-
-function el<T extends HTMLElement = HTMLElement>(selector: string): T {
-  const found = document.querySelector<T>(selector);
-  assert.ok(found, `Missing element: ${selector}`);
-  return found;
-}
-
-async function click(selector: string): Promise<void> {
-  el(selector).click();
-  await setImmediate();
-}
 
 function connectStepInput(overrides: Partial<OnboardingConnectStepInput> = {}): OnboardingConnectStepInput {
   return {

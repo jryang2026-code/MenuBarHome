@@ -108,8 +108,7 @@ fn enumerate_mi_account_slots() -> Result<Vec<String>, String> {
     Ok(slots)
 }
 
-#[tauri::command]
-pub(crate) fn secure_store_get(name: String) -> Result<Option<String>, String> {
+fn get_credential_blocking(name: String) -> Result<Option<String>, String> {
     let entry = credential_entry(&name)?;
     match entry.get_password() {
         Ok(value) => Ok(Some(value)),
@@ -118,10 +117,17 @@ pub(crate) fn secure_store_get(name: String) -> Result<Option<String>, String> {
     }
 }
 
-#[tauri::command]
-pub(crate) fn secure_store_set(name: String, value: String) -> Result<(), String> {
+fn delete_credential_blocking(name: String) -> Result<(), String> {
+    let entry = credential_entry(&name)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(format!("删除 Windows 凭据失败：{error}")),
+    }
+}
+
+fn set_credential_blocking(name: String, value: String) -> Result<(), String> {
     if value.is_empty() {
-        return secure_store_delete(name);
+        return delete_credential_blocking(name);
     }
     let entry = credential_entry(&name)?;
     entry
@@ -130,12 +136,24 @@ pub(crate) fn secure_store_set(name: String, value: String) -> Result<(), String
 }
 
 #[tauri::command]
-pub(crate) fn secure_store_delete(name: String) -> Result<(), String> {
-    let entry = credential_entry(&name)?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(format!("删除 Windows 凭据失败：{error}")),
-    }
+pub(crate) async fn secure_store_get(name: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || get_credential_blocking(name))
+        .await
+        .map_err(|error| format!("读取 Windows 凭据失败：{error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn secure_store_set(name: String, value: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || set_credential_blocking(name, value))
+        .await
+        .map_err(|error| format!("写入 Windows 凭据失败：{error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn secure_store_delete(name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || delete_credential_blocking(name))
+        .await
+        .map_err(|error| format!("删除 Windows 凭据失败：{error}"))?
 }
 
 #[cfg(test)]

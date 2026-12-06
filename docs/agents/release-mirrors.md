@@ -4,7 +4,7 @@
 
 ## 架构与约束
 
-- **触发时机**：挂在 `.github/workflows/finalize.yml` 的独立 job `mirror-mainland`（`needs: finalize`、`continue-on-error: true`、20 分钟超时），调用 `scripts/mirror_release.sh`。**不放在 `release.yml`**，确保「GitHub 上未校验/未公开的版本绝不会进入镜像」。
+- **触发时机**：挂在 `.github/workflows/finalize.yml` 的独立 job `mirror-mainland`（`needs: finalize`、`continue-on-error: true`、20 分钟超时），调用 `scripts/mirror_release.sh`。**不放在 `release.yml`**，确保只有在 `finalize.yml` 校验完全部 16 个附件（含离线签名的 `.update.json`、`-macos.update.json` 及各自 `.ed25519.sig`）并公开后才同步镜像（「GitHub 上没有的版本，镜像上也不会有」）。
 - **脚本边界**：仅复用/创建同 tag release 并补传缺失附件，不重编译、不改签名、不覆盖已有同名附件；单文件超 `MIRROR_MAX_ASSET_BYTES`（默认 100 MiB）跳过并警告；受 `MIRROR_BUDGET_SECONDS`（默认 300 s）预算保护，超时前主动收尾，重跑幂等补齐。
 - **平台 API 差异**：Gitee 用表单创建 release 拿 `id` 并 multipart 上传 `releases/{id}/attach_files`（返回 200 且体为 `null` 按缺 release 处理）；GitCode 用 JSON 创建 release 并以 `GET releases/{tag}/upload_url` 预签名 `PUT` 上传；两者缺 tag 时均按镜像仓库自身 `default_branch` 落位（不假设 `main`）。
 

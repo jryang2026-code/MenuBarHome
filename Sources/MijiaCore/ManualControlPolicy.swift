@@ -335,10 +335,9 @@ public enum ManualControlPolicy {
         L10n.format("%@ 份", "%@ portion(s)", "\(portionCount(facet, portion: portion))")
     }
 
-    /// The confirmation table from `deviceProfiles.json`, decoded once (#26). The same document
-    /// Windows reads, with `ManualControlRules.defaults` as the only fallback.
+    /// The confirmation table from `Shared/deviceProfiles.json`, decoded once (#26).
     static let currentRules: DeviceProfiles.ManualControlRules =
-        DeviceProfiles.current.manualControlPolicy ?? .defaults
+        DeviceProfiles.current.manualControlPolicy
 
     static func facetRequiresConfirmation(
         _ facet: FacetControl,
@@ -363,7 +362,7 @@ public enum ManualControlPolicy {
         let isMode = name == "mode" || name.hasSuffix("-mode")
         let isTargetTemperature = name == "target-temperature" || name.hasSuffix("-target-temperature")
         let isPower = ["on", "power", "power-switch"].contains(name) || name.hasSuffix("-power")
-        let coverServices = ["curtain", "window-opener", "airer", "clothes-airer", "garage-door"]
+        let coverServices = DeviceProfiles.current.facets.coverServices
         if isMode, device.kind.isCover || coverServices.contains(service) { return .write }
 
         let deviceType = genericDeviceType(device)
@@ -375,10 +374,7 @@ public enum ManualControlPolicy {
         let lowRiskServices = Set(rules.lowRiskServices)
         let lowRiskTokens = Set(rules.lowRiskTokens)
         let lowRiskHA = !tokens.isDisjoint(with: lowRiskTokens)
-            || name.contains("night-light")
-            || name.contains("child-lock")
-            || name.contains("physical-controls-locked")
-            || name.contains("auto-off")
+            || rules.lowRiskSubstrings.contains(where: { name.contains($0) })
         if lowRiskServices.contains(service) || lowRiskHA { return nil }
 
         // A Home Assistant auxiliary switch uses the `switch` domain with a device-specific object

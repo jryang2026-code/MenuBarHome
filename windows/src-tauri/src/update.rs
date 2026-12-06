@@ -563,16 +563,9 @@ fn update_progress_target_labels() -> [&'static str; 2] {
 }
 
 fn emit_update_progress(app: &AppHandle, payload: &UpdateProgressPayload) {
-    let Ok(json) = serde_json::to_string(payload) else {
-        return;
-    };
-    let script = format!(
-        "window.dispatchEvent(new CustomEvent('menumijia:update-progress', {{ detail: {json} }}))"
-    );
-    for label in update_progress_target_labels() {
-        if let Some(window) = app.get_webview_window(label) {
-            let _ = window.eval(&script);
-        }
+    if let Ok(json) = serde_json::to_string(payload) {
+        let labels = update_progress_target_labels();
+        dispatch_webview_custom_event(app, &labels, "menumijia:update-progress", Some(&json));
     }
 }
 

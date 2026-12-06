@@ -388,13 +388,7 @@ public actor MiAccountsProvider: HomeProvider {
         let providersToRefresh = children
             .filter { retainedIdsToRefresh.contains($0.account.id) }
             .map(\.provider)
-        if !providersToRefresh.isEmpty {
-            await withTaskGroup(of: Void.self) { group in
-                for provider in providersToRefresh {
-                    group.addTask { await provider.refreshNow() }
-                }
-            }
-        }
+        await broadcast(to: providersToRefresh) { await $0.refreshNow() }
     }
 
     /// The child provider only understands raw home ids, while the app stores `"<accountID>/<homeID>"`.
@@ -430,42 +424,38 @@ public actor MiAccountsProvider: HomeProvider {
         continuation = nil
     }
 
+    private func broadcast(
+        to providers: [MiCloudProvider],
+        _ work: @escaping @Sendable (MiCloudProvider) async -> Void
+    ) async {
+        guard !providers.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for provider in providers {
+                group.addTask { await work(provider) }
+            }
+        }
+    }
+
     public func switchMiHome(generation: UInt64) async {
-        guard !isShutDown else { return }
-        if generation < homeGeneration { return }
+        guard !isShutDown, generation >= homeGeneration else { return }
         homeGeneration = generation
         for (accountId, snap) in snapshots where (snap.miHomeGeneration ?? 0) < generation {
             snapshots.removeValue(forKey: accountId)
             freshAccounts.remove(accountId)
         }
         rebuildDeviceOwners()
-        let providers = children.map(\.provider)
-        await withTaskGroup(of: Void.self) { group in
-            for provider in providers {
-                group.addTask { await provider.switchMiHome(generation: generation) }
-            }
-        }
+        await broadcast(to: children.map(\.provider)) { await $0.switchMiHome(generation: generation) }
     }
 
     public func refreshNow() async {
         guard !isShutDown else { return }
-        let providers = children.map { $0.provider }
-        await withTaskGroup(of: Void.self) { group in
-            for provider in providers {
-                group.addTask { await provider.refreshNow() }
-            }
-        }
+        await broadcast(to: children.map(\.provider)) { await $0.refreshNow() }
     }
 
     public func retryLAN(deviceId: String?) async {
         guard !isShutDown else { return }
         guard let deviceId else {
-            let providers = children.map { $0.provider }
-            await withTaskGroup(of: Void.self) { group in
-                for provider in providers {
-                    group.addTask { await provider.retryLAN(deviceId: nil) }
-                }
-            }
+            await broadcast(to: children.map(\.provider)) { await $0.retryLAN(deviceId: nil) }
             return
         }
         if let scopedOwner = MiAccountScope.owner(of: deviceId),
@@ -476,11 +466,7 @@ public actor MiAccountsProvider: HomeProvider {
         }
         let matchedProviders = preferredOwners(for: deviceId).compactMap { childProvider(for: $0) }
         let targets = matchedProviders.isEmpty ? children.map(\.provider) : matchedProviders
-        await withTaskGroup(of: Void.self) { group in
-            for provider in targets {
-                group.addTask { await provider.retryLAN(deviceId: deviceId) }
-            }
-        }
+        await broadcast(to: targets) { await $0.retryLAN(deviceId: deviceId) }
     }
 
     public func setPollingContext(_ context: PollingContext) async {
@@ -495,12 +481,7 @@ public actor MiAccountsProvider: HomeProvider {
     private func applyPollingContext() async {
         guard !isShutDown else { return }
         let context = pollingContext
-        let providers = children.map { $0.provider }
-        await withTaskGroup(of: Void.self) { group in
-            for provider in providers {
-                group.addTask { await provider.setPollingContext(context) }
-            }
-        }
+        await broadcast(to: children.map(\.provider)) { await $0.setPollingContext(context) }
     }
 
     // MARK: Merging Child Events
@@ -727,40 +708,24 @@ public actor MiAccountsProvider: HomeProvider {
                     accountDisconnected: accountDisconnected,
                     accountExpired: accountExpired
                 )
-                if let existingIndex = deviceIndexById[device.id],
-                   let existingRank = bestRankByDeviceId[device.id] {
-                    if rank < existingRank {
-                        devices[existingIndex] = device
-                        deviceCaptures[device.id] = home.devicePollCapturedEpochs[device.id]
-                        facetCaptures[device.id] = home.facetPollCapturedEpochs[device.id]
-                        bestRankByDeviceId[device.id] = rank
-                        winningAccountByDeviceId[device.id] = account.id
-                        if let identity = home.deviceIdentities[device.id] {
-                            identities[device.id] = identity
-                        } else {
-                            identities.removeValue(forKey: device.id)
-                        }
-                        if let facets = home.deviceFacets[device.id] {
-                            facetsByDevice[device.id] = facets
-                        } else {
-                            facetsByDevice.removeValue(forKey: device.id)
-                        }
-                        transportDiagnosticsByDevice[device.id] = home.deviceTransportDiagnostics[device.id]
-                    }
+                let existingIndex = deviceIndexById[device.id]
+                let shouldWrite: Bool
+                if let existingIndex, let existingRank = bestRankByDeviceId[device.id] {
+                    shouldWrite = rank < existingRank
+                    if shouldWrite { devices[existingIndex] = device }
                 } else {
                     deviceIndexById[device.id] = devices.count
-                    bestRankByDeviceId[device.id] = rank
-                    winningAccountByDeviceId[device.id] = account.id
                     deviceIds.insert(device.id)
                     devices.append(device)
+                    shouldWrite = true
+                }
+                if shouldWrite {
+                    bestRankByDeviceId[device.id] = rank
+                    winningAccountByDeviceId[device.id] = account.id
                     deviceCaptures[device.id] = home.devicePollCapturedEpochs[device.id]
                     facetCaptures[device.id] = home.facetPollCapturedEpochs[device.id]
-                    if let identity = home.deviceIdentities[device.id] {
-                        identities[device.id] = identity
-                    }
-                    if let facets = home.deviceFacets[device.id] {
-                        facetsByDevice[device.id] = facets
-                    }
+                    identities[device.id] = home.deviceIdentities[device.id]
+                    facetsByDevice[device.id] = home.deviceFacets[device.id]
                     transportDiagnosticsByDevice[device.id] = home.deviceTransportDiagnostics[device.id]
                 }
             }
@@ -1011,14 +976,16 @@ public actor MiAccountsProvider: HomeProvider {
         }
 
         var lastFallbackError: (any Error)?
+        func recordFallbackError(_ err: any Error) {
+            if (lastFallbackError as? MiCloudError) != .sessionExpired {
+                lastFallbackError = err
+            }
+        }
         for (candidate, confirmed) in candidatesToTry.sorted(by: { $0.confirmed && !$1.confirmed }) {
             guard isWriteCandidateStillValid(candidate) else { continue }
-            let nonIdempotent: Bool
-            if !command.isIdempotentForAccountFallback {
-                nonIdempotent = true
-            } else {
-                nonIdempotent = await candidate.child.mapsToAction(command)
-            }
+            let nonIdempotent = !command.isIdempotentForAccountFallback
+                ? true
+                : await candidate.child.mapsToAction(command)
             guard isWriteCandidateStillValid(candidate) else { continue }
             do {
                 let precedingGate = MiCloudProvider.channelWriteStillAllowed
@@ -1030,33 +997,21 @@ public actor MiAccountsProvider: HomeProvider {
                 }
                 return
             } catch let denial as MiCloudProvider.CloudWriteDenied {
-                if (lastFallbackError as? MiCloudError) != .sessionExpired {
-                    lastFallbackError = denial.error
-                }
+                recordFallbackError(denial.error)
             } catch MiCloudError.sessionExpired {
                 lastFallbackError = MiCloudError.sessionExpired
             } catch MiCloudError.notLoggedIn {
-                if (lastFallbackError as? MiCloudError) != .sessionExpired {
-                    lastFallbackError = MiCloudError.notLoggedIn
-                }
+                recordFallbackError(MiCloudError.notLoggedIn)
             } catch let cloudErr as MiCloudError {
                 if case .http(let status) = cloudErr {
-                    guard status != 426, !nonIdempotent || (400..<500).contains(status) else {
-                        throw cloudErr
-                    }
-                    if (lastFallbackError as? MiCloudError) != .sessionExpired {
-                        lastFallbackError = cloudErr
-                    }
+                    guard status != 426, !nonIdempotent || (400..<500).contains(status) else { throw cloudErr }
+                    recordFallbackError(cloudErr)
                     continue
                 }
                 throw cloudErr
             } catch let urlErr as URLError {
-                guard !nonIdempotent || Self.isPreTransmitURLError(urlErr.code) else {
-                    throw urlErr
-                }
-                if (lastFallbackError as? MiCloudError) != .sessionExpired {
-                    lastFallbackError = urlErr
-                }
+                guard !nonIdempotent || Self.isPreTransmitURLError(urlErr.code) else { throw urlErr }
+                recordFallbackError(urlErr)
             } catch {
                 throw error
             }

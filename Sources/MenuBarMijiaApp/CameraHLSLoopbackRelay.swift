@@ -320,41 +320,17 @@ final class CameraHLSLoopbackRelay: @unchecked Sendable {
                 return Self.makeErrorResponse(statusCode: 502, reason: "Bad Gateway")
             }
 
-            var isPlaylist = HAHLSPlaylistPolicy.isPlaylistResponse(
+            let isPlaylist = HAHLSPlaylistPolicy.isPlaylistResponse(
                 requestURL: upstreamURL,
                 responseURL: finalURL,
                 mimeType: fetched.response.mimeType,
                 data: fetched.data
             )
 
-            // Extensionless playlist probed with HEAD: refetch complete playlist via GET so it is
-            // validated, rewritten, and served with exact rewritten Content-Length.
-            if request.method == .head && !isKnownPlaylist && isPlaylist {
-                try await validateAddress(upstreamURL)
-                try Task.checkCancellation()
-                fetched = try await fetchUpstream(
-                    url: upstreamURL,
-                    method: "GET",
-                    rangeHeader: nil,
-                    maxBytes: HAHLSPlaylistPolicy.maxPlaylistBytes
-                )
-                sentRange = nil
-                status = fetched.response.statusCode
-                finalURL = fetched.response.url ?? upstreamURL
-                guard HAPlaintextConsent.hasSameOrigin(finalURL, as: originURL) else {
-                    return Self.makeErrorResponse(statusCode: 502, reason: "Bad Gateway")
-                }
-                if let terminalError = Self.mappedUpstreamErrorResponse(statusCode: status) {
-                    return terminalError
-                }
-                guard status == 200 || status == 206 else {
-                    return Self.makeErrorResponse(statusCode: 502, reason: "Bad Gateway")
-                }
-                isPlaylist = true
-            }
-
-            // Extensionless playlist that received a 206 because Range was forwarded: refetch once without Range.
-            if isPlaylist && status == 206 && sentRange != nil {
+            // Extensionless playlist probed with HEAD or fetched with a forwarded Range (206):
+            // refetch the complete playlist via GET without Range so it is validated, rewritten,
+            // and served with exact rewritten Content-Length.
+            if isPlaylist && ((request.method == .head && !isKnownPlaylist) || (status == 206 && sentRange != nil)) {
                 try await validateAddress(upstreamURL)
                 try Task.checkCancellation()
                 fetched = try await fetchUpstream(

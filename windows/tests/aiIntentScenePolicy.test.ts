@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
+import { makeClimateDevice, makeFanDevice, makeLightDevice } from "./helpers/fixtures.js";
 import {
   LocalIntentParser,
   ModelActionPolicy,
   catalogStateSummary,
   normalizeSceneName,
 } from "../src/core/assistant.js";
-import type { DeviceCommand, HomeScene, SmartDevice } from "../src/core/models.js";
+import type { DeviceCommand, HomeScene } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import {
   enqueueIncomingOpenUrl,
@@ -34,66 +35,43 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
     const longMode = `cool\nInjectedMode_${"M".repeat(120)}`;
     const longPreset = `Turbo\tInjectedPreset_${"P".repeat(120)}`;
 
-    const light: SmartDevice = {
+    const light = makeLightDevice({
       id: "dev_inj_light",
       name: longDeviceName,
       roomId: "r_inj",
       roomName: longRoomName,
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.inj",
-        isOn: true,
-        brightnessPercent: 80,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: longEffect,
-        availableEffects: [longEffect, "Night"],
-      },
-    };
-    const climate: SmartDevice = {
+      entityId: "light.inj",
+      currentEffect: longEffect,
+      availableEffects: [longEffect, "Night"],
+    });
+    const climate = makeClimateDevice({
       id: "dev_inj_ac",
       name: "空调",
       roomId: "r_inj",
       roomName: longRoomName,
       model: "xiaomi.aircondition.mc5",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: "climate.inj",
-        isOn: true,
-        hvacMode: longMode,
-        availableModes: [longMode, "heat"],
-        targetTemperature: 24,
-        currentTemperature: 26,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 0.5,
-        fanMode: longPreset,
-        availableFanModes: [longPreset],
-        swingMode: "off",
-        availableSwingModes: ["on", "off"],
-      },
-    };
-    const fan: SmartDevice = {
+      entityId: "climate.inj",
+      hvacMode: longMode,
+      availableModes: [longMode, "heat"],
+      targetTemperature: 24,
+      currentTemperature: 26,
+      step: 0.5,
+      fanMode: longPreset,
+      availableFanModes: [longPreset],
+      swingMode: "off",
+      availableSwingModes: ["on", "off"],
+    });
+    const fan = makeFanDevice({
       id: "dev_inj_fan",
       name: "风扇",
       roomId: "r_inj",
-      roomName: "客厅",
       model: "dmaker.fan.p5",
-      isOnline: true,
-      kind: {
-        kind: "fan",
-        entityId: "fan.inj",
-        isOn: true,
-        percentage: null,
-        presetMode: longPreset,
-        availablePresetModes: [longPreset, "Sleep"],
-        isOscillating: true,
-      },
-    };
+      entityId: "fan.inj",
+      percentage: null,
+      presetMode: longPreset,
+      availablePresetModes: [longPreset, "Sleep"],
+      isOscillating: true,
+    });
     const lightState = catalogStateSummary(light);
     const climateState = catalogStateSummary(climate);
     const fanState = catalogStateSummary(fan);
@@ -104,25 +82,13 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
   });
 
   it("enforces multi-scene wide scope, chat nil-confidence scene confirmation, and 2-char scene substring chips (#12)", async () => {
-    const light: SmartDevice = {
+    const light = makeLightDevice({
       id: "dev_l1",
       name: "客厅灯",
       roomId: "living",
       roomName: "客厅",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.l1",
-        isOn: true,
-        brightnessPercent: 80,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
+      entityId: "light.l1",
+    });
     const sleepScene: HomeScene = { id: "sc_sleep", name: "睡眠模式", entityId: "scene.sleep" };
     const movieScene: HomeScene = { id: "sc_movie", name: "观影模式", entityId: "scene.movie" };
     const weekendSleepScene: HomeScene = { id: "sc_weekend", name: "周末睡眠灯光", entityId: "scene.weekend_sleep" };
@@ -165,68 +131,36 @@ describe("AI prompt sanitization, scene policy, delayed confirmation, room filte
   });
 
   it("filters single full-name candidate by room word (#24) and normalizes scene whitespace across parser and URL (#31f)", async () => {
-    const onlyStudyLamp: SmartDevice = {
+    const onlyStudyLamp = makeLightDevice({
       id: "dev_study_lamp",
       name: "台灯",
       roomId: "study",
-      roomName: "书房",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.study_lamp",
-        isOn: true,
-        brightnessPercent: 60,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-    const onlyEnStudyLamp: SmartDevice = {
+      entityId: "light.study_lamp",
+      brightnessPercent: 60,
+    });
+    const onlyEnStudyLamp = makeLightDevice({
       id: "dev_en_study_lamp",
       name: "Desk Lamp",
       roomId: "study",
       roomName: "Study",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.en_study_lamp",
-        isOn: true,
-        brightnessPercent: 60,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-    const livingAC: SmartDevice = {
+      entityId: "light.en_study_lamp",
+      brightnessPercent: 60,
+    });
+    const livingAC = makeClimateDevice({
       id: "dev_living_ac",
       name: "客厅空调",
       roomId: "living",
-      roomName: "客厅",
       model: "xiaomi.aircondition.mc5",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: "climate.living_ac",
-        isOn: true,
-        hvacMode: "cool",
-        availableModes: ["cool", "off"],
-        targetTemperature: 26,
-        currentTemperature: 27,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 0.5,
-        fanMode: null,
-        availableFanModes: [],
-        swingMode: null,
-        availableSwingModes: [],
-      },
-    };
+      entityId: "climate.living_ac",
+      availableModes: ["cool", "off"],
+      targetTemperature: 26,
+      currentTemperature: 27,
+      step: 0.5,
+      fanMode: null,
+      availableFanModes: [],
+      swingMode: null,
+      availableSwingModes: [],
+    });
 
     assert.equal(LocalIntentParser.parse("关客厅台灯", [onlyStudyLamp, livingAC], []), null);
     assert.equal(LocalIntentParser.parse("turn off living room desk lamp", [onlyEnStudyLamp, livingAC], []), null);

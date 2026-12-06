@@ -286,7 +286,7 @@ export function handlePanelKey(host: MenuMijiaWindowsApp, event: KeyboardEvent):
     }
     if (host.activeSheet !== "none") {
       event.preventDefault();
-      host.activeSheet = "none";
+      host.activeSheet = host.isStandaloneSettingsWindow ? "settings" : "none";
       host.isRecordingHotkey = false;
       host.hotkeyNeedsHint = false;
       invokeTauriVoid("set_pin_popover", { pin: shouldKeepPopoverPinned(host) });

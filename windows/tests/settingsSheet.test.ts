@@ -3,7 +3,18 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  clickElement as click,
+  closeTestWindow,
+  element,
+  field,
+  installCssEscape,
+  mountTestWindow,
+  startDemoApp as startDemo,
+  suppressDailyUpdateCheck,
+  typeIntoField as type,
+  waitForCondition as waitFor,
+} from "./uiHarness.js";
 import { assertMissing } from "./dom.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { setLanguage } from "../src/core/i18n.js";
@@ -13,33 +24,8 @@ const SETTINGS_KEY = STORAGE_KEY;
 
 let dom: Window;
 
-function field(selector: string): HTMLInputElement {
-  return element(selector) as HTMLInputElement;
-}
-
-async function click(selector: string): Promise<void> {
-  element(selector).click();
-  await setImmediate();
-}
-
-/** Types into a field the way a person does: value plus an input event. */
-function type(selector: string, value: string): void {
-  const input = field(selector);
-  input.value = value;
-  input.dispatchEvent(new window.Event("input", { bubbles: true }));
-}
-
 function panel(tab: string): HTMLElement {
   return element(`[data-settings-panel="${tab}"]`);
-}
-
-/** Waits on `ready`, but fails instead of hanging: an unreleased gate would block `afterEach`. */
-async function waitFor(ready: () => boolean, message: string): Promise<void> {
-  const deadline = performance.now() + 2000;
-  while (!ready()) {
-    if (performance.now() >= deadline) assert.fail(message);
-    await setImmediate();
-  }
 }
 
 function visibleTab(): string {
@@ -56,19 +42,11 @@ function selectedTabs(): string[] {
     .map((node) => node.dataset.settingsTab ?? "");
 }
 
-function startDemo(): MenuMijiaWindowsApp {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-    connectionMode: "demo",
-    hasCompletedOnboarding: true,
-  }));
-  return new MenuMijiaWindowsApp(element("#app"));
-}
-
 beforeEach(() => {
   dom = mountTestWindow();
   installCssEscape();
   setLanguage("zh-Hans");
-  localStorage.setItem("menumijia.windows.update.v1", JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }));
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {

@@ -4,16 +4,11 @@ import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
 import { assertMissing } from "./dom.js";
-import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
+import { clickElement as click, closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { MenuMijiaWindowsApp, undoBannerMs } from "../src/ui/app.js";
 
 let dom: Window;
-
-async function click(selector: string): Promise<void> {
-  element(selector).click();
-  await setImmediate();
-}
 
 describe("Wave 2 — Recently Used Suggestions (pure frequency + recency, <= 4)", () => {
   let app: MenuMijiaWindowsApp | null = null;

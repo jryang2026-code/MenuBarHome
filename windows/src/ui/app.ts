@@ -798,63 +798,24 @@ export class MenuMijiaWindowsApp {
     this.render();
   }
 
-  public retryIdentityMigration(): Promise<void> {
-    return retryIdentityMigration(this);
-  }
+  public retryIdentityMigration(): Promise<void> { return retryIdentityMigration(this); }
+  public saveSettings(forceSubmitEndpoints = false, onboardingProof?: string): void { saveSettings(this, forceSubmitEndpoints, onboardingProof); }
+  public applyInterfaceLanguage(): void { applyInterfaceLanguage(this); syncDocumentLanguage(this.root.ownerDocument, this.settings.interfaceLanguage); }
+  public applyTemperatureSetting(): void { applyTemperatureSetting(this); }
+  public submitServiceEndpoints(force = false): void { submitServiceEndpoints(this, force); }
+  private restoreUpdateState(): void { restoreUpdateState(this); }
+  public async checkForAppUpdate(manual: boolean): Promise<void> { return checkForAppUpdate(this, manual); }
+  public openSettingsSheet(tab: SettingsTab = "general", anchor?: SettingsAnchor): void { openSettingsSheet(this, tab, anchor); }
+  public openUpdatePage(): void { openUpdatePage(this); }
+  public async startUpdateInstall(): Promise<void> { return startUpdateInstall(this); }
+  public async applyGlobalHotkey(): Promise<void> { return applyGlobalHotkey(this); }
+  private bindGlobalKeys(): void { bindGlobalKeys(this); }
+  private bindLifecycleRecovery(): void { bindLifecycleRecovery(this, { onPageHide: () => this.dispose() }); }
+  private startTimerLoop(): void { startTimerLoop(this); }
 
-
-
-  public saveSettings(forceSubmitEndpoints = false, onboardingProof?: string): void {
-    saveSettings(this, forceSubmitEndpoints, onboardingProof);
-  }
-
-  public applyInterfaceLanguage(): void {
-    applyInterfaceLanguage(this);
-    syncDocumentLanguage(this.root.ownerDocument, this.settings.interfaceLanguage);
-  }
-
-  public applyTemperatureSetting(): void {
-    applyTemperatureSetting(this);
-  }
-
-  public submitServiceEndpoints(force = false): void {
-    submitServiceEndpoints(this, force);
-  }
-
-  private restoreUpdateState(): void {
-    restoreUpdateState(this);
-  }
-
-  public async checkForAppUpdate(manual: boolean): Promise<void> {
-    return checkForAppUpdate(this, manual);
-  }
-
-  public openSettingsSheet(tab: SettingsTab = "general", anchor?: SettingsAnchor): void {
-    openSettingsSheet(this, tab, anchor);
-  }
-
-  public openUpdatePage(): void {
-    openUpdatePage(this);
-  }
-
-  public async startUpdateInstall(): Promise<void> {
-    return startUpdateInstall(this);
-  }
-
-  public async applyGlobalHotkey(): Promise<void> {
-    return applyGlobalHotkey(this);
-  }
-
-  private bindGlobalKeys(): void {
-    bindGlobalKeys(this);
-  }
-
-  private bindLifecycleRecovery(): void {
-    bindLifecycleRecovery(this, { onPageHide: () => this.dispose() });
-  }
-
-  private startTimerLoop(): void {
-    startTimerLoop(this);
+  /** Registers a root-lifetime teardown callback invoked only when the app is disposed. */
+  public registerDisposer(stop: () => void): void {
+    this.appDisposers.push(stop);
   }
 
   /** Idempotently cancels lifecycle intervals, recovery timers, and global window listeners. */
@@ -869,6 +830,7 @@ export class MenuMijiaWindowsApp {
     this.pipeline.eventScope.abort();
     this.clearPendingHighRisk();
     this.cancelAllOffHold();
+    clearUndoHoverPause(this);
     for (const stop of this.appDisposers.splice(0)) stop();
     if (this.cameraLive.activeLiveCameraId !== null) {
       this.cameraLive.closeCameraLiveView();
@@ -1324,48 +1286,43 @@ export class MenuMijiaWindowsApp {
   }
 
 
-  private unrecordHabits(receipt: HabitRecordingReceipt): void {
-    unrecordHabits(this, receipt);
-  }
+  private unrecordHabits(receipt: HabitRecordingReceipt): void { unrecordHabits(this, receipt); }
+  public currentProactiveSuggestions(): AssistantSuggestion[] { return currentProactiveSuggestions(this); }
+  public signOutXiaomiAccount(): void { signOutXiaomiAccount(this); }
+  public shouldKeepPopoverPinned(): boolean { return shouldKeepPopoverPinned(this); }
 
-  public currentProactiveSuggestions(): AssistantSuggestion[] {
-    return currentProactiveSuggestions(this);
-  }
-
-  public signOutXiaomiAccount(): void {
-    signOutXiaomiAccount(this);
-  }
-
-  public shouldKeepPopoverPinned(): boolean {
-    return shouldKeepPopoverPinned(this);
+  private findUndoWriteGateError(steps: readonly UndoStep[], checkCommands: boolean): string | null {
+    if (this.settings.connectionMode === "demo" && !isDualSourceEnabled(this)) return null;
+    const capContext = buildHostCapabilityContext(this);
+    for (const step of steps) {
+      const activeId = this.devices.some((d) => d.id === step.deviceId) ? step.deviceId : null;
+      const targets = checkCommands ? [step.deviceId, ...step.commands.map((c) => c.entityId)] : [step.deviceId];
+      for (const targetIdOrEntityId of targets) {
+        const gate = evaluateDeviceEntityWriteGate({
+          targetKind: "device",
+          targetIdOrEntityId,
+          resolvedActiveDeviceId: activeId,
+          context: capContext,
+          languagePreference: this.settings.interfaceLanguage,
+          rejectUnknown: true,
+        });
+        if (gate) return gate;
+      }
+    }
+    return null;
   }
 
   public async performUndo(): Promise<void> {
     const paused = isUndoHoverPaused(this);
-    if (
-      this.lastUndoAction &&
-      (paused || this.lastUndoAction.expiresAtMs > Date.now()) &&
-      (this.settings.connectionMode !== "demo" || isDualSourceEnabled(this))
-    ) {
-      const preCapContext = buildHostCapabilityContext(this);
-      for (const step of this.lastUndoAction.steps) {
-        const activeId = this.devices.some((d) => d.id === step.deviceId) ? step.deviceId : null;
-        const stepGate = evaluateDeviceEntityWriteGate({
-          targetKind: "device",
-          targetIdOrEntityId: step.deviceId,
-          resolvedActiveDeviceId: activeId,
-          context: preCapContext,
-          languagePreference: this.settings.interfaceLanguage,
-          rejectUnknown: true,
-        });
-        if (stepGate) {
-          const staleAction = this.lastUndoAction;
-          this.lastUndoAction = null;
-          if (this.pendingHighRiskUndoAction === staleAction) this.pendingHighRiskUndoAction = null;
-          this.replyBanner = { text: stepGate, source: t("控制失败"), isError: true };
-          this.render();
-          return;
-        }
+    if (this.lastUndoAction && (paused || this.lastUndoAction.expiresAtMs > Date.now())) {
+      const preGate = this.findUndoWriteGateError(this.lastUndoAction.steps, false);
+      if (preGate) {
+        const staleAction = this.lastUndoAction;
+        this.lastUndoAction = null;
+        if (this.pendingHighRiskUndoAction === staleAction) this.pendingHighRiskUndoAction = null;
+        this.replyBanner = { text: preGate, source: t("控制失败"), isError: true };
+        this.render();
+        return;
       }
     }
     if (await rejectIfControlBlockedWhileLocked(this)) return;
@@ -1373,10 +1330,7 @@ export class MenuMijiaWindowsApp {
       clearUndoHoverPause(this);
       this.lastUndoAction = null;
       this.pendingHighRiskUndoAction = null;
-      this.replyBanner = {
-        text: t("没有可撤销的操作（仅支持 10 分钟内的操作撤销）"),
-        source: t("撤销提示"),
-      };
+      this.replyBanner = { text: t("没有可撤销的操作（仅支持 10 分钟内的操作撤销）"), source: t("撤销提示") };
       this.render();
       return;
     }
@@ -1384,9 +1338,7 @@ export class MenuMijiaWindowsApp {
     this.lastUndoAction = null;
     const sourceRevision = this.sourceRevision;
     const activeBatch = getRunningBatch(this, action);
-    const ownerBatch =
-      getUndoActionBatch(action) ??
-      (activeBatch?.ownsUndoAction(action) ? activeBatch : null);
+    const ownerBatch = getUndoActionBatch(action) ?? (activeBatch?.ownsUndoAction(action) ? activeBatch : null);
     if (ownerBatch && !ownerBatch.isFinished) {
       ownerBatch.stop("undo");
       await ownerBatch.waitForInFlight();
@@ -1401,41 +1353,12 @@ export class MenuMijiaWindowsApp {
       return true;
     });
     if (eligibleSteps.length === 0 && action.steps.length > 0) return;
-    if (this.settings.connectionMode !== "demo" || isDualSourceEnabled(this)) {
-      const capContext = buildHostCapabilityContext(this);
-      for (const step of eligibleSteps) {
-        const activeId = this.devices.some((d) => d.id === step.deviceId) ? step.deviceId : null;
-        const stepGate = evaluateDeviceEntityWriteGate({
-          targetKind: "device",
-          targetIdOrEntityId: step.deviceId,
-          resolvedActiveDeviceId: activeId,
-          context: capContext,
-          languagePreference: this.settings.interfaceLanguage,
-          rejectUnknown: true,
-        });
-        if (stepGate) {
-          if (this.pendingHighRiskUndoAction === action) this.pendingHighRiskUndoAction = null;
-          this.replyBanner = { text: stepGate, source: t("控制失败"), isError: true };
-          this.render();
-          return;
-        }
-        for (const cmd of step.commands) {
-          const cmdGate = evaluateDeviceEntityWriteGate({
-            targetKind: "device",
-            targetIdOrEntityId: cmd.entityId,
-            resolvedActiveDeviceId: activeId,
-            context: capContext,
-            languagePreference: this.settings.interfaceLanguage,
-            rejectUnknown: true,
-          });
-          if (cmdGate) {
-            if (this.pendingHighRiskUndoAction === action) this.pendingHighRiskUndoAction = null;
-            this.replyBanner = { text: cmdGate, source: t("控制失败"), isError: true };
-            this.render();
-            return;
-          }
-        }
-      }
+    const gateErr = this.findUndoWriteGateError(eligibleSteps, true);
+    if (gateErr) {
+      if (this.pendingHighRiskUndoAction === action) this.pendingHighRiskUndoAction = null;
+      this.replyBanner = { text: gateErr, source: t("控制失败"), isError: true };
+      this.render();
+      return;
     }
     // Every undo goes through the hazard gate, a one-device restore included: a facet or MIoT
     // restore can turn a heater's auxiliary switch back on exactly like a batch step can.
@@ -1672,7 +1595,7 @@ export class MenuMijiaWindowsApp {
       this.groupOwnerByMemberDid = new Map();
       this.selectRoom(null);
       const showCompletion = showOnboardingMiCompletion(this);
-      if (!showCompletion) this.activeSheet = "none";
+      if (!showCompletion) this.activeSheet = this.isStandaloneSettingsWindow ? "settings" : "none";
       this.qrTicket = null;
       this.isPollingQR = false;
       this.qrPhase = "idle";
@@ -1859,155 +1782,92 @@ export class MenuMijiaWindowsApp {
     syncTimerLoopSchedule(this);
   }
 
+  private renderEmptyState(opts: {
+    readonly id?: string;
+    readonly dataAttrs?: string;
+    readonly icon?: string;
+    readonly pulsing?: boolean;
+    readonly title: string;
+    readonly subtitle?: string;
+    readonly actionsHtml?: string;
+    readonly rawActionHtml?: string;
+  }): string {
+    return `<div class="cc-empty-state"${opts.id ? ` id="${opts.id}"` : ""}${opts.dataAttrs ? ` ${opts.dataAttrs}` : ""}>${
+      opts.icon ? `<div class="cc-empty-icon${opts.pulsing ? " is-pulsing" : ""}">${opts.icon}</div>` : ""
+    }<div class="cc-empty-title">${opts.title}</div>${
+      opts.subtitle ? `<div class="cc-empty-subtitle">${opts.subtitle}</div>` : ""
+    }${opts.actionsHtml ? `<div class="cc-empty-actions">${opts.actionsHtml}</div>` : ""}${opts.rawActionHtml ?? ""}</div>`;
+  }
+
   public renderDeviceGrid(): string {
     pruneUnsupportedLightEffectsOnHost(this);
     if (normalizeSearch(this.panelSearch.query)) {
       const results = withAliases(this.layout, this.presentationDevices);
       return results.length
         ? `<div id="panel-search-results" class="cc-devices-grid is-flow">${results.map((device, index) => this.renderDeviceTile(device, this.settings.isCompactGridMode && this.expandedDeviceId !== device.id ? 3 : 6, index)).join("")}</div>`
-        : `<div id="panel-search-results" class="cc-empty-state"><div class="cc-empty-title">${t("没有匹配的设备")}</div><div class="cc-empty-subtitle">${t("输入设备名、房间或拼音首字母；整句话按回车执行")}</div></div>`;
+        : this.renderEmptyState({ id: "panel-search-results", title: t("没有匹配的设备"), subtitle: t("输入设备名、房间或拼音首字母；整句话按回车执行") });
     }
-    // A selected home the cloud no longer returns devices for is not an empty account (#67):
-    // other homes still have devices, so offer the way back to all of them.
     if (
-      (this.settings.connectionMode === "xiaomiCloud" ||
-        (this.settings.connectionMode === "homeAssistant" && isDualSourceEnabled(this) && isHostHaEnabled(this))) &&
-      !this.miSessionExpired &&
-      !this.hasActiveMiLoginRefused426() &&
-      !this.isSyncingCloud &&
-      !this.isSwitchingHome &&
-      this.settings.selectedHomeId !== null &&
-      this.devices.length === 0 &&
-      this.homes.some((home) => home.deviceCount > 0)
+      (this.settings.connectionMode === "xiaomiCloud" || (this.settings.connectionMode === "homeAssistant" && isDualSourceEnabled(this) && isHostHaEnabled(this))) &&
+      !this.miSessionExpired && !this.hasActiveMiLoginRefused426() && !this.isSyncingCloud && !this.isSwitchingHome &&
+      this.settings.selectedHomeId !== null && this.devices.length === 0 && this.homes.some((home) => home.deviceCount > 0)
     ) {
-      return `
-        <div class="cc-empty-state" id="empty-selected-home">
-          <div class="cc-empty-icon">${SF_ICONS.houseFill}</div>
-          <div class="cc-empty-title">${t("当前所选家庭暂无可显示的设备")}</div>
-          <div class="cc-empty-actions">
-            <button class="cc-btn-primary" id="btn-empty-all-homes">${t("显示全部家庭")}</button>
-          </div>
-        </div>
-      `;
+      return this.renderEmptyState({ id: "empty-selected-home", icon: SF_ICONS.houseFill, title: t("当前所选家庭暂无可显示的设备"), actionsHtml: `<button class="cc-btn-primary" id="btn-empty-all-homes">${t("显示全部家庭")}</button>` });
     }
     if (this.settings.connectionMode === "homeAssistant" && this.devices.length === 0) {
       if (isUnrecognizedHaBaseUrl(this.settings.haBaseURL)) {
         const pref = this.settings.interfaceLanguage === "system" ? undefined : this.settings.interfaceLanguage;
-        const title = tr3("Home Assistant 地址无法识别", "Home Assistant 位址無法辨識", "Home Assistant address unrecognized", undefined, pref);
-        const subtitle = formatUnrecognizedHaAddressMessage(this.settings.interfaceLanguage);
-        return `
-          <div class="cc-empty-state" id="empty-ha-invalid-address">
-            <div class="cc-empty-title">${this.escapeHtml(title)}</div>
-            <div class="cc-empty-subtitle">${this.escapeHtml(subtitle)}</div>
-            <div class="cc-empty-actions">
-              <button class="cc-btn-primary" id="btn-empty-settings">${t("连接设置")}</button>
-            </div>
-          </div>
-        `;
+        return this.renderEmptyState({
+          id: "empty-ha-invalid-address",
+          title: this.escapeHtml(tr3("Home Assistant 地址无法识别", "Home Assistant 位址無法辨識", "Home Assistant address unrecognized", undefined, pref)),
+          subtitle: this.escapeHtml(formatUnrecognizedHaAddressMessage(this.settings.interfaceLanguage)),
+          actionsHtml: `<button class="cc-btn-primary" id="btn-empty-settings">${t("连接设置")}</button>`,
+        });
       }
       if (!isHostHaEnabled(this)) {
         const haPhase = getHostHaLifecyclePhase(this);
-        const subtitle =
-          haPhase === "stop_timeout"
-            ? t("还在停止 · 重试")
-            : haPhase === "stopping"
-              ? t("正在停止…")
-              : t("服务器地址与令牌已保留，重新启用后恢复同步");
-        return `
-          <div class="cc-empty-state" id="empty-ha-disabled">
-            <div class="cc-empty-title">${t("Home Assistant 已停用")}</div>
-            <div class="cc-empty-subtitle">${subtitle}</div>
-            <div class="cc-empty-actions">
-              ${haPhase === "stop_timeout" ? `<button class="cc-btn-primary" id="btn-empty-ha-stop-retry">${t("还在停止 · 重试")}</button>` : ""}
-              ${haPhase !== "stopping" ? `<button class="cc-btn-primary" id="btn-empty-ha-reenable">${t("重新启用")}</button>` : ""}
-              <button class="cc-btn-secondary" id="btn-empty-settings">${t("连接设置")}</button>
-            </div>
-          </div>
-        `;
+        return this.renderEmptyState({
+          id: "empty-ha-disabled",
+          title: t("Home Assistant 已停用"),
+          subtitle: haPhase === "stop_timeout" ? t("还在停止 · 重试") : haPhase === "stopping" ? t("正在停止…") : t("服务器地址与令牌已保留，重新启用后恢复同步"),
+          actionsHtml: `${haPhase === "stop_timeout" ? `<button class="cc-btn-primary" id="btn-empty-ha-stop-retry">${t("还在停止 · 重试")}</button>` : ""}${haPhase !== "stopping" ? `<button class="cc-btn-primary" id="btn-empty-ha-reenable">${t("重新启用")}</button>` : ""}<button class="cc-btn-secondary" id="btn-empty-settings">${t("连接设置")}</button>`,
+        });
       }
       if (isDualSourceEnabled(this) && !this.isSyncingCloud) {
         const diagnosis = this.emptyPanelDiagnosis();
-        if (diagnosis !== null) {
-          return this.renderDiagnosedEmptyState(diagnosis);
-        }
+        if (diagnosis !== null) return this.renderDiagnosedEmptyState(diagnosis);
       }
-      return `
-        <div class="cc-empty-state" id="empty-ha-devices">
-          <div class="cc-empty-title">Home Assistant</div>
-          <div class="cc-empty-subtitle">${this.isSyncingCloud ? t("正在连接 Home Assistant…") : t("未发现已连接的设备。请检查已保存的地址、令牌和连接授权。")}</div>
-          <button class="cc-btn-secondary" id="btn-empty-settings">${t("连接设置")}</button>
-        </div>
-      `;
+      return this.renderEmptyState({
+        id: "empty-ha-devices",
+        title: "Home Assistant",
+        subtitle: this.isSyncingCloud ? t("正在连接 Home Assistant…") : t("未发现已连接的设备。请检查已保存的地址、令牌和连接授权。"),
+        rawActionHtml: `<button class="cc-btn-secondary" id="btn-empty-settings">${t("连接设置")}</button>`,
+      });
     }
     if (this.isSwitchingHome && this.devices.length === 0 && !this.miSessionExpired) {
-      return `
-        <div class="cc-empty-state" id="switching-home-loading">
-          <div class="cc-empty-icon is-pulsing">${SF_ICONS.sparkles}</div>
-          <div class="cc-empty-title">${t("正在切换家庭…")}</div>
-          <div class="cc-empty-subtitle">${t("正在从小米云端拉取房间、MIoT 规格与实时状态")}</div>
-        </div>
-      `;
+      return this.renderEmptyState({ id: "switching-home-loading", icon: SF_ICONS.sparkles, pulsing: true, title: t("正在切换家庭…"), subtitle: t("正在从小米云端拉取房间、MIoT 规格与实时状态") });
     }
-    if (
-      this.settings.connectionMode === "xiaomiCloud" &&
-      this.devices.length === 0 &&
-      this.isSyncingCloud &&
-      !this.miSessionExpired
-    ) {
-      return `
-        <div class="cc-empty-state">
-          <div class="cc-empty-icon is-pulsing">${SF_ICONS.sparkles}</div>
-          <div class="cc-empty-title">${t("正在同步你的真实米家设备…")}</div>
-          <div class="cc-empty-subtitle">${t("正在从小米云端拉取房间、MIoT 规格与实时状态")}</div>
-        </div>
-      `;
+    if (this.settings.connectionMode === "xiaomiCloud" && this.devices.length === 0 && this.isSyncingCloud && !this.miSessionExpired) {
+      return this.renderEmptyState({ icon: SF_ICONS.sparkles, pulsing: true, title: t("正在同步你的真实米家设备…"), subtitle: t("正在从小米云端拉取房间、MIoT 规格与实时状态") });
     }
     if (this.settings.connectionMode === "xiaomiCloud" && this.devices.length === 0) {
       const diagnosis = this.emptyPanelDiagnosis();
-      if (diagnosis !== null) {
-        return this.renderDiagnosedEmptyState(diagnosis);
-      }
-      return `
-        <div class="cc-empty-state">
-          <div class="cc-empty-icon">${SF_ICONS.houseFill}</div>
-          <div class="cc-empty-title">${t("尚未同步到米家设备")}</div>
-          <div class="cc-empty-subtitle">${this.escapeHtml(t("当前地区（{region}）没有设备，可尝试切换地区", { region: normalizeMiCloudRegion(this.settings.miSession?.region ?? this.settings.miCloudRegion) }))}</div>
-          <div class="cc-empty-actions">
-            <button class="cc-btn-primary" id="btn-empty-resync">${t("重新同步设备")}</button>
-            <button class="cc-btn-secondary" id="btn-empty-settings">${t("切换账号 / 设置")}</button>
-          </div>
-        </div>
-      `;
+      if (diagnosis !== null) return this.renderDiagnosedEmptyState(diagnosis);
+      return this.renderEmptyState({
+        icon: SF_ICONS.houseFill,
+        title: t("尚未同步到米家设备"),
+        subtitle: this.escapeHtml(t("当前地区（{region}）没有设备，可尝试切换地区", { region: normalizeMiCloudRegion(this.settings.miSession?.region ?? this.settings.miCloudRegion) })),
+        actionsHtml: `<button class="cc-btn-primary" id="btn-empty-resync">${t("重新同步设备")}</button><button class="cc-btn-secondary" id="btn-empty-settings">${t("切换账号 / 设置")}</button>`,
+      });
     }
-
-    if (
-      this.devices.length > 0 &&
-      this.presentationDevices.length === 0 &&
-      (this.settings.hideOfflineDevices || this.listCut.kind === "deviceKind" || this.listCut.kind === "active")
-    ) {
+    if (this.devices.length > 0 && this.presentationDevices.length === 0 && (this.settings.hideOfflineDevices || this.listCut.kind === "deviceKind" || this.listCut.kind === "active")) {
       if (this.listCut.kind === "active") {
-        return `
-          <div class="cc-empty-state" id="empty-active-devices">
-            <div class="cc-empty-title">${t("当前没有开启中的设备")}</div>
-            <div class="cc-empty-subtitle">${t("再点一下顶部状态或切换「全部」查看所有设备")}</div>
-            <div class="cc-empty-actions">
-              <button class="cc-btn-secondary" id="btn-show-all-devices">${t("显示全部设备")}</button>
-            </div>
-          </div>
-        `;
+        return this.renderEmptyState({ id: "empty-active-devices", title: t("当前没有开启中的设备"), subtitle: t("再点一下顶部状态或切换「全部」查看所有设备"), actionsHtml: `<button class="cc-btn-secondary" id="btn-show-all-devices">${t("显示全部设备")}</button>` });
       }
-      const title = this.listCut.kind === "deviceKind"
-        ? (this.settings.hideOfflineDevices ? t("这一类暂无通电在线的设备") : t("这一类暂无设备"))
-        : t("该房间暂无通电在线的设备");
-      const offlineButton = this.settings.hideOfflineDevices
-        ? `<div class="cc-empty-actions"><button class="cc-btn-secondary" id="btn-show-offline">${t("显示离线设备")}</button></div>`
-        : "";
-      return `
-        <div class="cc-empty-state">
-          <div class="cc-empty-title">${title}</div>
-          ${offlineButton}
-        </div>
-      `;
+      return this.renderEmptyState({
+        title: this.listCut.kind === "deviceKind" ? (this.settings.hideOfflineDevices ? t("这一类暂无通电在线的设备") : t("这一类暂无设备")) : t("该房间暂无通电在线的设备"),
+        actionsHtml: this.settings.hideOfflineDevices ? `<button class="cc-btn-secondary" id="btn-show-offline">${t("显示离线设备")}</button>` : undefined,
+      });
     }
 
     const gridModel = buildPanelDeviceGridModel(this);
@@ -2147,16 +2007,14 @@ export class MenuMijiaWindowsApp {
       `<button class="cc-btn-${index === 0 ? "primary" : "secondary"}" id="${id}">${this.escapeHtml(label)}</button>`,
     ).join("");
 
-    return `
-      <div class="cc-empty-state" id="empty-mi-diagnosis" data-empty-reason="${reason}">
-        <div class="cc-empty-icon">${icon}</div>
-        <div class="cc-empty-title">${this.escapeHtml(title)}</div>
-        <div class="cc-empty-subtitle">${this.escapeHtml(subtitle)}</div>
-        <div class="cc-empty-actions">
-          ${actionButtons}
-        </div>
-      </div>
-    `;
+    return this.renderEmptyState({
+      id: "empty-mi-diagnosis",
+      dataAttrs: `data-empty-reason="${reason}"`,
+      icon,
+      title: this.escapeHtml(title),
+      subtitle: this.escapeHtml(subtitle),
+      actionsHtml: actionButtons,
+    });
   }
 
   public renderRoomBrowseMenu(): string {
@@ -2202,29 +2060,12 @@ export class MenuMijiaWindowsApp {
     });
   }
 
-  public renderHomeMenu(): string {
-    return renderHomeMenu(this);
-  }
-
-  public renderContextMenu(): string {
-    return renderContextMenu(this);
-  }
-
-  public renderPrompt(): string {
-    return renderUrlConfirmationPrompt(this) || renderPrompt(this);
-  }
-
-  public renderOnboardingModal(): string {
-    return renderOnboardingModal(this);
-  }
-
-  public renderSettingsModal(): string {
-    return renderSettingsModal(this);
-  }
-
-  public bindEvents(): void {
-    bindEventsImpl(this);
-  }
+  public renderHomeMenu(): string { return renderHomeMenu(this); }
+  public renderContextMenu(): string { return renderContextMenu(this); }
+  public renderPrompt(): string { return renderUrlConfirmationPrompt(this) || renderPrompt(this); }
+  public renderOnboardingModal(): string { return renderOnboardingModal(this); }
+  public renderSettingsModal(): string { return renderSettingsModal(this); }
+  public bindEvents(): void { bindEventsImpl(this); }
 
   private layoutEditHintTimer: number | null = null;
 

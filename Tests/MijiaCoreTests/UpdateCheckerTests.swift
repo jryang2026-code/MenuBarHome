@@ -195,6 +195,163 @@ struct UpdateCheckerTests {
         #expect(UpdateChecker.releaseAssetURL(version: "1.2", fileName: "MenuBarHome-1.2.dmg") == nil)
         #expect(UpdateChecker.releaseAssetURL(version: "v1.2.0", fileName: "MenuBarHome-1.2.0.dmg") == nil)
         #expect(UpdateChecker.releaseAssetURL(version: "1.2.0", fileName: "MenuBarHome-1.2.0.zip") == nil)
+        #expect(UpdateChecker.releaseAssetURL(version: "1.6.0", fileName: "MenuBarHome-1.6.0-arm64.dmg") != nil)
+        #expect(UpdateChecker.releaseAssetURL(version: "1.6.0", fileName: "MenuBarHome-1.6.0-x86_64.dmg") != nil)
+        #expect(UpdateChecker.releaseAssetURL(version: "1.6.0", fileName: "MenuBarHome-1.6.0-macos.update.json") != nil)
+        #expect(UpdateChecker.releaseAssetURL(version: "1.6.0", fileName: "MenuBarHome-1.6.0-macos.update.json.ed25519.sig") != nil)
+        #expect(UpdateChecker.releaseAssetURL(version: "1.6.0", fileName: "MenuBarHome-1.6.0-i386.dmg") == nil)
+    }
+
+    @Test("checkRelease prefers the matching single-arch DMG when the macOS arch manifest is present and falls back to universal otherwise")
+    func checkReleaseSelectsSingleArchDMGOrFallsBackToUniversal() async throws {
+        func check(arch: MacArchitecture, assetsJSON: String) async throws -> AppRelease? {
+            let body = """
+            {"tag_name":"v1.6.0","html_url":"https://github.com/jryang2026-code/MenuBarHome/releases/tag/v1.6.0","assets":[\(assetsJSON)]}
+            """
+            return try await UpdateChecker(currentVersion: "1.5.0", architecture: arch, transport: { request in
+                (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }).checkRelease()
+        }
+
+        let fullAssets = """
+        {"name":"MenuBarHome-1.6.0.dmg","size":8388608},{"name":"MenuBarHome-1.6.0-arm64.dmg","size":4010000},
+        {"name":"MenuBarHome-1.6.0-x86_64.dmg","size":4190000},{"name":"MenuBarHome-1.6.0.update.json","size":523},
+        {"name":"MenuBarHome-1.6.0-macos.update.json","size":470}
+        """
+        let armRelease = try await check(arch: .arm64, assetsJSON: fullAssets)
+        #expect(armRelease?.packageAsset?.name == "MenuBarHome-1.6.0-arm64.dmg")
+        #expect(armRelease?.packageAsset?.sizeBytes == 4_010_000)
+
+        let intelRelease = try await check(arch: .x86_64, assetsJSON: fullAssets)
+        #expect(intelRelease?.packageAsset?.name == "MenuBarHome-1.6.0-x86_64.dmg")
+        #expect(intelRelease?.packageAsset?.sizeBytes == 4_190_000)
+
+        // Missing companion arch manifest falls back cleanly to universal DMG, never unverified arch DMG.
+        let noArchManifest = """
+        {"name":"MenuBarHome-1.6.0.dmg","size":8388608},{"name":"MenuBarHome-1.6.0-arm64.dmg","size":4010000},
+        {"name":"MenuBarHome-1.6.0.update.json","size":523}
+        """
+        let fallbackNoManifest = try await check(arch: .arm64, assetsJSON: noArchManifest)
+        #expect(fallbackNoManifest?.packageAsset?.name == "MenuBarHome-1.6.0.dmg")
+        #expect(fallbackNoManifest?.packageAsset?.sizeBytes == 8_388_608)
+
+        // Only opposite-arch DMG present without universal DMG: returns nil, never wrong arch.
+        let oppositeOnly = try await check(
+            arch: .arm64,
+            assetsJSON: #"{"name":"MenuBarHome-1.6.0-x86_64.dmg","size":4190000},{"name":"MenuBarHome-1.6.0-macos.update.json","size":470}"#
+        )
+        #expect(oppositeOnly?.packageAsset == nil)
+    }
+
+    @Test("AppUpdater stages single-arch DMG, verifies Mach-O CPU slice, and fails closed on cross-arch substitution")
+    func appUpdaterStagesSingleArchAndEnforcesMachOArchitecture() async throws {
+        let rootDir = FileManager.default.temporaryDirectory.appendingPathComponent("arch-updater-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let targetAppURL = try Self.makeFakeAppBundle(in: rootDir, shortVersion: "1.5.0")
+        let stagingParent = rootDir.appendingPathComponent("staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingParent, withIntermediateDirectories: true)
+
+        let arm64DMG = Data("arm64-dmg-signed-stream".utf8)
+        let signingKey = Curve25519.Signing.PrivateKey()
+        let pubKey = signingKey.publicKey.rawRepresentation.base64EncodedString()
+        let signed = try signedMacOSArchManifest(
+            version: "1.6.0", universalPackage: Data("u".utf8), arm64Package: arm64DMG, x86_64Package: Data("x".utf8), signingKey: signingKey
+        )
+
+        func makeMachOHeader(cpuType: UInt32) -> Data {
+            var bytes = Data()
+            var magic = UInt32(0xfeed_facf).littleEndian
+            var cpu = cpuType.littleEndian
+            withUnsafeBytes(of: &magic) { bytes.append(contentsOf: $0) }
+            withUnsafeBytes(of: &cpu) { bytes.append(contentsOf: $0) }
+            return bytes + Data(repeating: 0, count: 24)
+        }
+
+        let arm64Header = makeMachOHeader(cpuType: 0x0100_000c)
+        let x86Header = makeMachOHeader(cpuType: 0x0100_0007)
+        let fatHeader = Data([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2, 1, 0, 0, 0x0C]) + Data(repeating: 0, count: 16)
+            + Data([1, 0, 0, 0x07]) + Data(repeating: 0, count: 16)
+        #expect(MachOArchInspector.supportsArchitecture(.arm64, headerBytes: arm64Header))
+        #expect(!MachOArchInspector.supportsArchitecture(.x86_64, headerBytes: arm64Header))
+        #expect(MachOArchInspector.supportsArchitecture(.x86_64, headerBytes: x86Header))
+        #expect(!MachOArchInspector.supportsArchitecture(.arm64, headerBytes: x86Header))
+        #expect(MachOArchInspector.supportsArchitecture(.arm64, headerBytes: fatHeader))
+        #expect(MachOArchInspector.supportsArchitecture(.x86_64, headerBytes: fatHeader))
+        #expect(!MachOArchInspector.supportsArchitecture(.arm64, headerBytes: Data("not-macho".utf8)))
+
+        @Sendable func writeBundleWithMachO(in dir: URL, machOBytes: Data) throws -> URL {
+            let appURL = dir.appendingPathComponent("MenuBarHome.app", isDirectory: true)
+            let macOSURL = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+            try FileManager.default.createDirectory(at: macOSURL, withIntermediateDirectories: true)
+            try machOBytes.write(to: macOSURL.appendingPathComponent("MenuBarMijiaApp"))
+            let plist: [String: Any] = [
+                "CFBundleIdentifier": AppUpdater.expectedBundleIdentifier,
+                "CFBundleShortVersionString": "1.6.0",
+                "CFBundleExecutable": "MenuBarMijiaApp",
+            ]
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                .write(to: appURL.appendingPathComponent("Contents/Info.plist"))
+            return appURL
+        }
+
+        let armURL = try #require(UpdateChecker.releaseAssetURL(version: "1.6.0", fileName: "MenuBarHome-1.6.0-arm64.dmg"))
+        let armRelease = AppRelease(
+            version: "1.6.0", pageURL: URL(string: "https://github.com/jryang2026-code/MenuBarHome/releases/tag/v1.6.0")!,
+            notes: "", packageAsset: .init(name: "MenuBarHome-1.6.0-arm64.dmg", downloadURL: armURL, sizeBytes: Int64(arm64DMG.count), kind: .dmg)
+        )
+        final class DownloadProbe: @unchecked Sendable { var calls = 0 }
+        let downloadProbe = DownloadProbe()
+        let baseDriver = UpdateSystemDriver(
+            downloadFile: { url, dest, onProgress in
+                downloadProbe.calls += 1
+                #expect(url == armURL)
+                try arm64DMG.write(to: dest)
+                onProgress(DownloadProgress(receivedBytes: Int64(arm64DMG.count), totalBytes: Int64(arm64DMG.count)))
+            },
+            fetchData: { req in
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                let path = req.url?.path ?? ""
+                if path.hasSuffix("MenuBarHome-1.6.0-macos.update.json.ed25519.sig") { return (Data(signed.signatureText.utf8), resp) }
+                if path.hasSuffix("MenuBarHome-1.6.0-macos.update.json") { return (signed.bytes, resp) }
+                Issue.record("unexpected fetch \(path)")
+                return (Data(), resp)
+            },
+            unpackArchive: { _, _, dest in try writeBundleWithMachO(in: dest, machOBytes: arm64Header) },
+            verifyCodeSignature: { _, _ in },
+            launchDetachedSwapAndRelaunch: { _, _, _ in }
+        )
+
+        func makeUpdater(arch: MacArchitecture, driver: UpdateSystemDriver = baseDriver) -> AppUpdater {
+            AppUpdater(
+                currentVersion: "1.5.0", architecture: arch, targetBundleURL: targetAppURL,
+                stagingBaseDirectory: stagingParent, updateSigningPublicKeysBase64: [pubKey], driver: driver
+            )
+        }
+
+        let staged = try await makeUpdater(arch: .arm64).stageUpdate(for: armRelease) { _ in }
+        #expect(downloadProbe.calls == 1)
+        makeUpdater(arch: .arm64).cleanupStagedApp(staged)
+
+        let callsBeforeMismatch = downloadProbe.calls
+        await #expect(throws: UpdateInstallError.updateSignatureInvalid("update package architecture does not match this Mac")) {
+            _ = try await makeUpdater(arch: .x86_64).stageUpdate(for: armRelease) { _ in }
+        }
+        #expect(downloadProbe.calls == callsBeforeMismatch)
+
+        var wrongSliceDriver = baseDriver
+        wrongSliceDriver.unpackArchive = { _, _, dest in try writeBundleWithMachO(in: dest, machOBytes: x86Header) }
+        await #expect(throws: UpdateInstallError.updateSignatureInvalid("staged app binary does not support arm64")) {
+            _ = try await makeUpdater(arch: .arm64, driver: wrongSliceDriver).stageUpdate(for: armRelease) { _ in }
+        }
+
+        // Omitting CFBundleExecutable on a single-arch DMG fails closed instead of silently skipping Mach-O check.
+        var missingExecKeyDriver = baseDriver
+        missingExecKeyDriver.unpackArchive = { _, _, dest in try Self.makeFakeAppBundle(in: dest, shortVersion: "1.6.0") }
+        await #expect(throws: UpdateInstallError.updateSignatureInvalid("staged app bundle has an invalid CFBundleExecutable")) {
+            _ = try await makeUpdater(arch: .arm64, driver: missingExecKeyDriver).stageUpdate(for: armRelease) { _ in }
+        }
     }
 
     private static func makeFakeAppBundle(

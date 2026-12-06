@@ -29,10 +29,10 @@ usage() {
   scripts/check_release.sh notes <输入.md> <输出.md> <version> <signed:true|false>
 
 tag 必须等于 VERSION 加 v 前缀（例如 VERSION=1.0.6 → v1.0.6），并且指向当前 HEAD。
-assets 只接受 6 个安装包和校验文件、两端 SPDX SBOM，再加上
-MenuBarHome-<version>.update.json 与 MenuBarHome-<version>.update.json.ed25519.sig，一共 10 个文件。
-draft-assets 只接受那 6 个待签附件与两端 SBOM，供 CI 产出草稿时自检；
-它不做签名校验，发布前仍必须跑 assets（严格 10 个，只验清单签名）。
+assets 只接受 10 个安装包和校验文件（通用/arm64/x86_64 DMG、EXE、MSI 与各自 .sha256）、两端 SPDX SBOM，
+再加上 MenuBarHome-<version>.update.json、MenuBarHome-<version>-macos.update.json 及各自 .ed25519.sig，一共 16 个文件。
+draft-assets 只接受那 10 个待签附件与两端 SBOM（共 12 个），供 CI 产出草稿时自检；
+它不做签名校验，发布前仍必须跑 assets（严格 16 个，双清单验签 + check-fields）。
 notes 按 Windows 签名状态增删“未签名”段落，重复执行结果一致。
 EOF
     exit 2
@@ -312,6 +312,7 @@ verify_ed25519() {
     local dir="$1"
     local version="$2"
     verify_ed25519_file "$dir/MenuBarHome-${version}.update.json"
+    verify_ed25519_file "$dir/MenuBarHome-${version}-macos.update.json"
 }
 
 release_assets() {
@@ -320,6 +321,10 @@ release_assets() {
     printf '%s\n' \
         "MenuBarHome-${version}.dmg" \
         "MenuBarHome-${version}.dmg.sha256" \
+        "MenuBarHome-${version}-arm64.dmg" \
+        "MenuBarHome-${version}-arm64.dmg.sha256" \
+        "MenuBarHome-${version}-x86_64.dmg" \
+        "MenuBarHome-${version}-x86_64.dmg.sha256" \
         "MenuBarHome-${version}-windows-x64-setup.exe" \
         "MenuBarHome-${version}-windows-x64-setup.exe.sha256" \
         "MenuBarHome-${version}-windows-x64.msi" \
@@ -329,7 +334,9 @@ release_assets() {
     if [ "$with_signature" = "1" ]; then
         printf '%s\n' \
             "MenuBarHome-${version}.update.json" \
-            "MenuBarHome-${version}.update.json.ed25519.sig"
+            "MenuBarHome-${version}.update.json.ed25519.sig" \
+            "MenuBarHome-${version}-macos.update.json" \
+            "MenuBarHome-${version}-macos.update.json.ed25519.sig"
     fi
 }
 
@@ -402,10 +409,10 @@ validate_assets() {
     [ "$version" = "$(version_file)" ] \
         || fail "附件版本 $version 与 VERSION=$(version_file) 不一致"
 
-    local with_signature=1 expect="10 个文件（DMG/EXE/MSI、SHA-256、两端 SBOM、更新清单与清单签名）"
+    local with_signature=1 expect="16 个文件（通用/arm64/x86_64 DMG、EXE、MSI、SHA-256、两端 SBOM、双更新清单与签名）"
     if [ "$mode" = "draft-assets" ]; then
         with_signature=0
-        expect="8 个待签文件（DMG/EXE/MSI、SHA-256 与两端 SBOM；Ed25519 签名由维护者离线补上）"
+        expect="12 个待签文件（通用/arm64/x86_64 DMG、EXE、MSI、SHA-256 与两端 SBOM；Ed25519 签名由维护者离线补上）"
     fi
 
     local -a required=()
@@ -416,6 +423,8 @@ validate_assets() {
     check_asset_set "$dir" "${required[@]}"
 
     verify_checksum "$dir" "MenuBarHome-${version}.dmg"
+    verify_checksum "$dir" "MenuBarHome-${version}-arm64.dmg"
+    verify_checksum "$dir" "MenuBarHome-${version}-x86_64.dmg"
     verify_checksum "$dir" "MenuBarHome-${version}-windows-x64-setup.exe"
     verify_checksum "$dir" "MenuBarHome-${version}-windows-x64.msi"
     verify_sbom "$dir" "MenuBarHome-${version}-macos.spdx.json"
@@ -423,7 +432,7 @@ validate_assets() {
 
     if [ "$with_signature" -eq 1 ]; then
         verify_ed25519 "$dir" "$version"
-        python3 "$SCRIPT_DIR/update_manifest.py" check-fields --require-all-platforms "$version" "$dir"
+        python3 "$SCRIPT_DIR/update_manifest.py" check-fields --require-all-platforms --require-arch-packages "$version" "$dir"
     fi
 
     info "发布附件完整：$expect"

@@ -31,7 +31,6 @@ import { SF_ICONS } from "./appConstants.js";
 import type { PendingHighRiskConfirmation } from "./appTypes.js";
 import type { DeviceListCut } from "./listCut.js";
 
-export const INITIAL_ALL_OVERVIEW_LIMIT = 8;
 export const INITIAL_ALL_OVERVIEW_SLOT_BUDGET = DEFAULT_OVERVIEW_SLOT_BUDGET;
 
 export type DeviceTilePrimaryAction = "togglePower" | "openCamera";

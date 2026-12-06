@@ -152,40 +152,27 @@ private final class DisabledBackendsGate: @unchecked Sendable {
 
     @discardableResult
     func markDisabled(_ backend: HomeBackend) -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        disabled.insert(backend)
-        let next = (generations[backend] ?? 0) &+ 1
-        generations[backend] = next
-        return next
+        lock.withLock {
+            disabled.insert(backend)
+            let next = (generations[backend] ?? 0) &+ 1
+            generations[backend] = next
+            return next
+        }
     }
 
-    func currentGeneration(for backend: HomeBackend) -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return generations[backend] ?? 0
-    }
+    func currentGeneration(for backend: HomeBackend) -> UInt64 { lock.withLock { generations[backend] ?? 0 } }
 
     func enableIfGenerationMatches(_ backend: HomeBackend, expectedGeneration: UInt64?) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let expectedGeneration else { return !disabled.contains(backend) }
-        guard (generations[backend] ?? 0) == expectedGeneration else { return false }
-        disabled.remove(backend)
-        return true
+        lock.withLock {
+            guard let expectedGeneration else { return !disabled.contains(backend) }
+            guard (generations[backend] ?? 0) == expectedGeneration else { return false }
+            disabled.remove(backend)
+            return true
+        }
     }
 
-    func contains(_ backend: HomeBackend) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return disabled.contains(backend)
-    }
-
-    func snapshot() -> Set<HomeBackend> {
-        lock.lock()
-        defer { lock.unlock() }
-        return disabled
-    }
+    func contains(_ backend: HomeBackend) -> Bool { lock.withLock { disabled.contains(backend) } }
+    func snapshot() -> Set<HomeBackend> { lock.withLock { disabled } }
 }
 
 private final class DisabledXiaomiAccountsGate: @unchecked Sendable {
@@ -548,15 +535,14 @@ public actor DualSourceHomeProvider: HomeProvider {
         miGracedAccountsInLastRecompute.removeAll()
     }
 
-    public func invalidateSnapshot(for backend: HomeBackend) {
-        guard !isShutDown else { return }
-        if backend == .homeAssistant, homeAssistant != nil {
+    private func resetBackendTransientState(_ backend: HomeBackend) {
+        if backend == .homeAssistant {
             haSnapshot = nil
             haStatus = .connecting
             haOfflineSince = nil
             haGraceActiveInLastRecompute = false
             haLocalNetworkBlocks = []
-        } else if backend == .xiaomiCloud, xiaomiCloud != nil {
+        } else if backend == .xiaomiCloud {
             miSnapshot = nil
             cachedMiHomes = []
             miStatus = .connecting
@@ -564,9 +550,14 @@ public actor DualSourceHomeProvider: HomeProvider {
             miGraceActiveInLastRecompute = false
             clearXiaomiAccountGraceState()
             miLocalNetworkBlocks = []
-        } else {
-            return
         }
+    }
+
+    public func invalidateSnapshot(for backend: HomeBackend) {
+        guard !isShutDown,
+              (backend == .homeAssistant && homeAssistant != nil)
+                || (backend == .xiaomiCloud && xiaomiCloud != nil) else { return }
+        resetBackendTransientState(backend)
         guard started else { return }
         emitStatus(force: true)
         emitSourceStatuses()
@@ -678,28 +669,13 @@ public actor DualSourceHomeProvider: HomeProvider {
             }
         }
         if backend == .homeAssistant {
-            haTask?.cancel()
-            haTask = nil
-            previous = homeAssistant
-            homeAssistant = nil
-            haSnapshot = nil
-            haStatus = .connecting
-            haOfflineSince = nil
-            haGraceActiveInLastRecompute = false
-            haLocalNetworkBlocks = []
+            haTask?.cancel(); haTask = nil
+            previous = homeAssistant; homeAssistant = nil
         } else {
-            miTask?.cancel()
-            miTask = nil
-            previous = xiaomiCloud
-            xiaomiCloud = nil
-            miSnapshot = nil
-            cachedMiHomes = []
-            miStatus = .connecting
-            miOfflineSince = nil
-            miGraceActiveInLastRecompute = false
-            clearXiaomiAccountGraceState()
-            miLocalNetworkBlocks = []
+            miTask?.cancel(); miTask = nil
+            previous = xiaomiCloud; xiaomiCloud = nil
         }
+        resetBackendTransientState(backend)
         for route in tornDownCameraRoutes {
             await previous?.stopCameraStream(for: route.sourceDevice)
         }
@@ -1184,6 +1160,14 @@ public actor DualSourceHomeProvider: HomeProvider {
     /// pre-drop copies keep a dead or revoked session winning, while promoting surviving Xiaomi
     /// co-owners for shared devices and restoring pre-drop freshness for non-expired enabled
     /// accounts still in their grace window (#25).
+    private static func pruneSnapshotMetadata(_ snapshot: inout SynthesizedHome, keeping deviceIDs: Set<String>) {
+        snapshot.deviceIdentities = snapshot.deviceIdentities.filter { deviceIDs.contains($0.key) }
+        snapshot.deviceFacets = snapshot.deviceFacets.filter { deviceIDs.contains($0.key) }
+        snapshot.deviceTransportDiagnostics = snapshot.deviceTransportDiagnostics.filter { deviceIDs.contains($0.key) }
+        snapshot.lightGroupOwners = snapshot.lightGroupOwners.filter { deviceIDs.contains($0.key) && deviceIDs.contains($0.value) }
+        snapshot.environmentReadings = snapshot.environmentReadings.filter { deviceIDs.contains($0.id) }
+    }
+
     private func effectiveXiaomiSnapshot(
         now: SuspendingClock.Instant
     ) -> (snapshot: SynthesizedHome?, gracedAccountIDs: Set<String>) {
@@ -1210,31 +1194,17 @@ public actor DualSourceHomeProvider: HomeProvider {
             var cleanedDeviceAccountIDs: [String: [String]] = [:]
             for (deviceID, owners) in snapshot.deviceAccountIDs where remainingDeviceIDs.contains(deviceID) {
                 let kept = owners.filter { !disabledAccountIDs.contains($0) }
-                if !kept.isEmpty {
-                    cleanedDeviceAccountIDs[deviceID] = kept
-                }
+                if !kept.isEmpty { cleanedDeviceAccountIDs[deviceID] = kept }
             }
             snapshot.deviceAccountIDs = cleanedDeviceAccountIDs
-            snapshot.deviceIdentities = snapshot.deviceIdentities.filter { remainingDeviceIDs.contains($0.key) }
-            snapshot.deviceFacets = snapshot.deviceFacets.filter { remainingDeviceIDs.contains($0.key) }
-            snapshot.deviceTransportDiagnostics = snapshot.deviceTransportDiagnostics.filter {
-                remainingDeviceIDs.contains($0.key)
-            }
-            snapshot.lightGroupOwners = snapshot.lightGroupOwners.filter {
-                remainingDeviceIDs.contains($0.key) && remainingDeviceIDs.contains($0.value)
-            }
-            snapshot.environmentReadings = snapshot.environmentReadings.filter {
-                remainingDeviceIDs.contains($0.id)
-            }
+            Self.pruneSnapshotMetadata(&snapshot, keeping: remainingDeviceIDs)
             snapshot.rooms.removeAll { room in
-                guard let roomOwner = MiAccountScope.owner(of: room.id) else { return false }
-                return disabledAccountIDs.contains(roomOwner)
+                MiAccountScope.owner(of: room.id).map { disabledAccountIDs.contains($0) } ?? false
             }
             snapshot.homes.removeAll { option in
                 let ownerID = (option.accountId?.isEmpty == false ? option.accountId : nil)
                     ?? MiAccountScope.owner(of: option.id)
-                guard let ownerID else { return false }
-                return disabledAccountIDs.contains(ownerID)
+                return ownerID.map { disabledAccountIDs.contains($0) } ?? false
             }
             if snapshot.devices.isEmpty, snapshot.accountStatuses.isEmpty {
                 snapshot.localNetworkBlockedFeatures = []
@@ -1272,38 +1242,15 @@ public actor DualSourceHomeProvider: HomeProvider {
             promotedDevices.reserveCapacity(snapshot.devices.count)
             var ensuredRooms: [RoomArea] = []
             for var device in snapshot.devices {
-                guard let ownerID = Self.resolvedXiaomiAccountID(for: device, knownAccountIDs: knownIDs) else {
-                    if let survivingID = Self.survivingXiaomiCoOwner(
-                        for: device.id,
-                        in: snapshot,
-                        miAccountStatuses: miAccountStatuses,
-                        statusAccountIDs: statusAccountIDs,
-                        expiredAccountIDs: activeExpiredIDs
-                    ) {
-                        Self.promoteSharedXiaomiDevice(
-                            &device,
-                            from: nil,
-                            to: survivingID,
-                            in: snapshot,
-                            miAccountStatuses: miAccountStatuses,
-                            ensuredRooms: &ensuredRooms
-                        )
-                        promotedDevices.append(device)
-                    }
-                    // Unattributed Xiaomi devices (`accountId == nil`, unscoped `roomId`, and no
-                    // surviving co-owner) cannot be verified once a Xiaomi session has expired.
-                    continue
-                }
-                if activeExpiredIDs.contains(ownerID) {
+                let ownerID = Self.resolvedXiaomiAccountID(for: device, knownAccountIDs: knownIDs)
+                if ownerID == nil || ownerID.map({ activeExpiredIDs.contains($0) }) == true {
                     guard let survivingID = Self.survivingXiaomiCoOwner(
                         for: device.id,
                         in: snapshot,
                         miAccountStatuses: miAccountStatuses,
                         statusAccountIDs: statusAccountIDs,
                         expiredAccountIDs: activeExpiredIDs
-                    ) else {
-                        continue
-                    }
+                    ) else { continue }
                     Self.promoteSharedXiaomiDevice(
                         &device,
                         from: ownerID,
@@ -1316,18 +1263,7 @@ public actor DualSourceHomeProvider: HomeProvider {
                 promotedDevices.append(device)
             }
             snapshot.devices = promotedDevices
-            let remainingDeviceIDs = Set(snapshot.devices.map(\.id))
-            snapshot.deviceIdentities = snapshot.deviceIdentities.filter { remainingDeviceIDs.contains($0.key) }
-            snapshot.deviceFacets = snapshot.deviceFacets.filter { remainingDeviceIDs.contains($0.key) }
-            snapshot.deviceTransportDiagnostics = snapshot.deviceTransportDiagnostics.filter {
-                remainingDeviceIDs.contains($0.key)
-            }
-            snapshot.lightGroupOwners = snapshot.lightGroupOwners.filter {
-                remainingDeviceIDs.contains($0.key) && remainingDeviceIDs.contains($0.value)
-            }
-            snapshot.environmentReadings = snapshot.environmentReadings.filter {
-                remainingDeviceIDs.contains($0.id)
-            }
+            Self.pruneSnapshotMetadata(&snapshot, keeping: Set(snapshot.devices.map(\.id)))
             snapshot.rooms.removeAll { room in
                 if let roomOwner = MiAccountScope.owner(of: room.id),
                    knownIDs.contains(roomOwner) {
@@ -1865,18 +1801,20 @@ public actor DualSourceHomeProvider: HomeProvider {
         }
     }
 
-    public func readBack(deviceId: String) async -> ControlReadBack {
-        guard let route = routes[deviceId], !disabledBackendsGate.contains(route.backend) else { return .failed }
-        switch route.backend {
-        case .homeAssistant:
-            guard let homeAssistant else { return .failed }
-            return await homeAssistant.readBack(deviceId: route.sourceDeviceID)
-        case .xiaomiCloud:
-            guard let xiaomiCloud else { return .failed }
-            return await xiaomiCloud.readBack(deviceId: route.sourceDeviceID)
-        case .demo:
-            return .unavailable
+    private func activeProvider(for backend: HomeBackend) -> (any HomeProvider)? {
+        guard !disabledBackendsGate.contains(backend) else { return nil }
+        switch backend {
+        case .homeAssistant: return homeAssistant
+        case .xiaomiCloud: return xiaomiCloud
+        case .demo: return nil
         }
+    }
+
+    public func readBack(deviceId: String) async -> ControlReadBack {
+        guard let route = routes[deviceId] else { return .failed }
+        if route.backend == .demo { return .unavailable }
+        guard let provider = activeProvider(for: route.backend) else { return .failed }
+        return await provider.readBack(deviceId: route.sourceDeviceID)
     }
 
     // MARK: - Polling
@@ -1997,111 +1935,63 @@ public actor DualSourceHomeProvider: HomeProvider {
         window: SensorHistoryWindow,
         now: Date
     ) async -> [SensorHistorySample] {
-        guard let route = routes[deviceId], !disabledBackendsGate.contains(route.backend) else { return [] }
-        switch route.backend {
-        case .homeAssistant:
-            guard let homeAssistant else { return [] }
-            return await homeAssistant.fetchSensorHistory(
-                deviceId: route.sourceDeviceID,
-                window: window,
-                now: now
-            )
-        case .xiaomiCloud:
-            guard let xiaomiCloud else { return [] }
-            return await xiaomiCloud.fetchSensorHistory(
-                deviceId: route.sourceDeviceID,
-                window: window,
-                now: now
-            )
-        case .demo:
-            return []
-        }
+        guard let route = routes[deviceId], let provider = activeProvider(for: route.backend) else { return [] }
+        return await provider.fetchSensorHistory(deviceId: route.sourceDeviceID, window: window, now: now)
     }
 
     public func resolveCameraStream(for device: SmartDevice) async throws -> CameraStreamSource {
         try await resolveCameraStream(for: device, explicitlyDisabledBackends: [])
     }
 
+    private func resolveAndTrackCamera(
+        using provider: any HomeProvider,
+        route: DeviceMergeRoute,
+        deviceId: String
+    ) async throws -> CameraStreamSource {
+        let source = try await provider.resolveCameraStream(for: route.sourceDevice)
+        activeCameraRoutes[deviceId] = route
+        return source
+    }
+
     func resolveCameraStream(
         for device: SmartDevice,
         explicitlyDisabledBackends: Set<HomeBackend>
     ) async throws -> CameraStreamSource {
-        let disabled = disabledBackendsGate.snapshot()
-        let activeHA = disabled.contains(.homeAssistant) ? nil : homeAssistant
-        let activeMi = disabled.contains(.xiaomiCloud) ? nil : xiaomiCloud
+        let activeHA = activeProvider(for: .homeAssistant)
+        let activeMi = activeProvider(for: .xiaomiCloud)
         if let route = routes[device.id] {
             if let previous = activeCameraRoutes[device.id],
                (previous.backend != route.backend || previous.sourceDeviceID != route.sourceDeviceID) {
                 await stopCameraStream(for: previous)
             }
-            switch route.backend {
-            case .homeAssistant:
-                if let activeHA {
-                    let source = try await activeHA.resolveCameraStream(for: route.sourceDevice)
-                    activeCameraRoutes[device.id] = route
-                    return source
-                }
-            case .xiaomiCloud:
-                if let activeMi {
-                    let source = try await activeMi.resolveCameraStream(for: route.sourceDevice)
-                    activeCameraRoutes[device.id] = route
-                    return source
-                }
-            case .demo:
-                break
+            if let provider = activeProvider(for: route.backend) {
+                return try await resolveAndTrackCamera(using: provider, route: route, deviceId: device.id)
             }
+        }
+        func directRoute(_ backend: HomeBackend) -> DeviceMergeRoute {
+            DeviceMergeRoute(backend: backend, sourceDeviceID: device.id, sourceDevice: device)
         }
         if case .camera(let spec) = device.kind {
-            if MiotAddress.parse(spec.entityId) != nil {
-                guard let activeMi else {
-                    throw HomeProviderError.serviceCallFailed(
-                        501,
-                        explicitlyDisabledBackends.contains(.xiaomiCloud)
-                            ? L10n.tr("米家已停用", "Xiaomi Home is turned off")
-                            : HomeProviderError.backendNotConfigured(.xiaomiCloud).localizedDescription
-                    )
-                }
-                let source = try await activeMi.resolveCameraStream(for: device)
-                activeCameraRoutes[device.id] = DeviceMergeRoute(
-                    backend: .xiaomiCloud,
-                    sourceDeviceID: device.id,
-                    sourceDevice: device
-                )
-                return source
-            }
-            guard let activeHA else {
+            let isMiot = MiotAddress.parse(spec.entityId) != nil
+            let backend: HomeBackend = isMiot ? .xiaomiCloud : .homeAssistant
+            guard let provider = isMiot ? activeMi : activeHA else {
+                let disabledText = isMiot
+                    ? L10n.tr("米家已停用", "Xiaomi Home is turned off")
+                    : L10n.tr("Home Assistant 已停用", "Home Assistant is turned off")
                 throw HomeProviderError.serviceCallFailed(
                     501,
-                    explicitlyDisabledBackends.contains(.homeAssistant)
-                        ? L10n.tr("Home Assistant 已停用", "Home Assistant is turned off")
-                        : HomeProviderError.backendNotConfigured(.homeAssistant).localizedDescription
+                    explicitlyDisabledBackends.contains(backend)
+                        ? disabledText
+                        : HomeProviderError.backendNotConfigured(backend).localizedDescription
                 )
             }
-            let source = try await activeHA.resolveCameraStream(for: device)
-            activeCameraRoutes[device.id] = DeviceMergeRoute(
-                backend: .homeAssistant,
-                sourceDeviceID: device.id,
-                sourceDevice: device
-            )
-            return source
+            return try await resolveAndTrackCamera(using: provider, route: directRoute(backend), deviceId: device.id)
         }
         if let activeHA {
-            let source = try await activeHA.resolveCameraStream(for: device)
-            activeCameraRoutes[device.id] = DeviceMergeRoute(
-                backend: .homeAssistant,
-                sourceDeviceID: device.id,
-                sourceDevice: device
-            )
-            return source
+            return try await resolveAndTrackCamera(using: activeHA, route: directRoute(.homeAssistant), deviceId: device.id)
         }
         if let activeMi {
-            let source = try await activeMi.resolveCameraStream(for: device)
-            activeCameraRoutes[device.id] = DeviceMergeRoute(
-                backend: .xiaomiCloud,
-                sourceDeviceID: device.id,
-                sourceDevice: device
-            )
-            return source
+            return try await resolveAndTrackCamera(using: activeMi, route: directRoute(.xiaomiCloud), deviceId: device.id)
         }
         throw HomeProviderError.serviceCallFailed(
             501,

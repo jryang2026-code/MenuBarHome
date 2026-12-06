@@ -54,12 +54,6 @@ while IFS= read -r path || [ -n "$path" ]; do
             code=true
             nas=true
             ;;
-        windows/src/core/miCloud/*.json)
-            code=true
-            windows=true
-            macos=true
-            core=true
-            ;;
         windows/src-tauri/*)
             code=true
             windows=true

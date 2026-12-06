@@ -521,6 +521,7 @@ run_script_self_tests() {
         run_clean_env bash scripts/test_ci_relevant_paths.sh
         run_clean_env bash scripts/test_check_release.sh
         run_clean_env bash scripts/test_mirror_release.sh
+        run_clean_env bash packaging/homebrew/self_test.sh
         run_clean_env bash scripts/test_nas_setup.sh
         run_clean_env "$PYTHON_BIN" scripts/test_pr_ready.py
     fi
@@ -678,6 +679,7 @@ website_npm() {
 
 run_swift_gate() {
     local status=0
+    local ui_snapshot_pattern='(^|[./])SnapshotTests(/|$)'
     if [ "$(uname -s)" = "Linux" ]; then
         echo "运行 Linux 上的 MijiaCore 测试（scripts/linux-check）与双端黄金语料校验..."
         run_logged "Linux MijiaCore" bash "$ROOT_DIR/scripts/linux-check/run.sh" || status=$?
@@ -688,22 +690,22 @@ run_swift_gate() {
         return 0
     elif [ "$SKIP_SNAPSHOTS" = "1" ]; then
         echo "运行 Swift 单元测试（跳过快照）与双端黄金语料校验..."
-        run_logged "Swift 测试" swift test --skip SnapshotTests || status=$?
+        run_logged "Swift 测试" swift test --skip "$ui_snapshot_pattern" || status=$?
         record_gate_result "Swift=${status}"
         record_gate_result "Snapshots=skip"
     elif [ "$CHANGED_ONLY" = "1" ] && [ "$MACOS_APP_CHANGED" = "0" ]; then
         echo "ℹ️  仅核心层改动，跳过 UI 快照渲染比对，运行 MijiaCore 单元测试..."
-        run_logged "Swift 核心测试" swift test --skip SnapshotTests || status=$?
+        run_logged "Swift 核心测试" swift test --skip "$ui_snapshot_pattern" || status=$?
         record_gate_result "Swift=${status}"
     elif [ "$RUN_SNAPSHOTS" = "1" ]; then
         echo "运行 Swift 单元测试，并额外做一次本机快照比对（失败不阻断）..."
         echo "像素基准是 GitHub 托管机 macos-26-intel（Xcode 26.6，zh_CN）。本机结果只供参考。"
-        run_logged "Swift 测试" swift test --skip SnapshotTests || status=$?
+        run_logged "Swift 测试" swift test --skip "$ui_snapshot_pattern" || status=$?
         record_gate_result "Swift=${status}"
         if [ "$status" -eq 0 ]; then
             local snap=0
             set +e
-            swift test --filter SnapshotTests
+            swift test --filter "$ui_snapshot_pattern"
             snap=$?
             set -e
             if [ "$snap" -ne 0 ]; then
@@ -714,7 +716,7 @@ run_swift_gate() {
     else
         echo "运行 Swift 单元测试（跳过快照像素比对）与双端黄金语料校验..."
         echo "像素基准是 GitHub 托管机 macos-26-intel（Xcode 26.6，zh_CN）。本机预览用 bash scripts/check.sh --snapshots。"
-        run_logged "Swift 测试" swift test --skip SnapshotTests || status=$?
+        run_logged "Swift 测试" swift test --skip "$ui_snapshot_pattern" || status=$?
         record_gate_result "Swift=${status}"
         record_gate_result "Snapshots=skip"
     fi

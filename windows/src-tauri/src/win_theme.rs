@@ -227,13 +227,7 @@ pub(crate) fn win_theme_state() -> WinThemeSnapshot {
 }
 
 #[cfg(all(windows, not(test)))]
-fn wide_null(s: &str) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    std::ffi::OsStr::new(s)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
-}
+use crate::network::wide_null;
 
 #[cfg(all(windows, not(test)))]
 fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
@@ -466,14 +460,12 @@ fn broadcast_theme_change(app: &AppHandle) {
             crate::window::sync_settings_window_chrome(&settings_win);
         }
         if let Ok(json) = serde_json::to_string(&next_for_ui) {
-            let script = format!(
-                "window.dispatchEvent(new CustomEvent('menumijia:win-theme-changed', {{ detail: {json} }}))"
+            crate::network::dispatch_webview_custom_event(
+                &app_clone,
+                &["main", "settings"],
+                "menumijia:win-theme-changed",
+                Some(&json),
             );
-            for label in ["main", "settings"] {
-                if let Some(win) = app_clone.get_webview_window(label) {
-                    let _ = win.eval(&script);
-                }
-            }
         }
     });
 }

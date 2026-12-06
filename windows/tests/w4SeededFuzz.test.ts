@@ -43,8 +43,8 @@ import {
   SensorHistoryStore,
   pointMetricRange,
   pointMetricValue,
-  type StorageLike,
 } from "../src/core/sensorHistory.js";
+import { MemoryStorage as InMemoryStorage } from "./helpers/fixtures.js";
 
 const UINT64_MASK = 0xffff_ffff_ffff_ffffn;
 
@@ -209,19 +209,6 @@ function assertNoNonFiniteNumbers(value: unknown, pathLabel = "root"): void {
   }
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     assertNoNonFiniteNumbers(v, `${pathLabel}.${k}`);
-  }
-}
-
-class InMemoryStorage implements StorageLike {
-  private readonly map = new Map<string, string>();
-  getItem(key: string): string | null {
-    return this.map.get(key) ?? null;
-  }
-  setItem(key: string, value: string): void {
-    this.map.set(key, value);
-  }
-  removeItem(key: string): void {
-    this.map.delete(key);
   }
 }
 

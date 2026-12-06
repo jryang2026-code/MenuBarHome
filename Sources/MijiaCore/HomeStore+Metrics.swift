@@ -13,8 +13,12 @@ extension HomeStore {
     }
 
     public var homeSummary: HomeSummary {
+        let _ = switchLightMarksRevision
         let candidates = devices.filter { !hiddenDeviceIds.contains($0.id) }
-        let lightSwitches = Set(candidates.compactMap { isSwitchMarkedAsLight($0.id) ? $0.id : nil })
+        let markedSwitches = SwitchLightMarks.load(defaults: userDefaults)
+        let lightSwitches = markedSwitches.isEmpty
+            ? Set<String>()
+            : Set(candidates.compactMap { markedSwitches.contains($0.id) ? $0.id : nil })
         return HomeSummary.compute(
             devices: candidates,
             alerts: recentSafetyAlerts.map(\.alert),
@@ -154,9 +158,15 @@ extension HomeStore {
     /// local light group with `hideMembers` enabled) is currently on screen. `filteredDevices` keeps
     /// the full set so all-off, scenes, search and assistant targeting still see every member.
     public var foldedDeviceIds: Set<String> {
-        let filtered = filteredDevices
+        foldedDeviceIds(in: filteredDevices)
+    }
+
+    private func foldedDeviceIds(in filtered: [SmartDevice]) -> Set<String> {
+        let needsMiFold = hideGroupedLights && !lightGroupOwners.isEmpty
+        let needsLocalFold = !localLightGroups.isEmpty
+        guard needsMiFold || needsLocalFold else { return [] }
         var folded: Set<String> = []
-        if hideGroupedLights, !lightGroupOwners.isEmpty {
+        if needsMiFold {
             let listed = Dictionary(filtered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for device in filtered {
                 // An offline group card cannot drive its members, so never fold them behind it.
@@ -166,7 +176,7 @@ extension HomeStore {
                 folded.insert(device.id)
             }
         }
-        if !localLightGroups.isEmpty {
+        if needsLocalFold {
             let filteredIds = Set(filtered.map(\.id))
             for group in visibleLocalLightGroups where group.hideMembers {
                 let state = localLightGroupState(for: group)
@@ -181,9 +191,10 @@ extension HomeStore {
 
     /// The panel list: `filteredDevices` with member lights folded into their visible group card.
     public var visibleDevices: [SmartDevice] {
-        let folded = foldedDeviceIds
-        guard !folded.isEmpty else { return filteredDevices }
-        return filteredDevices.filter { !folded.contains($0.id) }
+        let filtered = filteredDevices
+        let folded = foldedDeviceIds(in: filtered)
+        guard !folded.isEmpty else { return filtered }
+        return filtered.filter { !folded.contains($0.id) }
     }
 
     public var kindChips: [DeviceKindTag] {

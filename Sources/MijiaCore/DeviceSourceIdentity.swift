@@ -63,8 +63,19 @@ public enum DeviceIdentityNormalizer {
     }
 
     public static func macAddress(from raw: String) -> String? {
-        let hex = raw.lowercased().filter { $0.isHexDigit }
-        return hex.count == 12 ? hex : nil
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(12)
+        for byte in raw.utf8 {
+            if byte >= 48 && byte <= 57 { // 0-9
+                bytes.append(byte)
+            } else if byte >= 97 && byte <= 102 { // a-f
+                bytes.append(byte)
+            } else if byte >= 65 && byte <= 70 { // A-F -> a-f
+                bytes.append(byte + 32)
+            }
+            if bytes.count > 12 { return nil }
+        }
+        return bytes.count == 12 ? String(decoding: bytes, as: UTF8.self) : nil
     }
 
     public static func normalizedRoomName(_ raw: String) -> String {
@@ -78,7 +89,14 @@ public enum DeviceIdentityNormalizer {
     }
 
     static func sortedUnique(_ values: [String]) -> [String] {
-        Array(Set(values.filter { !$0.isEmpty })).sorted()
+        if values.isEmpty { return [] }
+        if values.count == 1 { return values[0].isEmpty ? [] : values }
+        var seen: Set<String> = []
+        seen.reserveCapacity(values.count)
+        for value in values where !value.isEmpty {
+            seen.insert(value)
+        }
+        return seen.count <= 1 ? Array(seen) : seen.sorted()
     }
 }
 

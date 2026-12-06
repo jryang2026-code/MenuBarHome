@@ -28,9 +28,9 @@ import {
   miAccountScope,
   resolveMiAccountSelectionState,
 } from "../src/core/miAccountControl.js";
-import { CredentialVault, type SecureInvoke } from "../src/core/secureStore.js";
+import { CredentialVault } from "../src/core/secureStore.js";
 import { makeMiAccount } from "../src/core/miAccountsStore.js";
-import type { HttpTransport, MiSession } from "../src/core/miCloudClient.js";
+import type { HttpRequest, HttpTransport, MiSession } from "../src/core/miCloudClient.js";
 import {
   acquireHaTransportLease,
   beginHaScopeDisable,
@@ -38,29 +38,23 @@ import {
   setHaStopDrainTimeoutMsForTests,
   waitForHaScopeDrained,
 } from "../src/core/haTransportGate.js";
+import {
+  MemoryStorage,
+  makeInMemorySecureStore as makeSecure,
+  makeMiSession,
+  okMiResponse as okMi,
+  parseMiCookieRequest,
+} from "./helpers/fixtures.js";
 
-const SEC = "AQIDBAUGBwgJCgsMDQ4PEA==";
-const SESS_A: MiSession = { userId: "10001", cUserId: "c1", ssecurity: SEC, serviceToken: "tok-a", passToken: "", region: "cn" };
-const SESS_B: MiSession = { userId: "20002", cUserId: "c2", ssecurity: SEC, serviceToken: "tok-b", passToken: "", region: "sg" };
+const SESS_A: MiSession = makeMiSession({ userId: "10001", cUserId: "c1", serviceToken: "tok-a" });
+const SESS_B: MiSession = makeMiSession({ userId: "20002", cUserId: "c2", serviceToken: "tok-b", region: "sg" });
 const ACC_A = makeMiAccount(SESS_A).id;
 const ACC_B = makeMiAccount(SESS_B).id;
 const SLOT_B = `mi_session_${makeMiAccount(SESS_B).slotId}`;
 const HA_URL = "https://ha.connection-removal.test:8123";
 const HA_SCOPE = haConnectionRemovalScope(HA_URL)!;
 
-function memoryStorage(): Storage {
-  const map = new Map<string, string>();
-  return {
-    get length() {
-      return map.size;
-    },
-    clear: () => map.clear(),
-    getItem: (key: string) => map.get(key) ?? null,
-    key: (index: number) => [...map.keys()][index] ?? null,
-    removeItem: (key: string) => void map.delete(key),
-    setItem: (key: string, value: string) => void map.set(key, `${value}`),
-  };
-}
+const memoryStorage = (): Storage => new MemoryStorage();
 
 function makePort(overrides: Partial<ConnectionRemovalVaultPort> = {}): {
   port: ConnectionRemovalVaultPort;
@@ -84,39 +78,7 @@ function makePort(overrides: Partial<ConnectionRemovalVaultPort> = {}): {
   return { port, data, deleted };
 }
 
-function makeSecure(): {
-  invoke: SecureInvoke;
-  data: Map<string, string>;
-  calls: Array<{ cmd: string; args: Record<string, unknown> }>;
-  failOnDelete: Set<string>;
-} {
-  const data = new Map<string, string>();
-  const failOnDelete = new Set<string>();
-  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
-  const invoke: SecureInvoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> => {
-    calls.push({ cmd, args });
-    const name = String(args["name"] ?? "");
-    if (cmd === "secure_store_get") return ((data.get(name) ?? null) as unknown) as T;
-    if (cmd === "secure_store_set") {
-      data.set(name, String(args["value"] ?? ""));
-      return null;
-    }
-    if (cmd === "secure_store_delete") {
-      if (failOnDelete.has(name)) throw new Error(`simulated delete failure for ${name}`);
-      data.delete(name);
-      return null;
-    }
-    if (cmd === "secure_store_list_mi_account_slots") {
-      return [...data.keys()].filter((key) => key.startsWith("mi_session_")).map((key) => key.slice(11)) as unknown as T;
-    }
-    return null;
-  };
-  return { invoke, data, calls, failOnDelete };
-}
-
-const okMi = (result: unknown) => ({ status: 200, headers: {}, body: JSON.stringify({ code: 0, message: "ok", result }) });
-const reqUser = (req: { headers?: Record<string, string> }) =>
-  /userId=([^;\s]+)/.exec(req.headers?.["Cookie"] ?? req.headers?.["cookie"] ?? "")?.[1] ?? "";
+const reqUser = (req: HttpRequest): string => parseMiCookieRequest(req).userId;
 
 function mountApp(secure: ReturnType<typeof makeSecure>, transport: HttpTransport): MenuMijiaWindowsApp {
   (window as unknown as { __TAURI_INTERNALS__?: { invoke: unknown } }).__TAURI_INTERNALS__ = { invoke: secure.invoke };

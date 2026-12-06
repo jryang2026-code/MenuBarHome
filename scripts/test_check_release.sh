@@ -33,11 +33,17 @@ spdx_document() {
 
 new_assets() {
     local dir="$1" dmg="$2" exe="$3" msi="$4"
+    local dmg_arm="MenuBarHome-${version}-arm64.dmg"
+    local dmg_x86="MenuBarHome-${version}-x86_64.dmg"
     mkdir -p "$dir"
     printf 'dmg bytes\n' > "$dir/$dmg"
+    printf 'arm64 dmg bytes\n' > "$dir/$dmg_arm"
+    printf 'x86_64 dmg bytes\n' > "$dir/$dmg_x86"
     printf 'exe bytes\n' > "$dir/$exe"
     printf 'msi bytes\n' > "$dir/$msi"
     write_checksum "$dir/$dmg"
+    write_checksum "$dir/$dmg_arm"
+    write_checksum "$dir/$dmg_x86"
     write_checksum "$dir/$exe"
     write_checksum "$dir/$msi"
     spdx_document "MenuBarHome-${version}-macos" > "$dir/MenuBarHome-${version}-macos.spdx.json"
@@ -67,7 +73,12 @@ expect_draft() {
     fi
 }
 
-expect_draft 0 'draft-assets accepts the six build files plus both SPDX SBOMs'
+expect_draft 0 'draft-assets accepts the universal + single-arch DMGs, Windows installers, checksums, and both SPDX SBOMs'
+
+rm "$good/MenuBarHome-${version}-arm64.dmg"
+expect_draft 1 'draft-assets rejects a missing arm64 single-arch DMG'
+printf 'arm64 dmg bytes\n' > "$good/MenuBarHome-${version}-arm64.dmg"
+write_checksum "$good/MenuBarHome-${version}-arm64.dmg"
 
 rm "$good/MenuBarHome-${version}-macos.spdx.json"
 expect_draft 1 'draft-assets rejects a missing macOS SBOM'
@@ -163,7 +174,8 @@ for cand in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/opens
 done
 if [ -n "$openssl_bin" ]; then
     assets_repo="$workdir/assets-repo"
-    mkdir -p "$assets_repo/Sources/MijiaCore"
+    mkdir -p "$assets_repo/Sources/MijiaCore" "$assets_repo/scripts"
+    cp scripts/check_release.sh scripts/update_manifest.py "$assets_repo/scripts/"
     printf '%s\n' "$version" > "$assets_repo/VERSION"
     pub_b64="$(python3 - "$openssl_bin" "$workdir/test-ed25519.pem" <<'PY'
 import base64, subprocess, sys
@@ -176,7 +188,60 @@ PY
     assets_dir="$workdir/signed-assets"
     new_assets "$assets_dir" "$dmg" "$exe" "$msi"
 
-    # 1) 仅签 DMG（1 个 files 条目）的清单在完整双端 assets 模式下必须被拒绝
+    # 1) 完整 16 个附件（含双清单与 Ed25519 签名）必须通过 assets 校验
+    python3 - "$version" "$pub_b64" "$assets_dir" "$openssl_bin" "$workdir/test-ed25519.pem" <<'PY'
+import base64, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, "scripts")
+import update_manifest
+
+version, pub_b64, directory, openssl_bin, key_pem = sys.argv[1:]
+d = Path(directory)
+dmg_sha = update_manifest.read_sidecar(d / f"MenuBarHome-{version}.dmg")
+exe_sha = update_manifest.read_sidecar(d / f"MenuBarHome-{version}-windows-x64-setup.exe")
+msi_sha = update_manifest.read_sidecar(d / f"MenuBarHome-{version}-windows-x64.msi")
+arm_path = d / f"MenuBarHome-{version}-arm64.dmg"
+x86_path = d / f"MenuBarHome-{version}-x86_64.dmg"
+arm_sha = update_manifest.read_sidecar(arm_path)
+x86_sha = update_manifest.read_sidecar(x86_path)
+
+v1_manifest = d / f"MenuBarHome-{version}.update.json"
+v1_manifest.write_bytes(update_manifest.canonical_bytes(version, "1.0.0", pub_b64, (dmg_sha, exe_sha, msi_sha)))
+arch_manifest = d / f"MenuBarHome-{version}-macos.update.json"
+arch_manifest.write_bytes(update_manifest.canonical_macos_arch_bytes(
+    version, "1.0.0", pub_b64, dmg_sha, arm_sha, arm_path.stat().st_size, x86_sha, x86_path.stat().st_size
+))
+for m in (v1_manifest, arch_manifest):
+    sig = subprocess.check_output([openssl_bin, "pkeyutl", "-sign", "-inkey", key_pem, "-rawin", "-in", str(m)])
+    Path(str(m) + ".ed25519.sig").write_text(base64.b64encode(sig).decode("ascii") + "\n", encoding="utf-8")
+PY
+    actual=0
+    PATH="$(dirname "$openssl_bin"):$PATH" \
+        bash "$assets_repo/scripts/check_release.sh" assets "$version" "$assets_dir" >"$workdir/assets.log" 2>&1 || actual=1
+    if [ "$actual" = 0 ]; then
+        pass "assets accepts all 16 release files with valid dual Ed25519 signatures"
+    else
+        printf 'FAIL assets should accept valid 16-file release\n'
+        sed 's/^/    /' "$workdir/assets.log"
+        failures=$((failures + 1))
+    fi
+
+    # 2) 篡改 -macos.update.json 内容但保留旧签名时必须被拒绝
+    orig_arch_manifest="$(cat "$assets_dir/MenuBarHome-${version}-macos.update.json")"
+    printf '%s ' "$orig_arch_manifest" > "$assets_dir/MenuBarHome-${version}-macos.update.json"
+    actual=0
+    PATH="$(dirname "$openssl_bin"):$PATH" \
+        bash "$assets_repo/scripts/check_release.sh" assets "$version" "$assets_dir" >"$workdir/assets.log" 2>&1 || actual=1
+    if [ "$actual" = 1 ] && grep -q "Ed25519 签名与 MenuBarHome-${version}-macos.update.json 不匹配" "$workdir/assets.log"; then
+        pass "assets rejects a tampered companion macOS arch manifest signature"
+    else
+        printf 'FAIL assets should reject tampered arch manifest\n'
+        sed 's/^/    /' "$workdir/assets.log"
+        failures=$((failures + 1))
+    fi
+    printf '%s\n' "$orig_arch_manifest" > "$assets_dir/MenuBarHome-${version}-macos.update.json"
+
+    # 3) 仅签 DMG（1 个 files 条目）的清单在完整双端 assets 模式下必须被拒绝
     python3 - "$version" "$pub_b64" "$assets_dir" "$openssl_bin" "$workdir/test-ed25519.pem" <<'PY'
 import base64, subprocess, sys
 from pathlib import Path
@@ -193,8 +258,8 @@ sig = subprocess.check_output([openssl_bin, "pkeyutl", "-sign", "-inkey", key_pe
 Path(str(manifest) + ".ed25519.sig").write_text(base64.b64encode(sig).decode("ascii") + "\n", encoding="utf-8")
 PY
     actual=0
-    PATH="$(dirname "$openssl_bin"):$PATH" CHECK_RELEASE_ROOT="$assets_repo" \
-        bash scripts/check_release.sh assets "$version" "$assets_dir" >"$workdir/assets.log" 2>&1 || actual=1
+    PATH="$(dirname "$openssl_bin"):$PATH" \
+        bash "$assets_repo/scripts/check_release.sh" assets "$version" "$assets_dir" >"$workdir/assets.log" 2>&1 || actual=1
     if [ "$actual" = 1 ] && grep -q "全部 3 个安装包" "$workdir/assets.log"; then
         pass "assets rejects a macOS-only (1-file) update manifest on a full release"
     else

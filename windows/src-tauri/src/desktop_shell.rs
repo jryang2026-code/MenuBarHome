@@ -29,12 +29,6 @@ pub(crate) fn is_startup_approved_enabled(raw_bytes: Option<&[u8]>) -> bool {
 }
 
 #[cfg(windows)]
-fn wide_null(s: &str) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-}
-
-#[cfg(windows)]
 fn delete_registry_value_if_present(subkey: &str, value_name: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{

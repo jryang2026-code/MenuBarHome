@@ -118,7 +118,6 @@ export const HA_REMOTE_PROFILE_COMMANDS: Readonly<Record<HaRemoteProfile, Readon
   roku: { up: "Up", down: "Down", left: "Left", right: "Right", select: "Select", back: "Back", home: "Home", menu: "Info", volumeUp: "VolumeUp", volumeDown: "VolumeDown", mute: "VolumeMute", source: "Input" },
   generic: { up: "UP", down: "DOWN", left: "LEFT", right: "RIGHT", select: "ENTER", back: "BACK", home: "HOME", menu: "MENU", volumeUp: "VOLUME_UP", volumeDown: "VOLUME_DOWN", mute: "MUTE", source: "INPUT" },
 };
-export const HA_REMOTE_COMMAND: Readonly<Record<TvRemoteKey, string>> = HA_REMOTE_PROFILE_COMMANDS.generic;
 export const isHaRemoteProfile = (value: unknown): value is HaRemoteProfile =>
   typeof value === "string" && (HA_REMOTE_PROFILES as readonly string[]).includes(value);
 

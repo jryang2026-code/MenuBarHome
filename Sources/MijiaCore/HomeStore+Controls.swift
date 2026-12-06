@@ -71,84 +71,38 @@ extension HomeStore {
     }
 
     private func primaryPlan(for device: SmartDevice) -> (ConfirmedPrimaryAction, IntentOperation?)? {
-        let planned: ConfirmedPrimaryAction
-        let promptOperation: IntentOperation?
         switch device.kind {
-        case .light(let s):
-            let nextOn = !s.isOn
-            planned = .lightPower(entityId: s.entityId, isOn: nextOn)
-            promptOperation = .power(nextOn)
-        case .climate(let s):
-            let nextOn = !s.isOn
-            planned = .climatePower(entityId: s.entityId, isOn: nextOn)
-            promptOperation = .power(nextOn)
-        case .fan(let s):
-            let nextOn = !s.isOn
-            planned = .fanPower(entityId: s.entityId, isOn: nextOn)
-            promptOperation = .power(nextOn)
+        case .light(let s): return (.lightPower(entityId: s.entityId, isOn: !s.isOn), .power(!s.isOn))
+        case .climate(let s): return (.climatePower(entityId: s.entityId, isOn: !s.isOn), .power(!s.isOn))
+        case .fan(let s): return (.fanPower(entityId: s.entityId, isOn: !s.isOn), .power(!s.isOn))
         case .plug(let s):
             if s.switchEntityId.hasPrefix("button.") {
-                // A momentary plug button may toggle or trigger something; treat it as an activation.
-                planned = .plugButton(entityId: s.switchEntityId)
-                promptOperation = .power(true)
-            } else {
-                let nextOn = !s.isOn
-                planned = .plugPower(entityId: s.switchEntityId, isOn: nextOn)
-                promptOperation = .power(nextOn)
+                return (.plugButton(entityId: s.switchEntityId), .power(true))
             }
+            return (.plugPower(entityId: s.switchEntityId, isOn: !s.isOn), .power(!s.isOn))
         case .vacuum(let s):
-            let startCleaning = !s.isCleaning
-            planned = .vacuum(entityId: s.entityId, startCleaning: startCleaning)
-            promptOperation = .power(startCleaning)
+            return (.vacuum(entityId: s.entityId, startCleaning: !s.isCleaning), .power(!s.isCleaning))
         case .tv(let s):
             let turnOn = (s.state == "off" || s.state == "standby")
-            planned = .tv(mediaEntityId: s.mediaEntityId, turnOn: turnOn)
-            promptOperation = .power(turnOn)
-        case .camera(let s):
-            let nextOn = !s.isOn
-            planned = .cameraPower(entityId: s.entityId, isOn: nextOn)
-            promptOperation = .power(nextOn)
+            return (.tv(mediaEntityId: s.mediaEntityId, turnOn: turnOn), .power(turnOn))
+        case .camera(let s): return (.cameraPower(entityId: s.entityId, isOn: !s.isOn), .power(!s.isOn))
         case .cover(let s):
-            if s.isMoving {
-                // Stopping a moving cover is a de-escalation action (or expands the drawer if
-                // pause is unavailable) and never asks for hazard confirmation (#298).
-                planned = .coverPause(entityId: s.entityId)
-                promptOperation = nil
-            } else if let pos = s.positionPercent,
-                      (pos == 0 ? s.openDescription : s.closeDescription) != nil {
-                let shouldOpen = pos == 0
-                planned = .coverMove(entityId: s.entityId, shouldOpen: shouldOpen)
-                promptOperation = .power(shouldOpen)
-            } else {
-                return nil
-            }
-        case .appliance(let s):
-            let nextOn = !s.isOn
-            planned = .appliancePower(powerEntityId: s.powerEntityId, isOn: nextOn)
-            promptOperation = .power(nextOn)
+            if s.isMoving { return (.coverPause(entityId: s.entityId), nil) }
+            guard let pos = s.positionPercent,
+                  (pos == 0 ? s.openDescription : s.closeDescription) != nil else { return nil }
+            return (.coverMove(entityId: s.entityId, shouldOpen: pos == 0), .power(pos == 0))
+        case .appliance(let s): return (.appliancePower(powerEntityId: s.powerEntityId, isOn: !s.isOn), .power(!s.isOn))
         case .generic(let s):
-            guard let control = s.powerControl,
-                  let target = control.target,
-                  case .property = target else {
-                return nil
-            }
-            let nextOn = !s.isOn
-            planned = .genericPower(controlId: control.id, target: target, isOn: nextOn)
-            promptOperation = .power(nextOn)
-        case .humidifier(let s):
-            let nextOn = !s.isOn
-            planned = .humidifierPower(entityId: s.entityId, isOn: nextOn)
-            promptOperation = .power(nextOn)
+            guard let control = s.powerControl, let target = control.target, case .property = target else { return nil }
+            return (.genericPower(controlId: control.id, target: target, isOn: !s.isOn), .power(!s.isOn))
+        case .humidifier(let s): return (.humidifierPower(entityId: s.entityId, isOn: !s.isOn), .power(!s.isOn))
         case .valve(let s):
             let opening = !s.isOpen
             guard opening ? s.openWritable : s.closeWritable else { return nil }
-            planned = .valvePower(entityId: s.entityId, open: opening)
-            promptOperation = .power(opening)
+            return (.valvePower(entityId: s.entityId, open: opening), .power(opening))
         case .speaker, .fridge, .sensor:
             return nil
         }
-
-        return (planned, promptOperation)
     }
 
     @discardableResult
@@ -583,16 +537,12 @@ extension HomeStore {
 
     public func setLightBrightness(_ deviceId: String, percent: Int) {
         guard let previous = controllableDevice(deviceId),
-              case .light(var s) = previous.kind,
+              case .light(let s) = previous.kind,
               s.brightnessWritable else { return }
         let isOn = percent > 0
-        var updated = previous
-        s.isOn = isOn
-        s.brightnessPercent = percent
-        updated.kind = .light(s)
         if isOn { recordManualLightUse(deviceId) }
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setLightBrightness(entityId: s.entityId, percent: percent),
             lock: .seconds(2.5), debounceKey: "\(deviceId).brightness",
             powersOffDevice: !isOn,
@@ -608,16 +558,11 @@ extension HomeStore {
 
     public func setLightColorTemp(_ deviceId: String, kelvin: Int) {
         guard let previous = controllableDevice(deviceId),
-              case .light(var s) = previous.kind,
+              case .light(let s) = previous.kind,
               s.colorWritable else { return }
-        var updated = previous
-        s.isOn = true
-        s.colorTempKelvin = kelvin
-        s.currentEffect = nil
-        updated.kind = .light(s)
         recordManualLightUse(deviceId)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setLightColorTemp(entityId: s.entityId, kelvin: kelvin),
             lock: .seconds(2.5), debounceKey: "\(deviceId).colortemp",
             habitIntents: [.init(targetId: deviceId, operation: .colorTemperature(kelvin))],
@@ -635,14 +580,10 @@ extension HomeStore {
         guard let check = controllableDevice(deviceId), case .light = check.kind else { return }
         cancelDebouncedWrites(for: deviceId, keys: ["\(deviceId).colortemp"])
         guard let previous = devices.first(where: { $0.id == deviceId }),
-              case .light(var s) = previous.kind else { return }
-        var updated = previous
-        s.isOn = true
-        s.currentEffect = effect
-        updated.kind = .light(s)
+              case .light(let s) = previous.kind else { return }
         recordManualLightUse(deviceId)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setLightEffect(entityId: s.entityId, effect: effect),
             lock: .seconds(2.2),
             habitIntents: [.init(targetId: deviceId, operation: .lightEffect(effect))],
@@ -668,18 +609,14 @@ extension HomeStore {
             .targetTemperature(nextTemp), for: initial, requireOnline: true, showOfflineToast: true,
             panelConfirmed: panelConfirmed
         ) else { return }
-        guard case .climate(var s) = confirmed.device.kind,
+        guard case .climate(let s) = confirmed.device.kind,
               s.entityId == initialSpec.entityId,
               s.temperatureWritable else {
             if confirmed.didPresentModal { showPostModalDeviceChangedToast() }
             return
         }
-        let previous = confirmed.device
-        var updated = previous
-        s.targetTemperature = nextTemp
-        updated.kind = .climate(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: confirmed.device,
             command: .setClimateTemperature(entityId: s.entityId, temperature: nextTemp),
             lock: .seconds(2.5), debounceKey: "\(deviceId).temp",
             habitIntents: [.init(targetId: deviceId, operation: .targetTemperature(nextTemp))],
@@ -699,16 +636,11 @@ extension HomeStore {
         guard let initial = controllableDevice(deviceId),
               case .climate(let initialSpec) = initial.kind else { return }
         guard let confirmed = confirmAndResolveManualControl(.hvacMode(mode), for: initial, panelConfirmed: panelConfirmed),
-              case .climate(var s) = confirmed.device.kind,
+              case .climate(let s) = confirmed.device.kind,
               s.entityId == initialSpec.entityId else { return }
-        let previous = confirmed.device
         let isOn = (mode != "off")
-        var updated = previous
-        s.hvacMode = mode
-        s.isOn = isOn
-        updated.kind = .climate(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: confirmed.device,
             command: .setClimateMode(entityId: s.entityId, hvacMode: mode),
             lock: .seconds(2.2),
             powersOffDevice: !isOn,
@@ -741,7 +673,7 @@ extension HomeStore {
             guard panelConfirmed || allowManualControl(.power(true), for: initial) else { return }
         }
         guard let previous = resolvePostModalDevice(modalContext),
-              case .appliance(var s) = previous.kind,
+              case .appliance(let s) = previous.kind,
               s.modeEntityId == initialSpec.modeEntityId,
               s.modeWritable, s.availableModes.contains(mode) else { return }
         if (didPresentModal || (s.heats && !s.isOn && ApplianceSpec.modeStartsHeating(mode))),
@@ -753,11 +685,8 @@ extension HomeStore {
            ) {
             return
         }
-        var updated = previous
-        s.currentMode = mode
-        updated.kind = .appliance(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSelectOption(entityId: s.modeEntityId, option: mode),
             lock: .seconds(2.2),
             mutate: { device in
@@ -792,15 +721,11 @@ extension HomeStore {
         let nextTemp = Self.applianceStepTarget(initialSpec, target: target, delta: delta)
         guard nextTemp != target,
               let confirmed = confirmAndResolveManualControl(.targetTemperature(nextTemp), for: initial, panelConfirmed: panelConfirmed),
-              case .appliance(var s) = confirmed.device.kind,
+              case .appliance(let s) = confirmed.device.kind,
               s.temperatureEntityId == initialSpec.temperatureEntityId,
               s.temperatureWritable else { return }
-        let previous = confirmed.device
-        var updated = previous
-        s.targetTemperature = nextTemp
-        updated.kind = .appliance(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: confirmed.device,
             command: .setClimateTemperature(entityId: s.temperatureEntityId, temperature: nextTemp),
             lock: .seconds(2.5), debounceKey: "\(deviceId).appliance-temp",
             mutate: { device in
@@ -812,14 +737,10 @@ extension HomeStore {
     }
 
     public func setApplianceLightPower(_ deviceId: String, isOn: Bool) {
-        guard let previous = controllableDevice(deviceId), case .appliance(var s) = previous.kind,
-              var light = s.light, light.writable, light.isOn != isOn else { return }
-        light.isOn = isOn
-        s.light = light
-        var updated = previous
-        updated.kind = .appliance(s)
+        guard let previous = controllableDevice(deviceId), case .appliance(let s) = previous.kind,
+              let light = s.light, light.writable, light.isOn != isOn else { return }
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSwitch(entityId: light.entityId, isOn: isOn),
             lock: .seconds(2),
             mutate: { device in
@@ -832,15 +753,10 @@ extension HomeStore {
     }
 
     public func setApplianceFanLevel(_ deviceId: String, level: String) {
-        guard let previous = controllableDevice(deviceId), case .appliance(var s) = previous.kind,
+        guard let previous = controllableDevice(deviceId), case .appliance(let s) = previous.kind,
               let fan = s.fanLevel, fan.writable, fan.options.contains(level), fan.current != level else { return }
-        var updatedFan = fan
-        updatedFan.current = level
-        s.fanLevel = updatedFan
-        var updated = previous
-        updated.kind = .appliance(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setClimateFanMode(entityId: fan.entityId, fanMode: level),
             lock: .seconds(2.2),
             mutate: { device in
@@ -869,13 +785,10 @@ extension HomeStore {
     }
 
     public func setHumidifierMode(_ deviceId: String, mode: String) {
-        guard let previous = controllableDevice(deviceId), case .humidifier(var s) = previous.kind,
+        guard let previous = controllableDevice(deviceId), case .humidifier(let s) = previous.kind,
               s.modeWritable, s.availableModes.contains(mode) else { return }
-        var updated = previous
-        s.currentMode = mode
-        updated.kind = .humidifier(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSelectOption(entityId: s.entityId, option: mode),
             lock: .seconds(2.2),
             mutate: { device in
@@ -887,15 +800,12 @@ extension HomeStore {
     }
 
     public func setHumidifierHumidity(_ deviceId: String, percent: Int) {
-        guard let previous = controllableDevice(deviceId), case .humidifier(var s) = previous.kind,
+        guard let previous = controllableDevice(deviceId), case .humidifier(let s) = previous.kind,
               s.humidityWritable, let target = s.targetHumidity else { return }
         let clamped = max(s.minHumidity, min(s.maxHumidity, percent))
         guard clamped != target else { return }
-        var updated = previous
-        s.targetHumidity = clamped
-        updated.kind = .humidifier(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setHumidity(entityId: s.entityId, percent: clamped),
             lock: .seconds(2.5), debounceKey: "\(deviceId).humidifier-humidity",
             mutate: { device in
@@ -910,14 +820,10 @@ extension HomeStore {
         guard let initial = controllableDevice(deviceId),
               case .climate(let initialSpec) = initial.kind else { return }
         guard let confirmed = confirmAndResolveManualControl(.fanSpeed(fanMode), for: initial),
-              case .climate(var s) = confirmed.device.kind,
+              case .climate(let s) = confirmed.device.kind,
               s.entityId == initialSpec.entityId else { return }
-        let previous = confirmed.device
-        var updated = previous
-        s.fanMode = fanMode
-        updated.kind = .climate(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: confirmed.device,
             command: .setClimateFanMode(entityId: s.entityId, fanMode: fanMode),
             lock: .seconds(2.2),
             habitIntents: [.init(targetId: deviceId, operation: .fanSpeed(fanMode))],
@@ -934,14 +840,10 @@ extension HomeStore {
               case .climate(let initialSpec) = initial.kind else { return }
         let operation = IntentOperation.oscillation(swingMode.caseInsensitiveCompare("off") != .orderedSame)
         guard let confirmed = confirmAndResolveManualControl(operation, for: initial),
-              case .climate(var s) = confirmed.device.kind,
+              case .climate(let s) = confirmed.device.kind,
               s.entityId == initialSpec.entityId else { return }
-        let previous = confirmed.device
-        var updated = previous
-        s.swingMode = swingMode
-        updated.kind = .climate(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: confirmed.device,
             command: .setClimateSwingMode(entityId: s.entityId, swingMode: swingMode),
             lock: .seconds(2.2),
             mutate: { device in
@@ -989,13 +891,9 @@ extension HomeStore {
         guard let check = controllableDevice(deviceId), case .fan = check.kind else { return }
         cancelDebouncedWrites(for: deviceId, keys: ["\(deviceId).fanpercent"])
         guard let previous = devices.first(where: { $0.id == deviceId }),
-              case .fan(var s) = previous.kind else { return }
-        var updated = previous
-        s.isOn = true
-        s.presetMode = preset
-        updated.kind = .fan(s)
+              case .fan(let s) = previous.kind else { return }
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setFanPresetMode(entityId: s.entityId, presetMode: preset),
             lock: .seconds(2.2),
             habitIntents: [.init(targetId: deviceId, operation: .fanSpeed(preset))],
@@ -1450,32 +1348,18 @@ extension HomeStore {
         }
         let previous = facetWrites[key]
         let snapshotAdvancedDuringModal = didPresentModal && snapshotGeneration != preModalGeneration
-        let origin: JSONValue?
-        let originSnapshotGeneration: UInt64
-        let canReusePreviousBanner: Bool
-        if let previous {
-            if previous.phase == .debouncing, snapshotGeneration != previous.originSnapshotGeneration {
-                origin = reportedFacetControl(deviceId: deviceId, controlId: controlId)?.value ?? currentControl.value
-                originSnapshotGeneration = snapshotGeneration
-                canReusePreviousBanner = false
-            } else if snapshotAdvancedDuringModal {
-                origin = reportedFacetControl(deviceId: deviceId, controlId: controlId)?.value ?? currentControl.value
-                originSnapshotGeneration = snapshotGeneration
-                canReusePreviousBanner = false
-            } else {
-                origin = previous.origin
-                originSnapshotGeneration = previous.originSnapshotGeneration
-                canReusePreviousBanner = true
-            }
-        } else if snapshotAdvancedDuringModal {
-            origin = reportedFacetControl(deviceId: deviceId, controlId: controlId)?.value ?? currentControl.value
-            originSnapshotGeneration = snapshotGeneration
-            canReusePreviousBanner = false
+        let reusePrevious = previous != nil
+            && !snapshotAdvancedDuringModal
+            && !(previous?.phase == .debouncing && snapshotGeneration != previous?.originSnapshotGeneration)
+        let origin: JSONValue? = if reusePrevious {
+            previous?.origin
+        } else if previous != nil || snapshotAdvancedDuringModal {
+            reportedFacetControl(deviceId: deviceId, controlId: controlId)?.value ?? currentControl.value
         } else {
-            origin = currentControl.value
-            originSnapshotGeneration = snapshotGeneration
-            canReusePreviousBanner = false
+            currentControl.value
         }
+        let originSnapshotGeneration = reusePrevious ? (previous?.originSnapshotGeneration ?? snapshotGeneration) : snapshotGeneration
+        let canReusePreviousBanner = reusePrevious
         var confirmedApprovals: Set<FacetDragApproval> = []
         if currentControl.kind == .slider {
             let liveActiveDrag = previous?.phase == .debouncing ? previous : nil
@@ -1992,13 +1876,10 @@ extension HomeStore {
     }
 
     public func setPlugChildLock(_ deviceId: String, locked: Bool) {
-        guard let previous = controllableDevice(deviceId), case .plug(var s) = previous.kind,
+        guard let previous = controllableDevice(deviceId), case .plug(let s) = previous.kind,
               let lockEid = s.childLockEntityId else { return }
-        var updated = previous
-        s.isChildLocked = locked
-        updated.kind = .plug(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSwitch(entityId: lockEid, isOn: locked),
             lock: .seconds(2.0),
             mutate: { device in
@@ -2010,13 +1891,10 @@ extension HomeStore {
     }
 
     public func setFridgeMode(_ deviceId: String, mode: String) {
-        guard let previous = controllableDevice(deviceId), case .fridge(var s) = previous.kind,
+        guard let previous = controllableDevice(deviceId), case .fridge(let s) = previous.kind,
               let modeEid = s.modeEntityId else { return }
-        var updated = previous
-        s.currentMode = mode
-        updated.kind = .fridge(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSelectOption(entityId: modeEid, option: mode),
             lock: .seconds(2.0),
             mutate: { device in
@@ -2028,26 +1906,20 @@ extension HomeStore {
     }
 
     public func stepFridgeTargetTemp(_ deviceId: String, isFreezer: Bool, delta: Double) {
-        guard let previous = controllableDevice(deviceId), case .fridge(var s) = previous.kind else { return }
+        guard let previous = controllableDevice(deviceId), case .fridge(let s) = previous.kind else { return }
         let entityId: String
         let next: Double
         if isFreezer {
             guard let eid = s.freezerTargetEntityId else { return }
             entityId = eid
             next = max(-24, min(-15, s.freezerTargetTemp + delta))
-            s.freezerTargetTemp = next
-            s.freezerTargetPresent = true
         } else {
             guard let eid = s.fridgeTargetEntityId else { return }
             entityId = eid
             next = max(2, min(8, s.fridgeTargetTemp + delta))
-            s.fridgeTargetTemp = next
-            s.fridgeTargetPresent = true
         }
-        var updated = previous
-        updated.kind = .fridge(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setNumberValue(entityId: entityId, value: next),
             lock: .seconds(2.5), debounceKey: "\(deviceId).\(isFreezer ? "freezer" : "fridge")",
             mutate: { device in
@@ -2105,25 +1977,14 @@ extension HomeStore {
     public func setSpeakerVolume(_ deviceId: String, percent: Int) {
         guard let previous = controllableDevice(deviceId) else { return }
         let clamped = max(0, min(100, percent))
-        var updated = previous
         let mediaEid: String
         switch previous.kind {
-        case .speaker(var s):
-            s.volumePercent = clamped
-            s.volumePresent = true
-            updated.kind = .speaker(s)
-            mediaEid = s.mediaEntityId
-        case .tv(var s):
-            guard s.volumeWritable else { return }
-            s.volumePercent = clamped
-            s.volumePresent = true
-            updated.kind = .tv(s)
-            mediaEid = s.mediaEntityId
-        default:
-            return
+        case .speaker(let s): mediaEid = s.mediaEntityId
+        case .tv(let s) where s.volumeWritable: mediaEid = s.mediaEntityId
+        default: return
         }
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .mediaSetVolume(entityId: mediaEid, volumeLevel: Double(clamped) / 100.0),
             lock: .seconds(2.5), debounceKey: "\(deviceId).volume",
             mutate: { device in
@@ -2143,53 +2004,36 @@ extension HomeStore {
         )
     }
 
-    public func toggleSpeakerMute(_ deviceId: String) {
-        guard let previous = controllableDevice(deviceId), case .speaker(var s) = previous.kind,
-              let muteEid = s.muteSwitchEntityId else { return }
-        let nextMuted = !s.isMuted
-        var updated = previous
-        s.isMuted = nextMuted
-        updated.kind = .speaker(s)
-        commitManualWrite(
-            from: previous, to: updated,
-            command: .setSwitch(entityId: muteEid, isOn: nextMuted),
-            lock: .seconds(2.0),
-            mutate: { device in
-                guard case .speaker(var spec) = device.kind else { return }
-                spec.isMuted = nextMuted
-                device.kind = .speaker(spec)
-            }
-        )
-    }
+    public func toggleSpeakerMute(_ deviceId: String) { toggleMediaMute(deviceId, expectTV: false) }
 
-    public func toggleTVMute(_ deviceId: String) {
-        guard let previous = controllableDevice(deviceId),
-              case .tv(var s) = previous.kind,
-              let entityId = s.muteSwitchEntityId else { return }
-        let nextMuted = !s.isMuted
-        var updated = previous
-        s.isMuted = nextMuted
-        updated.kind = .tv(s)
+    public func toggleTVMute(_ deviceId: String) { toggleMediaMute(deviceId, expectTV: true) }
+
+    private func toggleMediaMute(_ deviceId: String, expectTV: Bool) {
+        guard let previous = controllableDevice(deviceId) else { return }
+        let target: (entityId: String, nextMuted: Bool)? = switch previous.kind {
+        case .tv(let s) where expectTV: s.muteSwitchEntityId.map { ($0, !s.isMuted) }
+        case .speaker(let s) where !expectTV: s.muteSwitchEntityId.map { ($0, !s.isMuted) }
+        default: nil
+        }
+        guard let (entityId, nextMuted) = target else { return }
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSwitch(entityId: entityId, isOn: nextMuted),
             lock: .seconds(2.0),
             mutate: { device in
-                guard case .tv(var spec) = device.kind else { return }
-                spec.isMuted = nextMuted
-                device.kind = .tv(spec)
+                switch device.kind {
+                case .tv(var spec) where expectTV: spec.isMuted = nextMuted; device.kind = .tv(spec)
+                case .speaker(var spec) where !expectTV: spec.isMuted = nextMuted; device.kind = .speaker(spec)
+                default: break
+                }
             }
         )
     }
 
     public func selectTVSource(_ deviceId: String, source: String) {
-        guard let previous = controllableDevice(deviceId), case .tv(var s) = previous.kind else { return }
-        var updated = previous
-        s.currentSource = source
-        s.state = "on"
-        updated.kind = .tv(s)
+        guard let previous = controllableDevice(deviceId), case .tv(let s) = previous.kind else { return }
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .mediaSelectSource(entityId: s.mediaEntityId, source: source),
             lock: .seconds(2.5),
             mutate: { device in
@@ -2330,13 +2174,10 @@ extension HomeStore {
     // MARK: - Camera Controls & Live Stream Resolution (#97)
 
     public func setCameraMotionDetection(_ deviceId: String, enabled: Bool) {
-        guard let previous = controllableDevice(deviceId), case .camera(var s) = previous.kind,
+        guard let previous = controllableDevice(deviceId), case .camera(let s) = previous.kind,
               let motionEid = s.motionDetectionEntityId else { return }
-        var updated = previous
-        s.isMotionDetectionOn = enabled
-        updated.kind = .camera(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSwitch(entityId: motionEid, isOn: enabled),
             lock: .seconds(2.2),
             mutate: { device in
@@ -2348,13 +2189,10 @@ extension HomeStore {
     }
 
     public func setCameraNightShot(_ deviceId: String, mode: String) {
-        guard let previous = controllableDevice(deviceId), case .camera(var s) = previous.kind,
+        guard let previous = controllableDevice(deviceId), case .camera(let s) = previous.kind,
               s.availableNightShots.contains(mode) else { return }
-        var updated = previous
-        s.nightShot = mode
-        updated.kind = .camera(s)
         commitManualWrite(
-            from: previous, to: updated,
+            from: previous,
             command: .setSelectOption(entityId: s.entityId, option: mode),
             lock: .seconds(2.2),
             mutate: { device in

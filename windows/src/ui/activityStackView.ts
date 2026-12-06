@@ -1874,78 +1874,44 @@ export function bindUnifiedUpperStack(host: MenuMijiaWindowsApp): void {
 
 export function bindActivityStackAfterRender(host: MenuMijiaWindowsApp): void {
   const center = getHostActivityCenter(host);
+  const bindLiveClicks = (selector: string, handler: (btn: HTMLButtonElement) => void): void => {
+    for (const btn of host.root.querySelectorAll<HTMLButtonElement>(selector)) {
+      if (btn.closest("[data-exit-ghost]")) continue;
+      btn.addEventListener("click", (e) => { e.stopPropagation(); handler(btn); });
+    }
+  };
 
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-ordinary-alerts-toggle]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      center.ordinaryExpanded = !center.ordinaryExpanded;
-      host.render();
-      // `render()` may mount a fresh button, so restore focus for both directions instead of only on expand.
-      host.root.querySelector<HTMLButtonElement>("[data-ordinary-alerts-toggle]")?.focus();
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-ordinary-dismiss]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      dismissOrdinaryActivities(host);
-      host.render();
-      host.root.querySelector<HTMLButtonElement>("#btn-connection-status")?.focus();
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-activity-toggle-expand]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      center.isExpanded = !center.isExpanded;
-      host.render();
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-activity-dismiss], [data-upper-dismiss]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.upperDismiss ?? btn.dataset.activityDismiss;
-      if (!id) return;
-      dismissActivityById(host, id);
-      host.render();
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-activity-clear-all]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      dismissAllActivities(host);
-      host.render();
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-activity-safety-off]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const alertId = btn.dataset.activitySafetyOff;
-      if (!alertId) return;
-      void executeSafetyTurnOffAction(host, alertId);
-    });
-  }
-
-  for (const btn of host.root.querySelectorAll<HTMLButtonElement>("[data-activity-open-doorbell]")) {
-    if (btn.closest("[data-exit-ghost]")) continue;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const ringKey = btn.dataset.activityOpenDoorbell;
-      if (!ringKey) return;
-      const matched = center.doorbellCoordinator.recentRings.find((r) => r.ring.key === ringKey);
-      if (!matched) return;
-      host.cameraLive.openCameraLiveView(matched.ring.deviceId);
-    });
-  }
+  bindLiveClicks("[data-ordinary-alerts-toggle]", () => {
+    center.ordinaryExpanded = !center.ordinaryExpanded;
+    host.render();
+    host.root.querySelector<HTMLButtonElement>("[data-ordinary-alerts-toggle]")?.focus();
+  });
+  bindLiveClicks("[data-ordinary-dismiss]", () => {
+    dismissOrdinaryActivities(host);
+    host.render();
+    host.root.querySelector<HTMLButtonElement>("#btn-connection-status")?.focus();
+  });
+  bindLiveClicks("[data-activity-toggle-expand]", () => {
+    center.isExpanded = !center.isExpanded;
+    host.render();
+  });
+  bindLiveClicks("[data-activity-dismiss], [data-upper-dismiss]", (btn) => {
+    const id = btn.dataset.upperDismiss ?? btn.dataset.activityDismiss;
+    if (!id) return;
+    dismissActivityById(host, id);
+    host.render();
+  });
+  bindLiveClicks("[data-activity-clear-all]", () => {
+    dismissAllActivities(host);
+    host.render();
+  });
+  bindLiveClicks("[data-activity-safety-off]", (btn) => {
+    if (btn.dataset.activitySafetyOff) void executeSafetyTurnOffAction(host, btn.dataset.activitySafetyOff);
+  });
+  bindLiveClicks("[data-activity-open-doorbell]", (btn) => {
+    const matched = btn.dataset.activityOpenDoorbell ? center.doorbellCoordinator.recentRings.find((r) => r.ring.key === btn.dataset.activityOpenDoorbell) : null;
+    if (matched) host.cameraLive.openCameraLiveView(matched.ring.deviceId);
+  });
 
   bindUnifiedUpperStack(host);
 

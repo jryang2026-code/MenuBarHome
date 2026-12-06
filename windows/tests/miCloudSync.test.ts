@@ -11,7 +11,6 @@ import { closeTestWindow, mountTestWindow } from "./uiHarness.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { setLanguage } from "../src/core/i18n.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import {
   MiCloudClient,
   MiCloudError,
@@ -21,50 +20,19 @@ import {
   type HttpTransport,
   type MiSession,
 } from "../src/core/miCloudClient.js";
+import {
+  decryptMiPayload as requestPayload,
+  makeMiSession,
+  makeSimpleLightSpec,
+  miApiPath as apiPath,
+  okMiResponse as ok,
+} from "./helpers/fixtures.js";
 
 const SETTINGS_KEY = STORAGE_KEY;
-const SECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
 const MODEL = "yeelink.light.ceiling22";
 
-const SESSION: MiSession = {
-  userId: "100",
-  cUserId: "",
-  ssecurity: SECURITY,
-  serviceToken: "tok",
-  passToken: "",
-  region: "cn",
-};
-
-const SPEC = {
-  type: "urn:miot-spec-v2:device:light:0000A001:sync-test:1",
-  services: [{
-    iid: 2,
-    type: "urn:miot-spec-v2:service:light:00007802:sync-test:1",
-    properties: [
-      { iid: 1, type: "urn:miot-spec-v2:property:on:00000006:sync-test:1", format: "bool", access: ["read", "write"] },
-    ],
-    actions: [],
-  }],
-};
-
-/** The signed request body the client built, so a test can assert what it actually sent. */
-function requestPayload(body: string): Record<string, unknown> {
-  const fields = new URLSearchParams(body);
-  const nonce = fields.get("_nonce") ?? "";
-  const data = fields.get("data") ?? "";
-  assert.ok(nonce !== "" && data !== "", "the request must be an encrypted form body");
-  const plain = MiCloudCrypto.decryptResponse(data, MiCloudCrypto.signedNonce(SECURITY, nonce));
-  return JSON.parse(plain) as Record<string, unknown>;
-}
-
-/** A cloud answer the client accepts as-is: plain JSON with `code: 0` and the payload in `result`. */
-function ok(result: unknown): HttpResponse {
-  return { status: 200, headers: {}, body: JSON.stringify({ code: 0, result }) };
-}
-
-function apiPath(url: string): string {
-  return new URL(url).pathname.replace(/^\/app\//, "");
-}
+const SESSION: MiSession = makeMiSession({ userId: "100", cUserId: "", serviceToken: "tok" });
+const SPEC = makeSimpleLightSpec("sync-test");
 
 interface CloudApi {
   /** Decrypted payload of the last request to `path`; fails when the path was never called. */

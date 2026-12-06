@@ -324,7 +324,7 @@ fn main() {
             webview_lifecycle::panel_ready
         ])
         .setup(move |app| {
-            sweep_stale_update_installers();
+            tauri::async_runtime::spawn_blocking(sweep_stale_update_installers);
             app.state::<HaConnections>().attach_app_handle(app.handle().clone());
             let initial_theme = win_theme::init_win_theme(app.handle().clone());
             let _ = install_power_notifications(app.handle().clone());
@@ -332,7 +332,7 @@ fn main() {
             start_single_instance_runtime(app.handle().clone());
             if let Some(path) = authorization_store_path() {
                 if let Ok(mut guard) = EXTRA_ALLOWED_ORIGINS.write() {
-                    *guard = read_origin_store(&path);
+                    *guard = std::sync::Arc::new(read_origin_store(&path));
                 }
             }
             let initial_shortcut = set_global_shortcut(app.handle().clone(), true, "Alt+M".into()).ok().flatten();
@@ -728,7 +728,7 @@ mod tests {
         let _guard = ORIGIN_TEST_LOCK.lock().unwrap();
         {
             let mut guard = EXTRA_ALLOWED_ORIGINS.write().expect("allowlist lock");
-            guard.clear();
+            std::sync::Arc::make_mut(&mut *guard).clear();
         }
         let app = tauri::test::mock_builder()
             .invoke_handler(tauri::generate_handler![native_http, set_service_endpoints])
@@ -770,7 +770,7 @@ mod tests {
                 invoke_key: tauri::test::INVOKE_KEY.to_string(),
             },
         );
-        EXTRA_ALLOWED_ORIGINS.write().expect("allowlist lock").clear();
+        std::sync::Arc::make_mut(&mut *EXTRA_ALLOWED_ORIGINS.write().expect("allowlist lock")).clear();
         let service_error = service.expect_err("service endpoints must ask before authorizing");
         let service_message = service_error.as_str().expect("policy error returned to the frontend");
         assert!(
@@ -1047,8 +1047,9 @@ mod tests {
         let origin = format!("http://127.0.0.1:{}", addr.port());
         {
             let mut guard = EXTRA_ALLOWED_ORIGINS.write().expect("allowlist lock");
-            guard.clear();
-            guard.insert(origin.clone());
+            let origins = std::sync::Arc::make_mut(&mut *guard);
+            origins.clear();
+            origins.insert(origin.clone());
         }
         let app = tauri::test::mock_builder()
             .invoke_handler(tauri::generate_handler![native_http])

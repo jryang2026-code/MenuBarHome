@@ -23,16 +23,18 @@ import { resolveTilePresentation } from "../src/ui/panelTheme.js";
 import { setCustomApplyCommand } from "../src/ui/commandDispatch.js";
 import { loadSettings } from "../src/ui/settings.js";
 import { getLockBlockCount } from "../src/ui/speechGuard.js";
-import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import { closeTestWindow, element as el, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  makeCameraDevice,
+  makeClimateDevice,
+  makeCoverDevice,
+  makeGenericDevice,
+  makeLightDevice,
+  makePlugDevice,
+} from "./helpers/fixtures.js";
 
 let dom: Window;
 let app: MenuMijiaWindowsApp | null = null;
-
-const el = <T extends HTMLElement = HTMLElement>(selector: string): T => {
-  const found = document.querySelector<T>(selector);
-  assert.ok(found, `Missing element ${selector}`);
-  return found;
-};
 
 const text = (selector: string): string => el(selector).textContent?.trim() ?? "";
 
@@ -42,18 +44,12 @@ const escape = (): void => {
   );
 };
 
-function makeLight(
+const makeLight = (
   id: string,
   name: string,
-  options?: {
-    roomId?: string;
-    roomName?: string;
-    isOnline?: boolean;
-    isOn?: boolean;
-    brightness?: number | null;
-  },
-): SmartDevice {
-  return {
+  options?: { roomId?: string; roomName?: string; isOnline?: boolean; isOn?: boolean; brightness?: number | null },
+): SmartDevice =>
+  makeLightDevice({
     id,
     name,
     roomName: options?.roomName ?? "客厅",
@@ -61,146 +57,101 @@ function makeLight(
     isOnline: options?.isOnline ?? true,
     sourceBackend: "xiaomiCloud",
     model: "yeelink.light.color4",
-    kind: {
-      kind: "light",
-      entityId: `miot:${id}:2`,
-      isOn: options?.isOn ?? false,
-      brightnessPercent: options?.brightness === undefined ? 65 : options.brightness,
-      colorTempKelvin: 4000,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      currentEffect: null,
-      availableEffects: [],
-    },
-  };
-}
+    entityId: `miot:${id}:2`,
+    isOn: options?.isOn ?? false,
+    brightnessPercent: options?.brightness === undefined ? 65 : options.brightness,
+  });
 
-function makeSimplePlug(
+const makeSimplePlug = (
   id: string,
   name: string,
   options?: { isOnline?: boolean; isOn?: boolean; energyKwh?: number | null },
-): SmartDevice {
-  return {
+): SmartDevice =>
+  makePlugDevice({
     id,
     name,
-    roomName: "客厅",
     roomId: "room-living",
+    roomName: "客厅",
     isOnline: options?.isOnline ?? true,
     sourceBackend: "xiaomiCloud",
-    model: "chuangmi.plug.212a01",
-    kind: {
-      kind: "plug",
-      switchEntityId: `miot:${id}:2`,
-      isOn: options?.isOn ?? false,
-      powerWatts: null,
-      energyKwh: options?.energyKwh ?? null,
-      childLockEntityId: null,
-      isChildLocked: false,
-    },
-  };
-}
+    switchEntityId: `miot:${id}:2`,
+    isOn: options?.isOn ?? false,
+    energyKwh: options?.energyKwh ?? null,
+  });
 
-function makeAdjustOnlyCurtain(id: string, name: string, isOnline = true): SmartDevice {
-  return {
+const makeAdjustOnlyCurtain = (id: string, name: string, isOnline = true): SmartDevice =>
+  makeCoverDevice({
     id,
     name,
-    roomName: "卧室",
     roomId: "room-bed",
+    roomName: "卧室",
     isOnline,
     sourceBackend: "homeAssistant",
     model: "lumi.curtain.hagl04",
-    kind: {
-      kind: "cover",
-      entityId: `cover.${id}`,
-      subtype: "curtain",
-      positionPercent: 50,
-      positionWritable: true,
-      openDescription: null,
-      closeDescription: null,
-      pauseDescription: "暂停",
-      batteryPercent: null,
-      faultText: null,
-      motion: "stopped",
-    },
-  };
-}
+    entityId: `cover.${id}`,
+    positionPercent: 50,
+    openDescription: null,
+    closeDescription: null,
+    pauseDescription: "暂停",
+    batteryPercent: null,
+  });
 
-function makeReadOnlyGeneric(id: string, name: string, isOnline = true): SmartDevice {
-  return {
+const makeReadOnlyGeneric = (id: string, name: string, isOnline = true): SmartDevice =>
+  makeGenericDevice({
     id,
     name,
-    roomName: "书房",
     roomId: "room-study",
+    roomName: "书房",
     isOnline,
     sourceBackend: "homeAssistant",
     model: "binary_sensor.door",
-    kind: {
-      kind: "generic",
-      deviceType: "contact-sensor",
-      typeTitle: "门窗传感器",
-      isOn: false,
-      powerControl: null,
-      isReadOnly: true,
-      readouts: ["已闭合"],
-      symbolName: null,
-    },
-  };
-}
+    deviceType: "contact-sensor",
+    typeTitle: "门窗传感器",
+    isReadOnly: true,
+    readouts: ["已闭合"],
+  });
 
-function makeCamera(
+const makeCamera = (
   id: string,
   name: string,
   options?: { isOnline?: boolean; isOn?: boolean; streamEntityId?: string | null; supportsLiveView?: boolean },
-): SmartDevice {
+): SmartDevice => {
   const supportsLiveView = options?.supportsLiveView ?? false;
-  return {
+  return makeCameraDevice({
     id,
     name,
-    roomName: "玄关",
     roomId: "room-entry",
+    roomName: "玄关",
     isOnline: options?.isOnline ?? true,
     sourceBackend: supportsLiveView ? "homeAssistant" : "xiaomiCloud",
     model: "isa.camera.hlc7",
-    kind: {
-      kind: "camera",
-      entityId: supportsLiveView ? (options?.streamEntityId ?? `camera.${id}`) : `miot:${id}:2`,
-      isOn: options?.isOn ?? false,
-      nightShot: null,
-      availableNightShots: [],
-      motionDetectionEntityId: null,
-      isMotionDetectionOn: null,
-      streamEntityId: options?.streamEntityId ?? null,
-      supportsLiveView,
-      powerWritable: true,
-    },
-  };
-}
+    entityId: supportsLiveView ? (options?.streamEntityId ?? `camera.${id}`) : `miot:${id}:2`,
+    isOn: options?.isOn ?? false,
+    streamEntityId: options?.streamEntityId ?? null,
+    snapshotPath: undefined,
+    supportsLiveView,
+    powerWritable: true,
+  });
+};
 
-function makeHeaterClimate(id: string, name: string): SmartDevice {
-  return {
+const makeHeaterClimate = (id: string, name: string): SmartDevice =>
+  makeClimateDevice({
     id,
     name,
-    roomName: "卧室",
     roomId: "room-bed",
-    isOnline: true,
+    roomName: "卧室",
     sourceBackend: "xiaomiCloud",
     model: "zhimi.heater.ma3",
-    kind: {
-      kind: "climate",
-      entityId: `miot:${id}:2`,
-      isOn: false,
-      hvacMode: "heat",
-      availableModes: ["heat"],
-      targetTemperature: 20,
-      currentTemperature: 18,
-      minTemp: 16,
-      maxTemp: 28,
-      step: 1,
-      fanMode: null,
-      availableFanModes: [],
-    },
-  };
-}
+    entityId: `miot:${id}:2`,
+    isOn: false,
+    hvacMode: "heat",
+    availableModes: ["heat"],
+    targetTemperature: 20,
+    currentTemperature: 18,
+    maxTemp: 28,
+    fanMode: null,
+    availableFanModes: [],
+  });
 
 function startApp(
   devices: SmartDevice[],

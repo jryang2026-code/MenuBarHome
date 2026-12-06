@@ -1623,7 +1623,7 @@ public actor HAWebSocketProvider: HomeProvider {
 
     private func receiveJSON(ws: any HAWebSocketConnection) async throws -> [String: JSONValue] {
         let data = try await ws.receive()
-        return (try? JSONDecoder().decode([String: JSONValue].self, from: data)) ?? [:]
+        return JSONValue.decodeObject(from: data) ?? [:]
     }
 
     public static func normalizeBaseURL(_ raw: String) -> String {

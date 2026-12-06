@@ -786,10 +786,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             audioSupport = "video-only"
         }
         let rawError = errorMessage ?? "none"
-        let redactedError = rawError
-            .replacingOccurrences(of: #"\b\d{1,3}(?:\.\d{1,3}){3}\b"#, with: "<ip>", options: .regularExpression)
-            .replacingOccurrences(of: #"https?://[^\s\)]+"#, with: "<url>", options: .regularExpression)
-            .replacingOccurrences(of: #"\b[0-9a-fA-F]{16,}\b"#, with: "<redacted>", options: .regularExpression)
+        let redactedError = Self.redactDiagnosticsText(rawError)
         return [
             "MenuBarHome Camera Diagnostics",
             "version: \(version) (macOS \(arch))",
@@ -800,6 +797,22 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
             "stream_mode: \(streamMode), audio_support: \(audioSupport)",
             "error: \(redactedError)",
         ].joined(separator: "\n")
+    }
+
+    private static let diagnosticsRedactionRules: [(NSRegularExpression, String)] = [
+        (try! NSRegularExpression(pattern: #"\b\d{1,3}(?:\.\d{1,3}){3}\b"#), "<ip>"),
+        (try! NSRegularExpression(pattern: #"https?://[^\s\)]+"#), "<url>"),
+        (try! NSRegularExpression(pattern: #"\b[0-9a-fA-F]{16,}\b"#), "<redacted>"),
+    ]
+
+    private static func redactDiagnosticsText(_ raw: String) -> String {
+        diagnosticsRedactionRules.reduce(raw) { current, rule in
+            rule.0.stringByReplacingMatches(
+                in: current,
+                range: NSRange(location: 0, length: (current as NSString).length),
+                withTemplate: rule.1
+            )
+        }
     }
 
     public func copyDesensitizedDiagnostics() {
@@ -1712,7 +1725,7 @@ struct CameraLivePanelView: View {
                         controller.updateActiveStreamAudioAvailable(available)
                     }
                 }
-            case .mjpeg:
+            case .mjpeg, .snapshot:
                 if let img = controller.snapshotImage {
                     rotatedMedia {
                         Image(nsImage: img)
@@ -1721,24 +1734,12 @@ struct CameraLivePanelView: View {
                             .allowsHitTesting(false)
                     }
                 } else {
-                    CameraStreamWait(
-                        text: CameraStreamWaitCopy.mjpeg,
-                        reduceMotion: reduceMotion
-                    )
-                }
-            case .snapshot:
-                if let img = controller.snapshotImage {
-                    rotatedMedia {
-                        Image(nsImage: img)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .allowsHitTesting(false)
+                    let waitText = if case .mjpeg = source {
+                        CameraStreamWaitCopy.mjpeg
+                    } else {
+                        L10n.tr("正在拉取实时抓拍帧…", "Fetching live snapshot frames…")
                     }
-                } else {
-                    CameraStreamWait(
-                        text: L10n.tr("正在拉取实时抓拍帧…", "Fetching live snapshot frames…"),
-                        reduceMotion: reduceMotion
-                    )
+                    CameraStreamWait(text: waitText, reduceMotion: reduceMotion)
                 }
             case .demo:
                 rotatedMedia {

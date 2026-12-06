@@ -24,15 +24,13 @@ import {
   type HttpResponse,
   type HttpTransport,
   type MiSession,
-  type MiotDeviceSpec,
 } from "../src/core/miCloudClient.js";
 import { MiCloudRateLimiter, miCloudRateLimiter } from "../src/core/miCloud/rateLimiter.js";
-import { MiCloudCrypto } from "../src/core/miCloudCrypto.js";
 import {
   clearPersistedMiSessionExpired,
   isPersistedMiSessionExpired,
 } from "../src/core/pollingPolicy.js";
-import { CredentialVault, type SecureInvoke } from "../src/core/secureStore.js";
+import { CredentialVault } from "../src/core/secureStore.js";
 import type { SmartDevice } from "../src/core/models.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
@@ -46,85 +44,35 @@ import { writeMiAccountSelectionMutation } from "../src/core/miAccountControl.js
 import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
 import { renderConnectionsAndDiagSection, setMiAccountEnabledOnHost } from "../src/ui/connectionsAndDiagView.js";
 import { closeTestWindow, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  encryptedOkMiResponse,
+  makeInMemorySecureStore,
+  makeMiSession,
+  makeSimpleLightSpec,
+  miApiPath,
+} from "./helpers/fixtures.js";
 
-const SSECURITY = "AQIDBAUGBwgJCgsMDQ4PEA==";
 const FUTURE_EXPIRES_MS = 2_000_000_000_000;
 
-const SESSION_A: MiSession = {
+const SESSION_A: MiSession = makeMiSession({
   userId: "10010001",
   cUserId: "c-1001",
-  ssecurity: SSECURITY,
   serviceToken: "synthetic-token-a",
-  passToken: "",
-  region: "cn",
   expiresAt: FUTURE_EXPIRES_MS,
-};
+});
 
-const SESSION_B: MiSession = {
+const SESSION_B: MiSession = makeMiSession({
   userId: "20020002",
   cUserId: "c-2002",
-  ssecurity: SSECURITY,
   serviceToken: "synthetic-token-b",
-  passToken: "",
   region: "sg",
   expiresAt: FUTURE_EXPIRES_MS,
-};
+});
 
-const LIGHT_SPEC: MiotDeviceSpec = {
-  type: "urn:miot-spec-v2:device:light:0000A001:unit-light:1",
-  services: [
-    {
-      iid: 2,
-      type: "urn:miot-spec-v2:service:light:00007802:unit-light:1",
-      properties: [
-        {
-          iid: 1,
-          type: "urn:miot-spec-v2:property:on:00000006:unit-light:1",
-          format: "bool",
-          access: ["read", "write"],
-        },
-      ],
-      actions: [],
-    },
-  ],
-};
-
-function apiPath(url: string): string {
-  const pathname = new URL(url).pathname;
-  return pathname.startsWith("/app") ? pathname.slice("/app".length) : pathname;
-}
-
-function encryptedOk(req: HttpRequest, result: unknown): HttpResponse {
-  const fields = new URLSearchParams(req.body ?? "");
-  const nonce = fields.get("_nonce") ?? "";
-  const signed = MiCloudCrypto.signedNonce(SSECURITY, nonce);
-  const cipher = MiCloudCrypto.encrypt(JSON.stringify({ code: 0, message: "ok", result }), signed);
-  return { status: 200, headers: {}, body: cipher };
-}
-
-function makeVault(): { vault: CredentialVault; data: Map<string, string> } {
-  const data = new Map<string, string>();
-  const invoke: SecureInvoke = async <T>(cmd: string, args: Record<string, unknown>): Promise<T | null> => {
-    const name = String(args["name"] ?? "");
-    if (cmd === "secure_store_get") return (data.get(name) ?? null) as unknown as T | null;
-    if (cmd === "secure_store_set") {
-      data.set(name, String(args["value"] ?? ""));
-      return null;
-    }
-    if (cmd === "secure_store_delete") {
-      data.delete(name);
-      return null;
-    }
-    if (cmd === "secure_store_list_mi_account_slots") {
-      const slots = [...data.keys()]
-        .filter((k) => k.startsWith("mi_session_"))
-        .map((k) => k.slice("mi_session_".length));
-      return slots as unknown as T;
-    }
-    return null;
-  };
-  return { vault: new CredentialVault(invoke), data };
-}
+const LIGHT_SPEC = makeSimpleLightSpec();
+const apiPath = (url: string): string => `/${miApiPath(url)}`;
+const encryptedOk = (req: HttpRequest, result: unknown): HttpResponse => encryptedOkMiResponse(req, result);
+const makeVault = (): { vault: CredentialVault; data: Map<string, string> } => makeInMemorySecureStore();
 
 function makeSpecResolver(): MiotSpecResolver {
   return new MiotSpecResolver(async (req) => {

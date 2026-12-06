@@ -47,24 +47,6 @@ extension HomeStore {
         )
     }
 
-    public func setPreviewState(
-        assistantState: AssistantState,
-        suggestions: [AssistantSuggestion],
-        undoBanner: UndoBanner? = nil,
-        homeBackend: HomeBackend? = nil,
-        miSessionMaskedUserId: String? = nil
-    ) {
-        self.assistantState = assistantState
-        self.assistantSuggestions = suggestions
-        self.undoBanner = undoBanner
-        if let homeBackend {
-            self.homeBackend = homeBackend
-        }
-        if let miSessionMaskedUserId {
-            self.miSessionMaskedUserId = miSessionMaskedUserId
-        }
-    }
-
     public func dismissAssistantBar() {
         isShowingAssistantBar = false
         pendingDiffPreview = nil
@@ -261,34 +243,22 @@ extension HomeStore {
         }
         guard controlContext == controlContextID else { return nil }
         if !plan.intents.isEmpty {
+            func emptyPlan(_ reply: String) -> IntentPlan {
+                IntentPlan(intents: [], reply: reply, source: plan.source)
+            }
             let originalIntents = plan.intents
             if let capabilityMsg = firstPlanCapabilityRejectionMessage(for: originalIntents) {
-                let blocked = IntentPlan(
-                    intents: [],
-                    reply: capabilityMsg,
-                    source: plan.source
-                )
                 showToast(capabilityMsg, isError: true)
                 setAssistantState(.failed(capabilityMsg))
-                return blocked
+                return emptyPlan(capabilityMsg)
             }
             if preferDiffPreview {
                 let marks = SwitchLightMarks.load(defaults: userDefaults)
-                if AssistantDiffPreview.requiresPreview(
-                    intents: originalIntents,
-                    devices: devices,
-                    scenes: scenes,
-                    markedLightIds: marks
-                ) {
+                if AssistantDiffPreview.requiresPreview(intents: originalIntents, devices: devices, scenes: scenes, markedLightIds: marks) {
                     let preview = AssistantDiffPreview.build(
-                        plan: plan,
-                        devices: devices,
-                        scenes: scenes,
-                        markedLightIds: marks,
-                        utterance: utterance,
-                        startedAt: startedAt,
-                        controlContextID: controlContext,
-                        connectionStateGeneration: connectionStateGeneration
+                        plan: plan, devices: devices, scenes: scenes, markedLightIds: marks,
+                        utterance: utterance, startedAt: startedAt,
+                        controlContextID: controlContext, connectionStateGeneration: connectionStateGeneration
                     )
                     pendingDiffPreview = preview
                     isShowingAssistantBar = true
@@ -299,32 +269,18 @@ extension HomeStore {
             let approved = hazardApprovedIntents(originalIntents)
             guard controlContext == controlContextID else { return nil }
             if let capabilityMsg = firstPlanCapabilityRejectionMessage(for: originalIntents) {
-                let blocked = IntentPlan(
-                    intents: [],
-                    reply: capabilityMsg,
-                    source: plan.source
-                )
                 showToast(capabilityMsg, isError: true)
                 setAssistantState(.failed(capabilityMsg))
-                return blocked
+                return emptyPlan(capabilityMsg)
             }
             guard !approved.isEmpty else {
                 if isControlBlockedByScreenLock {
-                    let blocked = IntentPlan(
-                        intents: [],
-                        reply: screenLockBlockedMessage,
-                        source: plan.source
-                    )
-                    setAssistantState(.failed(blocked.reply))
-                    return blocked
+                    setAssistantState(.failed(screenLockBlockedMessage))
+                    return emptyPlan(screenLockBlockedMessage)
                 }
-                let cancelled = IntentPlan(
-                    intents: [],
-                    reply: L10n.tr("已取消", "Cancelled"),
-                    source: plan.source
-                )
-                setAssistantState(.done(cancelled.reply))
-                return cancelled
+                let reply = L10n.tr("已取消", "Cancelled")
+                setAssistantState(.done(reply))
+                return emptyPlan(reply)
             }
             if approved.count != plan.intents.count {
                 plan = IntentPlan(
@@ -690,6 +646,15 @@ extension HomeStore {
         guard let op = IntentValidator.normalize(operation, for: device) else { return nil }
         var updated = device
 
+        func switchEffect(entityId: String, wasOn: Bool, on: Bool, kind: DeviceKind) -> AssistantEffect {
+            updated.kind = kind
+            return AssistantEffect(
+                updated: updated,
+                command: .setSwitch(entityId: entityId, isOn: on),
+                restore: [.setSwitch(entityId: entityId, isOn: wasOn)]
+            )
+        }
+
         switch (op, device.kind) {
         case (.power(let on), .light(var s)):
             let restore = DeviceCommand.setLightPower(entityId: s.entityId, isOn: s.isOn)
@@ -803,69 +768,28 @@ extension HomeStore {
         case (.power(let on), .tv(var s)):
             guard s.powerWritable else { return nil }
             let wasOn = s.state != "off" && s.state != "standby"
-            let powerCommand: DeviceCommand = if on, let btnId = s.turnOnButtonId {
-                .pressButton(entityId: btnId)
-            } else if on, let actionId = s.powerOnActionId {
-                .pressButton(entityId: actionId)
-            } else if !on, let actionId = s.powerOffActionId {
-                .pressButton(entityId: actionId)
-            } else {
-                .setSwitch(entityId: s.mediaEntityId, isOn: on)
-            }
-            let restoreCommand: DeviceCommand = if wasOn, let btnId = s.turnOnButtonId {
-                .pressButton(entityId: btnId)
-            } else if wasOn, let actionId = s.powerOnActionId {
-                .pressButton(entityId: actionId)
-            } else if !wasOn, let actionId = s.powerOffActionId {
-                .pressButton(entityId: actionId)
-            } else {
-                .setSwitch(entityId: s.mediaEntityId, isOn: wasOn)
+            func tvPowerCommand(_ targetOn: Bool) -> DeviceCommand {
+                if targetOn, let btnId = s.turnOnButtonId { return .pressButton(entityId: btnId) }
+                if targetOn, let actionId = s.powerOnActionId { return .pressButton(entityId: actionId) }
+                if !targetOn, let actionId = s.powerOffActionId { return .pressButton(entityId: actionId) }
+                return .setSwitch(entityId: s.mediaEntityId, isOn: targetOn)
             }
             s.state = on ? "on" : "standby"
             updated.kind = .tv(s)
-            return AssistantEffect(
-                updated: updated,
-                command: powerCommand,
-                restore: [restoreCommand]
-            )
-
+            return AssistantEffect(updated: updated, command: tvPowerCommand(on), restore: [tvPowerCommand(wasOn)])
 
         case (.power(let on), .camera(var s)):
-            let restore = DeviceCommand.setSwitch(entityId: s.entityId, isOn: s.isOn)
-            s.isOn = on
-            updated.kind = .camera(s)
-            return AssistantEffect(
-                updated: updated,
-                command: .setSwitch(entityId: s.entityId, isOn: on),
-                restore: [restore]
-            )
+            let wasOn = s.isOn; s.isOn = on
+            return switchEffect(entityId: s.entityId, wasOn: wasOn, on: on, kind: .camera(s))
         case (.power(let on), .appliance(var s)):
-            let restore = DeviceCommand.setSwitch(entityId: s.powerEntityId, isOn: s.isOn)
-            s.isOn = on
-            updated.kind = .appliance(s)
-            return AssistantEffect(
-                updated: updated,
-                command: .setSwitch(entityId: s.powerEntityId, isOn: on),
-                restore: [restore]
-            )
+            let wasOn = s.isOn; s.isOn = on
+            return switchEffect(entityId: s.powerEntityId, wasOn: wasOn, on: on, kind: .appliance(s))
         case (.power(let on), .humidifier(var s)):
-            let restore = DeviceCommand.setSwitch(entityId: s.entityId, isOn: s.isOn)
-            s.isOn = on
-            updated.kind = .humidifier(s)
-            return AssistantEffect(
-                updated: updated,
-                command: .setSwitch(entityId: s.entityId, isOn: on),
-                restore: [restore]
-            )
+            let wasOn = s.isOn; s.isOn = on
+            return switchEffect(entityId: s.entityId, wasOn: wasOn, on: on, kind: .humidifier(s))
         case (.power(let on), .valve(var s)):
-            let restore = DeviceCommand.setSwitch(entityId: s.entityId, isOn: s.isOpen)
-            s.isOpen = on
-            updated.kind = .valve(s)
-            return AssistantEffect(
-                updated: updated,
-                command: .setSwitch(entityId: s.entityId, isOn: on),
-                restore: [restore]
-            )
+            let wasOn = s.isOpen; s.isOpen = on
+            return switchEffect(entityId: s.entityId, wasOn: wasOn, on: on, kind: .valve(s))
 
         case (.power(let on), .cover(var s)):
             let cmd: DeviceCommand? = if let opt = (on ? s.openDescription : s.closeDescription) { DeviceCommand.setSelectOption(entityId: s.entityId, option: opt) }

@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
-import { MenuMijiaWindowsApp } from "../src/ui/app.js";
-import { STORAGE_KEY } from "../src/ui/appConstants.js";
+import {
+  closeTestWindow,
+  element,
+  field,
+  flushAsync,
+  installCssEscape,
+  mountTestWindow,
+  startDemoApp,
+  suppressDailyUpdateCheck,
+} from "./uiHarness.js";
+import {
+  MemoryStorage,
+  makeCoverDevice,
+  makeLightDevice,
+  makePlugDevice,
+} from "./helpers/fixtures.js";
+import type { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { setLanguage } from "../src/core/i18n.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
 import {
@@ -66,31 +79,9 @@ function installTauriStub(): void {
   };
 }
 
-function field(selector: string): HTMLInputElement {
-  return element(selector) as HTMLInputElement;
-}
-
-async function flushAsync(): Promise<void> {
-  await setImmediate();
-  await setImmediate();
-  await setImmediate();
-}
-
 /** Reads the armed confirmation's device without inheriting earlier null narrowing. */
 function pendingHighRiskDeviceId(app: MenuMijiaWindowsApp): string | null {
   return app.pendingHighRisk?.deviceId ?? null;
-}
-
-function startDemoApp(extraSettings: Record<string, unknown> = {}): MenuMijiaWindowsApp {
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      ...extraSettings,
-    }),
-  );
-  return new MenuMijiaWindowsApp(element("#app"));
 }
 
 beforeEach(() => {
@@ -98,10 +89,7 @@ beforeEach(() => {
   installCssEscape();
   installTauriStub();
   setLanguage("zh-Hans");
-  localStorage.setItem(
-    "menumijia.windows.update.v1",
-    JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-  );
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {
@@ -324,22 +312,14 @@ describe("menumijia:// execution, confirmation lifecycle & high-risk guard", () 
     const app = startDemoApp({ allowDirectURLControl: true });
     await flushAsync();
 
-    const wallSwitch: SmartDevice = {
+    const wallSwitch = makePlugDevice({
       id: "sw_kitchen_key",
       name: "左键",
       roomId: "kitchen",
       roomName: "厨房",
       model: "lumi.switch.b1nacn02",
-      isOnline: true,
-      kind: {
-        kind: "plug",
-        switchEntityId: "switch.kitchen_left",
-        isOn: false,
-        powerWatts: null,
-        childLockEntityId: null,
-        isChildLocked: false,
-      },
-    };
+      switchEntityId: "switch.kitchen_left",
+    });
     app.devices.unshift(wallSwitch);
     app.layout.aliases[wallSwitch.id] = "厨房灯";
     app.render();
@@ -375,32 +355,16 @@ describe("menumijia:// execution, confirmation lifecycle & high-risk guard", () 
   it("marks a wall switch as a light from the confirmation banner and the device menu (#104)", async () => {
     const app = startDemoApp({ allowDirectURLControl: true });
     await flushAsync();
-    const backing = new Map<string, string>();
-    setSwitchLightMarkStorage({
-      length: 0,
-      clear: () => void backing.clear(),
-      getItem: (key: string) => (backing.has(key) ? backing.get(key)! : null),
-      key: () => null,
-      removeItem: (key: string) => void backing.delete(key),
-      setItem: (key: string, value: string) => void backing.set(key, value),
-    });
+    setSwitchLightMarkStorage(new MemoryStorage());
     try {
-      const wallSwitch: SmartDevice = {
+      const wallSwitch = makePlugDevice({
         id: "sw_mark_left",
         name: "左键",
         roomId: "kitchen",
         roomName: "厨房",
         model: "lumi.switch.b1nacn02",
-        isOnline: true,
-        kind: {
-          kind: "plug",
-          switchEntityId: "switch.kitchen_mark_left",
-          isOn: false,
-          powerWatts: null,
-          childLockEntityId: null,
-          isChildLocked: false,
-        },
-      };
+        switchEntityId: "switch.kitchen_mark_left",
+      });
       app.devices.unshift(wallSwitch);
       app.render();
       await flushAsync();
@@ -559,27 +523,19 @@ describe("menumijia:// execution, confirmation lifecycle & high-risk guard", () 
     assert.equal((ctCmd as { kelvin: number }).kelvin, spec.minKelvin, "clamped to minKelvin");
 
     // 5) Cover power?on=false while opening sends closeDescription (not pauseDescription!)
-    const cover: SmartDevice = {
+    const cover = makeCoverDevice({
       id: "cover.living_curtain",
       name: "客厅窗帘",
       roomId: "r1",
-      roomName: "客厅",
       model: "lumi.curtain.acn002",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        subtype: "curtain",
-        entityId: "cover.living_curtain",
-        positionPercent: 40,
-        positionWritable: false,
-        openDescription: "open",
-        closeDescription: "close",
-        pauseDescription: "pause",
-        batteryPercent: 100,
-        faultText: null,
-        motion: "opening",
-      },
-    };
+      entityId: "cover.living_curtain",
+      positionWritable: false,
+      openDescription: "open",
+      closeDescription: "close",
+      pauseDescription: "pause",
+      batteryPercent: 100,
+      motion: "opening",
+    });
     app.devices.push(cover);
     const coverCommands: DeviceCommand[] = [];
     app.applyCommand = async (cmd) => {
@@ -841,67 +797,34 @@ describe("Queued external URLs: data-source switch, hidden panel & lock probes",
     });
     await flushAsync();
 
-    const garageDoor: SmartDevice = {
+    const garageDoor = makeCoverDevice({
       id: "cover.garage_door",
       name: "车库门",
       roomId: "garage",
       roomName: "车库",
       model: "fixture.garage",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: "cover.garage_door",
-        subtype: "garage-door",
-        positionPercent: 100,
-        positionWritable: true,
-        openDescription: "Open",
-        closeDescription: "Close",
-        pauseDescription: "Pause",
-        batteryPercent: null,
-        faultText: null,
-        motion: "stopped",
-      },
-    };
-    const curtain: SmartDevice = {
+      entityId: "cover.garage_door",
+      subtype: "garage-door",
+      positionPercent: 100,
+      batteryPercent: null,
+    });
+    const curtain = makeCoverDevice({
       id: "cover.curtain",
       name: "客厅窗帘",
       roomId: "living",
-      roomName: "客厅",
       model: "fixture.curtain",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: "cover.curtain",
-        subtype: "curtain",
-        positionPercent: 80,
-        positionWritable: true,
-        openDescription: "Open",
-        closeDescription: "Close",
-        pauseDescription: "Pause",
-        batteryPercent: null,
-        faultText: null,
-        motion: "stopped",
-      },
-    };
-    const lamp: SmartDevice = {
+      entityId: "cover.curtain",
+      positionPercent: 80,
+      batteryPercent: null,
+    });
+    const lamp = makeLightDevice({
       id: "light.living",
       name: "客厅灯",
       roomId: "living",
       roomName: "客厅",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.living",
-        isOn: true,
-        brightnessPercent: 75,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
+      entityId: "light.living",
+      brightnessPercent: 75,
+    });
     app.devices = [garageDoor, curtain, lamp];
     app.render();
     await flushAsync();
@@ -924,10 +847,8 @@ describe("Queued external URLs: data-source switch, hidden panel & lock probes",
   it("dispatches cover-position (confirming garage/window even at 0%) and media controls", async () => {
     const app = startDemoApp({ allowDirectURLControl: true });
     await flushAsync();
-    const mkCover = (id: string, name: string, subtype: "curtain" | "garage-door" | "window-opener", pos: number): SmartDevice => ({
-      id, name, roomId: "living", roomName: "客厅", model: `lumi.${subtype}`, isOnline: true,
-      kind: { kind: "cover", entityId: id, subtype, positionPercent: pos, positionWritable: true, openDescription: "Open", closeDescription: "Close", pauseDescription: null, batteryPercent: null, faultText: null, motion: "stopped" },
-    });
+    const mkCover = (id: string, name: string, subtype: "curtain" | "garage-door" | "window-opener", pos: number): SmartDevice =>
+      makeCoverDevice({ id, name, roomId: "living", model: `lumi.${subtype}`, entityId: id, subtype, positionPercent: pos, pauseDescription: null, batteryPercent: null });
     const tv: SmartDevice = { id: "tv.living", name: "客厅电视", roomId: "living", roomName: "客厅", model: "xiaomi.tv.s1", isOnline: true, kind: { kind: "tv", mediaEntityId: "media_player.tv", remoteEntityId: null, state: "on", volumePercent: 40, volumeWritable: true, isMuted: false, muteSwitchEntityId: "switch.tv_mute", currentSource: null, availableSources: [], turnOnButtonId: null, playback: { state: "paused", title: null, subtitle: null, appName: null, artworkURL: null, durationSec: null, positionSec: null, positionUpdatedAt: null, playbackRate: 1, canPlayPause: true, canSeek: false, canSkipTrack: false } } };
     app.devices = [mkCover("cover.curtain", "客厅窗帘", "curtain", 80), mkCover("cover.garage", "车库门", "garage-door", 100), mkCover("cover.window", "书房开窗器", "window-opener", 60), tv];
     app.render(); await flushAsync();

@@ -3,11 +3,32 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  clickElement as click,
+  closeTestWindow,
+  createCloudTestApp as createCloudApp,
+  element,
+  installCssEscape,
+  mountTestWindow,
+  suppressDailyUpdateCheck,
+} from "./uiHarness.js";
+import {
+  FakeTimeoutScheduler,
+  MemoryStorage as MemoryKV,
+  makeCameraDevice,
+  makeClimateDevice,
+  makeLightDevice,
+  makePlugDevice,
+  makeSensorDevice,
+  type CameraFixtureOptions,
+  type ClimateFixtureOptions,
+  type LightFixtureOptions,
+  type PlugFixtureOptions,
+  type SensorFixtureOptions,
+} from "./helpers/fixtures.js";
 import {
   DoorbellCameraCoordinator,
   DoorbellDetector,
-  type DoorbellCoordinatorScheduler,
 } from "../src/core/doorbell.js";
 import { setLanguage } from "../src/core/i18n.js";
 import type { DeviceCommand, SmartDevice } from "../src/core/models.js";
@@ -16,7 +37,6 @@ import {
   SafetyMonitor,
   createDefaultSensorAlertPolicy,
   evaluateSensorAlerts,
-  type KeyValueStorageLike,
 } from "../src/core/safetyAndHealth.js";
 import {
   buildActivityFeed,
@@ -27,251 +47,62 @@ import {
   tickSafetyAndHealth,
 } from "../src/ui/activityStackView.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
-import { switchSource } from "../src/ui/sourceSwitch.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
-
-class MemoryKV implements KeyValueStorageLike {
-  private readonly store = new Map<string, string>();
-  public getItem(key: string): string | null {
-    return this.store.get(key) ?? null;
-  }
-  public setItem(key: string, value: string): void {
-    this.store.set(key, value);
-  }
-  public removeItem(key: string): void {
-    this.store.delete(key);
-  }
-}
-
-class FakeTimeoutScheduler implements DoorbellCoordinatorScheduler {
-  private nextId = 1;
-  private readonly tasks = new Map<number, { dueMs: number; fn: () => void }>();
-  public nowMs = 1_000_000;
-
-  public setTimeout(handler: () => void, delayMs: number): ReturnType<typeof setTimeout> {
-    const id = this.nextId++;
-    this.tasks.set(id, { dueMs: this.nowMs + delayMs, fn: handler });
-    return id as unknown as ReturnType<typeof setTimeout>;
-  }
-
-  public clearTimeout(handle: ReturnType<typeof setTimeout>): void {
-    this.tasks.delete(handle as unknown as number);
-  }
-
-  public advanceBy(ms: number): void {
-    this.nowMs += ms;
-    for (const [id, task] of [...this.tasks.entries()]) {
-      if (task.dueMs <= this.nowMs) {
-        this.tasks.delete(id);
-        task.fn();
-      }
-    }
-  }
-}
+import { switchSource } from "../src/ui/sourceSwitch.js";
 
 let dom: Window;
 
-async function click(selector: string): Promise<void> {
-  element(selector).click();
-  await setImmediate();
-}
+const makePlug = (o: PlugFixtureOptions = {}): SmartDevice =>
+  makePlugDevice({
+    id: "plug.heater",
+    name: "取暖器插座",
+    isOn: true,
+    powerWatts: 1850,
+    energyKwh: 3.2,
+    powerWritable: true,
+    ...o,
+  });
 
-function makePlug(overrides: {
-  id?: string;
-  name?: string;
-  roomId?: string;
-  roomName?: string;
-  isOnline?: boolean;
-  isOn?: boolean;
-  powerWatts?: number | null;
-  powerWritable?: boolean;
-} = {}): SmartDevice {
-  const id = overrides.id ?? "plug.heater";
-  return {
-    id,
-    name: overrides.name ?? "取暖器插座",
-    roomId: overrides.roomId ?? "room_living",
-    roomName: overrides.roomName ?? "客厅",
-    model: "chuangmi.plug.212a01",
-    isOnline: overrides.isOnline ?? true,
-    kind: {
-      kind: "plug",
-      switchEntityId: `switch.${id}`,
-      isOn: overrides.isOn ?? true,
-      powerWatts: overrides.powerWatts !== undefined ? overrides.powerWatts : 1850,
-      energyKwh: 3.2,
-      childLockEntityId: null,
-      isChildLocked: false,
-      powerWritable: overrides.powerWritable ?? true,
-    },
-  };
-}
+const makeClimate = (o: ClimateFixtureOptions = {}): SmartDevice =>
+  makeClimateDevice({
+    roomId: "room_bed",
+    availableModes: ["cool", "heat", "off"],
+    maxTemp: 31,
+    powerWritable: true,
+    temperatureWritable: true,
+    ...o,
+  });
 
-function makeClimate(overrides: {
-  id?: string;
-  name?: string;
-  roomId?: string;
-  roomName?: string;
-  isOnline?: boolean;
-  isOn?: boolean;
-  targetTemperature?: number;
-} = {}): SmartDevice {
-  const id = overrides.id ?? "climate.bedroom";
-  return {
-    id,
-    name: overrides.name ?? "主卧空调",
-    roomId: overrides.roomId ?? "room_bed",
-    roomName: overrides.roomName ?? "主卧",
-    model: "xiaomi.aircondition.mc5",
-    isOnline: overrides.isOnline ?? true,
-    kind: {
-      kind: "climate",
-      entityId: id,
-      isOn: overrides.isOn ?? true,
-      hvacMode: "cool",
-      availableModes: ["cool", "heat", "off"],
-      targetTemperature: overrides.targetTemperature ?? 25,
-      currentTemperature: 27,
-      minTemp: 16,
-      maxTemp: 31,
-      step: 1,
-      fanMode: "auto",
-      availableFanModes: ["auto", "low", "high"],
-      powerWritable: true,
-      temperatureWritable: true,
-    },
-  };
-}
-
-function makeLight(overrides: {
-  id?: string;
-  name?: string;
-  roomId?: string;
-  roomName?: string;
-  isOnline?: boolean;
-  isOn?: boolean;
-} = {}): SmartDevice {
-  const id = overrides.id ?? "light.desk";
-  return {
-    id,
-    name: overrides.name ?? "书桌台灯",
-    roomId: overrides.roomId ?? "room_study",
-    roomName: overrides.roomName ?? "书房",
+const makeLight = (o: LightFixtureOptions = {}): SmartDevice =>
+  makeLightDevice({
+    id: "light.desk",
+    name: "书桌台灯",
     model: "yeelink.light.lamp15",
-    isOnline: overrides.isOnline ?? true,
-    kind: {
-      kind: "light",
-      entityId: id,
-      isOn: overrides.isOn ?? true,
-      brightnessPercent: 80,
-      colorTempKelvin: 4000,
-      minKelvin: 2700,
-      maxKelvin: 6500,
-      currentEffect: null,
-      availableEffects: [],
-      powerWritable: true,
-      brightnessWritable: true,
-      colorWritable: true,
-    },
-  };
-}
+    entityId: o.id ?? "light.desk",
+    powerWritable: true,
+    brightnessWritable: true,
+    colorWritable: true,
+    ...o,
+  });
 
-function makeSensor(overrides: {
-  id?: string;
-  name?: string;
-  roomId?: string;
-  roomName?: string;
-  model?: string;
-  isOnline?: boolean;
-  battery?: number | null;
-  statusText?: string | null;
-  temperature?: number | null;
-  humidity?: number | null;
-} = {}): SmartDevice {
-  return {
-    id: overrides.id ?? "sensor.kitchen_smoke",
-    name: overrides.name ?? "厨房烟感",
-    roomId: overrides.roomId ?? "room_kitchen",
-    roomName: overrides.roomName ?? "厨房",
-    model: overrides.model ?? "lumi.sensor_smoke.v1",
-    isOnline: overrides.isOnline ?? true,
-    kind: {
-      kind: "sensor",
-      temperature: overrides.temperature ?? null,
-      humidity: overrides.humidity ?? null,
-      battery: overrides.battery ?? 90,
-      ...(overrides.statusText !== undefined ? { statusText: overrides.statusText } : {}),
-    },
-  };
-}
+const makeSensor = (o: SensorFixtureOptions = {}): SmartDevice =>
+  makeSensorDevice({
+    id: "sensor.kitchen_smoke",
+    name: "厨房烟感",
+    roomId: "room_kitchen",
+    roomName: "厨房",
+    model: "lumi.sensor_smoke.v1",
+    ...o,
+  });
 
-function makeCamera(overrides: {
-  id?: string;
-  name?: string;
-  roomId?: string;
-  roomName?: string;
-  entityId?: string;
-  isOnline?: boolean;
-} = {}): SmartDevice {
-  const id = overrides.id ?? "ha:dev_front_door";
-  const entityId = overrides.entityId ?? "camera.front_door";
-  return {
-    id,
-    name: overrides.name ?? "玄关门铃摄像机",
-    roomId: overrides.roomId ?? "area_entry",
-    roomName: overrides.roomName ?? "玄关",
-    model: "xiaomi.camera. doorbell",
-    isOnline: overrides.isOnline ?? true,
-    kind: {
-      kind: "camera",
-      entityId,
-      isOn: true,
-      nightShot: null,
-      availableNightShots: [],
-      motionDetectionEntityId: null,
-      isMotionDetectionOn: null,
-      streamEntityId: entityId,
-      snapshotPath: `/api/camera_proxy/${entityId}`,
-      powerWritable: true,
-    },
-  };
-}
-
-function createCloudApp(extraSettings: Record<string, unknown> = {}): MenuMijiaWindowsApp {
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      interfaceLanguage: "zh-Hans",
-      ...extraSettings,
-    }),
-  );
-  const app = new MenuMijiaWindowsApp(element("#app"));
-  app.refreshDevices = async () => {};
-  app.refreshHADevices = async () => {};
-  app.settings.connectionMode = (extraSettings.connectionMode as "xiaomiCloud" | "homeAssistant" | "demo") ?? "xiaomiCloud";
-  if (app.settings.connectionMode === "xiaomiCloud" && !extraSettings.miSession) {
-    app.settings.miSession = {
-      userId: "90001234",
-      cUserId: "",
-      ssecurity: "AQIDBAUGBwgJCgsMDQ4PEA==",
-      serviceToken: "tok-session-1",
-      passToken: "",
-      region: "cn",
-    };
-  }
-  return app;
-}
+const makeCamera = (o: CameraFixtureOptions = {}): SmartDevice =>
+  makeCameraDevice({ model: "xiaomi.camera. doorbell", ...o });
 
 beforeEach(() => {
   dom = mountTestWindow();
   installCssEscape();
   setLanguage("zh-Hans");
-  localStorage.setItem(
-    "menumijia.windows.update.v1",
-    JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-  );
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {

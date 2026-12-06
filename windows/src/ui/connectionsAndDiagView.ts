@@ -491,6 +491,54 @@ function clearCorruptConnectionStorageDiagnostic(host: ConnectionsAndDiagHost): 
   }
 }
 
+function clearHostSnapshotState(host: ConnectionsAndDiagHost, opts: { clearHomes?: boolean; clearCloudStale?: boolean; clearWaiting?: boolean; clearExpanded?: boolean } = {}): void {
+  host.devices = [];
+  host.scenes = [];
+  host.environmentReadings = [];
+  host.deviceFacets = {};
+  host.groupOwnerByMemberDid = new Map();
+  if (opts.clearHomes !== false) host.homes = [];
+  if (opts.clearCloudStale) host.cloudValuesStale = false;
+  if (opts.clearWaiting) host.waitingDeviceIds?.clear();
+  if (opts.clearExpanded) host.expandedDeviceId = null;
+  host.selectRoom(null);
+}
+
+function applyNextDualSnapshotToHost(
+  host: ConnectionsAndDiagHost,
+  nextDual: NonNullable<ReturnType<DualSourceCoordinator["removeHomeAssistant"]>>,
+  removedSceneIds?: ReadonlySet<string>,
+): void {
+  host.homes = applyOrder(host.homes.map((h) => h.id), nextDual.homes);
+  host.groupOwnerByMemberDid = new Map(nextDual.lightGroupOwners);
+  host.devices = applyOrder(host.devices.map((d) => d.id), nextDual.home.devices);
+  host.deviceFacets = nextDual.home.deviceFacets ?? {};
+  host.scenes = removedSceneIds ? nextDual.home.scenes.filter((s) => !removedSceneIds.has(s.id)) : [...nextDual.home.scenes];
+  const prio = new Map(host.devices.map((d) => [d.id, environmentReadingPriority(d.kind)]));
+  host.environmentReadings = applyOrder(host.environmentReadings.map((r) => r.id), nextDual.home.environmentReadings).sort((a, b) => (prio.get(a.id) ?? 0) - (prio.get(b.id) ?? 0));
+}
+
+function awaitHaScopeEnableAfterDrain(haScope: string): Promise<{ readonly ready: boolean; readonly timedOut: boolean }> {
+  return new Promise((resolve) => {
+    requestHaScopeEnableAfterDrain(haScope, (ready, meta) => resolve({ ready, timedOut: Boolean(meta?.timedOut) }));
+  });
+}
+
+function submitHostHaEndpoints(host: ConnectionsAndDiagHost, fallbackHaUrl: string): void {
+  const maybeApp = host as unknown as Partial<MenuMijiaWindowsApp>;
+  if (typeof maybeApp.submitServiceEndpoints === "function") maybeApp.submitServiceEndpoints(false);
+  else invokeTauriVoid("set_service_endpoints", { haUrl: fallbackHaUrl });
+}
+
+function clearHaTokenInput(host: ConnectionsAndDiagHost): void {
+  const tokenField = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
+  if (tokenField) { tokenField.value = ""; tokenField.defaultValue = ""; }
+}
+
+function renderStatusPill(attr: string, status: string, text: string, color: string, bg: string, border: string): string {
+  return `<span class="cc-inline-pill" ${attr}="${status}" style="font-size:11px;padding:2px 7px;color:${color};background:${bg};border:1px solid ${border};">${text}</span>`;
+}
+
 export async function setMiAccountEnabledOnHost(
   host: ConnectionsAndDiagHost,
   accountId: string,
@@ -509,53 +557,29 @@ export async function setMiAccountEnabledOnHost(
     delete session.disableErrorByAccountId[accountId];
     const targetScope = miAccountScope(accountId);
     const recoverFromCorrupt = await collectCorruptRecoveryScope(host, allAccounts, accountId);
-    if (recoverFromCorrupt === null) {
-      return failReenable(host, formatCorruptRecoveryBlockedMessage(activeLanguage(host.settings.interfaceLanguage)), (m) => { session.disableErrorByAccountId[accountId] = m; });
-    }
-    if (host.settings.connectionMode === "demo") {
-      const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
+    const setAccErr = (m: string) => { session.disableErrorByAccountId[accountId] = m; };
+    if (recoverFromCorrupt === null) return failReenable(host, formatCorruptRecoveryBlockedMessage(activeLanguage(host.settings.interfaceLanguage)), setAccErr);
+    const isDemo = host.settings.connectionMode === "demo";
+    const wrote = writeMiAccountSelectionMutation({
+      recoverFromCorrupt,
+      mutate: (prev) => ({
         ...prev,
         disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
-        knownDisabledDevices: prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== targetScope),
-        knownDisabledScenes: prev.knownDisabledScenes.filter((s) => miAccountScope(s.accountId) !== targetScope),
-      }) });
-      if (!wrote) {
-        const lang = activeLanguage(host.settings.interfaceLanguage);
-        const msg = formatReenablePersistErrorMessage(lang);
-        session.disableErrorByAccountId[accountId] = msg;
-        host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-        host.render();
-        return { status: "blocked" };
-      }
-      clearCorruptConnectionStorageDiagnostic(host);
-      clearDiagnosticsCopiedState(host);
-      host.render();
-      return { status: "applied" };
-    }
-    const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
-      ...prev,
-      disabledAccountIds: prev.disabledAccountIds.filter((id) => miAccountScope(id) !== targetScope),
-    }) });
-    if (!wrote) {
-      const lang = activeLanguage(host.settings.interfaceLanguage);
-      const msg = formatReenablePersistErrorMessage(lang);
-      session.disableErrorByAccountId[accountId] = msg;
-      host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-      host.render();
-      return { status: "blocked" };
-    }
+        ...(isDemo ? {
+          knownDisabledDevices: prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== targetScope),
+          knownDisabledScenes: prev.knownDisabledScenes.filter((s) => miAccountScope(s.accountId) !== targetScope),
+        } : {}),
+      }),
+    });
+    if (!wrote) return failReenable(host, formatReenablePersistErrorMessage(activeLanguage(host.settings.interfaceLanguage)), setAccErr);
     clearCorruptConnectionStorageDiagnostic(host);
     clearDiagnosticsCopiedState(host);
-    if (isDualSourceEnabled(host) || host.settings.connectionMode === "xiaomiCloud") {
+    if (!isDemo && (isDualSourceEnabled(host) || host.settings.connectionMode === "xiaomiCloud")) {
       switchHome(host);
       host.render();
       const hostWithReenableTs = host as ConnectionsAndDiagHost & { pendingReenableNowMs?: number };
       if (options.nowMs !== undefined) hostWithReenableTs.pendingReenableNowMs = options.nowMs;
-      try {
-        await host.refreshDevices(false);
-      } finally {
-        delete hostWithReenableTs.pendingReenableNowMs;
-      }
+      try { await host.refreshDevices(false); } finally { delete hostWithReenableTs.pendingReenableNowMs; }
     }
     host.render();
     return { status: "applied" };
@@ -572,24 +596,15 @@ export async function setMiAccountEnabledOnHost(
   const isXiaomiSnapshot = wasDualSource || host.settings.connectionMode === "xiaomiCloud";
   const dualRoutes = wasDualSource ? host.dualSourceCoordinator?.getLastMerged()?.routes : undefined;
   const deviceOwners = getHostMiAccountsState(host)?.merged?.deviceOwners;
-  const ownerOf = (dev: SmartDevice): string | null => resolveDeviceMiAccountOwner({
+  const ownerOf = (dev: SmartDevice, cached = false): string | null => resolveDeviceMiAccountOwner({
     device: dev,
     accounts: allAccounts,
-    connectionMode: host.settings.connectionMode,
-    dualSourceEnabled: wasDualSource,
+    connectionMode: cached ? "xiaomiCloud" : host.settings.connectionMode,
+    dualSourceEnabled: cached ? false : wasDualSource,
     disabledAccountIds: context.state.disabledAccountIds,
     disablingAccountId: accountId,
     ...(deviceOwners ? { deviceOwners } : {}),
-    ...(dualRoutes?.[dev.id] ? { dualRoute: dualRoutes[dev.id]! } : {}),
-  });
-  const cachedOwnerOf = (dev: SmartDevice): string | null => resolveDeviceMiAccountOwner({
-    device: dev,
-    accounts: allAccounts,
-    connectionMode: "xiaomiCloud",
-    dualSourceEnabled: false,
-    disabledAccountIds: context.state.disabledAccountIds,
-    disablingAccountId: accountId,
-    ...(deviceOwners ? { deviceOwners } : {}),
+    ...(!cached && dualRoutes?.[dev.id] ? { dualRoute: dualRoutes[dev.id]! } : {}),
   });
   const haActiveForAlternate = isHostHaEnabled(host);
   const hasHaAlternate = (dev: SmartDevice): boolean => {
@@ -598,43 +613,17 @@ export async function setMiAccountEnabledOnHost(
     return route ? route.backend === "homeAssistant" || (route.alternateBackend === "homeAssistant" && route.alternateDevice !== null) : wasDualSource && dev.sourceBackend === "homeAssistant";
   };
 
-  const expectedEnabledAfter = allAccounts.filter(
-    (acc) => acc.id !== accountId && !context.state.disabledAccountIds.has(miAccountScope(acc.id)),
-  );
-  const previewNextChildren =
-    expectedEnabledAfter.length > 0 && host.multiAccountState
-      ? (() => {
-          const copy = { ...host.multiAccountState.children };
-          delete copy[accountId];
-          return copy;
-        })()
-      : null;
-  const previewNextMerged =
-    previewNextChildren && expectedEnabledAfter.length > 0
-      ? mergeMiAccountSnapshots(expectedEnabledAfter, previewNextChildren)
-      : null;
+  const expectedEnabledAfter = allAccounts.filter((acc) => acc.id !== accountId && !context.state.disabledAccountIds.has(miAccountScope(acc.id)));
+  const previewNextChildren = expectedEnabledAfter.length > 0 && host.multiAccountState ? (() => { const copy = { ...host.multiAccountState.children }; delete copy[accountId]; return copy; })() : null;
+  const previewNextMerged = previewNextChildren && expectedEnabledAfter.length > 0 ? mergeMiAccountSnapshots(expectedEnabledAfter, previewNextChildren) : null;
   const survivingSceneIds = previewNextMerged ? new Set(previewNextMerged.home.scenes.map((s) => s.id)) : null;
-  const sceneOwnerOf = (sc: HomeScene): string | null =>
-    resolveSceneMiAccountOwner({
-      scene: sc,
-      accounts: allAccounts,
-      connectionMode: host.settings.connectionMode,
-      dualSourceEnabled: wasDualSource,
-      haBaseURL: host.settings.haBaseURL,
-      haToken: host.settings.haToken,
-    });
+  const sceneOwnerOf = (sc: HomeScene): string | null => resolveSceneMiAccountOwner({ scene: sc, accounts: allAccounts, connectionMode: host.settings.connectionMode, dualSourceEnabled: wasDualSource, haBaseURL: host.settings.haBaseURL, haToken: host.settings.haToken });
 
   const ownedDevices = isXiaomiSnapshot ? host.devices.filter((d) => ownerOf(d) === accountId) : [];
   const snapshots = isXiaomiSnapshot
-    ? ownedDevices
-        .filter((d) => !hasHaAlternate(d))
-        .map((d) => snapshotDisabledMiDevice(d, accountId, host.deviceFacets[d.id] ?? []))
-    : host.settings.cachedXiaomiDevices
-        .filter((d) => cachedOwnerOf(d) === accountId)
-        .map((d) => snapshotDisabledMiDevice(d, accountId));
-  const ownedScenes = isXiaomiSnapshot
-    ? collectHostKnownScenes(host).filter((s) => sceneOwnerOf(s) === accountId && !(survivingSceneIds?.has(s.id)))
-    : [];
+    ? ownedDevices.filter((d) => !hasHaAlternate(d)).map((d) => snapshotDisabledMiDevice(d, accountId, host.deviceFacets[d.id] ?? []))
+    : host.settings.cachedXiaomiDevices.filter((d) => ownerOf(d, true) === accountId).map((d) => snapshotDisabledMiDevice(d, accountId));
+  const ownedScenes = isXiaomiSnapshot ? collectHostKnownScenes(host).filter((s) => sceneOwnerOf(s) === accountId && !(survivingSceneIds?.has(s.id))) : [];
   const sceneSnapshots = ownedScenes.map((s) => snapshotDisabledMiScene(s, accountId));
   const targetScope = miAccountScope(accountId);
 
@@ -644,21 +633,12 @@ export async function setMiAccountEnabledOnHost(
     knownDisabledDevices: [...prev.knownDisabledDevices.filter((d) => miAccountScope(d.accountId) !== targetScope && !snapshots.some((s) => s.id === d.id)), ...snapshots],
     knownDisabledScenes: [...prev.knownDisabledScenes.filter((s) => miAccountScope(s.accountId) !== targetScope && !sceneSnapshots.some((snap) => snap.id === s.id)), ...sceneSnapshots],
   }) });
-  if (!wrote) {
-    const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisablePersistErrorMessage(lang);
-    session.disableErrorByAccountId[accountId] = msg;
-    host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-    host.render();
-    return { status: "blocked" };
-  }
+  if (!wrote) return failReenable(host, formatDisablePersistErrorMessage(activeLanguage(host.settings.interfaceLanguage)), (m) => { session.disableErrorByAccountId[accountId] = m; });
   delete session.disableErrorByAccountId[accountId];
 
   const removedIds = new Set(ownedDevices.filter((d) => !hasHaAlternate(d)).map((d) => d.id));
-  if (host.cameraLive?.activeLiveCameraId) {
-    const camId = host.cameraLive.activeLiveCameraId;
-    if (camId && (removedIds.has(camId) || MiAccountScope.isOwned(camId, accountId))) host.cameraLive.closeCameraLiveView();
-  }
+  const camId = host.cameraLive?.activeLiveCameraId;
+  if (camId && (removedIds.has(camId) || MiAccountScope.isOwned(camId, accountId))) host.cameraLive?.closeCameraLiveView();
   for (const dev of ownedDevices) {
     const rawDid = MiAccountScope.localId(dev.id);
     for (const id of rawDid !== dev.id ? [dev.id, rawDid] : [dev.id]) {
@@ -673,20 +653,13 @@ export async function setMiAccountEnabledOnHost(
     clearCachedXiaomiTopology(host);
     clearPersistedXiaomiTopologySwr();
   }
-  if (host.settings.selectedHomeId && MiAccountScope.isOwned(host.settings.selectedHomeId, accountId)) {
-    host.settings.selectedHomeId = null;
-  }
+  if (host.settings.selectedHomeId && MiAccountScope.isOwned(host.settings.selectedHomeId, accountId)) host.settings.selectedHomeId = null;
 
   const nextChildren = previewNextChildren;
   const nextMerged = previewNextMerged;
-  const survivingById = nextMerged
-    ? new Map(nextMerged.home.devices.map((d) => [d.id, d] as const))
-    : undefined;
+  const survivingById = nextMerged ? new Map(nextMerged.home.devices.map((d) => [d.id, d] as const)) : undefined;
 
-  if (isXiaomiSnapshot) {
-    switchSource(host, "mi-account-disabled");
-    host.clearPendingHighRisk();
-  }
+  if (isXiaomiSnapshot) { switchSource(host, "mi-account-disabled"); host.clearPendingHighRisk(); }
   clearDiagnosticsCopiedState(host);
   const nextDual = wasDualSource
     ? (host.dualSourceCoordinator?.removeXiaomiAccount(accountId, host.settings.interfaceLanguage, {
@@ -698,33 +671,18 @@ export async function setMiAccountEnabledOnHost(
         ...(nextMerged ? { survivingOutOfScopeIdentities: nextMerged.outOfScopeIdentities ?? [] } : {}),
       }) ?? null)
     : null;
-  if (isXiaomiSnapshot && host.waitingDeviceIds) {
-    for (const id of removedIds) host.waitingDeviceIds.delete(id);
-  }
+  if (isXiaomiSnapshot && host.waitingDeviceIds) for (const id of removedIds) host.waitingDeviceIds.delete(id);
 
   const removedSceneIds = new Set(ownedScenes.map((s) => s.id));
   if (nextDual) {
-    host.homes = applyOrder(host.homes.map((h) => h.id), nextDual.homes);
-    host.groupOwnerByMemberDid = new Map(nextDual.lightGroupOwners);
-    host.devices = applyOrder(host.devices.map((d) => d.id), nextDual.home.devices);
-    host.deviceFacets = nextDual.home.deviceFacets ?? {};
-    host.scenes = nextDual.home.scenes.filter((s) => !removedSceneIds.has(s.id));
-    const prio = new Map(host.devices.map((d) => [d.id, environmentReadingPriority(d.kind)]));
-    host.environmentReadings = applyOrder(host.environmentReadings.map((r) => r.id), nextDual.home.environmentReadings).sort((a, b) => (prio.get(a.id) ?? 0) - (prio.get(b.id) ?? 0));
+    applyNextDualSnapshotToHost(host, nextDual, removedSceneIds);
     reconcileActiveCameraAfterDeviceRestore(host, dualRoutes);
   } else if (enabledAfter.length === 0 && ((!wasDualSource && host.settings.connectionMode === "xiaomiCloud") || (wasDualSource && !haActiveForAlternate))) {
-    host.devices = []; host.scenes = []; host.environmentReadings = []; host.homes = [];
-    host.groupOwnerByMemberDid = new Map(); host.deviceFacets = {}; host.cloudValuesStale = false; host.selectRoom(null);
+    clearHostSnapshotState(host, { clearCloudStale: true });
   } else if (isXiaomiSnapshot) {
-    host.devices = host.devices
-      .filter((d) => !removedIds.has(d.id))
-      .map((d) => survivingById?.get(d.id) ?? d);
-    const survivingReadingById = nextMerged
-      ? new Map(nextMerged.home.environmentReadings.map((r) => [r.id, r] as const))
-      : null;
-    host.environmentReadings = host.environmentReadings
-      .filter((r) => !removedIds.has(r.id))
-      .map((r) => survivingReadingById?.get(r.id) ?? r);
+    host.devices = host.devices.filter((d) => !removedIds.has(d.id)).map((d) => survivingById?.get(d.id) ?? d);
+    const survivingReadingById = nextMerged ? new Map(nextMerged.home.environmentReadings.map((r) => [r.id, r] as const)) : null;
+    host.environmentReadings = host.environmentReadings.filter((r) => !removedIds.has(r.id)).map((r) => survivingReadingById?.get(r.id) ?? r);
     const nextFacets = { ...host.deviceFacets };
     for (const id of removedIds) delete nextFacets[id];
     if (nextMerged?.home.deviceFacets && survivingById) {
@@ -740,13 +698,7 @@ export async function setMiAccountEnabledOnHost(
     } else {
       host.homes = host.homes.filter((h) => !MiAccountScope.isOwned(h.id, accountId));
     }
-    host.scenes = host.scenes.filter(
-      (s) =>
-        !removedSceneIds.has(s.id) &&
-        s.accountId !== accountId &&
-        !MiAccountScope.isOwned(s.id, accountId) &&
-        !MiAccountScope.isOwned(s.entityId, accountId),
-    );
+    host.scenes = host.scenes.filter((s) => !removedSceneIds.has(s.id) && s.accountId !== accountId && !MiAccountScope.isOwned(s.id, accountId) && !MiAccountScope.isOwned(s.entityId, accountId));
   }
 
   if (enabledAfter.length === 0) {
@@ -755,17 +707,11 @@ export async function setMiAccountEnabledOnHost(
     host.settings.cachedXiaomiDevices = host.settings.cachedXiaomiDevices
       .filter((d) => survivingById?.has(d.id) || (d.accountId !== accountId && !MiAccountScope.isOwned(d.id, accountId) && !removedIds.has(d.id)))
       .map((d) => survivingById?.get(d.id) ?? d);
-    if (nextChildren && nextMerged) {
-      host.multiAccountState = { accounts: allAccounts, children: nextChildren, merged: nextMerged };
-    }
+    if (nextChildren && nextMerged) host.multiAccountState = { accounts: allAccounts, children: nextChildren, merged: nextMerged };
   }
   const maybeListCut = (host as { readonly listCut?: { readonly kind: string; readonly roomId?: string } }).listCut;
-  if (isXiaomiSnapshot && maybeListCut?.kind === "room" && maybeListCut.roomId && MiAccountScope.isOwned(maybeListCut.roomId, accountId)) {
-    host.selectRoom(null);
-  }
-  if (isXiaomiSnapshot && host.expandedDeviceId && (removedIds.has(host.expandedDeviceId) || !host.devices.some((d) => d.id === host.expandedDeviceId))) {
-    host.expandedDeviceId = null;
-  }
+  if (isXiaomiSnapshot && maybeListCut?.kind === "room" && maybeListCut.roomId && MiAccountScope.isOwned(maybeListCut.roomId, accountId)) host.selectRoom(null);
+  if (isXiaomiSnapshot && host.expandedDeviceId && (removedIds.has(host.expandedDeviceId) || !host.devices.some((d) => d.id === host.expandedDeviceId))) host.expandedDeviceId = null;
   host.saveSettings();
   host.render();
   return { status: "applied" };
@@ -788,20 +734,10 @@ export async function setHaConnectionEnabledOnHost(
   options: { readonly nowMs?: number } = {},
 ): Promise<SetHaConnectionEnabledOutcome> {
   const session = getHostConnDiagSession(host);
+  const setHaErr = (m: string) => { session.haDisableError = m; };
   const haScope = haConnectionScope(host.settings.haBaseURL, host.settings.haToken);
   if (!haScope) {
-    if (host.settings.haBaseURL.trim() !== "") {
-      const lang = activeLanguage(host.settings.interfaceLanguage);
-      const msg = formatUnrecognizedHaAddressMessage(lang);
-      session.haDisableError = msg;
-      host.replyBanner = {
-        text: msg,
-        source: tr3("连接管理", "連線管理", "Connections", lang),
-        isError: true,
-      };
-      host.render();
-      return { status: "blocked" };
-    }
+    if (host.settings.haBaseURL.trim() !== "") return failReenable(host, formatUnrecognizedHaAddressMessage(activeLanguage(host.settings.interfaceLanguage)), setHaErr);
     session.haDisableError = null;
     host.render();
     return { status: "applied" };
@@ -811,103 +747,49 @@ export async function setHaConnectionEnabledOnHost(
   if (enabled) {
     session.haDisableError = null;
     const recoverFromCorrupt = await collectCorruptRecoveryScope(host, allAccounts, null, haScope);
-    if (recoverFromCorrupt === null) {
-      return failReenable(host, formatCorruptRecoveryBlockedMessage(activeLanguage(host.settings.interfaceLanguage)), (m) => { session.haDisableError = m; });
-    }
-    if (isHaScopeStopTimedOut(haScope)) {
-      abandonHungHaScopeInFlight(haScope);
-    }
+    if (recoverFromCorrupt === null) return failReenable(host, formatCorruptRecoveryBlockedMessage(activeLanguage(host.settings.interfaceLanguage)), setHaErr);
+    if (isHaScopeStopTimedOut(haScope)) abandonHungHaScopeInFlight(haScope);
     const prevRawSelection = readRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY);
     const prevDiagnostic = host.identityMigrationDiagnostic ?? null;
     const handleDrainTimeout = (): SetHaConnectionEnabledOutcome => {
       restoreRawStorageItem(MI_ACCOUNT_CAPABILITY_STORAGE_KEY, prevRawSelection);
       if (prevDiagnostic !== null) host.identityMigrationDiagnostic = prevDiagnostic;
       const lang = activeLanguage(host.settings.interfaceLanguage);
-      const msg = tr3(
-        "Home Assistant 仍在等待上一轮请求结束，请点击重试或稍后再启用。",
-        "Home Assistant 仍在等待上一輪請求結束，請點擊重試或稍後再啟用。",
-        "Home Assistant is still waiting for an in-flight request to finish. Retry stopping or try re-enabling again.",
-        lang,
-      );
-      session.haDisableError = msg;
-      host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-      host.render();
-      return { status: "blocked" };
+      return failReenable(host, tr3("Home Assistant 仍在等待上一轮请求结束，请点击重试或稍后再启用。", "Home Assistant 仍在等待上一輪請求結束，請點擊重試或稍後再啟用。", "Home Assistant is still waiting for an in-flight request to finish. Retry stopping or try re-enabling again.", lang), setHaErr);
     };
-    if (host.settings.connectionMode === "demo" && !isDualSourceEnabled(host)) {
-      const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
+    const demoOnly = host.settings.connectionMode === "demo" && !isDualSourceEnabled(host);
+    const wrote = writeMiAccountSelectionMutation({
+      recoverFromCorrupt,
+      mutate: (prev) => ({
         ...prev,
         disabledHaScopes: prev.disabledHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
-        knownDisabledHaDevices: prev.knownDisabledHaDevices.filter((d) => d.scope !== haScope),
-        knownDisabledHaScenes: prev.knownDisabledHaScenes.filter((s) => s.scope !== haScope),
-      }) });
-      if (!wrote) {
-        const lang = activeLanguage(host.settings.interfaceLanguage);
-        const msg = formatReenablePersistErrorMessage(lang);
-        session.haDisableError = msg;
-        host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-        host.render();
-        return { status: "blocked" };
-      }
-      clearCorruptConnectionStorageDiagnostic(host);
-      clearDiagnosticsCopiedState(host);
-      const drainRes = await new Promise<{ readonly ready: boolean; readonly timedOut: boolean }>((resolve) => {
-        requestHaScopeEnableAfterDrain(haScope, (ready, meta) => {
-          resolve({ ready, timedOut: Boolean(meta?.timedOut) });
-        });
-      });
-      if (drainRes.timedOut) return handleDrainTimeout();
-      if (drainRes.ready && isHostHaEnabled(host)) {
-        (host as Partial<MenuMijiaWindowsApp>).submitServiceEndpoints?.();
-      }
-      host.render();
-      return { status: "applied" };
-    }
-
-    const wrote = writeMiAccountSelectionMutation({ recoverFromCorrupt, mutate: (prev) => ({
-      ...prev,
-      disabledHaScopes: prev.disabledHaScopes.filter((s) => (haConnectionScope(s) ?? s) !== haScope),
-    }) });
-    if (!wrote) {
-      const lang = activeLanguage(host.settings.interfaceLanguage);
-      const msg = formatReenablePersistErrorMessage(lang);
-      session.haDisableError = msg;
-      host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-      host.render();
-      return { status: "blocked" };
-    }
+        ...(demoOnly ? {
+          knownDisabledHaDevices: prev.knownDisabledHaDevices.filter((d) => d.scope !== haScope),
+          knownDisabledHaScenes: prev.knownDisabledHaScenes.filter((s) => s.scope !== haScope),
+        } : {}),
+      }),
+    });
+    if (!wrote) return failReenable(host, formatReenablePersistErrorMessage(activeLanguage(host.settings.interfaceLanguage)), setHaErr);
     clearCorruptConnectionStorageDiagnostic(host);
     clearDiagnosticsCopiedState(host);
-    host.render();
-    const drainRes = await new Promise<{ readonly ready: boolean; readonly timedOut: boolean }>((resolve) => {
-      requestHaScopeEnableAfterDrain(haScope, (ready, meta) => {
-        resolve({ ready, timedOut: Boolean(meta?.timedOut) });
-      });
-    });
+    if (!demoOnly) host.render();
+    const drainRes = await awaitHaScopeEnableAfterDrain(haScope);
     if (drainRes.timedOut) return handleDrainTimeout();
-    if (!drainRes.ready || !isHostHaEnabled(host)) {
+    if (!drainRes.ready || !isHostHaEnabled(host)) { host.render(); return { status: "applied" }; }
+    if (demoOnly) {
+      (host as Partial<MenuMijiaWindowsApp>).submitServiceEndpoints?.();
       host.render();
       return { status: "applied" };
     }
-    const maybeApp = host as unknown as Partial<MenuMijiaWindowsApp>;
-    if (typeof maybeApp.submitServiceEndpoints === "function") {
-      maybeApp.submitServiceEndpoints(false);
-    } else {
-      invokeTauriVoid("set_service_endpoints", {
-        haUrl: host.settings.haBaseURL.trim(),
-      });
-    }
+    submitHostHaEndpoints(host, host.settings.haBaseURL.trim());
     if (isDualSourceEnabled(host) || host.settings.connectionMode === "homeAssistant") {
       switchHome(host);
       host.render();
       const hostWithReenableTs = host as ConnectionsAndDiagHost & { pendingReenableNowMs?: number };
       if (options.nowMs !== undefined) hostWithReenableTs.pendingReenableNowMs = options.nowMs;
       try {
-        if (isDualSourceEnabled(host)) {
-          await host.refreshDevices(false);
-        } else {
-          await host.refreshHADevices(false);
-        }
+        if (isDualSourceEnabled(host)) await host.refreshDevices(false);
+        else await host.refreshHADevices(false);
       } finally {
         delete hostWithReenableTs.pendingReenableNowMs;
       }
@@ -928,41 +810,19 @@ export async function setHaConnectionEnabledOnHost(
   const dualRoutes = wasDualSource ? host.dualSourceCoordinator?.getLastMerged()?.routes : undefined;
   const deviceOwners = getHostMiAccountsState(host)?.merged?.deviceOwners;
   const currentHAIdentity = homeAssistantIdentity(host.settings.haBaseURL, host.settings.haToken);
-  const matchedCachedHa =
-    currentHAIdentity !== null && host.settings.cachedHAHome?.identity === currentHAIdentity
-      ? host.settings.cachedHAHome
-      : null;
-
-  const miOwnerOf = (dev: SmartDevice): string | null =>
-    resolveDeviceMiAccountOwner({
-      device: dev,
-      accounts: allAccounts,
-      connectionMode: host.settings.connectionMode,
-      dualSourceEnabled: wasDualSource,
-      disabledAccountIds: context.state.disabledAccountIds,
-      ...(deviceOwners ? { deviceOwners } : {}),
-      ...(dualRoutes?.[dev.id] ? { dualRoute: dualRoutes[dev.id]! } : {}),
-    });
+  const matchedCachedHa = currentHAIdentity !== null && host.settings.cachedHAHome?.identity === currentHAIdentity ? host.settings.cachedHAHome : null;
   const hasEnabledMiOwner = (dev: SmartDevice): boolean => {
-    const owner = miOwnerOf(dev);
+    const owner = resolveDeviceMiAccountOwner({
+      device: dev, accounts: allAccounts, connectionMode: host.settings.connectionMode, dualSourceEnabled: wasDualSource,
+      disabledAccountIds: context.state.disabledAccountIds, ...(deviceOwners ? { deviceOwners } : {}), ...(dualRoutes?.[dev.id] ? { dualRoute: dualRoutes[dev.id]! } : {}),
+    });
     return Boolean(owner && !context.state.disabledAccountIds.has(miAccountScope(owner)));
   };
   const isHaRepresented = (dev: SmartDevice): boolean => {
     const route = dualRoutes?.[dev.id];
-    if (route) {
-      return route.backend === "homeAssistant" || (route.alternateBackend === "homeAssistant" && route.alternateDevice !== null);
-    }
-    return dev.sourceBackend === "homeAssistant" || dev.id.startsWith("ha:");
+    return route ? route.backend === "homeAssistant" || (route.alternateBackend === "homeAssistant" && route.alternateDevice !== null) : dev.sourceBackend === "homeAssistant" || dev.id.startsWith("ha:");
   };
-  const sceneOwnerOf = (sc: HomeScene): string | null =>
-    resolveSceneMiAccountOwner({
-      scene: sc,
-      accounts: allAccounts,
-      connectionMode: host.settings.connectionMode,
-      dualSourceEnabled: wasDualSource,
-      haBaseURL: host.settings.haBaseURL,
-      haToken: host.settings.haToken,
-    });
+  const sceneOwnerOf = (sc: HomeScene): string | null => resolveSceneMiAccountOwner({ scene: sc, accounts: allAccounts, connectionMode: host.settings.connectionMode, dualSourceEnabled: wasDualSource, haBaseURL: host.settings.haBaseURL, haToken: host.settings.haToken });
 
   const disabledHaDevices: SmartDevice[] = [];
   const seenDisabledIds = new Set<string>();
@@ -971,62 +831,27 @@ export async function setHaConnectionEnabledOnHost(
     seenDisabledIds.add(dev.id);
     disabledHaDevices.push(dev);
   };
-  if (wasDualSource) {
-    for (const dev of host.devices) {
-      if (isHaRepresented(dev) && !hasEnabledMiOwner(dev)) addDisabledDevice(dev);
-    }
-  } else if (host.settings.connectionMode === "homeAssistant") {
-    for (const dev of host.devices) addDisabledDevice(dev);
-    for (const dev of matchedCachedHa?.home.devices ?? []) addDisabledDevice(dev);
-  } else if (matchedCachedHa) {
-    for (const dev of matchedCachedHa.home.devices) addDisabledDevice(dev);
-  }
+  if (wasDualSource) { for (const dev of host.devices) if (isHaRepresented(dev) && !hasEnabledMiOwner(dev)) addDisabledDevice(dev); }
+  else if (host.settings.connectionMode === "homeAssistant") { for (const dev of host.devices) addDisabledDevice(dev); for (const dev of matchedCachedHa?.home.devices ?? []) addDisabledDevice(dev); }
+  else if (matchedCachedHa) { for (const dev of matchedCachedHa.home.devices) addDisabledDevice(dev); }
 
-  const haDeviceSnapshots = disabledHaDevices.map((d) =>
-    snapshotDisabledHaDevice(
-      d,
-      haScope,
-      host.deviceFacets[d.id] ?? matchedCachedHa?.home.deviceFacets?.[d.id] ?? [],
-      host.layout?.aliases?.[d.id] ?? null,
-    ),
-  );
-  const ownedHaScenes = wasDualSource
-    ? collectHostKnownScenes(host).filter((s) => sceneOwnerOf(s) === null)
-    : host.settings.connectionMode === "homeAssistant"
-      ? collectHostKnownScenes(host)
-      : [...(matchedCachedHa?.home.scenes ?? [])];
+  const haDeviceSnapshots = disabledHaDevices.map((d) => snapshotDisabledHaDevice(d, haScope, host.deviceFacets[d.id] ?? matchedCachedHa?.home.deviceFacets?.[d.id] ?? [], host.layout?.aliases?.[d.id] ?? null));
+  const ownedHaScenes = wasDualSource ? collectHostKnownScenes(host).filter((s) => sceneOwnerOf(s) === null) : host.settings.connectionMode === "homeAssistant" ? collectHostKnownScenes(host) : [...(matchedCachedHa?.home.scenes ?? [])];
   const haSceneSnapshots = ownedHaScenes.map((s) => snapshotDisabledHaScene(s, haScope));
 
   const wrote = writeMiAccountSelectionMutation({ mutate: (prev) => ({
     ...prev,
     disabledHaScopes: [...new Set([...prev.disabledHaScopes, haScope])],
-    knownDisabledHaDevices: [
-      ...prev.knownDisabledHaDevices.filter((d) => d.scope !== haScope && !haDeviceSnapshots.some((s) => s.id === d.id)),
-      ...haDeviceSnapshots,
-    ],
-    knownDisabledHaScenes: [
-      ...prev.knownDisabledHaScenes.filter((s) => s.scope !== haScope && !haSceneSnapshots.some((snap) => snap.id === s.id)),
-      ...haSceneSnapshots,
-    ],
+    knownDisabledHaDevices: [...prev.knownDisabledHaDevices.filter((d) => d.scope !== haScope && !haDeviceSnapshots.some((s) => s.id === d.id)), ...haDeviceSnapshots],
+    knownDisabledHaScenes: [...prev.knownDisabledHaScenes.filter((s) => s.scope !== haScope && !haSceneSnapshots.some((snap) => snap.id === s.id)), ...haSceneSnapshots],
   }) });
-  if (!wrote) {
-    const lang = activeLanguage(host.settings.interfaceLanguage);
-    const msg = formatDisablePersistErrorMessage(lang);
-    session.haDisableError = msg;
-    host.replyBanner = { text: msg, source: tr3("连接管理", "連線管理", "Connections", lang), isError: true };
-    host.render();
-    return { status: "blocked" };
-  }
+  if (!wrote) return failReenable(host, formatDisablePersistErrorMessage(activeLanguage(host.settings.interfaceLanguage)), setHaErr);
   session.haDisableError = null;
 
   beginHaScopeDisable(haScope);
-
   if (host.cameraLive?.activeLiveCameraId) {
-    if (host.cameraLive.closeHomeAssistantCameraLiveView) {
-      host.cameraLive.closeHomeAssistantCameraLiveView();
-    } else if (!wasDualSource && host.settings.connectionMode === "homeAssistant") {
-      host.cameraLive.closeCameraLiveView();
-    }
+    if (host.cameraLive.closeHomeAssistantCameraLiveView) host.cameraLive.closeHomeAssistantCameraLiveView();
+    else if (!wasDualSource && host.settings.connectionMode === "homeAssistant") host.cameraLive.closeCameraLiveView();
   }
   const removedIds = new Set(disabledHaDevices.map((d) => d.id));
   for (const dev of host.devices) {
@@ -1035,71 +860,34 @@ export async function setHaConnectionEnabledOnHost(
       cancelEchoReadBack(host as unknown as MenuMijiaWindowsApp, dev.id);
     }
   }
-
   if (isHaActiveMode) {
     switchSource(host, "ha-disabled");
     host.clearPendingHighRisk();
     (host as { pendingHighRiskUndoAction?: unknown }).pendingHighRiskUndoAction = null;
-    if (hasPendingUrlConfirmation(host as unknown as MenuMijiaWindowsApp)) {
-      dismissPendingUrlConfirmation(host as unknown as MenuMijiaWindowsApp, false);
-    }
+    if (hasPendingUrlConfirmation(host as unknown as MenuMijiaWindowsApp)) dismissPendingUrlConfirmation(host as unknown as MenuMijiaWindowsApp, false);
   }
   clearDiagnosticsCopiedState(host);
   host.haConnectionError = null;
 
   const enabledMiAfter = filterEnabledMiAccounts(allAccounts, resolveHostMiSelectionState(host, allAccounts));
-  const nextDual = wasDualSource
-    ? (host.dualSourceCoordinator?.removeHomeAssistant(host.settings.interfaceLanguage, {
-        reason: "disabled",
-      }) ?? null)
-    : null;
-  if (isHaActiveMode && host.waitingDeviceIds) {
-    for (const id of removedIds) host.waitingDeviceIds.delete(id);
-  }
+  const nextDual = wasDualSource ? (host.dualSourceCoordinator?.removeHomeAssistant(host.settings.interfaceLanguage, { reason: "disabled" }) ?? null) : null;
+  if (isHaActiveMode && host.waitingDeviceIds) for (const id of removedIds) host.waitingDeviceIds.delete(id);
 
   const removedSceneIds = new Set(ownedHaScenes.map((s) => s.id));
   if (nextDual) {
-    host.homes = applyOrder(host.homes.map((h) => h.id), nextDual.homes);
-    host.groupOwnerByMemberDid = new Map(nextDual.lightGroupOwners);
-    host.devices = applyOrder(host.devices.map((d) => d.id), nextDual.home.devices);
-    host.deviceFacets = nextDual.home.deviceFacets ?? {};
-    host.scenes = nextDual.home.scenes.filter((s) => !removedSceneIds.has(s.id));
-    const prio = new Map(host.devices.map((d) => [d.id, environmentReadingPriority(d.kind)]));
-    host.environmentReadings = applyOrder(host.environmentReadings.map((r) => r.id), nextDual.home.environmentReadings).sort((a, b) => (prio.get(a.id) ?? 0) - (prio.get(b.id) ?? 0));
+    applyNextDualSnapshotToHost(host, nextDual, removedSceneIds);
   } else if (!wasDualSource && host.settings.connectionMode === "homeAssistant") {
-    host.devices = [];
-    host.scenes = [];
-    host.environmentReadings = [];
-    host.homes = [];
-    host.groupOwnerByMemberDid = new Map();
-    host.deviceFacets = {};
-    host.selectRoom(null);
-    host.waitingDeviceIds?.clear();
+    clearHostSnapshotState(host, { clearWaiting: true });
   } else if (wasDualSource) {
     if (enabledMiAfter.length === 0) {
-      host.devices = [];
-      host.scenes = [];
-      host.environmentReadings = [];
-      host.homes = [];
-      host.groupOwnerByMemberDid = new Map();
-      host.deviceFacets = {};
-      host.selectRoom(null);
+      clearHostSnapshotState(host);
     } else {
-      host.devices = host.devices
-        .filter((d) => !removedIds.has(d.id))
-        .map((d) => {
-          const route = dualRoutes?.[d.id];
-          if (route?.backend === "homeAssistant" && route.alternateBackend === "xiaomiCloud" && route.alternateDevice) {
-            return {
-              ...route.alternateDevice,
-              id: d.id,
-              roomId: d.roomId,
-              roomName: d.roomName,
-              sourceBackend: "xiaomiCloud",
-            };
-          }
-          return d;
-        });
+      host.devices = host.devices.filter((d) => !removedIds.has(d.id)).map((d) => {
+        const route = dualRoutes?.[d.id];
+        return route?.backend === "homeAssistant" && route.alternateBackend === "xiaomiCloud" && route.alternateDevice
+          ? { ...route.alternateDevice, id: d.id, roomId: d.roomId, roomName: d.roomName, sourceBackend: "xiaomiCloud" }
+          : d;
+      });
       host.environmentReadings = host.environmentReadings.filter((r) => !removedIds.has(r.id));
       const nextFacets = { ...host.deviceFacets };
       for (const id of removedIds) delete nextFacets[id];
@@ -1108,17 +896,8 @@ export async function setHaConnectionEnabledOnHost(
     }
   }
 
-  if (isHaActiveMode && host.expandedDeviceId && (removedIds.has(host.expandedDeviceId) || !host.devices.some((d) => d.id === host.expandedDeviceId))) {
-    host.expandedDeviceId = null;
-  }
-  const maybeApp = host as unknown as Partial<MenuMijiaWindowsApp>;
-  if (typeof maybeApp.submitServiceEndpoints === "function") {
-    maybeApp.submitServiceEndpoints(false);
-  } else {
-    invokeTauriVoid("set_service_endpoints", {
-      haUrl: "",
-    });
-  }
+  if (isHaActiveMode && host.expandedDeviceId && (removedIds.has(host.expandedDeviceId) || !host.devices.some((d) => d.id === host.expandedDeviceId))) host.expandedDeviceId = null;
+  submitHostHaEndpoints(host, "");
   host.saveSettings();
   host.render();
   return { status: "applied" };
@@ -1444,18 +1223,7 @@ async function performSignOutSingleMiAccountOnHost(
     }
 
     if (nextDual) {
-      host.homes = applyOrder(host.homes.map((h) => h.id), nextDual.homes);
-      host.groupOwnerByMemberDid = new Map(nextDual.lightGroupOwners);
-      host.devices = applyOrder(host.devices.map((d) => d.id), nextDual.home.devices);
-      host.deviceFacets = nextDual.home.deviceFacets ?? {};
-      host.scenes = [...nextDual.home.scenes];
-      const readingPriorityById = new Map(
-        host.devices.map((d) => [d.id, environmentReadingPriority(d.kind)]),
-      );
-      host.environmentReadings = applyOrder(
-        host.environmentReadings.map((r) => r.id),
-        nextDual.home.environmentReadings,
-      ).sort((a, b) => (readingPriorityById.get(a.id) ?? 0) - (readingPriorityById.get(b.id) ?? 0));
+      applyNextDualSnapshotToHost(host, nextDual);
       reconcileActiveCameraAfterDeviceRestore(host, dualRoutesBeforeRemoval);
     } else if (isXiaomiSnapshot) {
       if (removedIds.size > 0) {
@@ -1723,17 +1491,8 @@ export function finishAllMiAccountsSignedOutOnHost(
     const haEnabled = isHostHaEnabled(host);
     host.settings.connectionMode = "homeAssistant";
     if (!haEnabled) {
-      host.homes = [];
-      host.groupOwnerByMemberDid = new Map();
-      host.selectRoom(null);
-      host.devices = [];
-      host.scenes = [];
-      host.environmentReadings = [];
-      host.deviceFacets = {};
-      host.expandedDeviceId = null;
-      if (host.cameraLive?.activeLiveCameraId) {
-        host.cameraLive.closeCameraLiveView();
-      }
+      clearHostSnapshotState(host, { clearExpanded: true });
+      if (host.cameraLive?.activeLiveCameraId) host.cameraLive.closeCameraLiveView();
       return { transitionedToHASingleSource: false };
     }
     if (wasDualSource) {
@@ -1784,14 +1543,7 @@ export function finishAllMiAccountsSignedOutOnHost(
   }
 
   if (wasXiaomiMode || wasDualSource) {
-    host.expandedDeviceId = null;
-    host.devices = [];
-    host.scenes = [];
-    host.environmentReadings = [];
-    host.homes = [];
-    host.groupOwnerByMemberDid = new Map();
-    host.deviceFacets = {};
-    host.selectRoom(null);
+    clearHostSnapshotState(host, { clearExpanded: true });
     if (isFullPanelHost(host)) clearHostActivitiesOnSignOut(host);
     reconcileActiveCameraAfterDeviceRestore(host, dualRoutes);
   }
@@ -1861,29 +1613,16 @@ export async function disconnectHomeAssistantOnHost(host: ConnectionsAndDiagHost
     host.connDiagSession.haDisableError = null;
   }
 
-  const tokenField = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
-  if (tokenField) {
-    tokenField.value = "";
-    tokenField.defaultValue = "";
-  }
+  clearHaTokenInput(host);
 
   const hasMi = resolveHostMiAccounts(host).length > 0 || hasSecondaryMiAccountsInIndex();
   if (host.settings.connectionMode !== "demo") {
     if (hasMi) {
       host.settings.connectionMode = "xiaomiCloud";
+      clearHostSnapshotState(host, { clearHomes: false });
       host.devices = structuredClone(host.settings.cachedXiaomiDevices);
-      host.scenes = [];
-      host.environmentReadings = [];
-      host.deviceFacets = {};
-      host.groupOwnerByMemberDid = new Map();
-      host.selectRoom(null);
       host.replyBanner = {
-        text: tr3(
-          "已断开 Home Assistant，已自动切回米家云端",
-          "已中斷 Home Assistant，已自動切回米家雲端",
-          "Disconnected from Home Assistant; switched back to Xiaomi Cloud",
-          lang,
-        ),
+        text: tr3("已断开 Home Assistant，已自动切回米家云端", "已中斷 Home Assistant，已自動切回米家雲端", "Disconnected from Home Assistant; switched back to Xiaomi Cloud", lang),
         source: "Home Assistant",
       };
       host.saveSettings();
@@ -1891,13 +1630,7 @@ export async function disconnectHomeAssistantOnHost(host: ConnectionsAndDiagHost
       await host.refreshDevices(false);
       return finishHaRemoval();
     }
-    host.devices = [];
-    host.scenes = [];
-    host.environmentReadings = [];
-    host.homes = [];
-    host.deviceFacets = {};
-    host.groupOwnerByMemberDid = new Map();
-    host.selectRoom(null);
+    clearHostSnapshotState(host);
     if (isFullPanelHost(host)) clearHostActivitiesOnSignOut(host);
   }
 
@@ -1980,11 +1713,7 @@ export async function retryConnectionRemovalOnHost(
     host.haConnectionError = null;
     clearHaScopeLifecycle(record.scope);
     removeDisconnectedHaFromSelection(record.scope);
-    const tokenField = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
-    if (tokenField) {
-      tokenField.value = "";
-      tokenField.defaultValue = "";
-    }
+    clearHaTokenInput(host);
   } else if (record.accountId !== null) {
     removeSignedOutMiAccountFromSelection(record.accountId);
   }
@@ -2322,40 +2051,19 @@ function renderTokenBadge(
   const isLoginRefused426 = !isExpired && isCloudLoginRefused426Reason(disconnectReason);
   const isDisconnected = !isExpired && !isLoginRefused426 && Boolean(disconnectReason);
   const isExpiring = !isExpired && !isLoginRefused426 && status.kind === "expiringSoon";
-  const badgeText = isExpired
-    ? tr3("已失效", "已失效", "Expired", lang)
+  const badgeMeta: readonly [string, string, string, string, string] = isExpired
+    ? ["expired", tr3("已失效", "已失效", "Expired", lang), "#e74c3c", "rgba(231,76,60,0.16)", "#e74c3c33"]
     : isLoginRefused426
-      ? tr3("需重新扫码", "需重新掃碼", "Re-scan Needed", lang)
+      ? ["reauthRequired", tr3("需重新扫码", "需重新掃碼", "Re-scan Needed", lang), "#e67e22", "rgba(230,126,34,0.16)", "#e67e2233"]
       : isDisconnected
-        ? tr3("暂不可用", "暫時不可用", "Unavailable", lang)
+        ? ["disconnected", tr3("暂不可用", "暫時不可用", "Unavailable", lang), "#e67e22", "rgba(230,126,34,0.16)", "#e67e2233"]
         : isExpiring
-          ? tr3("即将过期", "即將到期", "Expiring Soon", lang)
-          : tr3("状态正常", "狀態正常", "Active", lang);
-  const badgeColor = isExpired
-    ? "#e74c3c"
-    : isLoginRefused426 || isDisconnected || isExpiring
-      ? "#e67e22"
-      : "#2ecc71";
-  const badgeBg = isExpired
-    ? "rgba(231,76,60,0.16)"
-    : isLoginRefused426 || isDisconnected || isExpiring
-      ? "rgba(230,126,34,0.16)"
-      : "rgba(46,204,113,0.16)";
+          ? ["expiringSoon", tr3("即将过期", "即將到期", "Expiring Soon", lang), "#e67e22", "rgba(230,126,34,0.16)", "#e67e2233"]
+          : ["valid", tr3("状态正常", "狀態正常", "Active", lang), "#2ecc71", "rgba(46,204,113,0.16)", "#2ecc7133"];
   const noticeText = disconnectReason ?? formatAccountTokenNotice(acc, status, lang);
-  const statusKind = isExpired
-    ? "expired"
-    : isLoginRefused426
-      ? "reauthRequired"
-      : isDisconnected
-        ? "disconnected"
-        : isExpiring
-          ? "expiringSoon"
-          : "valid";
   return {
-    badgeHtml: `<span class="cc-inline-pill" data-mi-account-status="${esc(statusKind)}" style="font-size:11px;padding:2px 7px;color:${badgeColor};background:${badgeBg};border:1px solid ${badgeColor}33;">${esc(badgeText)}</span>`,
-    noticeHtml: noticeText
-      ? `<p class="cc-field-hint" style="margin:4px 0 0;color:${badgeColor};">${esc(noticeText)}</p>`
-      : "",
+    badgeHtml: renderStatusPill("data-mi-account-status", esc(badgeMeta[0]), esc(badgeMeta[1]), badgeMeta[2], badgeMeta[3], badgeMeta[4]),
+    noticeHtml: noticeText ? `<p class="cc-field-hint" style="margin:4px 0 0;color:${badgeMeta[2]};">${esc(noticeText)}</p>` : "",
     needsRescan: isExpired || isLoginRefused426 || isDisconnected || isExpiring,
   };
 }
@@ -2614,17 +2322,17 @@ function renderHaDisconnectRowHtml(
   const haDisableUiEnabled = isHostHaDisableUiEnabled(host);
   const haCheckboxBusy = haPhase === "stopping" || haPhase === "stop_timeout";
   const showHaStatusRow = (hasHAConfigured || haAddressUnrecognized) && (haDisableUiEnabled || !haEnabled || haPhase !== "enabled");
-  const haStatusBadgeHtml = showHaStatusRow
-    ? haAddressUnrecognized
-      ? `<span class="cc-inline-pill" data-ha-connection-status="invalid_address" style="font-size:11px;padding:2px 7px;color:#e74c3c;background:rgba(231,76,60,0.14);border:1px solid rgba(231,76,60,0.32);">${esc(tr3("地址无法识别", "位址無法辨識", "Address unrecognized", lang))}</span>`
+  const haStatusBadgeHtml = !showHaStatusRow
+    ? ""
+    : haAddressUnrecognized
+      ? renderStatusPill("data-ha-connection-status", "invalid_address", esc(tr3("地址无法识别", "位址無法辨識", "Address unrecognized", lang)), "#e74c3c", "rgba(231,76,60,0.14)", "rgba(231,76,60,0.32)")
       : haPhase === "stop_timeout"
-        ? `<span class="cc-inline-pill" data-ha-connection-status="stop_timeout" style="font-size:11px;padding:2px 7px;color:#e67e22;background:rgba(230,126,34,0.16);border:1px solid rgba(230,126,34,0.36);">${esc(tr3("还在停止 · 重试", "還在停止 · 重試", "Still stopping · Retry", lang))}</span>`
+        ? renderStatusPill("data-ha-connection-status", "stop_timeout", esc(tr3("还在停止 · 重试", "還在停止 · 重試", "Still stopping · Retry", lang)), "#e67e22", "rgba(230,126,34,0.16)", "rgba(230,126,34,0.36)")
         : haPhase === "stopping"
-          ? `<span class="cc-inline-pill" data-ha-connection-status="stopping" style="font-size:11px;padding:2px 7px;color:#e67e22;background:rgba(230,126,34,0.14);border:1px solid rgba(230,126,34,0.32);">${esc(tr3("正在停止", "正在停止", "Stopping", lang))}</span>`
+          ? renderStatusPill("data-ha-connection-status", "stopping", esc(tr3("正在停止", "正在停止", "Stopping", lang)), "#e67e22", "rgba(230,126,34,0.14)", "rgba(230,126,34,0.32)")
           : !haEnabled || haPhase === "disabled"
-            ? `<span class="cc-inline-pill" data-ha-connection-status="disabled" style="font-size:11px;padding:2px 7px;color:#8a8f98;background:rgba(128,128,128,0.16);border:1px solid rgba(128,128,128,0.28);">${esc(tr3("已停用", "已停用", "Turned Off", lang))}</span>`
-            : `<span class="cc-inline-pill" data-ha-connection-status="enabled" style="font-size:11px;padding:2px 7px;color:#2ecc71;background:rgba(46,204,113,0.12);border:1px solid rgba(46,204,113,0.28);">${esc(tr3("状态正常", "狀態正常", "Active", lang))}</span>`
-    : "";
+            ? renderStatusPill("data-ha-connection-status", "disabled", esc(tr3("已停用", "已停用", "Turned Off", lang)), "#8a8f98", "rgba(128,128,128,0.16)", "rgba(128,128,128,0.28)")
+            : renderStatusPill("data-ha-connection-status", "enabled", esc(tr3("状态正常", "狀態正常", "Active", lang)), "#2ecc71", "rgba(46,204,113,0.12)", "rgba(46,204,113,0.28)");
   const haDisableErrHtml = haDisableErr
     ? `<p class="cc-field-hint" data-ha-disable-error style="margin:6px 0 0;width:100%;color:#e74c3c;">${esc(haDisableErr)}</p>`
     : "";

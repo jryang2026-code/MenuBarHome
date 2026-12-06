@@ -65,38 +65,8 @@ public struct DeviceLabels: Decodable, Equatable, Sendable {
     }
 
     /// Bytes of the bundled document, so a test can prove it matches `Shared/deviceLabels.json`.
-    /// Resolved through runtime bundle paths only: a compile-time source-location fallback would
-    /// write the build machine's checkout into the release binary, which `scripts/build_app.sh`
-    /// rejects (#275).
     static func bundledData() -> Data? {
-        var urls: [URL] = []
-        #if !os(macOS)
-        if let url = Bundle.module.url(forResource: "deviceLabels", withExtension: "json", subdirectory: "Resources") {
-            urls.append(url)
-        }
-        if let url = Bundle.module.url(forResource: "deviceLabels", withExtension: "json") {
-            urls.append(url)
-        }
-        if let root = Bundle.module.resourceURL {
-            urls.append(root.appendingPathComponent("Resources/deviceLabels.json"))
-            urls.append(root.appendingPathComponent("deviceLabels.json"))
-        }
-        #endif
-        for base in L10n.translationSearchBases {
-            urls.append(base.appendingPathComponent("Resources/deviceLabels.json"))
-            urls.append(base.appendingPathComponent("deviceLabels.json"))
-            for name in L10n.resourceDirectoryNames(in: base) {
-                let bundle = base.appendingPathComponent(name)
-                urls.append(bundle.appendingPathComponent("Resources/deviceLabels.json"))
-                urls.append(bundle.appendingPathComponent("Contents/Resources/Resources/deviceLabels.json"))
-                urls.append(bundle.appendingPathComponent("Contents/Resources/deviceLabels.json"))
-                urls.append(bundle.appendingPathComponent("deviceLabels.json"))
-            }
-        }
-        for url in urls {
-            if let data = try? Data(contentsOf: url), !data.isEmpty { return data }
-        }
-        return nil
+        BundledResourceData.load(named: "deviceLabels")
     }
 }
 

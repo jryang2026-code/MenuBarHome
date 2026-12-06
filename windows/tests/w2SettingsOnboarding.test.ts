@@ -3,10 +3,33 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
 
-import { closeTestWindow, element, installCssEscape, mountTestWindow } from "./uiHarness.js";
+import {
+  clickElement as click,
+  closeTestWindow,
+  element,
+  field,
+  installCssEscape,
+  mountTestWindow,
+  startDemoApp,
+  suppressDailyUpdateCheck,
+  toggleCheckbox as toggle,
+  typeIntoField as type,
+  waitForCondition as waitFor,
+} from "./uiHarness.js";
+import {
+  makeCameraDevice,
+  makeCoverDevice,
+  makeDevice,
+  makeFacetControl,
+  makeGenericDevice,
+  makeLightDevice,
+  makePlugDevice,
+  makeSensorDevice,
+  makeSpeakerDevice,
+  makeTvDevice,
+} from "./helpers/fixtures.js";
 import { assertMissing } from "./dom.js";
 import { setLanguage } from "../src/core/i18n.js";
-import type { SmartDevice } from "../src/core/models.js";
 import {
   miSessionFingerprint,
   miSessionRejectedStorageKey,
@@ -19,55 +42,11 @@ import { hasPendingMiVaultDeletion } from "../src/ui/speechGuard.js";
 
 let dom: Window;
 
-function field(selector: string): HTMLInputElement {
-  return element<HTMLInputElement>(selector);
-}
-
-async function click(selector: string): Promise<void> {
-  element(selector).click();
-  await setImmediate();
-}
-
-function type(selector: string, value: string): void {
-  const input = field(selector);
-  input.value = value;
-  input.dispatchEvent(new window.Event("input", { bubbles: true }));
-}
-
-function toggle(selector: string, checked: boolean): void {
-  const input = field(selector);
-  input.checked = checked;
-  input.dispatchEvent(new window.Event("change", { bubbles: true }));
-}
-
-async function waitFor(ready: () => boolean, message: string): Promise<void> {
-  const deadline = performance.now() + 2000;
-  while (!ready()) {
-    if (performance.now() >= deadline) assert.fail(message);
-    await setImmediate();
-  }
-}
-
-function startDemoApp(extraSettings: Record<string, unknown> = {}): MenuMijiaWindowsApp {
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      connectionMode: "demo",
-      hasCompletedOnboarding: true,
-      ...extraSettings,
-    }),
-  );
-  return new MenuMijiaWindowsApp(element("#app"));
-}
-
 beforeEach(() => {
   dom = mountTestWindow();
   installCssEscape();
   setLanguage("zh-Hans");
-  localStorage.setItem(
-    "menumijia.windows.update.v1",
-    JSON.stringify({ lastCheckedAtMs: Date.now(), release: null }),
-  );
+  suppressDailyUpdateCheck();
 });
 
 afterEach(async () => {
@@ -124,25 +103,14 @@ describe("Wave 2 · A16 Multi-Step Onboarding Guide", () => {
 
     await click('[data-onboarding-mode="homeAssistant"]');
     app.devices = [
-      {
+      makeLightDevice({
         id: "light.old_home",
         name: "旧家台灯",
         roomId: "study",
         roomName: "书房",
         model: "ha.light",
-        isOnline: true,
-        kind: {
-          kind: "light",
-          entityId: "light.old_home",
-          isOn: true,
-          brightnessPercent: 80,
-          colorTempKelvin: 4000,
-          minKelvin: 2700,
-          maxKelvin: 6500,
-          currentEffect: null,
-          availableEffects: [],
-        },
-      },
+        entityId: "light.old_home",
+      }),
     ];
     app.refreshHADevices = async () => {};
     type("#onboarding-ha-url", "192.168.1.50:8123");
@@ -454,84 +422,41 @@ describe("Wave 2 · Settings All Off Checklist Safety", () => {
         "plug.router": true,
       },
     });
-    const garageDoor: SmartDevice = {
+    const livingLight = () =>
+      makeLightDevice({ id: "light.living", name: "客厅灯", roomId: "living", roomName: "客厅", entityId: "light.living" });
+    const routerPlug = () =>
+      makePlugDevice({
+        id: "plug.router",
+        name: "路由器插座",
+        roomId: "living",
+        roomName: "客厅",
+        model: "cuco.plug.v3",
+        switchEntityId: "switch.router",
+        isOn: true,
+        powerWatts: 12,
+      });
+    const garageDoor = makeCoverDevice({
       id: "cover.garage_door",
       name: "车库门",
       roomId: "garage",
       roomName: "车库",
       model: "fixture.garage",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: "cover.garage_door",
-        subtype: "garage-door",
-        positionPercent: 100,
-        positionWritable: true,
-        openDescription: "Open",
-        closeDescription: "Close",
-        pauseDescription: "Pause",
-        batteryPercent: null,
-        faultText: null,
-        motion: "stopped",
-      },
-    };
-    const curtain: SmartDevice = {
+      entityId: "cover.garage_door",
+      subtype: "garage-door",
+      positionPercent: 100,
+      batteryPercent: null,
+    });
+    const curtain = makeCoverDevice({
       id: "cover.curtain",
       name: "客厅窗帘",
       roomId: "living",
       roomName: "客厅",
       model: "fixture.curtain",
-      isOnline: true,
-      kind: {
-        kind: "cover",
-        entityId: "cover.curtain",
-        subtype: "curtain",
-        positionPercent: 60,
-        positionWritable: true,
-        openDescription: "Open",
-        closeDescription: "Close",
-        pauseDescription: "Pause",
-        batteryPercent: null,
-        faultText: null,
-        motion: "stopped",
-      },
-    };
-    const light: SmartDevice = {
-      id: "light.living",
-      name: "客厅灯",
-      roomId: "living",
-      roomName: "客厅",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.living",
-        isOn: true,
-        brightnessPercent: 80,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-    const plug: SmartDevice = {
-      id: "plug.router",
-      name: "路由器插座",
-      roomId: "living",
-      roomName: "客厅",
-      model: "cuco.plug.v3",
-      isOnline: true,
-      kind: {
-        kind: "plug",
-        switchEntityId: "switch.router",
-        isOn: true,
-        powerWatts: 12,
-        childLockEntityId: null,
-        isChildLocked: false,
-      },
-    };
-    app.devices = [garageDoor, curtain, light, plug];
+      entityId: "cover.curtain",
+      positionPercent: 60,
+      batteryPercent: null,
+    });
+    app.devices = [garageDoor, curtain, livingLight(), routerPlug()];
     app.render();
 
     await click("#btn-settings");
@@ -552,82 +477,45 @@ describe("Wave 2 · Settings All Off Checklist Safety", () => {
         "plug.router": true,
       },
     });
-    const haCamera: SmartDevice = {
+    const haCamera = makeCameraDevice({
       id: "camera.living",
       name: "客厅摄像头",
       roomId: "living",
       roomName: "客厅",
       model: "chuangmi.camera.81ac1",
-      isOnline: true,
-      kind: {
-        kind: "camera",
-        entityId: "switch.camera_living_power",
-        isOn: true,
-        nightShot: null,
-        availableNightShots: [],
-        motionDetectionEntityId: null,
-        isMotionDetectionOn: null,
-        streamEntityId: "camera.living",
-        snapshotPath: "/api/camera_proxy/camera.living",
-        supportsLiveView: true,
-        powerWritable: true,
-      },
-    };
-    const miCamera: SmartDevice = {
+      entityId: "switch.camera_living_power",
+      streamEntityId: "camera.living",
+      snapshotPath: "/api/camera_proxy/camera.living",
+      supportsLiveView: true,
+    });
+    const miCamera = makeCameraDevice({
       id: "mi_cam_entry",
       name: "玄关摄像头",
       roomId: "living",
       roomName: "客厅",
       model: "chuangmi.camera.069a01",
-      isOnline: true,
-      kind: {
-        kind: "camera",
-        entityId: "miot:mi_cam_entry:2",
-        isOn: true,
-        nightShot: null,
-        availableNightShots: [],
-        motionDetectionEntityId: null,
-        isMotionDetectionOn: null,
-        streamEntityId: null,
-        supportsLiveView: false,
-        powerWritable: true,
-      },
-    };
-    const light: SmartDevice = {
+      entityId: "miot:mi_cam_entry:2",
+      streamEntityId: null,
+      snapshotPath: undefined,
+      supportsLiveView: false,
+    });
+    const light = makeLightDevice({
       id: "light.living",
       name: "客厅灯",
       roomId: "living",
       roomName: "客厅",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.living",
-        isOn: true,
-        brightnessPercent: 80,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-    const plug: SmartDevice = {
+      entityId: "light.living",
+    });
+    const plug = makePlugDevice({
       id: "plug.router",
       name: "路由器插座",
       roomId: "living",
       roomName: "客厅",
       model: "cuco.plug.v3",
-      isOnline: true,
-      kind: {
-        kind: "plug",
-        switchEntityId: "switch.router",
-        isOn: true,
-        powerWatts: 12,
-        childLockEntityId: null,
-        isChildLocked: false,
-      },
-    };
+      switchEntityId: "switch.router",
+      isOn: true,
+      powerWatts: 12,
+    });
     app.devices = [haCamera, miCamera, light, plug];
     app.render();
 
@@ -651,96 +539,61 @@ describe("Wave 2 · Settings All Off Checklist Safety", () => {
         "plug.router": true,
       },
     });
-    const tv: SmartDevice = {
+    const tv = makeTvDevice({
       id: "tv.living",
       name: "客厅电视",
       roomId: "living",
       roomName: "客厅",
-      model: "xiaomi.tv.tv1",
-      isOnline: true,
-      kind: {
-        kind: "tv",
-        mediaEntityId: "miot:tv_living:2",
-        state: "playing",
-        volumePercent: 30,
-        volumeWritable: true,
-        isMuted: false,
-        muteSwitchEntityId: null,
-        currentSource: null,
-        availableSources: [],
-        turnOnButtonId: null,
-        powerWritable: true,
-      },
-    };
-    const speaker: SmartDevice = {
+      mediaEntityId: "miot:tv_living:2",
+      state: "playing",
+      volumePercent: 30,
+      volumeWritable: true,
+      powerWritable: true,
+    });
+    const speaker = makeSpeakerDevice({
       id: "speaker.living",
       name: "小爱音箱",
       roomId: "living",
       roomName: "客厅",
       model: "xiaomi.wifispeaker.lx06",
-      isOnline: true,
-      kind: {
-        kind: "speaker",
-        mediaEntityId: "miot:spk:2",
-        state: "playing",
-        volumePercent: 40,
-        volumeWritable: true,
-        isMuted: false,
-        muteSwitchEntityId: null,
-        sleepModeEntityId: null,
-        isSleepMode: false,
-      },
-    };
-    const generic: SmartDevice = {
+      mediaEntityId: "miot:spk:2",
+      state: "playing",
+      volumePercent: 40,
+    });
+    const generic = makeGenericDevice({
       id: "generic.tank",
       name: "鱼缸",
       roomId: "living",
       roomName: "客厅",
       model: "hfjh.fishbowl.v2",
-      isOnline: true,
-      kind: {
-        kind: "generic",
-        deviceType: "fish-tank",
-        typeTitle: "鱼缸",
-        isOn: true,
-        powerControl: {
-          id: "2.1",
-          serviceName: "fish-tank",
-          name: "on",
-          title: null,
-          kind: "toggle",
-          unit: null,
-          scale: null,
-          value: true,
-          options: [],
-          range: null,
-          isWritable: true,
-          writesByDefault: true,
-          isHighValue: true,
-          target: { kind: "property", entityId: "miot:tank:2", piid: 1 },
-        },
-        readouts: ["开"],
-        isReadOnly: false,
-        symbolName: "power",
-      },
-    };
-    const sensor: SmartDevice = {
+      deviceType: "fish-tank",
+      typeTitle: "鱼缸",
+      isOn: true,
+      powerControl: makeFacetControl({
+        id: "2.1",
+        serviceName: "fish-tank",
+        name: "on",
+        title: null,
+        kind: "toggle",
+        value: true,
+        target: { kind: "property", entityId: "miot:tank:2", piid: 1 },
+      }),
+      readouts: ["开"],
+      isReadOnly: false,
+      symbolName: "power",
+    });
+    const sensor = makeSensorDevice({
       id: "sensor.temp",
       name: "温湿度计",
       roomId: "living",
       roomName: "客厅",
-      model: "miaomiaoce.sensor_ht.t2",
-      isOnline: true,
-      kind: { kind: "sensor", temperature: 24, humidity: 50, battery: 90 },
-    };
-    const fridge: SmartDevice = {
-      id: "fridge.kitchen",
-      name: "冰箱",
-      roomId: "living",
-      roomName: "客厅",
-      model: "viomi.fridge.u2",
-      isOnline: true,
-      kind: {
+      temperature: 24,
+      humidity: 50,
+      battery: 90,
+    });
+    const fridge = makeDevice(
+      "fridge.kitchen",
+      {
         kind: "fridge",
         modeEntityId: "miot:fridge:2",
         currentMode: "Smart",
@@ -752,62 +605,36 @@ describe("Wave 2 · Settings All Off Checklist Safety", () => {
         freezerTargetTemp: -18,
         freezerTargetEntityId: "miot:fridge:4",
       },
-    };
-    const readOnlyLight: SmartDevice = {
+      { name: "冰箱", roomId: "living", roomName: "客厅", model: "viomi.fridge.u2" },
+    );
+    const readOnlyLight = makeLightDevice({
       id: "light.readonly",
       name: "只读灯",
       roomId: "living",
       roomName: "客厅",
       model: "yeelink.light.ro",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "miot:ro:2",
-        isOn: true,
-        brightnessPercent: 50,
-        colorTempKelvin: null,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-        powerWritable: false,
-      },
-    };
-    const light: SmartDevice = {
+      entityId: "miot:ro:2",
+      brightnessPercent: 50,
+      colorTempKelvin: null,
+      powerWritable: false,
+    });
+    const light = makeLightDevice({
       id: "light.living",
       name: "客厅灯",
       roomId: "living",
       roomName: "客厅",
-      model: "yeelink.light.lamp4",
-      isOnline: true,
-      kind: {
-        kind: "light",
-        entityId: "light.living",
-        isOn: true,
-        brightnessPercent: 80,
-        colorTempKelvin: 4000,
-        minKelvin: 2700,
-        maxKelvin: 6500,
-        currentEffect: null,
-        availableEffects: [],
-      },
-    };
-    const plug: SmartDevice = {
+      entityId: "light.living",
+    });
+    const plug = makePlugDevice({
       id: "plug.router",
       name: "路由器插座",
       roomId: "living",
       roomName: "客厅",
       model: "cuco.plug.v3",
-      isOnline: true,
-      kind: {
-        kind: "plug",
-        switchEntityId: "switch.router",
-        isOn: true,
-        powerWatts: 12,
-        childLockEntityId: null,
-        isChildLocked: false,
-      },
-    };
+      switchEntityId: "switch.router",
+      isOn: true,
+      powerWatts: 12,
+    });
     app.devices = [tv, speaker, generic, sensor, fridge, readOnlyLight, light, plug];
     app.render();
 

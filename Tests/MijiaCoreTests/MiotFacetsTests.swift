@@ -202,11 +202,11 @@ struct MiotFacetsTests {
         }
     }
 
-    @Test("The bundled rules are the Windows rules")
-    func bundledProfilesMatchWindows() throws {
+    @Test("Bundled deviceProfiles.json matches Shared/deviceProfiles.json byte for byte")
+    func bundledProfilesMatchShared() throws {
         let bundled = try #require(DeviceProfiles.bundledData())
-        let windows = try Data(contentsOf: repoFile("windows/src/core/miCloud/deviceProfiles.json"))
-        #expect(bundled == windows)
+        let shared = try Data(contentsOf: repoFile("Shared/deviceProfiles.json"))
+        #expect(bundled == shared)
     }
 
     private func loadFixture() throws -> Fixture {
