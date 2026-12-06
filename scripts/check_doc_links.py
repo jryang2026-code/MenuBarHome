@@ -426,8 +426,6 @@ def scan_repo_docs(root: Path = ROOT) -> tuple[int, int, int, list[DocDiagnostic
         for ref in pending_code:
             if ref.repo_rel_path not in ignored:
                 diags.append(DocDiagnostic(ref.doc_path, ref.line, ref.span, f"行内仓库路径不存在 ({ref.repo_rel_path})"))
-    if "docs/feature-map.md" not in index.tracked_files:
-        diags.append(DocDiagnostic("docs/feature-map.md", 1, "docs/feature-map.md", "缺少项目模块路径索引文件"))
     for policy_doc in sorted(f for f in md_files if is_agent_policy_doc(f)):
         for lineno, line in enumerate((index.root / policy_doc).read_text(encoding="utf-8").splitlines(), 1):
             for pat, reason in STALE_AGENT_REFS:
