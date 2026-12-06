@@ -27,10 +27,10 @@
 
 ## 旧实现与现存入口
 
-1.5.0 分三次移除外设与事件功能、P2P 与进程桥、打包和 CI。现在 macOS 的 HA 路径为 `CameraHLSLoopbackRelay` → 系统播放器，并有 MJPEG/抓拍回退。Windows 的 HA 路径为 `ha_camera_proxy.rs` → 面板内 MJPEG/抓拍。米家卡保留电源（开关均需二次确认，排除在全关外）、夜视及移动侦测。双源同设备时，能看实况的 HA 卡仍须保有既有优先级。 [1.5.0 更新日志][changelog] · [瘦身定稿][slim] · [#601][pr601] · [#605][pr605] · [#608][pr608] · [ADR-0008][adr8] · [当前 macOS][mac-relay] · [当前 Windows][win-relay]
+1.5.0 分三次移除外设与事件功能、P2P 与进程桥、打包和 CI。现在 macOS 的 HA 路径为 `CameraHLSLoopbackRelay` → 系统播放器，并有 MJPEG/抓拍回退。Windows 的 HA 路径为 `ha_camera_proxy.rs` → 面板内 MJPEG/抓拍。米家卡保留电源（开关均需二次确认，排除在全关外）、夜视及移动侦测。双源同设备时，能看实况的 HA 卡仍须保有既有优先级。 [1.5.0 更新日志][changelog] · [#601][pr601] · [#605][pr605] · [#608][pr608] · [ADR-0008][adr8] · [当前 macOS][mac-relay] · [当前 Windows][win-relay]
 
 - 历史 macOS `MiCloudProvider.resolveCameraStream` 先按规格试 HLS 空入参和 `[1]`，再可选调用 MIoT `stop-stream` / `start-p2p-stream`，从设备清单或 `legacyDeviceList` 找 `localip`，向同账号同地区取 MISS 凭据。桥接把凭据序列化进本机 `xiaomi://` 注册源，以回环 UDP 中继对接摄像机；支持局域网电池机通过室内网关 DID/IP 和 `subdid` 选择子机。主画面取 `/api/stream.mp4`，拆 fMP4 的采样后送 `AVSampleBufferDisplayLayer`；还注册了 FFmpeg 转 MJPEG 的兼容源。 [旧 Provider][old-provider] · [旧云客户端][old-cloud] · [旧桥][old-bridge] · [旧播放器][old-player]
-- 历史 Windows `cameraLive.ts` 负责云动作与实况生命周期，`camera.rs` 注册媒体源、维护 UDP 中继和 Windows Job Object。局部链路使用 HLS 地址，但 WebView2 的像素路径是经本地桥转 MJPEG，再读 `go2rtc_jpeg_frame` 的 JPEG 帧；远端 HLS 也走转接。旧版对单会话摄像机的快速重开曾用隐藏保活缓解。新版应测试释放协议与代次，不把保活当作开窗的前置条件。 [旧 Windows UI][old-win-ui] · [旧 Windows 桥][old-win] · [旧 Job Object][old-job] · [首帧历史记录][prior]
+- 历史 Windows `cameraLive.ts` 负责云动作与实况生命周期，`camera.rs` 注册媒体源、维护 UDP 中继和 Windows Job Object。局部链路使用 HLS 地址，但 WebView2 的像素路径是经本地桥转 MJPEG，再读 `go2rtc_jpeg_frame` 的 JPEG 帧；远端 HLS 也走转接。旧版对单会话摄像机的快速重开曾用隐藏保活缓解。新版应测试释放协议与代次，不把保活当作开窗的前置条件。 [旧 Windows UI][old-win-ui] · [旧 Windows 桥][old-win] · [旧 Job Object][old-job]（历史首帧调研见 #97）
 
 ## 原生 P2P 可复用到哪一层
 
@@ -45,12 +45,12 @@
 
 - **TUTK 需要单独的传输。** MISS/TUTK 用 `miss_get_vendor` 获得的 UID，再跑 MISS 鉴权；legacy 会走 `/app/device/devicepass`，带 DID、`toSignAppData`，取 UID 和密码或设备公钥与签名。不同固件的 TUTK 会话版本和旧鉴权不同；上游还包含私有 DTLS 密码套件 `0xCCAC`（ChaCha20-Poly1305）与 ENR 派生 PSK，代码也有型号特判。移植量和联调风险显著高于 CS2。 [云信令][go-cloud] · [TUTK 拨号][tutk] · [旧鉴权][legacy] · [DTLS 套件][tutk-dtls] · [PSK 派生][tutk-psk]
 - **室内网关与公网中继是两条路径。** 电池机 `mxiang.camera.mwc11` 经同 LAN 的 `mxiang.camera.mwc10` 实测为 CS2/TCP、HEVC、PCMA，唤醒可能多等几秒。go2rtc 文档对米家路径仅承诺 LAN。底层 TUTK 有显式远端地址分支（端口 10001），按 UID 向服务器查询再转向返回的对端，尚无证据表明它提供当前米家账号可用的通用媒体中继。保留同 LAN 能力声明，公网中继需要可授权接口、目标归属和跨网真机证据。 [电池机说明][go-readme] · [电池机真机报告][battery] · [TUTK 远端分支][tutk-remote]
-- **按证据选机型。** 首批两个 TCP 机型的 HEVC 有上游记录；第二批可以验证 `isa.camera.hlc6` 的 CS2/UDP，及 `xiaomi.camera.c01a01`、`chuangmi.camera.039a04` / `039c04`、`chuangmi.camera.061a03` 的实际传输与编解码。小米智能摄像机 3 Pro 云台版 `chuangmi.camera.061a01` 与 3 云台版 `069a01` 是不同设备，前者有失败报告。C302/CW302 的 `xiaomi.camera.c302n` 分别有「欧洲机遇到 MTP」和「固件 5.3.2_0016 的 LAN CS2/TCP 可播」报告；型号名与云端 CS2 枚举都不足以判定成功。 [机型与固件][go-devices] · [早期机型核对][ptz] · [3 Pro 失败报告][3pro] · [C302 MTP][mtp-case] · [C302 TCP][tcp-case]
+- **按证据选机型。** 首批两个 TCP 机型的 HEVC 有上游记录；第二批可以验证 `isa.camera.hlc6` 的 CS2/UDP，及 `xiaomi.camera.c01a01`、`chuangmi.camera.039a04` / `039c04`、`chuangmi.camera.061a03` 的实际传输与编解码。小米智能摄像机 3 Pro 云台版 `chuangmi.camera.061a01` 与 3 云台版 `069a01` 是不同设备，前者有失败报告。C302/CW302 的 `xiaomi.camera.c302n` 分别有「欧洲机遇到 MTP」和「固件 5.3.2_0016 的 LAN CS2/TCP 可播」报告；型号名与云端 CS2 枚举都不足以判定成功。 [机型与固件][go-devices] · [3 Pro 失败报告][3pro] · [C302 MTP][mtp-case] · [C302 TCP][tcp-case]（含早期 PTZ 机型核对）
 - **许可。** go2rtc 主仓库采用 MIT；若移植实现细节，保留版权和许可声明，审查另行引入的依赖。参考其公开实现或使用库都需要复核版本和使用的代码范围。小米官方集成及 Miloco 的源码可供研究，二者许可均限定对应项目的个人非商业用途，条款明确未授权用于开发其他软件。 [go2rtc MIT][go-license] · [HA 集成许可][ha-license] · [Miloco 许可][miloco-license]
 
 ## 云端投屏动作与可播性
 
-早期 #97 从 1,410 条 camera/cateye/video-doorbell 实例抽取 60 条，Google Home 和 Alexa 服务各命中 10 条（17%）。这是**服务声明**的旧样本比例。本轮从官方清单定向选了 13 个型号，对每个选择最高 `version`、同版本优先 `released` 的实例，取其中实际动作。10 个实例含至少一个投屏服务，8 个同时声明 HLS 与 RTSP 动作；该组刻意包含历史例子和 MVP 候选，用于验证差异。 [#97 抽样与规格][prior] · [官方实例清单][miot-index]
+早期 #97 从 1,410 条 camera/cateye/video-doorbell 实例抽取 60 条，Google Home 和 Alexa 服务各命中 10 条（17%）。这是**服务声明**的旧样本比例。本轮从官方清单定向选了 13 个型号，对每个选择最高 `version`、同版本优先 `released` 的实例，取其中实际动作。10 个实例含至少一个投屏服务，8 个同时声明 HLS 与 RTSP 动作；该组刻意包含历史例子和 MVP 候选，用于验证差异。（历史 #97 抽样与规格）· [官方实例清单][miot-index]
 
 | 规格抽查（型号与实例版本） | 返回值与验证状态 |
 | --- | --- |
@@ -121,9 +121,6 @@
 [adr21]: ../../adr/0021-lan-first-hybrid-miio.md
 [adr24]: ../../adr/0024-out-of-process-adapter-protocol.md
 [agents]: ../../../AGENTS.md
-[slim]: ../2026-11-29-slim-down/02-final-plan.md
-[prior]: ../issue-97-camera-support.md
-[ptz]: ../camera-ptz-compatibility.md
 [platform]: ../../platform-matrix.zh-CN.md
 [changelog]: ../../../CHANGELOG.md
 [package]: ../../../Package.swift
