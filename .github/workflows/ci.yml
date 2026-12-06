@@ -114,6 +114,8 @@ jobs:
       - name: Install ripgrep
         run: bash scripts/install_ripgrep.sh
       - name: Secret, coding-standard, capability-matrix, and script checks
+        env:
+          CHANGELOG_IMMUTABLE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ "${{ needs.changes.outputs.scripts }}" = "true" ]; then
             bash scripts/check.sh --lint-only --script-tests
