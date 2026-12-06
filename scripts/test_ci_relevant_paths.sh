@@ -47,6 +47,10 @@ expect_true_keys "Windows frontend source sets code and windows only" \
     "windows/src/ui/onboardingGuide.ts\n" \
     code windows
 
+expect_true_keys "Windows test-only edit still sets code and windows (triggers tsc --noEmit + npm test)" \
+    "windows/tests/heatersOffQuickAction.test.ts\n" \
+    code windows
+
 expect_true_keys "website source sets code and website only" \
     "website/src/components/hero/HeroSection.tsx\nwebsite/vite.config.ts\n" \
     code website

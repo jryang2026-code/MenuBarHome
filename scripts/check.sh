@@ -202,6 +202,67 @@ check_snapshot_png_cap() {
     return 0
 }
 
+CLASSIC_OFF_GRID_PATTERN='(spacing:[[:space:]]*-?(1|2|3|5|6|7|9|10|11|13|14|15)|\.padding\([^)]*[^A-Za-z0-9_.](1|2|3|5|6|7|9|10|11|13|14|15))([^A-Za-z0-9_.]|$)'
+CLASSIC_DIVIDER_PATTERN='(^|[^A-Za-z0-9_])Divider\('
+
+count_classic_off_grid_spacing() {
+    local target="${1:-Sources/MenuBarMijiaApp/Classic}"
+    [ -e "$target" ] || {
+        printf '0\n'
+        return 0
+    }
+    local raw=""
+    raw="$(search_matches "$CLASSIC_OFF_GRID_PATTERN" "$target" || true)"
+    if [ -z "$raw" ]; then
+        printf '0\n'
+        return 0
+    fi
+    printf '%s\n' "$raw" \
+        | sed -E 's|^([^:]+:)?[0-9]+:||; s|//.*||' \
+        | grep -Ec "$CLASSIC_OFF_GRID_PATTERN" || true
+}
+
+check_classic_off_grid_spacing_ratchet() {
+    local target="${1:-Sources/MenuBarMijiaApp/Classic}"
+    local budget="${2:-77}"
+    local actual
+    actual="$(count_classic_off_grid_spacing "$target")"
+    if [ "$actual" -gt "$budget" ]; then
+        echo "❌ Classic/ 中非 4pt 栅格的 spacing/padding 字面量已增至 ${actual}（基线预算 ${budget}，只减不增）；请改用 ClassicDesign.Space 或 4pt 整数倍！" >&2
+        return 1
+    fi
+    return 0
+}
+
+count_classic_dividers() {
+    local target="${1:-Sources/MenuBarMijiaApp/Classic}"
+    [ -e "$target" ] || {
+        printf '0\n'
+        return 0
+    }
+    local raw=""
+    raw="$(search_matches "$CLASSIC_DIVIDER_PATTERN" "$target" || true)"
+    if [ -z "$raw" ]; then
+        printf '0\n'
+        return 0
+    fi
+    printf '%s\n' "$raw" \
+        | sed -E 's|^([^:]+:)?[0-9]+:||; s|//.*||' \
+        | grep -Ec "$CLASSIC_DIVIDER_PATTERN" || true
+}
+
+check_classic_divider_ratchet() {
+    local target="${1:-Sources/MenuBarMijiaApp/Classic}"
+    local budget="${2:-9}"
+    local actual
+    actual="$(count_classic_dividers "$target")"
+    if [ "$actual" -gt "$budget" ]; then
+        echo "❌ Classic/ 中 Divider() 调用数已增至 ${actual}（基线预算 ${budget}，只减不增）；卡片内请用留白与层级区分，避免新增分割线！" >&2
+        return 1
+    fi
+    return 0
+}
+
 check_contract_rfc1918_ips() {
     local target="${1:-Tests/Fixtures/contracts}"
     [ -e "$target" ] || return 1
@@ -341,6 +402,8 @@ fi
 
 check_test_task_sleep_ratchet Tests 124
 check_snapshot_png_cap Tests/MenuBarMijiaAppTests/__Snapshots__ 20
+check_classic_off_grid_spacing_ratchet Sources/MenuBarMijiaApp/Classic 77
+check_classic_divider_ratchet Sources/MenuBarMijiaApp/Classic 9
 
 if check_contract_rfc1918_ips Tests/Fixtures/contracts; then
     echo "❌ Tests/Fixtures/contracts 严禁包含 RFC1918 私网地址（192.168.* / 172.16-31.*），请改用脱敏 TEST-NET 192.0.2.0/24 地址！"

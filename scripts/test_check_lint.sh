@@ -122,6 +122,43 @@ expect_fn 0 0 "Contract RFC1918 guard catches 192.168.x.x" check_contract_rfc191
 printf '{"ip": "172.20.0.5"}\n' > "$contract_dir/sample.json"
 expect_fn 1 0 "Contract RFC1918 guard catches 172.16-31.x.x" check_contract_rfc1918_ips "$contract_dir"
 
+# 7. Classic/ 4pt-grid spacing/padding ratchet
+classic_grid_dir="$workdir/classic_grid"
+mkdir -p "$classic_grid_dir"
+cat > "$classic_grid_dir/Sample.swift" <<'EOF'
+// HStack(spacing: 3) { .padding(.vertical, 2) }
+VStack(spacing: ClassicDesign.Space.s) { // old spacing: 6
+    HStack(spacing: 8) {
+        Text("ok")
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .padding(.leading, v2)
+    }
+    HStack(spacing: 2) {
+        Text("legacy")
+    }
+}
+EOF
+expect_fn 0 0 "Classic 4pt-grid ratchet ignores comments/4pt-grid/identifiers and passes at budget (rg)" check_classic_off_grid_spacing_ratchet "$classic_grid_dir" 1
+expect_fn 1 0 "Classic 4pt-grid ratchet passes at budget (grep fallback)" check_classic_off_grid_spacing_ratchet "$classic_grid_dir" 1
+printf 'Text("extra").padding(.leading, 10)\n' >> "$classic_grid_dir/Sample.swift"
+expect_fn 0 1 "Classic 4pt-grid ratchet fails above budget on .padding(.leading, 10) (rg)" check_classic_off_grid_spacing_ratchet "$classic_grid_dir" 1
+expect_fn 1 1 "Classic 4pt-grid ratchet fails above budget on .padding(.leading, 10) (grep fallback)" check_classic_off_grid_spacing_ratchet "$classic_grid_dir" 1
+
+# 8. Classic/ Divider() ratchet
+classic_div_dir="$workdir/classic_div"
+mkdir -p "$classic_div_dir"
+cat > "$classic_div_dir/Sample.swift" <<'EOF'
+// Divider()
+CustomDivider() // Divider()
+Divider()
+EOF
+expect_fn 0 0 "Classic Divider ratchet ignores comments & CustomDivider and passes at budget (rg)" check_classic_divider_ratchet "$classic_div_dir" 1
+expect_fn 1 0 "Classic Divider ratchet passes at budget (grep fallback)" check_classic_divider_ratchet "$classic_div_dir" 1
+printf 'Divider().frame(height: 1)\n' >> "$classic_div_dir/Sample.swift"
+expect_fn 0 1 "Classic Divider ratchet fails above budget (rg)" check_classic_divider_ratchet "$classic_div_dir" 1
+expect_fn 1 1 "Classic Divider ratchet fails above budget (grep fallback)" check_classic_divider_ratchet "$classic_div_dir" 1
+
 if CHECK_SH_DISABLE_RG=1 bash "$ROOT_DIR/scripts/check.sh" --lint-only >"$workdir/lint.log" 2>&1; then
     printf 'PASS check.sh --lint-only passes on repo with CHECK_SH_DISABLE_RG=1\n'
 else
