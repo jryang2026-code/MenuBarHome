@@ -440,10 +440,10 @@ For users who want to verify the manifest rather than only the package hash, poi
 ### 5.1 Key parity and golden manifest
 
 ```bash
-bash scripts/check.sh --lint-only
+bash scripts/check.sh --lint-only --script-tests
 ```
 
-This checks the primary key is identical in `UpdateChecker.swift`, `sign_update.swift`, `updateChecker.ts`, and `main.rs`; that the overlap key is identical in both platform files and is valid 32-byte base64 distinct from the primary; and that `scripts/update_manifest.py self-test` passes.
+`--lint-only` checks that the primary key is identical in `UpdateChecker.swift`, `sign_update.swift`, `updateChecker.ts`, and `main.rs`, and that the overlap key is identical in both platform files and is valid 32-byte base64 distinct from the primary. Adding `--script-tests` (or running full `bash scripts/check.sh`) also runs `scripts/update_manifest.py self-test`.
 
 ### 5.2 Swift behavior
 
@@ -532,7 +532,7 @@ This change added multi-key trust, so the normal rotation above is executable wi
 | No forced update or minimum-secure-version field | A compromised key remains trusted by clients that never install the revocation release | Add a signed policy field with defined client behavior if a force-update requirement appears |
 | No telemetry or attestation of installed trust sets | The overlap window cannot be measured; the runbook uses time/release-count judgment | Optional privacy-preserving adoption metric, or accept the manual-install tail |
 | Clients before the multi-key release trust exactly one key | The first rotation still needs one manual install for clients older than the provisioning release | Document in release notes; unavoidable without a previously shipped second key |
-| Golden manifest hard-codes `key_id` | `scripts/update_manifest.py self-test` fails after a primary change until the fixture is re-keyed | Already enforced by `check.sh --lint-only`; update the fixture in the cutover PR |
+| Golden manifest hard-codes `key_id` | `scripts/update_manifest.py self-test` fails after a primary change until the fixture is re-keyed | Already enforced by `check.sh --lint-only --script-tests`; update the fixture in the cutover PR |
 | Windows frontend constant is not used for verification | No security impact; Rust is the enforcement point | Keep the copy for parity; `check.sh` already checks it |
 | Private key is stored as a file/Keychain item, not an HSM | Signing-machine compromise exposes the key | Move to a hardware-backed key or an offline signing machine policy if the project grows |
 

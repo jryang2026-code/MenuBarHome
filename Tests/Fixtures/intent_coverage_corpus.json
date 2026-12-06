@@ -2,11 +2,10 @@
   "_meta": {
     "title": "口令覆盖率基线语料（zh-CN）",
     "version": 1,
-    "purpose": "只跑不判：把每条中文口令送进 LocalIntentParser，记录 local / model / none 三种去向，用来给后续扩语料排优先级。不设期望值，不算失败。",
-    "inspiration": "句法类别参照 Home Assistant / OHF-Voice intents 仓库 zh-CN 语料的意图划分（HassTurnOn、HassTurnOff、HassLightSet、HassClimateSetTemperature、HassFanSetSpeed、HassSetPosition、HassGetState、timer、scene 及 skip words）。所有句子为本仓库自行编写，未复制上游语料内容。",
+    "purpose": "只跑不判：把每条中文口令送进 LocalIntentParser，记录 local / unmatched / none 三种去向，用来给后续扩语料排优先级。不设期望值，不算失败。",
+    "inspiration": "句法类别参照 Home Assistant / OHF-Voice intents 仓库 zh-CN 语料的意图划分（HassTurnOn、HassTurnOff、HassLightSet、HassClimateSetTemperature、HassFanSetSpeed、HassSetPosition、HassGetState、scene 及 skip words）。所有句子为本仓库自行编写，未复制上游语料内容。",
     "home": "固定四室虚构家庭：书房 / 客厅 / 主卧 / 卫生间 / 玄关，12 台设备 + 3 个场景。panelRoom 留空，保证每次复现结果一致。",
-    "recordedBaseline": "docs/research/2026-11-23-deep-dive/intent-coverage-baseline.md",
-    "howToRecord": "RECORD_INTENT_COVERAGE=1 swift test --filter IntentCoverageBaseline",
+    "howToRecord": "RECORD_INTENT_COVERAGE=1 swift test --filter IntentCoverageBaseline (writes markdown to system temp directory)",
     "categories": [
       "power_on",
       "power_off",

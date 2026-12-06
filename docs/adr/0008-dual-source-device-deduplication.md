@@ -19,7 +19,7 @@ ADR-0002 引入了 `HAWebSocketProvider` 与 `MiCloudProvider` 双后端，但�
    - **一级（硬件标识精确匹配）**：解析 HA 设备注册表 `HADeviceEntry` 的 `identifiers` 与 `connections`（及实体 `unique_id`），优先匹配官方 `xiaomi_home` 的 `<server>_<did>`、`xiaomi_miot` 的裸 `did`、以及归一化后的设备 `MAC` 地址。
    - **二级（同房同款唯一兜底）**：对未命中硬件标识的设备，若归一化后的同一房间（`RoomArea`）内两边各仅有唯一一台相同 `model`（或相同归一化名称）且相同 `DeviceKind` 类别的设备，自动归并为同一物理设备；同房间存在多台同款同名设备时不猜测合并。
 3. **整卡级择优胜出（不跨源拼合单卡控制流）**：
-   - 对匹配为同一物理设备的两份候选 `SmartDevice`，按 `Sources/MijiaCore/DeviceDeduplicator.swift:preferredCandidate`（L627-654）的顺序选出唯一胜出卡（或遵从用户在卡片右键菜单设定的单设备固定来源覆盖）：
+   - 对匹配为同一物理设备的两份候选 `SmartDevice`，按 `Sources/MijiaCore/DeviceDeduplicator.swift` 中 `preferredCandidate(homeAssistant:xiaomiCloud:)` 的顺序选出唯一胜出卡（或遵从用户在卡片右键菜单设定的单设备固定来源覆盖）：
      1. **在线优先**（`ha.isOnline != mi.isOnline`）：一边在线、一边离线（或整端未连接）时，直接选用在线方，实现在家走 HA、出门 HA 断连自动无缝回落米家云；
      2. **热水器专卡优先**（`.appliance` vs `.climate`，`#300`）：同一台热水器在一端合成出保留模式、故障与剩余时间的 `.appliance` 卡片，而另一端仅为通用 `.climate` 卡片时，优先选用 `.appliance` 卡片；
      3. **可播放实时画面摄像机优先**（`hasLiveView`，`#266`）：摄像机卡片一端具备可打开的实时画面（米家云端固定可通过本地 go2rtc 小米桥接播放，或 Home Assistant 具备非空 `streamEntityId` / `snapshotPath`）而另一端无流可用时，优先选用可播放实时画面的一方；
@@ -39,7 +39,7 @@ ADR-0002 引入了 `HAWebSocketProvider` 与 `MiCloudProvider` 双后端，但�
 
 ## 修订（2026-11）
 
-- `Sources/MijiaCore/DeviceDeduplicator.swift:preferredCandidate`（L627-654）在“在线优先”之后、“`capabilityScore` 评分”之前新增两项专项裁决：热水器 `.appliance` 卡片优先于通用 `.climate` 卡片（`#300`），以及具备可播放实时画面的摄像机（`hasLiveView`）优先于无流摄像机（`#266`）。
+- `Sources/MijiaCore/DeviceDeduplicator.swift` 中 `preferredCandidate(homeAssistant:xiaomiCloud:)` 在“在线优先”之后、“`capabilityScore` 评分”之前新增两项专项裁决：热水器 `.appliance` 卡片优先于通用 `.climate` 卡片（`#300`），以及具备可播放实时画面的摄像机（`hasLiveView`）优先于无流摄像机（`#266`）。
 - Windows 端已同步落地双源并行连接与整卡去重合并（`windows/src/core/dualSourceProvider.ts`），与 macOS 共享同一套配对与胜出语义。
 - **配对卡偏好合并（#24）**：第 4 条的“主键稳定”只覆盖了单侧历史（米家老用户后来接入 HA 时规范 ID 选择会偏向已有偏好的那侧）。当两侧都存过历史（先只用 HA、后只用米家、再双源并行）时，落选一侧的隐藏、收藏、别名、磁贴偏好会指向一个不再出现的 ID。现在合并结果会随快照报告 `preferenceAdoptions`（规范卡 ID → 落选源 ID），macOS `HomeStore` 与 Windows 端 layout 把孤儿侧偏好合并到规范卡上：隐藏优先保持隐藏，收藏取并集（排序槽位跟随孤儿侧），别名与磁贴仅在规范侧没有明确设置时拷贝；孤儿条目保留在磁盘上，回到单源模式仍然生效。每一对（规范 ID、孤儿 ID）只合并一次：macOS 在偏好写完之后才把已完成的对写成扁平字符串数组 `dual_source_adopted_preference_pairs_v1`（`规范 ID + U+001F + 孤儿 ID`，`stringArray(forKey:)` 原样读回，不依赖重启后的桥接转换；上一版写下的字典形态仍会读取并在下次合并时改写为扁平形态），Windows 把 `adoptedPreferencePairs` 与合并结果写进同一份 layout；之后用户在规范卡上的取消隐藏、取消收藏、清空别名、改回磁贴都算数，孤儿条目不会再把它们改回去。即使在写入记录之前崩溃，重启后的重跑也只是并集或“缺失才拷贝”，不会多出任何东西；若记录存在却无法解析，则不合并（把无法读取当成空表会重新覆盖用户已经清除的偏好）。
 - **回退磁滞（#25）**：第 3 条的“在线优先”原按任一来源断线的瞬时状态立即翻转胜出者，Wi-Fi 漫游、唤醒重连或 WebSocket 抖动会让配对卡来回切换并杀掉正在观看的直播。现在 `DualSourceHomeProvider` 对持有快照的来源以及 `MiAccountsProvider` 账号级瞬断（恢复前暂保断线前设备鲜活态，设置页与状态栏照常显示真实连接/账号状态）统一引入 `sourceFallbackGrace`（15 秒）磁滞窗口，并采用 `SuspendingClock` 与 `PollingContext.systemActive` 休眠冻结计时，避免跨系统睡眠导致唤醒瞬间误翻转；窗口耗尽仍断线才采用回退并明确停掉失效来源的流，由既有的失败/重试界面提供恢复。凭据失效（`sessionExpired`）、快照清空（`invalidateSnapshot`）与来源替换不受窗口保护，立即生效。纯函数合并器与 Windows 合并契约不变；Windows 协调器在单次拉取失败时仍整体丢弃该侧快照，等价磁滞需另行跟进。

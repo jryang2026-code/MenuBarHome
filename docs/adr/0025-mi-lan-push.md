@@ -21,4 +21,4 @@
 
 ## 依据
 
-`docs/research/2026-11-23-deep-dive/01-xiaomi-drivers.md` §1.6、§6，以及总结中的 Item #28。
+2026-11-23 小米生态驱动调研（`miIO.sub` 协议与推送订阅章节）。

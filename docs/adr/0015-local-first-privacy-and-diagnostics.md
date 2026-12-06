@@ -1,4 +1,4 @@
-# ADR-0015：不收集远端遥测，只提供本地脱敏诊断与崩溃摘要
+# ADR-0015：不收集远端遥测，只提供本机脱敏诊断
 
 日期：2026-11-07　状态：已接受（已修订；对应 #17，原 GitHub #183；关联 #45、ADR-0004、ADR-0012）
 
@@ -64,8 +64,7 @@ MenuBarMijia 处理的是住家设备清单、家庭房间、米家与 Home Assi
 ## 相关
 
 - #17（本 ADR 的来源，原 GitHub #183）、#45（复制诊断信息的结构脱敏）、ADR-0004（不保存 `passToken`）、ADR-0012（发布迁到 GitLab）。
-- `Sources/MijiaCore/UnsupportedDeviceCollector.swift`（`DiagnosticsReportBuilder`）、`Sources/MenuBarMijiaApp/AppDiagnosticsLog.swift`、`Sources/MenuBarMijiaApp/SettingsWindowView.swift`。
-- `Tests/MijiaCoreTests/UnsupportedDeviceCollectorDiagnosticsTests.swift`、`Tests/MenuBarMijiaAppTests/AppDiagnosticsLogTests.swift`。
+- `Sources/MijiaCore/DiagnosticsSummary.swift`、`windows/src/core/diagnosticsSummary.ts`、`Sources/MenuBarMijiaApp/SettingsWindowView.swift`（早期 `UnsupportedDeviceCollector` / `AppDiagnosticsLog` 及其单测已于 PR #610 移除）。
 
 ## 修订记录
 

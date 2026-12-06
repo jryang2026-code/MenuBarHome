@@ -1,7 +1,5 @@
 # 0001. 以 Home Assistant 为唯一事实源并采用本地设备合成投影
 
-状态：**已被 [ADR-0002](0002-xiaomi-cloud-direct-backend.md) 取代**（2026-10-27 标注）。下文保留当年决策的原文，不再代表当前架构；现行模型是「双后端 `HomeProvider`」——局域网 HA 与米家云端直连二选一，见 ADR-0002；两端各自实现的分工见 [ADR-0006](0006-dual-platform-implementation.md)。
+日期：2026-10-15　状态：**已被 [ADR-0002](0002-xiaomi-cloud-direct-backend.md) 取代**（2026-10-27 标注）
 
----
-
-MenuBarMijia 所有设备命名、房间归属与场景编排均以群晖 Home Assistant 为唯一事实源（Single Source of Truth）。macOS 客户端通过纯函数式的「设备合成（Device Synthesis）」将分散的底层实体（`HAEntityEntry` / `HAEntityState`）聚合为面向用户的逻辑设备（`SmartDevice`），本地仅持久化与当前 Mac 相关的视图偏好（`ViewPreference`：星标置顶、自定义排序、单设备隐藏、菜单栏展示指标）。这样可以彻底避免手机米家、HA 网页与 Mac 菜单栏之间出现多端配置分叉，同时让客户端状态层保持无副作用的单向数据流。
+本决策早期的单 HA 事实源假设已由双后端 `HomeProvider`（[ADR-0002](0002-xiaomi-cloud-direct-backend.md)）、双端原生实现分工（[ADR-0006](0006-dual-platform-implementation.md)）与双源并行去重合并（[ADR-0008](0008-dual-source-device-deduplication.md)）取代；门锁保持只读的安全边界延续至今并由 `Tests/Fixtures/confirmation_golden.json`、`windows/src-tauri/src/home_assistant.rs` 与双端单测守卫。原文保留于 git 历史。

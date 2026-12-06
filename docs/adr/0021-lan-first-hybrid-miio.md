@@ -1,4 +1,4 @@
-# ADR-0021：macOS 落地 miIO 局域网优先混合读写与云端自动回退
+# ADR-0021：双端落地 miIO 局域网优先混合读写与云端自动回退
 
 日期：2026-11-15　状态：已接受（已修订；取代 [0007-lan-direct-deferred.md](0007-lan-direct-deferred.md)）
 
@@ -36,7 +36,7 @@
 
 ## 相关
 
-- `Sources/MijiaCore/MiCloud/LocalMiIOClient.swift`、`Sources/MijiaCore/MiCloud/MiIOPacket.swift`、`Sources/MijiaCore/MiCloud/MiCloudProvider.swift`
+- `Sources/MijiaCore/MiCloud/LocalMiIOClient.swift`、`Sources/MijiaCore/MiCloud/MiIOCryptoAndPacket.swift`、`Sources/MijiaCore/MiCloud/MiCloudProvider.swift`、`windows/src-tauri/src/miio.rs`
 - `Tests/MijiaCoreTests/LocalMiIOAndHybridTests.swift`、`Tests/MijiaCoreTests/ContractReplayTests.swift`
 - [ADR-0007](0007-lan-direct-deferred.md)、[ADR-0016](0016-central-hub-lan-readonly-verification.md)
 

@@ -29,21 +29,21 @@ Once installed and launched, the tray icon appears in the bottom-right taskbar (
 
 ### Verifying download integrity (SHA-256)
 
-Every GitHub Release (such as `v1.5.0`) ships a matching `.sha256` file for each installer:
+Every GitHub Release (such as `v1.5.1`) ships a matching `.sha256` file for each installer:
 
-- **macOS (`MenuBarHome-1.5.0.dmg`):**
+- **macOS (`MenuBarHome-1.5.1.dmg`):**
   ```bash
-  # Print the SHA-256 digest and compare with MenuBarHome-1.5.0.dmg.sha256 from the release
-  shasum -a 256 MenuBarHome-1.5.0.dmg
+  # Print the SHA-256 digest and compare with MenuBarHome-1.5.1.dmg.sha256 from the release
+  shasum -a 256 MenuBarHome-1.5.1.dmg
   # Or verify automatically if the .sha256 file is in the same folder
-  shasum -a 256 -c MenuBarHome-1.5.0.dmg.sha256
+  shasum -a 256 -c MenuBarHome-1.5.1.dmg.sha256
   ```
 - **Windows (PowerShell):**
   ```powershell
-  # Compare with MenuBarHome-1.5.0-windows-x64-setup.exe.sha256
-  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64-setup.exe
-  # For the MSI package, compare with MenuBarHome-1.5.0-windows-x64.msi.sha256
-  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64.msi
+  # Compare with MenuBarHome-1.5.1-windows-x64-setup.exe.sha256
+  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64-setup.exe
+  # For the MSI package, compare with MenuBarHome-1.5.1-windows-x64.msi.sha256
+  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64.msi
   ```
 
 For build provenance attestations and SBOM verification, see [SECURITY.md](../SECURITY.md#verifying-release-artifacts).
@@ -84,8 +84,12 @@ python3 scripts/measure_footprint.py --state idle
 # Panel open: press Option-M, leave the panel open, then
 python3 scripts/measure_footprint.py --state panel
 
-# Machine-readable copy of the committed baseline
+# Machine-readable copy of the script's historical 1.1.7 (426) baseline (run without --no-live to sample your build)
 python3 scripts/measure_footprint.py --no-live --json
 ```
 
-Live rows are marked `live` in the Source column. Without a running app the script prints the committed baseline and marks every row `recorded`. Quit any second copy of the app first. The script measures the first `MenuBarMijiaApp` it finds.
+Live rows are marked `live` in the Source column. Without a running app (or with `--no-live`), the script prints its earlier committed `1.1.7 (426)` (`2026-11-07`) reference baseline and marks those rows `recorded` (the table above shows the newer `2026-11-23` `1.4.0 (807)` spot-check). Quit any second copy of the app first. The script measures the first `MenuBarMijiaApp` it finds.
+
+## Why isn't MenuBarHome an always-on Matter bridge or a mobile app?
+
+MenuBarHome is a desktop menu-bar and tray controller, not a 24/7 home server: laptops sleep or leave the LAN, Matter/HomeKit bridges require an always-on host (plus CSA certification/attestation for native Matter), and continuous high-frequency Xiaomi cloud polling to satisfy bridge subscriptions risks account rate-limiting. If you want 24/7 bridging or mobile access, run Home Assistant on a NAS or mini-PC (using its HomeKit Bridge / Matter integrations and mobile companion app) and connect MenuBarHome to it.

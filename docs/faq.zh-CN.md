@@ -30,21 +30,21 @@
 
 ### 校验下载完整性（SHA-256）
 
-每个 GitHub Release（如 `v1.5.0`）都会为三份安装包附带对应的 `.sha256` 校验文件：
+每个 GitHub Release（如 `v1.5.1`）都会为三份安装包附带对应的 `.sha256` 校验文件：
 
-- **macOS（`MenuBarHome-1.5.0.dmg`）**：
+- **macOS（`MenuBarHome-1.5.1.dmg`）**：
   ```bash
-  # 打印 SHA-256 并与 Release 中的 MenuBarHome-1.5.0.dmg.sha256 对照
-  shasum -a 256 MenuBarHome-1.5.0.dmg
+  # 打印 SHA-256 并与 Release 中的 MenuBarHome-1.5.1.dmg.sha256 对照
+  shasum -a 256 MenuBarHome-1.5.1.dmg
   # 若 .sha256 文件在同一目录，可直接校验
-  shasum -a 256 -c MenuBarHome-1.5.0.dmg.sha256
+  shasum -a 256 -c MenuBarHome-1.5.1.dmg.sha256
   ```
 - **Windows（PowerShell）**：
   ```powershell
-  # 与 Release 中的 MenuBarHome-1.5.0-windows-x64-setup.exe.sha256 对照
-  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64-setup.exe
-  # 若下载 MSI，则与 MenuBarHome-1.5.0-windows-x64.msi.sha256 对照
-  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.0-windows-x64.msi
+  # 与 Release 中的 MenuBarHome-1.5.1-windows-x64-setup.exe.sha256 对照
+  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64-setup.exe
+  # 若下载 MSI，则与 MenuBarHome-1.5.1-windows-x64.msi.sha256 对照
+  Get-FileHash -Algorithm SHA256 .\MenuBarHome-1.5.1-windows-x64.msi
   ```
 
 如需进一步校验 GitHub Actions 构建溯源与 SBOM，见 [SECURITY.md](../SECURITY.md#verifying-release-artifacts)。
@@ -85,8 +85,12 @@ python3 scripts/measure_footprint.py --state idle
 # 面板展开：按 Option-M 展开面板后采样
 python3 scripts/measure_footprint.py --state panel
 
-# 输出仓库已记录基线的机器可读 JSON
+# 输出脚本内置 1.1.7 (426) 历史参考基线的机器可读 JSON（去掉 --no-live 可实测当前运行版本）
 python3 scripts/measure_footprint.py --no-live --json
 ```
 
-实测行在 `Source` 列标记为 `live`；应用未运行时脚本会打印已提交基线并标为 `recorded`。采样前请先退出多开的副本（脚本默认采样找到的第一个 `MenuBarMijiaApp` 进程）。
+实测行在 `Source` 列标记为 `live`；应用未运行或加 `--no-live` 时，脚本打印的是早期提交的 `1.1.7 (426)`（`2026-11-07`）历史参考基线并标为 `recorded`（上表展示的是更新的 `2026-11-23` `1.4.0 (807)` 实测点检）。采样前请先退出多开的副本（脚本默认采样找到的第一个 `MenuBarMijiaApp` 进程）。
+
+## 为什么不做 7×24 Matter 桥接或手机版？
+
+MenuBarHome 定位为桌面菜单栏 / 托盘快捷遥控器，而非 7×24 常驻家庭中枢：笔记本会合盖休眠或带离局域网，原生 Matter / HomeKit 桥接需要常驻宿主与 CSA 认证，且靠高频轮询小米云维持桥接订阅会触发风控限流。如需 7×24 桥接或手机端控制，建议在 NAS / 迷你主机上运行 Home Assistant（使用其 HomeKit Bridge / Matter 集成与手机客户端），再将 MenuBarHome 接入该实例。

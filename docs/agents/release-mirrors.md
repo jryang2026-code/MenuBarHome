@@ -1,6 +1,6 @@
 # 大陆镜像 Release（Gitee / GitCode）
 
-> 研究 #29（`docs/research/2026-11-23-deep-dive/08-own-github-feedback.md`）：macOS 未公证、Windows 未签名，加上 GitHub 在大陆的不稳定，用户已经在**自己**用 GitCode 镜像重建安装包（第三方 `azsummer/menubarmijia-cloudbuild` 46 次下载，超过官方 1.4.0 DMG 的 16 次）。官方镜像的意义是把这 46 次下载收回官方链路，而不是新增一个分发渠道。
+> 背景：macOS 未公证、Windows 未签名，加上 GitHub 在大陆的不稳定，用户已经在**自己**用 GitCode 镜像重建安装包（第三方 `azsummer/menubarmijia-cloudbuild` 46 次下载，超过官方 1.4.0 DMG 的 16 次）。官方镜像的意义是把这 46 次下载收回官方链路，而不是新增一个分发渠道。
 
 ## 它做什么
 

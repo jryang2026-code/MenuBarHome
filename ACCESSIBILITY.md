@@ -39,7 +39,7 @@ If something blocks you from using MenuBarHome with a keyboard, screen reader, m
 
 You do **not** need to disclose a disability, and screenshots or screen recordings are **optional**. Including the details below helps us reproduce and fix the barrier faster:
 
-- Platform (`macOS` or `Windows`) and OS / app version (visible in **Settings → About**).
+- Platform (`macOS` or `Windows`) and OS / app version (visible in **Settings → About & Diagnostics**).
 - Input method or assistive technology in use (for example: keyboard-only, VoiceOver, Narrator, NVDA, Zoom, Reduce Motion).
 - Which screen or action you were trying to complete, what happened, and what you expected to happen.
 

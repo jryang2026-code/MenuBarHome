@@ -60,7 +60,7 @@ English | [简体中文](README.zh-CN.md)
 
 You're writing, coding, or on a call, and the light needs to go off. Normally that means unlocking your phone, finding the app, and digging through rooms. MenuBarHome turns it into one shortcut.
 
-- **Scan and go.** Choose "Mi Cloud Connect" in Settings, scan the QR code on screen with the Mi Home app, and every room and device shows up. No Home Assistant, no token hunting. If you already run Home Assistant, connect that too — or run both side by side with automatic deduplication.
+- **Scan and go.** Choose "Xiaomi Home" in the setup guide or Settings, scan the QR code on screen with the Mi Home app, and every room and device shows up. No Home Assistant, no token hunting. If you already run Home Assistant, connect that too — or run both side by side with automatic deduplication.
 - **Keep your hands on the keyboard.** `⌥M` (`Alt+M` on Windows) opens the panel. Start typing a device name, room, or pinyin initials, and press Return to toggle. Arrow keys adjust brightness and temperature, `Tab` cycles rooms, and `⌘K` / `Ctrl+K` opens the Shortcuts drawer.
 - **Local one-line commands.** Type everyday phrases like "turn off living room light", "set ac to 26 degrees", or "which lights are on?" straight into the top bar. Everything is parsed locally with zero cloud AI dependencies and no API keys; commands affecting two or more devices or any high-risk device show an inline diff preview before running.
 - **Undo the oops.** All Off leaves plugs, robot vacuums, appliances, and valves alone by default, and covers and cameras never join All Off. A 10–15 second Undo banner brings back what you turned off in one tap.
@@ -189,7 +189,7 @@ Heading out or going to bed? Hold All Off for 0.6 seconds and every eligible dev
 - **Climate trends and plug power/kWh readouts.** Sensors show a 24-hour hover sparkline right on the card plus full 24-hour and 7-day charts (local bucketed history with Mi Cloud / HA backfill); smart plugs report live wattage and hardware-reported cumulative kWh.
 - **Multiple accounts, two sources & LAN-first speed.** Sign in to several Xiaomi accounts at once, or run Mi Home and Home Assistant side by side; the same physical device is merged automatically (online first, live-view HA camera first, higher capability score first, HA tie-breaker). Eligible Wi-Fi Mi devices prefer direct LAN miIO UDP 54321 control with explicit write acknowledgements, falling back cleanly to Mi Cloud for legacy non-MIoT LAN devices.
 - **Safety alerts & interactive notifications.** Monitors water leaks, smoke, gas, long-running plugs/ACs, low battery, and offline favorites with two-tier `alert` / `warning` notifications and lock-screen-guarded Turn Off Now / View actions.
-- **URL Scheme control.** Both platforms accept `menumijia://` (and alias `menubarhome://`) links for `toggle`, `power`, `brightness`, `color-temp`, `temperature`, `fan`, `cover-position`, `volume`, `mute`, `media-play-pause`, `scene`, and `focus`. Links ask for confirmation by default (with an opt-in "Allow URL direct control" setting); legacy `token=` links are rejected fail-closed.
+- **URL Scheme control.** Both platforms accept `menumijia://` (and alias `menubarhome://`) links for `toggle`, `power`, `brightness`, `color-temp`, `temperature`, `fan`, `cover-position`, `volume`, `mute`, `media-play-pause`, `scene`, and `focus`. Links ask for confirmation by default (with an opt-in "Allow external URL control without confirmation" / "Allow direct control from links (skip confirmation)" setting); legacy `token=` links are rejected fail-closed.
 
 For what each platform supports, see the [platform comparison](docs/platform-matrix.md).
 
@@ -208,7 +208,7 @@ For what each platform supports, see the [platform comparison](docs/platform-mat
 | Type letters | Instant search by device name, room, or pinyin initials (e.g. `sftd`) |
 | `↑` / `↓` | Navigate through search matches and device cards |
 | `Return` / `Space` | Toggle the focused device; expand the detail drawer if not directly switchable |
-| `→` / `←` | Press Right to open details; then use Left and Right to adjust light brightness, AC temperature, cover position, or volume (Windows also adjusts fan speed) |
+| `→` / `←` | Press Right to open details; then use Left and Right to adjust light brightness, AC temperature, or volume (macOS also adjusts local light groups and cover position; Windows also adjusts fan speed and target humidity) |
 | `Tab` | Switch between room tabs (macOS & Windows) |
 | `Esc` | Clear search query, close drawer, or dismiss panel |
 
@@ -301,7 +301,7 @@ The macOS app is not yet notarized by Apple, so you may need to allow it in Syst
 
 Releases built by GitHub Actions carry build provenance attestations and SPDX SBOMs. See [verifying release artifacts](SECURITY.md#verifying-release-artifacts).
 
-To report a vulnerability in private, follow [Security policy](SECURITY.md).
+To report a vulnerability in private, follow [Security policy](SECURITY.md). For keyboard and screen-reader support or to report an accessibility barrier, see [Accessibility statement](ACCESSIBILITY.md).
 
 </details>
 
@@ -318,7 +318,7 @@ To report a vulnerability in private, follow [Security policy](SECURITY.md).
 # Run secret checks, linters, and Swift tests on macOS
 bash scripts/check.sh
 
-# Build, sign locally, and launch MenuBarHome.app
+# Build and sign MenuBarHome.app locally (restarts only if already running; otherwise run `open MenuBarHome.app`)
 bash scripts/build_app.sh
 
 # Build and test the Windows tray app

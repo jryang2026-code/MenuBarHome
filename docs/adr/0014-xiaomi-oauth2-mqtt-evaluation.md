@@ -10,7 +10,7 @@
 
 ## 事实核对（基于 `XiaoMi/ha_xiaomi_home` 源码）
 
-结合 [2026-11-05 生态对标调研](../research/2026-11-05-ecosystem-benchmark.md)对 `XiaoMi/ha_xiaomi_home` 的源码审计，该路线依赖三项专属于官方集成的前置条件：
+结合 2026-11-05 生态对标调研对 `XiaoMi/ha_xiaomi_home` 的源码审计，该路线依赖三项专属于官方集成的前置条件：
 
 1. **专属 OAuth2 客户端身份与中转换票端点**：
    - `ha_xiaomi_home` 使用固定 `OAUTH2_CLIENT_ID`（`2882303761520251711`）和固定回调地址 `http://homeassistant.local:8123` 向 `account.xiaomi.com/oauth2/authorize` 发起授权。

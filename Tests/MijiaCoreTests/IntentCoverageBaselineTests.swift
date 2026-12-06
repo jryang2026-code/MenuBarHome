@@ -2,14 +2,12 @@ import Foundation
 import Testing
 @testable import MijiaCore
 
-/// Item #8 of `docs/research/2026-11-23-deep-dive/00-SUMMARY.md`: a coverage baseline for the
-/// deterministic command parser (R14).
+/// Coverage baseline for the deterministic zh-CN command parser (`LocalIntentParser`).
 ///
 /// 只跑不判 — every utterance in `Tests/Fixtures/intent_coverage_corpus.json` is pushed through the
-/// same entry point the command bar uses and its fate is recorded. A miss is data, never a
+/// same local parser pipeline the command bar uses and its fate is recorded. A miss is data, never a
 /// failure: the only assertions are corpus hygiene (it loads, totals add up, every category is
-/// declared). Set `RECORD_INTENT_COVERAGE=1` to rewrite
-/// `docs/research/2026-11-23-deep-dive/intent-coverage-baseline.md`.
+/// declared). Set `RECORD_INTENT_COVERAGE=1` to write a markdown report to the system temp directory.
 struct IntentCoverageBaselineTests {
     // MARK: - Corpus
 
@@ -45,15 +43,13 @@ struct IntentCoverageBaselineTests {
         }
     }
 
-    /// Where a spoken command ends up, mirroring the stage order of `HomeStore.runAssistantCommand`:
-    /// snapshot query → timer cancel → voice undo → spoken delay → local parser → model.
+    /// Where a local command ends up: snapshot state query → `LocalIntentParser`.
     private enum Outcome: String, CaseIterable {
-        /// `LocalIntentParser` answered (after any spoken delay was stripped). Zero network.
+        /// `LocalIntentParser` answered with a state query reply or device command. Zero network.
         case local
-        /// Nothing local answered, so the assistant would send it to the LLM.
-        case model
-        /// Nothing local answered and no model request is made either: the earlier pre-stage owns
-        /// the sentence (timer cancel / voice undo), so neither path can answer it.
+        /// `LocalIntentParser` did not match the utterance.
+        case unmatched
+        /// Recognized as a read-only state query, but the fixed home had no matching data to answer it.
         case none
     }
 
@@ -67,7 +63,7 @@ struct IntentCoverageBaselineTests {
         if let query = LocalIntentParser.stateQuery(in: text) {
             return query.answer(devices: devices) != nil ? .local : .none
         }
-        return LocalIntentParser.parse(text, devices: devices, scenes: scenes) == nil ? .model : .local
+        return LocalIntentParser.parse(text, devices: devices, scenes: scenes) == nil ? .unmatched : .local
     }
 
     private static func loadCorpus() throws -> Corpus {
@@ -107,19 +103,14 @@ struct IntentCoverageBaselineTests {
         print(report.consoleTable)
 
         if ProcessInfo.processInfo.environment["RECORD_INTENT_COVERAGE"] == "1" {
-            let url = try Self.baselineURL()
+            let url = Self.baselineURL()
             try report.markdown.write(to: url, atomically: true, encoding: .utf8)
             print("Recorded intent coverage baseline to \(url.path)")
         }
     }
 
-    /// `Tests/Fixtures/…` → repository root.
-    private static func baselineURL() throws -> URL {
-        let fixture = try GoldenCorpusTests.locateGoldenFixture("Tests/Fixtures/intent_coverage_corpus.json")
-        let root = fixture.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let directory = root.appendingPathComponent("docs/research/2026-11-23-deep-dive")
-        guard FileManager.default.fileExists(atPath: directory.path) else { throw CocoaError(.fileNoSuchFile) }
-        return directory.appendingPathComponent("intent-coverage-baseline.md")
+    private static func baselineURL() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("menubarhome-intent-coverage-baseline.md")
     }
 
     // MARK: - Report
@@ -157,16 +148,16 @@ struct IntentCoverageBaselineTests {
             }
             var lines = [
                 "intent coverage — \(rows.count) utterances, \(home.count) devices",
-                "\(pad("category", nameWidth))  \(pad("local", 5, rightAligned: true))  \(pad("model", 5, rightAligned: true))  \(pad("none", 4, rightAligned: true))  \(pad("total", 5, rightAligned: true))  local%"
+                "\(pad("category", nameWidth))  \(pad("local", 5, rightAligned: true))  \(pad("unmatched", 9, rightAligned: true))  \(pad("none", 4, rightAligned: true))  \(pad("total", 5, rightAligned: true))  local%"
             ]
             for category in categories {
                 lines.append(
-                    "\(pad(category, nameWidth))  \(pad("\(count(category, .local))", 5, rightAligned: true))  \(pad("\(count(category, .model))", 5, rightAligned: true))  \(pad("\(count(category, .none))", 4, rightAligned: true))  \(pad("\(total(category))", 5, rightAligned: true))  \(percent(count(category, .local), of: total(category)))"
+                    "\(pad(category, nameWidth))  \(pad("\(count(category, .local))", 5, rightAligned: true))  \(pad("\(count(category, .unmatched))", 9, rightAligned: true))  \(pad("\(count(category, .none))", 4, rightAligned: true))  \(pad("\(total(category))", 5, rightAligned: true))  \(percent(count(category, .local), of: total(category)))"
                 )
             }
             let all = rows.count
             lines.append(
-                "\(pad("合计", nameWidth))  \(pad("\(count(.local))", 5, rightAligned: true))  \(pad("\(count(.model))", 5, rightAligned: true))  \(pad("\(count(.none))", 4, rightAligned: true))  \(pad("\(all)", 5, rightAligned: true))  \(percent(count(.local), of: all))"
+                "\(pad("合计", nameWidth))  \(pad("\(count(.local))", 5, rightAligned: true))  \(pad("\(count(.unmatched))", 9, rightAligned: true))  \(pad("\(count(.none))", 4, rightAligned: true))  \(pad("\(all)", 5, rightAligned: true))  \(percent(count(.local), of: all))"
             )
             return lines.joined(separator: "\n")
         }
@@ -174,34 +165,34 @@ struct IntentCoverageBaselineTests {
         var markdown: String {
             let stamp = ISO8601DateFormatter().string(from: Date())
             var out = """
-            # 口令覆盖率基线（local / model / none）
+            # 口令覆盖率基线（local / unmatched / none）
 
             > 本文件由测试生成，请勿手工编辑。
             > 语料 `Tests/Fixtures/intent_coverage_corpus.json`：\(rows.count) 条中文口令，\(categories.count) 类，\(home.count) 台设备的固定虚构家庭。
-            > 重录：`RECORD_INTENT_COVERAGE=1 swift test --filter IntentCoverageBaseline`
+            > 生成：`RECORD_INTENT_COVERAGE=1 swift test --filter IntentCoverageBaseline`
             > 生成时间：\(stamp)
 
             ## 口径
 
-            按 `HomeStore.runAssistantCommand` 的阶段顺序判：只读查询 → 定时取消 → 语音撤销 → 口语延后（“10分钟后”）→ `LocalIntentParser` → 模型。
+            按本机口令管线顺序判：只读状态查询（`LocalIntentParser.stateQuery`）→ 指令解析（`LocalIntentParser.parse`）。
 
-            - **local**：`LocalIntentParser` 给出了快照答复或指令（已剥掉指令的口语延后前缀）。零网络、可复现。
-            - **model**：本地解析器拒答，助手会把这句话交给大模型；成功率取决于模型，不在这张表里。表里不分原因：句式没覆盖、设备不支持该参数、目标有歧义，都会落到这一格。
-            - **none**：本地无解，而且在流水线里也不会发模型请求——句子被更早的专门阶段接走了（如无数据的查询、「取消定时」「撤销」）。
+            - **local**：`LocalIntentParser` 给出了快照答复或设备指令。零网络、可复现。
+            - **unmatched**：本机解析器未匹配（句式未覆盖、设备不支持该参数或目标有歧义）。
+            - **none**：识别为只读状态查询，但固定虚构家庭中没有匹配的数据可供回答。
 
             只跑不判：表里没有“期望值”，也还没有对错。这些数字是基线，不是门槛。
             面板房间（`panelRoom`）留空，所以“打开灯”这类裸类别句按全屋判定。
 
             ## 汇总
 
-            | 类别 | local | model | none | 合计 | local 占比 |
+            | 类别 | local | unmatched | none | 合计 | local 占比 |
             | --- | ---: | ---: | ---: | ---: | ---: |
 
             """
             for category in categories {
-                out += "| `\(category)` | \(count(category, .local)) | \(count(category, .model)) | \(count(category, .none)) | \(total(category)) | \(percent(count(category, .local), of: total(category))) |\n"
+                out += "| `\(category)` | \(count(category, .local)) | \(count(category, .unmatched)) | \(count(category, .none)) | \(total(category)) | \(percent(count(category, .local), of: total(category))) |\n"
             }
-            out += "| **合计** | **\(count(.local))** | **\(count(.model))** | **\(count(.none))** | **\(rows.count)** | **\(percent(count(.local), of: rows.count))** |\n"
+            out += "| **合计** | **\(count(.local))** | **\(count(.unmatched))** | **\(count(.none))** | **\(rows.count)** | **\(percent(count(.local), of: rows.count))** |\n"
             out += """
 
             ## 固定家庭

@@ -19,10 +19,10 @@ ADR-0003 让 `MijiaCore` 保持能在 Linux 编译，理由之一是"将来做 W
 选择方案 3：
 
 1. 修订 ADR-0003 的措辞：`MijiaCore` 保持 Linux 可编译的理由是**核心逻辑可脱离 macOS 测试**（Linux CI 全量单测），不再是"为 Windows 复用做准备"。
-2. 一致性靠以下硬约束维持，并写入 `CODING_STANDARDS.md` 第 6 条：
-   - 共享 golden 语料：`Tests/Fixtures/intent_golden.json`、`miot_golden.json`、`provider_golden.json`，两端测试分别断言同一份行为；
-   - 两端 CI 都跑（`linux-core` + `macos` 跑 Swift 侧，`windows-core` 跑 TS 侧），新增共享能力原则上双端同 PR 落地（平台特定或分阶段落地的能力须在对应 ADR 与 README 中明确标注，如 ADR-0008 双源合并与 ADR-0010 多小米账号先落地 macOS）；
-   - 审计发现的已知漂移（#37 地区选择、#38 AI 请求结构、#39 更新检查）在同一 PR 内补齐。
+2. 一致性靠以下硬约束维持，并写入 `CODING_STANDARDS.md`：
+   - 共享 golden 语料：`Tests/Fixtures/intent_golden.json`、`Tests/Fixtures/miot_golden.json`、`Tests/Fixtures/confirmation_golden.json`、`Tests/Fixtures/app_url_command_golden.json` 等，两端测试分别断言同一份行为；
+   - 两端 CI 都跑（`linux-core` + `macos-test` 跑 Swift 侧，`windows-core` + `windows-rust-test` 跑 Windows 侧），新增共享能力原则上双端同 PR 落地（平台特定或分阶段落地的能力须在对应 ADR、README 与 `docs/platform-matrix*.md` 中明确标注）；
+   - 审计发现的早期已知漂移（#37 地区选择、#38 当时存在的 AI 请求结构、#39 更新检查）在同一 PR 内补齐。
 3. 如果未来 Windows 用户规模或漂移成本证明值得，再升级为方案 1/2——届时本 ADR 标记被取代。
 
 ## 后果
@@ -30,3 +30,7 @@ ADR-0003 让 `MijiaCore` 保持能在 Linux 编译，理由之一是"将来做 W
 - 短期：修 bug 仍要双端各一次；好在共享语料能机械地发现行为分叉。
 - 长期风险：语料覆盖不到的行为仍可能漂移；缓解是把新能力的"两端一致性"作为 PR 审查的固定检查项（Spec 轴）。
 - README 中"Windows 完整复刻"等宣传措辞改为如实列出已支持/未支持能力（#44 一并修正）。
+
+## 修订记录
+
+- 2026-12：Windows 端已补齐双源去重合并（`windows/src/core/dualSourceProvider.ts`，见 [ADR-0008](0008-dual-source-device-deduplication.md)）与多小米账号会话（`windows/src/core/secureStore.ts`，见 [ADR-0010](0010-multi-account-xiaomi-sessions.md)）；1.5.0（PR #604）已双端同步移除 AI 请求。

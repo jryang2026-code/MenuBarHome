@@ -139,7 +139,7 @@ A vulnerability in those local loopback relays/proxies, or in that allowlist, is
 
 `ManualControlPolicy` and `ModelActionPolicy` hold turning a heater on, switching a plug on, switching a camera's power (on or off), starting a vacuum, turning a water heater on or hotter, opening a window opener or valve, lowering a clothes airer, or opening/closing a garage door until you confirm.
 
-The `menumijia://` / `menubarhome://` URL scheme asks you to confirm unless `allow_url_direct_control` is set, and rejects any link carrying a retired `token=` parameter fail-closed.
+The `menumijia://` / `menubarhome://` URL scheme asks you to confirm unless direct URL control is enabled (`allow_url_direct_control` on macOS, `allowDirectURLControl` on Windows), and rejects any link carrying a retired `token=` parameter fail-closed.
 
 Skipping a confirmation or lock-screen check this policy requires is in scope.
 

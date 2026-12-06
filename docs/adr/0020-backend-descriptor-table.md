@@ -32,9 +32,9 @@ grep -rcE "\.(homeAssistant|xiaomiCloud)\b" Sources | grep -v ":0" | sort -t: -k
 grep -rnE "has(HA|Mi)Source \|\| \(!(store\.)?has(HA|Mi)Source" Sources
 ```
 
-### 3. 第三个源已经存在，而且绕开了接缝
+### 3. 第三个源曾存在，而且绕开了接缝（历史样本，1.5.0 已移除）
 
-LG webOS 电视（`Sources/MijiaCore/LGWebOSClient.swift`）不实现 `HomeProvider`：`HomeStore+Backend.swift` 直接持有客户端，经 `applyLGDeviceUpdate(_:)` 在快照之后把卡片插进面板。后果已经记在别处——`GLOSSARY.md` 的 `deviceBackends` 条目注明 LG 电视在表里没有条目、回退到 `homeBackend`；ADR-0019 第 11 条为它单开了「不推进 `snapshotGeneration`」的例外。这是「加一个源要付出什么」的现成样本。
+当时内置的 LG webOS 电视（原 `LGWebOSClient`）不实现 `HomeProvider`：`HomeStore+Backend.swift` 直接持有客户端，经 `applyLGDeviceUpdate(_:)` 在快照之后把卡片插进面板。这是「加一个源要付出什么」的现成历史样本（LG webOS 客户端与定时任务均已于 1.5.0 PR #599 / #607 移除）。
 
 ### 4. Windows 端没有接缝
 
@@ -91,7 +91,7 @@ grep -rcE "\"(homeAssistant|xiaomiCloud)\"" windows/src | grep -v ":0" | sort -t
 - 加一个后端的改动变成：加枚举值、加一条描述、加一个 provider 实现，再处理编译器指出的剩余 `switch`。仍然要发版，不是用户可自行安装的插件。
 - Windows 界面层不再知道后端细节，为将来落地双源合并留出位置；本 ADR 不承诺落地。
 - 代价：两端各多一层间接；Windows 迁移期间 `ui/` 文件改动面大，容易与并行分支冲突，需要按文件排队合并。
-- 「一切皆插件」在后端这一块收敛为「封闭集合、集中描述」。如果将来出现第三方后端作者，走进程外协议（本地 HTTP 或 MCP，`scripts/mijia-mcp` 是现成起点）另行评估，而不是在进程内加载代码。
+- 「一切皆插件」在后端这一块收敛为「封闭集合、集中描述」。如果将来出现第三方后端作者，走进程外协议另行评估，而不是在进程内加载代码。
 
 ## 重启条件
 
@@ -99,13 +99,14 @@ grep -rcE "\"(homeAssistant|xiaomiCloud)\"" windows/src | grep -v ":0" | sort -t
 2. 步骤 3 评估时发现描述表盖不住 LG 电视这类局域网单设备源；或
 3. Windows 有了独立维护者或两端有意不再追求一致——此时重新评估第 7 条的不拆仓。
 
-## 落地记录（2026-11）
+## 落地与修订记录
 
-- **Swift 端（#203）**：新增 `Sources/MijiaCore/HomeBackendDescriptor.swift`，以穷尽 `switch` 为每个 `HomeBackend` 提供 `HomeBackend.descriptor`（`title`、`isConfigured`、`primaryScopeIdentifier`、`activeScopeIdentifiers`、`makeProvider`），并以 `HomeBackendDescriptor.activeBackends(homeBackend:hasHASource:hasMiSource:)` 与 `HomeStore.activeBackends` 收敛 `HomeStore+Backend.swift`、`MenuBarPanelController.swift`、`UnsupportedDeviceScanner.swift` 三处的生效后端计算。
+- **Swift 端（#203）**：新增 `Sources/MijiaCore/HomeBackendDescriptor.swift`，以穷尽 `switch` 为每个 `HomeBackend` 提供 `HomeBackend.descriptor`（`title`、`isConfigured`、`primaryScopeIdentifier`、`activeScopeIdentifiers`、`makeProvider`），并以 `HomeBackendDescriptor.activeBackends(homeBackend:hasHASource:hasMiSource:)` 与 `HomeStore.activeBackends` 收敛生效后端计算。
 - **Windows 端**：新增 `windows/src/core/homeProvider.ts`（`HomeProvider`、`HomeAssistantProvider`、`MiCloudProvider`、`DemoHomeProvider`）与 `windows/src/core/dualSourceProvider.ts`，补齐连接后端接口与双源合并接缝。
+- **1.5.0 瘦身（2026-11-30，PR #599、#600、#610）**：移除早期的 LG webOS 电视客户端、伴生 CLI/MCP 与未支持设备扫描器；封闭 `HomeBackend` 枚举与双端 `HomeProvider` 接缝保持不变。
 
 ## 相关
 
-- `Sources/MijiaCore/HomeBackendDescriptor.swift`（`HomeBackendDescriptor`、`HomeBackend.descriptor`、`HomeStore.activeBackends`）、`Sources/MijiaCore/HomeProvider.swift`（`HomeBackend`、`HomeProvider`）、`Sources/MijiaCore/HomeStore+Backend.swift`（`makeLiveProvider`、`makeComposite`、`applyLGDeviceUpdate`）、`Sources/MijiaCore/DualSourceHomeProvider.swift`、`Sources/MijiaCore/LGWebOSClient.swift`
+- `Sources/MijiaCore/HomeBackendDescriptor.swift`（`HomeBackendDescriptor`、`HomeBackend.descriptor`、`HomeStore.activeBackends`）、`Sources/MijiaCore/HomeProvider.swift`（`HomeBackend`、`HomeProvider`）、`Sources/MijiaCore/HomeStore+Backend.swift`（`makeLiveProvider`、`makeComposite`）、`Sources/MijiaCore/DualSourceHomeProvider.swift`
 - `windows/src/core/homeProvider.ts`、`windows/src/core/dualSourceProvider.ts`、`windows/src/core/homeAssistant.ts`（`HomeAssistantClient`）、`windows/src/core/miCloudClient.ts`、`windows/src/core/models.ts`（`HomeBackend`）、`windows/src/ui/app.ts`
 - `GLOSSARY.md`：`HomeBackend（连接后端）`、`deviceBackends（卡片数据源表）`、`HomeBackendDescriptor（后端描述）`。

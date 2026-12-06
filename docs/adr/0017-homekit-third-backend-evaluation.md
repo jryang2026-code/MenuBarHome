@@ -99,7 +99,7 @@ Adhoc signed app with restricted entitlements detected
 
 - **不能放在 `MijiaCore`**：ADR-0003 要求核心库保持可在 Linux 编译，`import HomeKit` 既不在 Linux、也不在 `arm64-apple-macos` 可用，只能放在 App 层，用协议隔开；
 - **不能是原生 App 内的代码**：dyld 那一关说明原生进程根本没有 HomeKit 可用；
-- **要么把主 App 改成 Mac Catalyst**，等于推翻现有菜单栏形态与 `Package.swift`/`scripts/build_app.sh` 的单工程手工打包（现在是一个 `swift build --arch arm64 --arch x86_64` 通用二进制 + 手写 `Info.plist` + `scripts/MenuBarMijia.entitlements`），还要再造一个 AppKit bundle、两套签名目标、两套快照与 CI；
+- **要么把主 App 改成 Mac Catalyst**，等于推翻现有菜单栏形态与 `Package.swift`/`scripts/build_app.sh` 的单工程手工打包（现在是一个 `swift build --arch arm64 --arch x86_64` 通用二进制 + 手写 `Info.plist`），还要再造一个 AppKit bundle、两套签名目标、两套快照与 CI；
 - **要么加 Catalyst XPC 助手**：多一个可执行体、多一份描述文件与 TCC 授权、多一条 IPC 协议，`DeviceCommand` 与状态回推都要跨进程序列化。
 
 两种形态都绕不开 #11。**在 #11 完成之前，带 `com.apple.developer.homekit` 的产物无法启动，这一步的工程投入没有可运行的产出。**
@@ -138,11 +138,19 @@ Adhoc signed app with restricted entitlements detected
 2. #11 完成（付费账号 + App ID 的 HomeKit capability + 描述文件），**并且**有人愿意承担把主 App 转 Catalyst（或加 Catalyst 助手）的连带改造；或
 3. 出现具体用户需求，方案 3 明确不能满足——例如需要 HomeKit 安全视频、Apple 家庭场景 / 自动化双向同步，或门铃事件必须实时弹窗而 HA 的设备触发器路径不够。注意门铃响铃在 HA 里已有设备触发器这条路，立项前先验证它是否真的不够。
 
+## 补充：WidgetKit / `ControlWidget` 的同类签名门槛（2026-11-24 实测）
+
+2026-11-24 在本机 macOS / Xcode 上对 `WidgetKit` 桌面小组件与 macOS 26 `ControlWidget` `.appex` 扩展做的可行性实测确认，它与原生 HomeKit 被同一道 Apple Developer ID / Team ID 门槛（#11 / #58）阻断：
+
+- 虽然纯 `swiftc -application-extension` 可以编出 `.appex` 并通过 `codesign --verify` 与 `pluginkit -m`，但系统守护进程 `chronod` 在运行时会以 `Requested to add extension, but purging instead because we shouldn't cache it` 立即丢弃无 Team ID 的 ad-hoc / 自签名扩展，导致组件无法出现在 Widget Gallery 或控制中心；
+- 无 Developer ID 时，`com.apple.security.application-groups` 容器读写返回 `NSCocoaErrorDomain Code=513`，且 Gatekeeper 隔离属性会静默阻断嵌套的 `Contents/PlugIns/*.appex`；
+- 因此在未具备付费 Apple Developer ID 签名与公证前，不推进 WidgetKit / `ControlWidget`。
+
 ## 相关
 
 - #18（本 ADR 的来源，原 GitHub #178）、#11（付费账号与签名/公证）、#58（同一道签名门槛挡住 WidgetKit 与 `ControlWidget`）
 - ADR-0002（双后端 `HomeProvider`）、ADR-0003（`MijiaCore` 保持 Linux 可编译）、ADR-0005（自签名更新链与固定证书）、ADR-0006（双端独立实现）、ADR-0008（跨源去重合并）
-- `Sources/MijiaCore/HomeProvider.swift`（`HomeBackend`、`HomeProvider`）、`Package.swift`、`scripts/build_app.sh`、`scripts/MenuBarMijia.entitlements`
+- `Sources/MijiaCore/HomeProvider.swift`（`HomeBackend`、`HomeProvider`）、`Package.swift`、`scripts/build_app.sh`
 - Home Assistant：[HomeKit Device](https://www.home-assistant.io/integrations/homekit_controller/)（`homekit_controller`，与反方向的 [HomeKit Bridge](https://www.home-assistant.io/integrations/homekit/) 不同）
 - Apple：[HomeKit Entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.homekit)、[Enabling HomeKit in your app](https://developer.apple.com/documentation/HomeKit/enabling-homekit-in-your-app)
 - 参考实现：[`nickustinov/itsyhome-macos`](https://github.com/nickustinov/itsyhome-macos)（MIT，Mac Catalyst 主 App + 原生 `macOSBridge` bundle）

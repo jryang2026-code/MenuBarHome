@@ -7,8 +7,6 @@ app. Put the app in the state you want to measure first:
     python3 scripts/measure_footprint.py --state idle
     # press Option-M to open the panel, then
     python3 scripts/measure_footprint.py --state panel
-    # hold the global hotkey to start push-to-talk and run this while it listens
-    python3 scripts/measure_footprint.py --state voice
 
 CPU comes from the CPU-time delta across each sample window. `ps -o %cpu=` is a
 lifetime average, so it keeps reporting a high number for hours after a busy
@@ -33,11 +31,10 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 SCHEMA_VERSION = 1
-STATES = ("idle", "panel", "voice")
+STATES = ("idle", "panel")
 STATE_LABELS = {
     "idle": "Idle (panel closed)",
     "panel": "Panel open",
-    "voice": "Voice recognition",
 }
 DEFAULT_SAMPLES = 3
 DEFAULT_INTERVAL_SECONDS = 5.0
@@ -53,7 +50,6 @@ SYNTHESIS_DEVICES = 24
 RECORDED_MACOS = {
     "idle": (159.0, 146.0, 0.1),
     "panel": (147.0, None, 0.1),
-    "voice": (152.0, None, 25.7),
 }
 
 RECORDED_SYNTHESIS = {
@@ -612,6 +608,13 @@ def _run_self_test() -> int:
     )
     assert any("omit --no-live" in note for note in fallback["notes"])
     assert not any("use --live" in note for note in fallback["notes"])
+    assert [row["state"] for row in fallback["rows"]] == ["idle", "panel"]
+    try:
+        resolve_state("voice")
+    except MeasureError:
+        pass
+    else:
+        raise AssertionError("removed voice state should be rejected")
     return 0
 
 

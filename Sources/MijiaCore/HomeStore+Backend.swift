@@ -744,10 +744,9 @@ extension HomeStore {
         rawDeviceNames[deviceId] ?? devices.first(where: { $0.id == deviceId })?.name
     }
 
-    /// Identifies the connected home source for sensor history and safety alerts: `demo`, `ha:<url>` or
-    /// `mi:<scope>`. Nil while a live source has no resolved session (signed out), so nothing may be
-    /// adopted on it. Scheduled commands no longer share this single primary value: each timer records
-    /// the whole `activeConnectionScopes` set and matches against it (ADR-0019).
+    /// Identifies the primary connected home source for sensor history and safety alerts: `demo`,
+    /// `ha:<url>` or `mi:<scope>`. Nil while a live source has no resolved session (signed out), so
+    /// nothing may be adopted on it.
     public var connectionScopeIdentifier: String? {
         if homeBackend == .demo { return HomeBackend.demo.descriptor.primaryScopeIdentifier(self) }
         for backend in [HomeBackend.homeAssistant, .xiaomiCloud] where backend.descriptor.isConfigured(self) {
@@ -756,16 +755,15 @@ extension HomeStore {
         return homeBackend.descriptor.primaryScopeIdentifier(self)
     }
 
-    /// The Home Assistant scope value, shaped like the `ha:` entry `syncHistoryConnectionScopes()` writes, so
-    /// stored timer stamps stay comparable with history scopes and with entries written by older builds.
+    /// The Home Assistant scope value, shaped like the `ha:` entry `syncHistoryConnectionScopes()`
+    /// writes, so stored history scopes stay comparable across versions.
     var homeAssistantScopeIdentifier: String {
         "ha:\(HAWebSocketProvider.canonicalHistoryScopeURL(serverURLString))"
     }
 
-    /// Every source configured right now: `demo`; Home Assistant when a token is saved plus each signed-in
-    /// Xiaomi account. Timers record this set when created and arm while it still matches, so a source can
-    /// be removed without stranding timers owned by the sources that remain. With no saved source
-    /// (injected test providers, signed out) the primary scope keeps the old behavior.
+    /// Every source configured right now: `demo`; Home Assistant when a token is saved plus each
+    /// signed-in Xiaomi account (centralized via `HomeBackendDescriptor`, ADR-0020). With no saved
+    /// source (injected test providers, signed out) the primary scope keeps the old behavior.
     public var activeConnectionScopes: Set<String> {
         if homeBackend == .demo { return HomeBackend.demo.descriptor.activeScopeIdentifiers(self) }
         var scopes: Set<String> = []

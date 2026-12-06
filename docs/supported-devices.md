@@ -10,7 +10,7 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 
 | Device | Status | Notes | Source |
 | :--- | :--- | :--- | :--- |
-| Lights, light groups | Control | Brightness, colour temperature, presets. Group members fold into the group card by default | — |
+| Lights, light groups | Control | Brightness, colour temperature, presets. Group members fold into the group card by default; user-created local light groups are macOS-only (Windows planned) | `local-light-groups` |
 | Plugs and switches | Control | Current power and cumulative kWh; switching one on asks first | — |
 | Air conditioners, heaters, electric blankets | Control | Target temperature, modes. Turning a heater on asks first | — |
 | Fans, dehumidifiers | Control | Speed (`1–100%`), modes the device reports | `dehumidifiers-blankets-diffusers-speakers` |
@@ -38,5 +38,5 @@ This page covers devices that reach the app through **Mi Home** (QR sign-in) or 
 
 ## My device is missing or looks wrong
 
-1. Open **Settings → About → Copy Diagnostics** to copy a locally redacted summary of your connections, device counts, and recent sync errors.
+1. Open **Settings → About & Diagnostics → Copy Diagnostics** to copy a locally redacted summary of your connections, device counts, and recent sync errors.
 2. If it is missing or wrong, [file an issue](https://github.com/jryang2026-code/MenuBarHome/issues/new). Give the model name; never post your device id or token.
