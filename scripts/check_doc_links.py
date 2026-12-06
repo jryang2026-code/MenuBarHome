@@ -18,7 +18,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parent.parent
-EXTERNAL_SCHEMES = ("http://", "https://", "mailto:", "tel:", "data:", "menumijia://")
+EXTERNAL_SCHEMES = ("http://", "https://", "mailto:", "tel:", "data:", "menumijia://", "menubarhome://")
 FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 HEADING_RE = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
 HTML_ID_RE = re.compile(r"""\bid\s*=\s*(['"])([^'"]+)\1""", re.IGNORECASE)
@@ -29,7 +29,12 @@ MD_LINK_RE = re.compile(
 HTML_LINK_RE = re.compile(r"""<(?:a\b[^>]*?\bhref|img\b[^>]*?\bsrc|source\b[^>]*?\bsrcset)\s*=\s*(['"])(.*?)\1""", re.IGNORECASE)
 LINE_FRAGMENT_RE = re.compile(r"^L([1-9][0-9]*)(?:-L?([1-9][0-9]*))?$")
 HISTORICAL_ADR_RE = re.compile(r"^docs/adr/[0-9]")
-AGENT_POLICY_DOCS = ("AGENTS.md", "docs/agents/issue-tracker.md", "docs/agents/skill-routing.md")
+SUPERSEDED_ADR_RE = re.compile(
+    r"(?:状态|Status)\s*[：:]\s*\*{0,2}(?:已取代|已被|Superseded|已废弃)",
+    re.IGNORECASE,
+)
+AGENT_POLICY_FIXED_DOCS = ("AGENTS.md", "CODING_STANDARDS.md")
+AGENT_POLICY_PREFIX = "docs/agents/"
 STALE_AGENT_REFS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\blookup_skill\b"), "已移除的跨宿主幻觉工具 lookup_skill（请改为直接读取对应 SKILL.md 路径）"),
     (
@@ -148,14 +153,26 @@ class DocDiagnostic:
         return f"{self.doc_path}:{self.line}: {self.reason}: `{self.target}`"
 
 
-def classify_doc(rel_path: str) -> DocTier:
+def is_superseded_adr(text: str) -> bool:
+    header = "\n".join(text.splitlines()[:10])
+    return bool(SUPERSEDED_ADR_RE.search(header))
+
+
+def is_agent_policy_doc(rel_path: str) -> bool:
+    return rel_path in AGENT_POLICY_FIXED_DOCS or (
+        rel_path.startswith(AGENT_POLICY_PREFIX) and rel_path.endswith(".md")
+    )
+
+
+def classify_doc(rel_path: str, text: str = "") -> DocTier:
     if (
         rel_path == "CHANGELOG.md"
-        or bool(HISTORICAL_ADR_RE.match(rel_path))
         or rel_path.startswith("docs/research/")
         or rel_path.startswith(".out-of-scope/")
     ):
         return DocTier.HISTORICAL_OR_EXTERNAL
+    if HISTORICAL_ADR_RE.match(rel_path):
+        return DocTier.HISTORICAL_OR_EXTERNAL if is_superseded_adr(text) else DocTier.LIVING
     return DocTier.LIVING
 
 
@@ -389,7 +406,7 @@ def scan_repo_docs(root: Path = ROOT) -> tuple[int, int, int, list[DocDiagnostic
     total_links = total_code_paths = 0
     for rel_path in md_files:
         text = (index.root / rel_path).read_text(encoding="utf-8")
-        links, code_refs = parse_markdown_refs(rel_path, text, classify_doc(rel_path), index.tracked_top_dirs)
+        links, code_refs = parse_markdown_refs(rel_path, text, classify_doc(rel_path, text), index.tracked_top_dirs)
         total_links += len(links)
         total_code_paths += len(code_refs)
         for link_ref in links:
@@ -411,9 +428,7 @@ def scan_repo_docs(root: Path = ROOT) -> tuple[int, int, int, list[DocDiagnostic
                 diags.append(DocDiagnostic(ref.doc_path, ref.line, ref.span, f"行内仓库路径不存在 ({ref.repo_rel_path})"))
     if "docs/feature-map.md" not in index.tracked_files:
         diags.append(DocDiagnostic("docs/feature-map.md", 1, "docs/feature-map.md", "缺少项目模块路径索引文件"))
-    for policy_doc in AGENT_POLICY_DOCS:
-        if policy_doc not in index.tracked_files:
-            continue
+    for policy_doc in sorted(f for f in md_files if is_agent_policy_doc(f)):
         for lineno, line in enumerate((index.root / policy_doc).read_text(encoding="utf-8").splitlines(), 1):
             for pat, reason in STALE_AGENT_REFS:
                 if match := pat.search(line):
@@ -427,7 +442,7 @@ def audit_doc_links(root: Path = ROOT) -> list[DocDiagnostic]:
 
 
 def _self_test() -> None:
-    """Ignore-list probes must survive CRLF translation and literal carriage returns."""
+    """Ignore-list probes, ADR tiering, external schemes, and agent-policy doc coverage."""
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -441,7 +456,22 @@ def _self_test() -> None:
         got = index.filter_gitignored({weird, normal, kept})
         if got != {weird, normal}:
             raise SystemExit(f"filter_gitignored 自测失败：期望 {{{weird!r}, {normal!r}}}，得到 {got!r}")
-    print("✅ check_doc_links filter_gitignored 自测通过")
+
+    assert classify_doc("docs/adr/0018-back-to-github.md", "# ADR-0018\n\n日期：2026-11-08　状态：已接受　取代：ADR-0012\n") == DocTier.LIVING
+    assert classify_doc("docs/adr/0027-mi-camera-live.md", "# ADR-0027\n\n日期：2026-12-03　状态：Proposed\n") == DocTier.LIVING
+    assert classify_doc("docs/adr/0001-old.md", "# 0001\n\n状态：**已被 ADR-0002 取代**\n") == DocTier.HISTORICAL_OR_EXTERNAL
+    assert classify_doc("docs/adr/0019-old.md", "# ADR-0019\n\n日期：2026-11-09　状态：**已取代**\n") == DocTier.HISTORICAL_OR_EXTERNAL
+    assert classify_doc("docs/adr/0099-en.md", "# ADR-0099\n\nStatus: Superseded by ADR-0100\n") == DocTier.HISTORICAL_OR_EXTERNAL
+
+    assert is_agent_policy_doc("AGENTS.md")
+    assert is_agent_policy_doc("CODING_STANDARDS.md")
+    assert is_agent_policy_doc("docs/agents/release-checklist.md")
+    assert not is_agent_policy_doc("README.md")
+
+    empty_idx = RepoIndex(ROOT, frozenset(), frozenset(), frozenset())
+    assert _validate_link(LinkRef("README.md", 1, "menubarhome://toggle?device=1", "markdown"), empty_idx, {}, {}) is None
+
+    print("✅ check_doc_links 自测通过")
 
 
 def main(argv: list[str] | None = None) -> None:

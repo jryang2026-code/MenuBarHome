@@ -94,7 +94,7 @@ if ! command -v swift >/dev/null 2>&1 && [ "$(uname -s)" = "Linux" ]; then
   fi
 fi
 
-# 4. Install npm dependencies for windows/ and raycast/ when lockfile changes
+# 4. Install npm dependencies for windows/ when lockfile changes
 install_npm_if_needed() {
   local sub="$1"
   local dir="$REPO_ROOT/$sub"
@@ -110,7 +110,6 @@ install_npm_if_needed() {
 }
 
 install_npm_if_needed "windows"
-install_npm_if_needed "raycast"
 
 # 5. Pin Linux Swift shim timestamps so incremental MijiaCore builds stay cached
 if [ -d "$REPO_ROOT/scripts/linux-check/Shims" ]; then

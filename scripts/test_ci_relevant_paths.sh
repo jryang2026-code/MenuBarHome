@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ALL_KEYS=(code macos windows core scripts website macos_build windows_native nas)
+ALL_KEYS=(code macos windows core scripts website macos_build windows_native nas docs)
 failures=0
 
 expect_true_keys() {
@@ -28,16 +28,17 @@ expect_true_keys() {
     printf 'PASS %s\n' "$label"
 }
 
-expect_true_keys "README, Markdown and documentation assets skip test and build jobs" \
-    "README.md\nREADME.zh-CN.md\nCODING_STANDARDS.md\ndocs/agents/issue-tracker.md\ndocs/assets/readme-v3/keyboard-search.gif\n"
+expect_true_keys "README, Markdown and documentation assets run docs lint only" \
+    "README.md\nREADME.zh-CN.md\nCODING_STANDARDS.md\ndocs/agents/issue-tracker.md\ndocs/assets/readme-v3/keyboard-search.gif\n" \
+    docs
 
 expect_true_keys "machine-readable documentation still runs lint checks" \
     "docs/capabilities.json\n" \
-    code
+    code docs
 
 expect_true_keys "README cannot mask a source change" \
     "README.md\nSources/MijiaCore/HomeStore.swift\n" \
-    code macos core
+    code macos core docs
 
 expect_true_keys "non-Markdown repo metadata skips CI jobs" \
     "LICENSE\n.cursor/rules/local.mdc\n"

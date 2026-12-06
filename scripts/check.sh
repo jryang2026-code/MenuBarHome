@@ -127,6 +127,87 @@ check_return_tuple_await() {
     fi
 }
 
+check_mijiacore_ui_imports() {
+    local target="${1:-Sources/MijiaCore}"
+    [ -e "$target" ] || return 1
+    search_matches '^[[:space:]]*import[[:space:]]+(AppKit|SwiftUI)([^A-Za-z0-9_]|$)' "$target"
+}
+
+check_macos26_glass_apis() {
+    local target="${1:-Sources/MenuBarMijiaApp}"
+    [ -e "$target" ] || return 1
+    search_matches '\.glassEffect\(|[#@]available\(macOS[[:space:]]+26' "$target"
+}
+
+# shellcheck disable=SC2120
+check_settings_secondary_text() {
+    local targets=("$@")
+    if [ "${#targets[@]}" -eq 0 ]; then
+        targets=(
+            Sources/MenuBarMijiaApp/SettingsWindowView.swift
+            Sources/MenuBarMijiaApp/OnboardingGuideView.swift
+            Sources/MenuBarMijiaApp/MiAccountSection.swift
+            Sources/MenuBarMijiaApp/UpdateSection.swift
+        )
+    fi
+    local existing=() item
+    for item in "${targets[@]}"; do
+        [ -e "$item" ] && existing+=("$item")
+    done
+    [ "${#existing[@]}" -gt 0 ] || return 1
+    search_matches '\.foreground(Style|Color)\([[:space:]]*\.secondary[[:space:]]*\)' "${existing[@]}"
+}
+
+count_test_task_sleeps() {
+    local target="${1:-Tests}"
+    [ -e "$target" ] || {
+        printf '0\n'
+        return 0
+    }
+    local raw=""
+    raw="$(search_matches 'Task\.sleep\(' "$target" || true)"
+    if [ -z "$raw" ]; then
+        printf '0\n'
+        return 0
+    fi
+    printf '%s\n' "$raw" \
+        | grep -Ev '(^|/)Tests/(StateTestSupport|KeychainTestSupport|PreferencesTestSupport)/|(^|/)SnapshotWait\.swift:' \
+        | grep -Ev '^([^:]+:)?[0-9]+:[[:space:]]*//' \
+        | wc -l \
+        | tr -d '[:space:]'
+}
+
+check_test_task_sleep_ratchet() {
+    local target="${1:-Tests}"
+    local budget="${2:-124}"
+    local actual
+    actual="$(count_test_task_sleeps "$target")"
+    if [ "$actual" -gt "$budget" ]; then
+        echo "❌ Tests/ 中非测试支撑文件的 Task.sleep( 调用数已增至 ${actual}（基线预算 ${budget}，只减不增）；请改用 StateTestSupport.awaitState 或确定性闸门！" >&2
+        return 1
+    fi
+    return 0
+}
+
+check_snapshot_png_cap() {
+    local target="${1:-Tests/MenuBarMijiaAppTests/__Snapshots__}"
+    local max_pngs="${2:-20}"
+    [ -d "$target" ] || return 0
+    local actual
+    actual="$(find "$target" -type f -name '*.png' | wc -l | tr -d '[:space:]')"
+    if [ "$actual" -gt "$max_pngs" ]; then
+        echo "❌ UI 快照 PNG 数量为 ${actual}（上限 ${max_pngs}）；请聚焦核心主界面基线，瞬态状态改用确定性单测！" >&2
+        return 1
+    fi
+    return 0
+}
+
+check_contract_rfc1918_ips() {
+    local target="${1:-Tests/Fixtures/contracts}"
+    [ -e "$target" ] || return 1
+    search_matches '(^|[^0-9])(192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9]{1,3}\.[0-9]{1,3}' "$target"
+}
+
 check_secret_leaks() {
     local scan_dirs=(
         Sources
@@ -138,10 +219,15 @@ check_secret_leaks() {
         scripts
         .github/workflows
         docs
+        nas
+        website/src
     )
-    local existing_dirs=() dir
+    local existing_dirs=() dir f
     for dir in "${scan_dirs[@]}"; do
         [ -d "$dir" ] && existing_dirs+=("$dir")
+    done
+    for f in *.md; do
+        [ -f "$f" ] && existing_dirs+=("$f")
     done
     scan_dirs=("${existing_dirs[@]}")
 
@@ -161,7 +247,7 @@ check_secret_leaks() {
             return 1
         fi
         lan_ip_hits="$(printf '%s\n' "$combined_hits" | grep -E '10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | grep -Ev '^Tests[/\\]+Fixtures[/\\]+(local_network_endpoint|miio_protocol)_golden\.json:|^scripts[/\\]+hooks[/\\]+pre-push:' || true)"
-        debug_port_hits="$(printf '%s\n' "$combined_hits" | grep -F 'localhost:3425' | grep -Ev '^scripts[/\\]+check\.sh:' || true)"
+        debug_port_hits="$(printf '%s\n' "$combined_hits" | grep -F 'localhost:3425' | grep -Ev '^scripts[/\\]+check\.sh:|^CHANGELOG\.md:' || true)"
         if [ -n "$lan_ip_hits" ] || [ -n "$debug_port_hits" ]; then
             [ -n "$lan_ip_hits" ] && printf '%s\n' "$lan_ip_hits"
             [ -n "$debug_port_hits" ] && printf '%s\n' "$debug_port_hits"
@@ -238,6 +324,29 @@ if check_return_tuple_await Sources; then
     exit 1
 fi
 
+if check_mijiacore_ui_imports Sources/MijiaCore; then
+    echo "❌ Sources/MijiaCore 严禁 import AppKit 或 SwiftUI（核心层必须保持 Linux 可编译，见 ADR-0003）！"
+    exit 1
+fi
+
+if check_macos26_glass_apis Sources/MenuBarMijiaApp; then
+    echo "❌ Sources/MenuBarMijiaApp 严禁使用 macOS 26 专属玻璃 API（.glassEffect / #available(macOS 26），请保持 macOS 14+ 原生材质一致！"
+    exit 1
+fi
+
+if check_settings_secondary_text; then
+    echo "❌ 设置与引导页说明文字请改用 DesignTokens.secondaryText（对比度达 WCAG AA），不要直接使用系统 .secondary！"
+    exit 1
+fi
+
+check_test_task_sleep_ratchet Tests 124
+check_snapshot_png_cap Tests/MenuBarMijiaAppTests/__Snapshots__ 20
+
+if check_contract_rfc1918_ips Tests/Fixtures/contracts; then
+    echo "❌ Tests/Fixtures/contracts 严禁包含 RFC1918 私网地址（192.168.* / 172.16-31.*），请改用脱敏 TEST-NET 192.0.2.0/24 地址！"
+    exit 1
+fi
+
 select_python_bin() {
     local cand
     for cand in python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 python3 python; do
@@ -308,6 +417,8 @@ if overlap:
     if overlap in keys.values():
         sys.exit("❌ Ed25519 过渡公开钥不能与当前签名公钥相同")
 PY
+    "$PYTHON_BIN" scripts/check_changelog_immutable.py
+    "$PYTHON_BIN" scripts/check_version_sync.py
     if [ "$RUN_SCRIPT_TESTS" != "1" ] && ! git diff --quiet HEAD -- .github/workflows 2>/dev/null; then
         "$PYTHON_BIN" scripts/check_workflows.py
     fi
@@ -338,6 +449,8 @@ run_script_self_tests() {
     run_contract_checks
     if [ -n "$PYTHON_BIN" ]; then
         run_clean_env "$PYTHON_BIN" scripts/check_doc_links.py --self-test
+        run_clean_env "$PYTHON_BIN" scripts/check_changelog_immutable.py --self-test
+        run_clean_env "$PYTHON_BIN" scripts/check_version_sync.py --self-test
         run_clean_env "$PYTHON_BIN" scripts/update_manifest.py self-test
         run_clean_env "$PYTHON_BIN" scripts/probe_lan_gateway.py --self-test
         run_clean_env "$PYTHON_BIN" scripts/measure_footprint.py --self-test

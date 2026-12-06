@@ -10,6 +10,7 @@ website=false
 macos_build=false
 windows_native=false
 nas=false
+docs=false
 saw=0
 
 mark_all() {
@@ -22,6 +23,7 @@ mark_all() {
     macos_build=true
     windows_native=true
     nas=true
+    docs=true
 }
 
 while IFS= read -r path || [ -n "$path" ]; do
@@ -34,8 +36,10 @@ while IFS= read -r path || [ -n "$path" ]; do
             ;;
         docs/*.json)
             code=true
+            docs=true
             ;;
         *.md|docs/*)
+            docs=true
             ;;
         LICENSE|.github/ISSUE_TEMPLATE/*|.cursor/*|.claude/*|.agents/*)
             ;;
@@ -146,5 +150,5 @@ if [ "$saw" -eq 0 ]; then
     mark_all
 fi
 
-printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nwindows_native=%s\nnas=%s\n' \
-    "$code" "$macos" "$windows" "$core" "$scripts" "$website" "$macos_build" "$windows_native" "$nas"
+printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nwindows_native=%s\nnas=%s\ndocs=%s\n' \
+    "$code" "$macos" "$windows" "$core" "$scripts" "$website" "$macos_build" "$windows_native" "$nas" "$docs"

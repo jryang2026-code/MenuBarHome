@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   verify-tag:
-    # 发布门禁：tag 必须等于 v$(VERSION)，必须指向当前 HEAD，Windows 侧三处版本号必须一致。
+    # 发布门禁：tag 必须等于 v$(VERSION)，必须指向当前 HEAD，VERSION 与五处 Windows 版本元数据（共六处）必须一致。
     # 发布工作流从不创建 tag；tag 不存在或指向别的提交时直接失败。
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -76,7 +76,7 @@ jobs:
           fi
           {
             echo "### ❌ ${tag} 已有已发布的 release"
-            echo "本工作流不会用 --clobber 覆盖已发布附件。请升版本号（VERSION + 三处 Windows 版本元数据）后重新打 tag；"
+            echo "本工作流不会用 --clobber 覆盖已发布附件。请升版本号（VERSION + 五处 Windows 版本元数据，共六处）后重新打 tag；"
             echo "确实要重发同一版本时，先人工删除该 release 再重跑。"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "❌ ${tag} 已存在已发布的 release；拒绝覆盖。" >&2
@@ -575,7 +575,7 @@ jobs:
             {
               echo "### ❌ ${RELEASE_TAG} 已有已发布的 release"
               echo "本工作流只维护草稿，绝不会向已公开的 release 追加或覆盖附件。"
-              echo "请升版本号（VERSION + 三处 Windows 版本元数据）后重新打 tag。"
+              echo "请升版本号（VERSION + 五处 Windows 版本元数据，共六处）后重新打 tag。"
             } >> "$GITHUB_STEP_SUMMARY"
             echo "❌ ${RELEASE_TAG} 已存在已发布（非 draft）的 release；拒绝修改。" >&2
             exit 1

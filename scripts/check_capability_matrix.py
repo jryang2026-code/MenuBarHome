@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "docs/capabilities.json"
 COVERAGE = ROOT / "Tests/Fixtures/miot_coverage_golden.json"
+CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 TABLES = (
     ("docs/platform-matrix.md", "| Feature Area |", "en"),
     ("docs/platform-matrix.zh-CN.md", "| 功能维度 |", "zh"),
@@ -581,8 +583,15 @@ def main() -> int:
             if (macos, windows) != (wanted["macos"], wanted["windows"]):
                 errors.append(
                     f"{path} 第 {index + 1} 行 {label!r}: "
-                    f"README={macos}/{windows}，manifest={wanted['macos']}/{wanted['windows']}"
+                    f"文档={macos}/{windows}，manifest={wanted['macos']}/{wanted['windows']}"
                 )
+
+    en_path = ROOT / "docs/platform-matrix.md"
+    for lineno, line in enumerate(en_path.read_text(encoding="utf-8").splitlines(), start=1):
+        if m := CJK_RE.search(line):
+            errors.append(
+                f"docs/platform-matrix.md:{lineno}: 英文能力对照表包含未翻译的中文字符 {m.group(0)!r}"
+            )
 
     for index, (english, chinese) in enumerate(zip(parsed["en"], parsed["zh"])):
         if english[1:] != chinese[1:]:
@@ -603,7 +612,7 @@ def main() -> int:
         return 1
     derived = sum(1 for row in expected if row.get("miotTypes"))
     print(
-        f"✅ {len(expected)} 行能力状态与两份 README 一致，全部对照了源码："
+        f"✅ {len(expected)} 行能力状态与两份双端对照文档一致，全部对照了源码："
         f"{len(CODE_ANCHORS)} 行用文件与符号锚点，{derived} 行由 MIoT 覆盖率基线推出。"
     )
     return 0
