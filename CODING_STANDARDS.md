@@ -1,105 +1,41 @@
 # Coding Standards
 
-审阅与编码规范总纲。引用证据时以 `path:symbol` 标注决定性符号并摘出关键行（如 `HomeStore+ControlWrite.swift:lockOptimistic`）。
+仅保留无法由 `scripts/check.sh`、编译器或契约测试机械拦截的跨模块工程约定。审阅举证以 `path:symbol` 标注决定性符号。
 
-> **机械检查已由 `scripts/check.sh` 自动拦截（不在此赘述）**：密钥与私网扫描、Git 提交账号与镜像远端推送、`UNUserNotificationCenter` `.app` 守卫、`L10n.currentLanguage =`、`#require` 嵌套、元组内联 `await`、双端 Ed25519 公钥一致性，以及按需/全量的工作流 `actionlint`、Windows 面板几何与能力矩阵同步。
+## §1. Domain Boundaries & Narrow Inputs
 
----
+- 术语对齐 [`GLOSSARY.md`](GLOSSARY.md)。
+- 加热器判别（双端一致）：`model` 含 `heater`/`blanket` 或名称含 `电暖`/`暖气`/`取暖`/`暖风` 归为加热器；**热水器**保持 `climate`/家电语义，除非 `model` 命中（`Sources/MijiaCore/CommandIntent.swift:IntentDeviceCategory`、`windows/src/core/assistant/deviceCategory.ts:isHeaterDevice`）。
+- 决策函数接收实际变化的窄值，不传整包状态容器（如 `ManualControlPolicy.facetRequiresConfirmation`、`StatusItemEventDecision.decide`、`PanelKeyRouter.beforeSearch`）。
 
-## §1. HA Registry Exclusions Block State Fallbacks
+## §2. Cross-Platform Golden Lockstep
 
-In `DeviceSynthesizer.swift` (`entityRegistry` primary pass -> `states` fallback pass), record every matched `entity_id` into `seen...Ids` **before** skipping `disabled_by != nil || hidden_by != nil` entries so hidden/disabled entities never leak back via `states`.
+- 改动意图解析、未知回退（`nil`/`null`）、MIoT `0`/`1` 强转、高风险确认、最近常用排序（`habit_golden.json`）、URL 指令、区域顺序或空气质量分级时，同步更新 `Tests/Fixtures/*_golden.json`、`Tests/Fixtures/miot_facets.json`、`docs/capabilities.json` 并保持双端单测通过。
+- 重录 MIoT 基线：`RECORD_MIOT_COVERAGE=1 swift test --filter MiotCoverageBaselineTests` / `RECORD_MIOT_FACETS=1 swift test --filter MiotFacetsTests`。
 
-## §2. Bidirectional Optimistic Lock on Snapshot Undo
+## §3. Async Commit & Optimistic Locks
 
-When restoring `previousDevices` (`UndoBanner` / `undoTurnAllOff`), call `lockOptimistic(dev.id, duration: .seconds(3.0))` for **every device whose state differs** between current `devices` and `banner.previousDevices`, not only `where dev.isActiveOn` (otherwise undoing a turn-on exposes the off state to stale WebSocket frames).
+- **单主异步提交**：跨 `await` 后须按 `id`/代次重验当前状态，在**同一段无 `await` 同步区间**内完成存在性核查、状态更新与持久化；严禁缓存 `await` 前索引/引用直接控设备。
+- **双向乐观锁与字段隔离**：撤销/批量恢复须对**所有状态变化设备**（含从开回退为关）加乐观锁防旧帧回弹；单字段写入失败仅回滚仍持有的修订代次，不覆盖并发新写入。
 
-## §3. System Global Resource Lifecycle
+## §4. Pending UI State Clearing
 
-Bind system-wide registrations (`HotkeyAndNotificationManager` Carbon `RegisterEventHotKey`) strictly to their toggle: call `UnregisterEventHotKey` immediately when `enableGlobalHotkey` becomes `false`, and re-register when `true`.
+- 所有挂起 UI 状态（确认横幅、Toast、同意提示、活动行、悬停/展开标志）须配对显式清理点，覆盖后端切换（`invalidateUndoContext()`）、面板隐藏与过期事件，并在 diff 中点明清理点；仅保留当前家庭上下文的重建路径（如 `allowHAPlaintext` 触发 `rebuildLiveProvider`）可保留撤销上下文。
 
-## §4. Classic Control Center Grid Layout
+## §5. Deterministic Tests, Fuzzing & Core Snapshots
 
-In `Classic/ClassicControlCenterPanelLayout.swift`, compact tiles follow the 2-column classic grid while expanded drawers (`expandedDeviceId == dev.id`) and full-width climate modules span the full row (`DESIGN.md`).
+- Swift 异步断言用 [`StateTestSupport.awaitState`](Tests/StateTestSupport/AwaitState.swift) 并设套件超时；冻结产品计时器（`pauseUndoBannerCountdown`、`toastAutoDismissInterval = nil`、`assistantNow`、`controlDebounceInterval`）或用 `AsyncStream`/`SleepGate` 门控。
+- `SnapshotAssertion.Tolerance` 仅吸收参考渲染器舍入，严禁放宽容差掩盖回归；快照中读时钟文本须固定时间；`SnapshotTests` 只覆核心主屏，瞬时 Toast/横幅用确定性单测。
+- `Tests/Fixtures/contracts/` 仅用合成 ID 与 `192.0.2.0/24`（录包与断言同步更新，不弱化）；模糊测试用 `SeededFuzzGenerator` 并打印 `seed=`/`iteration=`/`input=`；生产解析器对外部数值禁陷阱崩溃（用 `Int(exactly:)` / `roundedInt` / `.magnitude`）。
 
-## §5. Domain Vocabulary, Core Boundary & Decision Inputs
+## §6. Overlay Geometry, Settings & Accessibility
 
-- Keep `MijiaCore` free of `AppKit` / `SwiftUI` imports (must build on Linux via `scripts/linux-check/run.sh`). Align domain names with [`GLOSSARY.md`](GLOSSARY.md).
-- Before deleting a stored `HomeStore` property, search every `extension HomeStore`, including files not named `HomeStore+*`.
-- A climate card is heater when model has `heater`/`blanket` or name has `电暖`/`暖气`/`取暖`/`暖风`; 热水器 stays `climate` unless model matches (`deviceCategory.ts:isHeaterDevice`, `CommandIntent.swift:IntentDeviceCategory`).
-- Decisions read the exact changing value, not a wrapping container (`ManualControlPolicy.facetRequiresConfirmation`, `StatusItemEventDecision.decide`, `PanelKeyRouter.beforeSearch`, `PanelFoldMeasure.Reading.cardTop`).
+- **单一尺寸所有者**：浮层/胶囊尺寸与间距从内容度量派生，视图不硬编码布局预留尺寸；空/回退态用 `.frame(maxWidth: .infinity)`。
+- **设置保存**：开关/选择器/滑块即时生效；含凭据或触发重连的表单（HA 地址与令牌）显式保存并接入 `SettingsUnsavedChanges`（切页/`windowShouldClose` 提示保存/放弃/取消；写入失败返回 `false`；自动发现仅移基线）。
+- **可读性与无障碍**：次要文字 ≥11 pt；风险/限制提示 ≥12 pt（`DesignTokens.TypeSize.caption`）用主色或告警色；纯图标按钮须配 `accessibilityLabel` + `help`/`panelHelp`；行已有标题时用 `glassLabelHidden`；对比度以实测渲染像素为准。
 
-## §6. Cross-Platform Golden Corpora & Credential Parity
+## §7. Windows Panel & Reconciler
 
-- `PanelTheme` keeps only `.classic` on macOS and Windows (legacy stored values such as `"liquidGlass"` or `"fluent"` decode cleanly to `.classic`).
-- Any change to intent parsing, unknown fallback (`nil`/`null`), MIoT `0`/`1` coercion, confirmation rules, recently-used ranking (`habit_golden.json`), URL commands, region order, or air quality grade must update the shared golden fixtures (`Tests/Fixtures/*_golden.json`, `miot_facets.json`, `docs/capabilities.json`) and keep `GoldenCorpusTests.swift` + `windows/tests/core.test.ts` / `miotCoverage.test.ts` / `miotFacets.test.ts` in lockstep.
-- Re-record MIoT fixtures via `RECORD_MIOT_COVERAGE=1 swift test --filter MiotCoverageBaselineTests` / `RECORD_MIOT_FACETS=1 swift test --filter MiotFacetsTests` and prune caught-up `windowsDivergences` manually.
-- Multi-key wall switches inherit parent panel rooms; per-home fallback (`appendMissingDids` / `appendMissingRoomDids`) must skip records whose `splitParentDid` already belongs to a named room.
-
-## §7. Single-Owner Async Commit
-
-- **单主生命周期 (single-owner async commit)**：跨 `await` 后必须按 `id` 或代次重新校验当前状态，并在**同一段无 `await` 的同步区间**内完成存在性核查、状态更新与持久化，严禁缓存 `await` 前的索引/引用直接执行硬件动作。
-
-## §8. macOS 14+ Material & Control Labels
-
-Use native SwiftUI `Material` and classic flat fills (`DESIGN.md` / `ClassicThemeAndMotion.swift`) so macOS 14+ renders consistently without macOS 26-only glass APIs. Hide the toggle's own label (`glassLabelHidden`) when the row already has a title (`GlassSwitchToggleStyle.showsLabel`).
-
-## §9. Tight Non-Racing Swift Tests & Snapshots
-
-- Use [`StateTestSupport.awaitState`](Tests/StateTestSupport/AwaitState.swift) for observable state transitions and set a suite time limit.
-- Never sleep against product timers (`Task.sleep(for: .milliseconds(...))` or fixed `Task.yield` loops); freeze timers (`pauseUndoBannerCountdown`, `toastAutoDismissInterval = nil`, `assistantNow`, `controlDebounceInterval`) or gate intermediate state deterministically (`AsyncStream` hooks, `SleepGate.waiting`).
-- Snapshots compare with `SnapshotAssertion.Tolerance` (3 of 255 per channel, 96 pixels free), not byte for byte. The budget covers glyph-edge rounding on the reference renderer. Never loosen it to hide a different OS, Xcode, or a real layout change. Re-record instead. Any text or clock that reads the real date (`Text(date, style: .relative)`) must be pinned in the test (`activityTimestampOverride`), because tolerance cannot absorb a changing string.
-- Use `L10n.$overrideLanguage.withValue` (never global `L10n.currentLanguage =`). Call `waitForTestSnapshot()` after `startListening()`. Serialize `hdiutil attach` tests on `UpdateCheckerTests.HdiutilGate` (retry once on `Resource temporarily unavailable`). Wait for camera diagnostics `streamSource != nil` with a 30s `ContinuousClock` deadline.
-- The reference renderer is GitHub-hosted `macos-26-intel` with Xcode 26.6 and the `zh_CN` metric locale. `macos-test` in `.github/workflows/ci.yml` runs both unit tests (`--skip SnapshotTests`) and pixel comparisons (`--filter SnapshotTests`) in one hosted job and uploads `snapshot-failures` on mismatch.
-- `bash scripts/record_snapshots.sh` (`--dry-run` lists changes) records snapshot baselines. `bash scripts/check.sh` skips the pixel compare locally; `bash scripts/check.sh --snapshots` runs it as an advisory check. `SnapshotFixture` defaults `has_completed_onboarding = true`.
-
-## §10. Overlay Geometry Has One Owner
-
-Share pill sizes and spacing from content metrics; views never hardcode dimensions reserved by placement math, and fallback/empty states use `.frame(maxWidth: .infinity)` to reflow cleanly.
-
-## §11. External Payload Replay & Deterministic Fuzzing
-
-Sanitized contract recordings in `Tests/Fixtures/contracts/` use synthetic IDs and TEST-NET `192.0.2.0/24` IPs (update fixture + assertions together when upstream changes; never weaken assertions). Fuzz tests use `SeededFuzzGenerator` (millisecond budget, print `seed=`, `iteration=`, `input=`). Production parsers never trap on external numbers (`Int(exactly:)` / `roundedInt` / `.magnitude`).
-
-## §12. Core Main-Screen Snapshots Policy
-
-Keep `SnapshotTests` focused on ~20 core main-screen layouts (control center panel, primary device drawers, onboarding, and settings tabs). Do not add dedicated PNG snapshot baselines for every transient toast, conditional banner, or edge-case prompt; test transient state transitions via deterministic unit assertions.
-
-## §13. Pending UI State Ends on Every Transition
-
-Pair every pending UI field, toast, consent banner, activity row, or hover/expansion flag with explicit clearing across backend switch (`invalidateUndoContext()`), panel hide, and stale events; name the clearing site in diffs. Note `rebuildLiveProvider` (e.g. `allowHAPlaintext`) intentionally skips `invalidateUndoContext` unless resetting home context; `recentSafetyAlerts` caps at 10 newest records/id and drops orphaned devices on accepted snapshots; transient hover re-evaluates on every collection change (`TransientStackExpansion.isExpanded`).
-
-## §14. Optimistic Lock Lifecycle
-
-- Per-field/per-facet ownership (`Sources/MijiaCore/HomeStore+ControlWrite.swift:ownsRow`, `revert`, `revertManualSessionPatch`): `beginOptimisticWrite` and `commitManualWrite` create timed `optimisticFieldLocks` leases only when `lock != nil` (covers lock before & after send), whereas any shown write mutating fields (`!fields.isEmpty`) still advances `optimisticFieldRevisions` and `optimisticLockRevision` even when `lock == nil` so an older failed write cannot roll back over a newer write on the same field while disjoint fields/facets roll back independently.
-- Six sites advance `optimisticLockRevision`: `lockOptimistic`, `lockOptimisticFacet` (when `bumpDeviceRevision` is `true`; also updates `optimisticFacetRevisions`), `clearManualWriteSession` (when `bumpRevision` is `true`), `beginOptimisticWrite`, `commitManualWrite`, and `backendChanged` during snapshot adoption (`Sources/MijiaCore/HomeStore+Backend.swift:handleProviderEvent`, after `clearOptimisticRevisions`).
-- Ordinary snapshot adoption (`!backendChanged`), lease expiry (`pruneExpiredOptimisticLocks`), non-cover read-back (`readBackNeedsSnapshot`), `coverTravelTakesOver` (`Sources/MijiaCore/HomeStore+Backend.swift`), and `HomeStore.undoWaitLockCeiling` (`Sources/MijiaCore/HomeStore+Undo.swift`, 120s lock extension then 3s relaxation) never advance revisions. Locked fields/facets remain visible only while present in snapshots (or local row), unexpired, and not superseded by non-cover read-back or confirmed cover travel.
-
-## §15. Bulk Write Results
-
-`executeQuickAction` / `turnAllOff` return `BulkWriteOutcome`: owned accepted devices stay in the undo banner; devices taken over by newer writes leave the older batch's banner; Mi-session refusal returns `.refusedByMiSession`; partial/taken-over/stopped batches return `.partial` (stopped batches never overwrite undo).
-
-## §16. Windows Panel Interaction & Camera Packaging Guardrails
-
-- Background refreshes defer via `MenuMijiaWindowsApp.queueBackgroundRender` during gestures (`hasBlockingPanelInteraction()`).
-- Destructive holds (`bindAllOffControl`) must abort if unfocused; `mountTestWindow()` fails unstubbed `fetch` in 1 ms.
-- **Subpage & Keyboard Routing (`deviceViews.ts`, `panelKeyboard.ts`, `app.ts`)**: split-pill left half (`[data-toggle-device]`) toggles power directly while the right chevron (`[data-expand-device]`) opens the in-place subpage. Keyboard shortcuts (`Escape` stack pop before search clear, `1`–`9` room jumps, arrow navigation, `Ctrl+F`/`/` search focus) must check `expandedDeviceId` / subpage state and active room/kind/search filters. `PANEL_HEIGHTS` (`580`, `680`, `780`) defines outer Tauri HWND logical heights including `2 * PANEL_PADDING` (`16px` `#app` shadow inset).
-- **Keyed DOM Reconciler (`reconciler.ts`, `bindEvents.ts`)**: `PanelRenderPipeline.commitRender` reconciles keyed controls in place; bind panel events once on the root via delegation or `RenderEventScope` (`scope.on`), never raw `addEventListener` on reconciled child nodes.
-- **Windows Camera (`docs/agents/windows-camera.md`)**: route HA live views through the pure-Rust loopback proxy (`ha_camera_proxy.rs`, `127.0.0.1:0`, 128-bit path token, `EndpointAddressPolicy` DNS pinning, `Policy::none()` redirect rejection, server-side Bearer injection) with host-owned monotonic `generation` scoping across `start_ha_camera_proxy` / `stop_ha_camera_proxy`, and build Windows installers via MSVC `windows/build-win.bat`.
-
----
-
-## §17. Settings Save Model
-
-Switches, pickers and sliders in Settings apply at once. A text form that carries a credential or triggers a reconnect (the Home Assistant address and token) is saved explicitly, and it registers with `SettingsUnsavedChanges` so an unsaved edit is flagged with "有未保存的更改" and is never dropped silently: switching pages offers Save / Discard / Cancel, and closing the window (`windowShouldClose`) offers the same three. A form's `save` returns `false` when nothing was stored (a refused Keychain write, a missing address) so the edits stay flagged; an automatic suggestion (a LAN-discovered address) moves the baseline instead of counting as an edit.
-
-## §18. Text Size And Labels
-
-Secondary text is at least 11 pt (the first-run guide uses 11 / 11.5, not 10 / 10.5). Text that states a limit, a risk or a consequence (an unofficial API, a plaintext token, an expiring sign-in) is at least 12 pt (`DesignTokens.TypeSize.caption`) and uses the primary colour or a warning tint, not secondary grey. Every icon-only button needs both `accessibilityLabel` and a hover help (`help` / `panelHelp`). Explanatory text in Settings and onboarding uses `DesignTokens.secondaryText`, not the system `.secondary`: rendered snapshots show `.secondary` at about 3.4:1 on white in light mode (WCAG AA body text needs 4.5:1), while `secondaryText` measures about 4.9:1 light and 6.4:1 dark. Measure rendered pixels in the snapshot baselines before claiming a contrast result.
-
-## Tooling Quick Reference
-
-- **App icons**: editing `Resources/AppIcon/AppIcon-*.svg` -> `swift scripts/generate_app_icon.swift`
-- **Local macOS install**: `bash scripts/install_local_app.sh` (installs rollback-safe `.app`; `build_app.sh` builds in-tree only)
-- **Single Windows test**: `node windows/scripts/test-file.mjs tests/<file>.test.ts`
-- **Windows flyout layout & screenshot check**: `npm --prefix windows run verify:ui` (`-- --out-dir <dir>`)
+- 手势阻塞（`hasBlockingPanelInteraction()`）期间后台刷新经 `queueBackgroundRender` 延后；破坏性长按（`bindAllOffControl`）失焦即中止；`mountTestWindow()` 对未桩 `fetch` 1 ms 内失败。
+- 分裂胶囊左切电源（`[data-toggle-device]`）、右开抽屉（`[data-expand-device]`）；键盘路由须尊重 `expandedDeviceId` 与当前筛选。
+- `PanelRenderPipeline.commitRender` 原地复用带 key 节点：面板事件须通过根委派或包在 `RenderEventScope.rebind` / `bindWithinCurrentScope`（`windows/src/ui/reconciler.ts`）内绑定，避免重复监听泄漏。
