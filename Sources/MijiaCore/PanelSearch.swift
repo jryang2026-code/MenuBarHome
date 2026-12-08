@@ -107,7 +107,7 @@ public struct PanelSearchContext: Equatable, Sendable {
     /// The bar's text field is first responder, so AppKit inserts printable text itself.
     public var isFieldFocused: Bool
     public var hasSelection: Bool
-    /// The user moved the selection with ↑↓ or a click, so Return acts on it even for a command query.
+    /// The user explicitly picked a device. The pick can outlive the current matching result.
     public var hasExplicitSelection: Bool
     public var queryKind: PanelQueryKind
     /// How many devices match. Return toggles an unpicked best match only when it is the only one.
@@ -395,8 +395,10 @@ public enum PanelSearch {
 
         case .return:
             guard searching, hasQuery else { return .ignore }
-            // A device the user picked wins; otherwise an instruction runs as an instruction.
-            if context.hasExplicitSelection, context.hasSelection { return .toggleSelection }
+            // A vanished pick must not transfer consent to another device or run the query as a command.
+            if context.hasExplicitSelection {
+                return context.hasSelection ? .toggleSelection : .selectBestMatch
+            }
             if context.queryKind == .command { return .runCommand }
             guard context.hasSelection else { return .ignore }
             return context.resultCount == 1 ? .toggleSelection : .selectBestMatch

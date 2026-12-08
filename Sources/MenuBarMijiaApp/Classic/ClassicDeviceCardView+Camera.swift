@@ -24,8 +24,7 @@ extension ClassicDeviceCardView {
 
                     if spec.powerWritable {
                         Button {
-                            _ = store.togglePrimary(device)
-                            if device.isOnline { SoundFeedback.playSuccess() }
+                            SoundFeedback.playSuccess(after: store.togglePrimary(device))
                         } label: {
                             Label(
                                 spec.isOn ? L10n.tr("镜头休眠", "Sleep") : L10n.tr("唤醒镜头", "Wake"),
