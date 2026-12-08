@@ -48,6 +48,9 @@ final class RunningBatch {
     let writes: [String: OptimisticWrite]
     var isStopped = false
     var attemptedDeviceIds: Set<String> = []
+    /// Night light writes brightness first; a rapid undo must not restore colour or effect
+    /// until its second write actually started. Other batch types do not track per-field progress.
+    var nightLightAttempts: [String: Int]?
     /// Devices this batch skipped because a newer write owns their row.
     var takenOverDeviceIds: Set<String> = []
     /// Devices skipped before send because eligibility/policy was revoked mid-batch (#661).
@@ -199,6 +202,41 @@ extension HomeStore {
         }
     }
 
+    /// Undo only values the device actually reported. Brightness is sent first;
+    /// only an accepted colour write can have replaced the active effect.
+    nonisolated static func softNightLightRestore(
+        _ light: LightSpec, acceptedCount: Int
+    ) -> (commands: [DeviceCommand], incomplete: Bool) {
+        guard acceptedCount > 0 else { return ([], false) }
+        if !light.isOn {
+            return ([.setLightPower(entityId: light.entityId, isOn: false)], false)
+        }
+
+        var commands: [DeviceCommand] = []
+        var incomplete = false
+        if let percent = light.brightnessPercent, (1...100).contains(percent) {
+            commands.append(.setLightBrightness(entityId: light.entityId, percent: percent))
+        } else {
+            incomplete = true
+        }
+        if acceptedCount > 1 {
+            if let kelvin = light.colorTempKelvin, kelvin > 0,
+               kelvin >= light.minKelvin, kelvin <= light.maxKelvin {
+                commands.append(.setLightColorTemp(entityId: light.entityId, kelvin: kelvin))
+            } else {
+                incomplete = true
+            }
+            if let effect = light.currentEffect {
+                if let supported = light.availableEffects.first(where: { $0.caseInsensitiveCompare(effect) == .orderedSame }) {
+                    commands.append(.setLightEffect(entityId: light.entityId, effect: supported))
+                } else {
+                    incomplete = true
+                }
+            }
+        }
+        return (commands, incomplete)
+    }
+
     @discardableResult
     public func executeQuickAction(
         _ action: QuickAction,
@@ -215,6 +253,7 @@ extension HomeStore {
         var restoreCommands: [(deviceId: String, command: DeviceCommand)] = []
         var affectedDeviceIds: Set<String> = []
         var habitIntents: [DeviceIntent] = []
+        var nightLightPrevious: [String: LightSpec] = [:]
         // One write per device: a device that sends two commands (softNightLight) is rolled back once.
         var writes: [String: OptimisticWrite] = [:]
 
@@ -245,7 +284,7 @@ extension HomeStore {
                 let isOnlineLight = { (dev: SmartDevice) -> Bool in
                     guard dev.isOnline, self.capabilityWriteRejection(for: dev) == nil else { return false }
                     if case .light(let spec) = dev.kind {
-                        return spec.brightnessWritable && spec.colorWritable
+                        return spec.brightnessWritable && spec.colorWritable && spec.powerWritable
                     }
                     return false
                 }
@@ -266,22 +305,17 @@ extension HomeStore {
                 guard case .light(var s) = previous.kind else { continue }
                 let deviceId = previous.id
                 affectedDeviceIds.insert(deviceId)
+                let targetKelvin = s.maxKelvin >= s.minKelvin
+                    ? min(s.maxKelvin, max(s.minKelvin, 2700)) : max(s.minKelvin, 2700)
                 habitIntents.append(.init(targetId: deviceId, operation: .brightness(15)))
-                habitIntents.append(.init(targetId: deviceId, operation: .colorTemperature(max(s.minKelvin, 2700))))
-                let prevOn = s.isOn
-                let prevBri = s.brightnessPercent ?? 80
-                let prevKelvin = s.colorTempKelvin ?? 4000
+                habitIntents.append(.init(targetId: deviceId, operation: .colorTemperature(targetKelvin)))
+                nightLightPrevious[deviceId] = s
                 commands.append((deviceId, .setLightBrightness(entityId: s.entityId, percent: 15)))
-                commands.append((deviceId, .setLightColorTemp(entityId: s.entityId, kelvin: max(s.minKelvin, 2700))))
-                if prevOn {
-                    restoreCommands.append((deviceId, .setLightBrightness(entityId: s.entityId, percent: prevBri)))
-                    restoreCommands.append((deviceId, .setLightColorTemp(entityId: s.entityId, kelvin: prevKelvin)))
-                } else {
-                    restoreCommands.append((deviceId, .setLightPower(entityId: s.entityId, isOn: false)))
-                }
+                commands.append((deviceId, .setLightColorTemp(entityId: s.entityId, kelvin: targetKelvin)))
+                restoreCommands += Self.softNightLightRestore(s, acceptedCount: 2).commands.map { (deviceId, $0) }
                 s.isOn = true
                 s.brightnessPercent = 15
-                s.colorTempKelvin = max(s.minKelvin, 2700)
+                s.colorTempKelvin = targetKelvin
                 s.currentEffect = nil
                 var updated = previous
                 updated.kind = .light(s)
@@ -325,15 +359,22 @@ extension HomeStore {
         }
 
         let bannerTitle = L10n.tr("已执行「\(action.title)」", "Executed \"\(action.title)\"")
-        scheduleUndoBanner(
-            title: bannerTitle,
-            restoreCommands: restoreCommands.map(\.command),
-            previousDevices: previousSnapshot,
-            deviceCount: affectedDeviceIds.count,
-            habitReceipt: nil,
-            duration: undoBannerDuration
-        )
-        guard let bannerId = undoBanner?.id else { return nil }
+        let bannerId: UUID
+        if restoreCommands.isEmpty {
+            // The action still runs when nothing can be safely undone.
+            bannerId = UUID()
+        } else {
+            scheduleUndoBanner(
+                title: bannerTitle,
+                restoreCommands: restoreCommands.map(\.command),
+                previousDevices: previousSnapshot,
+                deviceCount: affectedDeviceIds.count,
+                habitReceipt: nil,
+                duration: undoBannerDuration
+            )
+            guard let scheduledId = undoBanner?.id else { return nil }
+            bannerId = scheduledId
+        }
 
         let context = controlContextID
         let deviceNames = Dictionary(devices.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -352,12 +393,34 @@ extension HomeStore {
                 failedDeviceIds.union(lockBlockedDeviceIds).filter { outcome.acceptedByDevice[$0] == nil }
             )
             let droppedDeviceIds = refusedDeviceIds.union(outcome.takenOverDeviceIds)
+            var incompleteNightLightUndo = false
             if !droppedDeviceIds.isEmpty {
-                // A device with no accepted command keeps nothing on screen: its row goes back and
-                // its restore commands leave this action's banner. A device that accepted an earlier
-                // command stays as shown (undo still turns it back), and is reported separately. A
-                // device a newer write took keeps that write, so it leaves the banner too.
+                // Devices that accepted no command get their optimistic row back.
                 revertRefusedBatchWrites(refusedDeviceIds, writes: writes)
+            }
+            if action == .softNightLight {
+                // A partly accepted action gets restores only for the fields that were accepted.
+                let acceptedRestores = commands.compactMap { item -> String? in
+                    if case .setLightBrightness = item.command { return item.deviceId }
+                    return nil
+                }.flatMap { deviceId -> [(deviceId: String, command: DeviceCommand)] in
+                    guard !droppedDeviceIds.contains(deviceId), let previous = nightLightPrevious[deviceId] else { return [] }
+                    let undo = Self.softNightLightRestore(previous, acceptedCount: outcome.acceptedByDevice[deviceId] ?? 0)
+                    incompleteNightLightUndo = incompleteNightLightUndo || undo.incomplete
+                    return undo.commands.map { (deviceId, $0) }
+                }
+                let undoableIds = Set(acceptedRestores.map(\.deviceId))
+                let title = incompleteNightLightUndo
+                    ? L10n.tr("已执行「\(action.title)」；仅可撤销部分设置", "Executed \"\(action.title)\"; only some settings can be undone")
+                    : bannerTitle
+                trimUndoBanner(
+                    bannerId,
+                    droppedDeviceIds: affectedDeviceIds.subtracting(undoableIds),
+                    restoreCommands: acceptedRestores,
+                    remainingDeviceCount: undoableIds.count,
+                    title: title
+                )
+            } else if !droppedDeviceIds.isEmpty {
                 trimUndoBanner(
                     bannerId,
                     droppedDeviceIds: droppedDeviceIds,
@@ -389,6 +452,12 @@ extension HomeStore {
                     )
                 }
             }
+            if incompleteNightLightUndo, failedDeviceIds.isEmpty, lockBlockedDeviceIds.isEmpty {
+                showToast(L10n.tr(
+                    "有些夜灯设置的原值未知或不可恢复，无法撤销这些设置。",
+                    "Some previous night light settings are unknown or cannot be restored."
+                ))
+            }
             // Habits train only on devices this action actually reached in full, without a newer
             // write taking the row, and only while the banner this action created is still the live
             // one (an undo or expiry cancels the learning) (#113).
@@ -409,7 +478,9 @@ extension HomeStore {
         }
         // A main-actor task only starts once this synchronous section yields, so the entry is in
         // place before `runBatchCommands` looks it up.
-        runningBatches[bannerId] = RunningBatch(task: task, writes: writes)
+        let batch = RunningBatch(task: task, writes: writes)
+        if action == .softNightLight { batch.nightLightAttempts = [:] }
+        runningBatches[bannerId] = batch
         return task
     }
 
@@ -868,6 +939,10 @@ extension HomeStore {
             }
             for member in candidates {
                 batch.attemptedDeviceIds.insert(member.deviceId)
+                if batch.nightLightAttempts != nil {
+                    let attempts = batch.nightLightAttempts?[member.deviceId] ?? 0
+                    batch.nightLightAttempts?[member.deviceId] = attempts + 1
+                }
             }
             let results: [(String, Result<Void, any Error>)]
             if candidates.count > 1 {
@@ -1263,9 +1338,21 @@ extension HomeStore {
             }
             // A device this batch never sent to is still where the action found it: its row is back
             // above, and a restore command would re-apply a change that never happened.
-            let restoreTargets = attemptedDeviceIds.map { attempted in
+            var restoreTargets = attemptedDeviceIds.map { attempted in
                 restorable.filter { attempted.contains($0.deviceId) }
             } ?? restorable
+            if let nightLightAttempts = batch?.nightLightAttempts {
+                // All planned baselines can replace provisional card values, but send restores
+                // only for attempted writes, including the one that was in flight when undo began.
+                restoreTargets = restoreTargets.filter { item in
+                    let attempts = nightLightAttempts[item.deviceId] ?? 0
+                    switch item.command {
+                    case .setLightBrightness, .setLightPower: return attempts >= 1
+                    case .setLightColorTemp, .setLightEffect: return attempts >= 2
+                    default: return false
+                    }
+                }
+            }
             guard let outcome = await runUndoCommands(
                 restoreTargets,
                 context: context,
@@ -1277,7 +1364,9 @@ extension HomeStore {
             let remainingCommands = outcome.failedCommands + postPartition.blockedCommands
             let remainingDeviceIds = outcome.failedDeviceIds.union(postPartition.blockedDeviceIds)
             if remainingCommands.isEmpty {
-                showToast(L10n.tr("已恢复关闭前的状态", "Restored previous device states"))
+                showToast(banner.isAllOff
+                    ? L10n.tr("已恢复关闭前的状态", "Restored previous device states")
+                    : L10n.tr("已恢复可撤销的设置", "Restored the settings that could be undone"))
                 return
             }
             let remainingCount = max(remainingDeviceIds.count, remainingCommands.count)

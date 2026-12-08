@@ -115,6 +115,59 @@ struct BulkWriteRollbackTests {
         #expect(store.toastNotice?.message.contains("书房台灯") == true)
     }
 
+    @Test("Night light undo restores a supported effect without inventing the previous brightness")
+    @MainActor
+    func nightLightUndoRestoresOnlyKnownValues() async throws {
+        var light = Self.ceiling
+        light.kind = .light(LightSpec(
+            entityId: "light.ceiling", isOn: true, brightnessPercent: nil, colorTempKelvin: 4200,
+            currentEffect: "Reading", availableEffects: ["Reading"]
+        ))
+        let (store, mock) = try await makeStore([light])
+        let action = try #require(store.executeQuickAction(.softNightLight))
+        store.pauseUndoBannerCountdown()
+        await action.value
+
+        let expected: [DeviceCommand] = [
+            .setLightColorTemp(entityId: "light.ceiling", kelvin: 4200),
+            .setLightEffect(entityId: "light.ceiling", effect: "Reading"),
+        ]
+        #expect(store.undoBanner?.restoreCommands == expected)
+        #expect(store.toastNotice?.message.contains("原值未知") == true)
+        await store.undoTurnAllOff()?.value
+        #expect(Array((await mock.executedCommands).dropFirst(2)) == expected)
+    }
+
+    @Test("Night light powers an originally off light back off without restoring stale settings")
+    @MainActor
+    func nightLightUndoForOriginallyOffLight() async throws {
+        var light = Self.ceiling
+        light.kind = .light(LightSpec(entityId: "light.ceiling", isOn: false))
+        let (store, mock) = try await makeStore([light])
+        let action = try #require(store.executeQuickAction(.softNightLight))
+        store.pauseUndoBannerCountdown()
+        await action.value
+
+        let off = DeviceCommand.setLightPower(entityId: "light.ceiling", isOn: false)
+        #expect(store.undoBanner?.restoreCommands == [off])
+        await store.undoTurnAllOff()?.value
+        #expect((await mock.executedCommands).last == off)
+        #expect(store.devices.first?.isActiveOn == false)
+    }
+
+    @Test("Night light does not offer undo when both previous settings are unknown")
+    @MainActor
+    func nightLightWithoutKnownValuesDoesNotOfferUndo() async throws {
+        var light = Self.ceiling
+        light.kind = .light(LightSpec(entityId: "light.ceiling", isOn: true))
+        let (store, mock) = try await makeStore([light])
+        let action = try #require(store.executeQuickAction(.softNightLight))
+        await action.value
+        #expect((await mock.executedCommands).count == 2)
+        #expect(store.undoBanner == nil)
+        #expect(store.toastNotice?.message.contains("原值未知") == true)
+    }
+
     @Test("When every device refuses, the banner goes away and nothing stays locked")
     @MainActor
     func totalFailureRemovesTheBanner() async throws {
@@ -201,8 +254,7 @@ struct BulkWriteRollbackTests {
         store.pauseUndoBannerCountdown()
         await task?.value
 
-        // The brightness write turned the lamp on, so the card must not claim it is off again and
-        // 撤销 must stay available to turn it back off.
+        // The first write succeeded on an already-on light; undo should restore only brightness.
         let light = try #require(store.devices.first { $0.id == "dev_ceiling" })
         #expect(light.isActiveOn)
         if case .light(let spec) = light.kind {
@@ -210,11 +262,8 @@ struct BulkWriteRollbackTests {
         } else {
             Issue.record("expected the ceiling light row, got \(light.kind)")
         }
-        let banner = try #require(store.undoBanner, "undo must still turn the light back off")
-        #expect(banner.restoreCommands == [
-            .setLightBrightness(entityId: "light.ceiling", percent: 80),
-            .setLightColorTemp(entityId: "light.ceiling", kelvin: 4000),
-        ])
+        let banner = try #require(store.undoBanner, "the accepted brightness write is still undoable")
+        #expect(banner.restoreCommands == [.setLightBrightness(entityId: "light.ceiling", percent: 80)])
         #expect(banner.previousDevices.map(\.id) == ["dev_ceiling"])
         #expect(banner.deviceCount == 1)
         #expect(store.toastNotice?.isError == true)
@@ -364,12 +413,11 @@ struct BulkWriteRollbackTests {
         await batch?.value
         await undo.value
 
-        // Only the ceiling light was touched: its brightness landed, its colour never left, and
-        // only its own two restores are sent. The desk lamp row is back whole with no command.
+        // Only the ceiling light's brightness was sent. Its colour and the desk lamp were never
+        // touched; their cards return to the original state without sending more commands.
         #expect(await mock.executedCommands == [
             .setLightBrightness(entityId: "light.ceiling", percent: 15),
             .setLightBrightness(entityId: "light.ceiling", percent: 80),
-            .setLightColorTemp(entityId: "light.ceiling", kelvin: 4000),
         ])
         let desk = try #require(store.devices.first { $0.id == "dev_desk" })
         if case .light(let spec) = desk.kind {
