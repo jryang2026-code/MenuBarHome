@@ -31,7 +31,7 @@ import {
   DualSourceHomeProvider,
   commandTargetBackend,
 } from "../core/dualSourceProvider.js";
-import { MultiAccountMiCloudProvider, MiAccountScope, miAccountId } from "../core/miAccountsStore.js";
+import { MultiAccountMiCloudProvider, MiAccountScope, getAccountTokenStatus, miAccountId } from "../core/miAccountsStore.js";
 import { appDiagnosticsLog } from "../core/diagnosticsSummary.js";
 import {
   buildHostCapabilityContext,
@@ -54,7 +54,6 @@ import {
 import { isHaBlockedRequestError } from "../core/haTransportGate.js";
 import {
   MiCloudClient,
-  MiCloudError,
   MiotSynthesizer,
   type MiDeviceRecord,
   type MiRoom,
@@ -74,6 +73,7 @@ import {
 import { applyCommandToDevices } from "../core/commandEffects.js";
 import {
   applyHAExtendedCommandEffect,
+  cancelDelayedReadBack,
   claimDeviceWrite,
   COVER_OPTIMISTIC_LOCK_DURATION_MS,
   isHostAttachedToActiveWindow,
@@ -229,6 +229,8 @@ export function setChannelWriteBatcherForTesting(host: MenuMijiaWindowsApp, batc
 }
 
 export function cancelPendingControlWrites(host: MenuMijiaWindowsApp): void {
+  cancelDelayedReadBack(host);
+  cancelEchoReadBack(host);
   const mailbox = sliderMailboxByHost.get(host);
   if (mailbox) {
     clearSliderMailboxSlots(mailbox);
@@ -305,9 +307,9 @@ function startSliderDrain(
           const failed =
             (host.replyBanner !== prevBanner && host.replyBanner?.isError === true) ||
             (!current.execute && peekDeviceWriteSeq(host, current.device.id) === seqBefore);
-          if (failed) current.onFailure?.();
+          if (isCurrent() && failed) current.onFailure?.();
         } catch {
-          current.onFailure?.();
+          if (isCurrent()) current.onFailure?.();
         }
         if (!isCurrent()) { slot.pending = null; break; }
         if (isLan) {
@@ -823,6 +825,7 @@ export function scheduleEchoReadBack(
   const state = ensureEchoState(host);
   const generation = invalidateEchoReadBackForDevice(host, deviceId);
   const capturedRevision = host.sourceRevision;
+  const capturedHome = host.homeRevision;
   const ownerWin = host.root?.ownerDocument?.defaultView ?? null;
   const useOwnerWinTimers =
     ownerWin !== null &&
@@ -835,7 +838,7 @@ export function scheduleEchoReadBack(
 
   const isStillCurrent = (): boolean =>
     !cancelled &&
-    host.sourceRevision === capturedRevision &&
+    host.sourceRevision === capturedRevision && host.homeRevision === capturedHome &&
     isHostAttachedToActiveWindow(host) &&
     state.generations.get(deviceId) === generation &&
     stillOwnsWrite(host, claim);
@@ -1188,9 +1191,9 @@ export async function applyCommand(
       return false;
     }
     if (!(await requestMiSceneConfirmation(host, scene, command))) {
-      // Cancel, the 8 s expiry and a home/source switch behind the prompt are deliberate
-      // cancellations. The batch runner recognizes this banner and restores the previous one,
-      // so a declined scene is not reported as a failed write.
+      if (sourceRevision !== host.sourceRevision || homeRevision !== host.homeRevision) return false;
+      // After an explicit cancellation or expiry in this home, the batch runner restores the
+      // previous banner. A home/source switch above must not touch the new context's banner.
       host.replyBanner = {
         text: tr3("操作已取消", "操作已取消", "Action cancelled"),
         source: t("已取消"),
@@ -1236,7 +1239,7 @@ export async function applyCommand(
     );
     if (typeof readPower === "boolean") command = withReadPower(command, readPower);
   } catch (error) {
-    if (sourceRevision !== host.sourceRevision) return false;
+    if (sourceRevision !== host.sourceRevision || homeRevision !== host.homeRevision) return false;
     const revertedCover = Boolean(coverWrite && stillOwnsWrite(host, claim));
     if (coverWrite && revertedCover) revertCoverOptimisticWrite(host, coverWrite);
     if (error instanceof BeforeSendRefusalError) {
@@ -1270,20 +1273,19 @@ export async function applyCommand(
       return false;
     }
 
-    appDiagnosticsLog.record({
-      error,
-      category:
-        classified?.kind === "sessionExpired" ||
-        (error instanceof MiCloudError && error.kind === "sessionExpired")
-          ? "auth"
-          : "command",
-    });
+    const sessionExpired = classified?.kind === "sessionExpired";
+    appDiagnosticsLog.record({ error, category: sessionExpired ? "auth" : "command" });
 
-    if (
-      classified?.kind === "sessionExpired" ||
-      (error instanceof MiCloudError && error.kind === "sessionExpired")
-    ) {
-      host.miSessionExpired = true;
+    if (effectiveMode === "xiaomiCloud" && sessionExpired) {
+      if (hasMultipleMiAccountsForHost(host)) {
+        // This command only tried owners of its target, not every enabled account.
+        const enabled = resolveEnabledMiAccountsForHost(host);
+        host.setMiAccountsExpired(
+          enabled.length > 0 && enabled.every((account) => getAccountTokenStatus(account).kind === "expired"),
+        );
+      } else {
+        host.miSessionExpired = true;
+      }
     }
 
     const devName = displayNameForDevice(host, targetDev);
@@ -1327,7 +1329,7 @@ export async function applyCommand(
     return false;
   }
 
-  if (sourceRevision !== host.sourceRevision) return false;
+  if (sourceRevision !== host.sourceRevision || homeRevision !== host.homeRevision) return false;
   if (!stillOwnsWrite(host, claim)) return true;
 
   const facets = host.deviceFacets ?? {};
@@ -1605,7 +1607,7 @@ async function dispatchCloudCommand(
     });
   } catch (error) {
     if (!(error instanceof PowerReadBackError)) throw error;
-    if (sourceRevision === host.sourceRevision) markCloudValuesStale(host);
+    if (sourceRevision === host.sourceRevision && homeRevision === host.homeRevision) markCloudValuesStale(host);
     throw error.reason;
   }
 }

@@ -353,6 +353,7 @@ describe("B6: MiAccountsStore coexistence, <accountId>/ namespacing, shared did 
 
     let failAcc3Mode: "http500" | "expired" = "http500";
     let expireAcc1OnSetProps = false;
+    let expireAcc2OnReadBack = false;
     const setPropsByUserId: string[] = [];
 
     const transport: HttpTransport = async (req: HttpRequest): Promise<HttpResponse> => {
@@ -408,6 +409,9 @@ describe("B6: MiAccountsStore coexistence, <accountId>/ namespacing, shared did 
       }
 
       if (path === "miotspec/prop/get") {
+        if (userId === SESSION_SG_SECONDARY.userId && expireAcc2OnReadBack) {
+          return { status: 401, headers: {}, body: "" };
+        }
         const params = (payload["params"] as Array<{ did: string; siid: number; piid: number }>) ?? [];
         return okMi(
           params.map((p) => ({
@@ -483,7 +487,7 @@ describe("B6: MiAccountsStore coexistence, <accountId>/ namespacing, shared did 
     failAcc3Mode = "expired";
     const root = document.getElementById("app")!;
     const app = new MenuMijiaWindowsApp(root);
-    (app as unknown as { transport: HttpTransport }).transport = transport;
+    Object.assign(app, { transport, specResolver });
     app.settings.connectionMode = "xiaomiCloud";
     app.settings.miSession = SESSION_CN_PRIMARY;
     setHostMiAccounts(app, [acc1, acc2, acc3Failing]);
@@ -493,6 +497,34 @@ describe("B6: MiAccountsStore coexistence, <accountId>/ namespacing, shared did 
     assert.equal(app.miSessionExpired, false);
     assert.equal(getHostMiAccountsState(app)?.accounts.length, 3);
     assert.equal(app.roomOptions.length, 2, "two distinct room pills for the two accounts' 客厅");
+
+    // The panel is still usable through the secondary; that must not clear a parked primary.
+    markAccountSessionRejected(acc1.session, true);
+    await refreshDevices(app, true);
+    assert.equal(app.miSessionExpired, false);
+    assert.equal(getAccountTokenStatus(acc1).kind, "expired");
+    markAccountSessionRejected(acc1.session, false);
+    await refreshDevices(app, false);
+
+    // A write can land before its owner refuses the read-back. Don't replay it via the primary,
+    // and don't persist the panel's "all owners expired" result on a different login.
+    expireAcc2OnReadBack = true;
+    setPropsByUserId.length = 0;
+    assert.equal(await app.applyCommand({ kind: "setLightPower", entityId: "miot:did-sg-only:2", isOn: false }, true), false);
+    assert.deepEqual(setPropsByUserId, [acc2.session.userId], app.replyBanner?.text);
+    assert.equal(getAccountTokenStatus(acc2).kind, "expired");
+    assert.equal(getAccountTokenStatus(acc1).kind, "valid");
+    assert.equal(app.miSessionExpired, false);
+
+    // A second command to this parked owner must also leave the unrelated primary untouched.
+    assert.equal(await app.applyCommand({ kind: "setLightPower", entityId: "miot:did-sg-only:2", isOn: true }), false);
+    assert.deepEqual(setPropsByUserId, [acc2.session.userId], app.replyBanner?.text);
+    assert.equal(getAccountTokenStatus(acc1).kind, "valid");
+    assert.equal(app.miSessionExpired, false);
+
+    assert.equal(await app.applyCommand({ kind: "setLightPower", entityId: "miot:did-cn-only:2", isOn: false }), false);
+    assert.equal(getAccountTokenStatus(acc1).kind, "expired");
+    assert.equal(app.miSessionExpired, true, "only now are all enabled accounts expired");
   });
 
   it("sends a refused MIoT write once, then parks the rejected account instead of reusing the dead session (#6)", async () => {

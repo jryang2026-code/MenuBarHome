@@ -408,6 +408,10 @@ export class MenuMijiaWindowsApp {
   public get miSessionExpired(): boolean {
     return this._miSessionExpired;
   }
+  /** Child providers persist individual rejections. The panel aggregate does not describe the primary login. */
+  public setMiAccountsExpired(allEnabledExpired: boolean): void {
+    this._miSessionExpired = allEnabledExpired;
+  }
   public set miSessionExpired(next: boolean) {
     const normalized = Boolean(next);
     this._miSessionExpired = normalized;
