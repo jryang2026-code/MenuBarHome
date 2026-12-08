@@ -122,6 +122,196 @@ pub(crate) struct InstallerAssetPayload {
     pub(crate) manifest_url: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallFormat {
+    Exe,
+    Msi,
+}
+
+fn installer_for_format(
+    assets: &[InstallerAssetPayload],
+    format: InstallFormat,
+) -> Option<&InstallerAssetPayload> {
+    if assets.len() > 2 {
+        return None;
+    }
+    let suffix = match format {
+        InstallFormat::Exe => "-windows-x64-setup.exe",
+        InstallFormat::Msi => "-windows-x64.msi",
+    };
+    let mut matches = assets.iter().filter(|asset| asset.name.ends_with(suffix));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+// NSIS quotes InstallLocation; Windows Installer usually appends a backslash.
+// Don't resolve registry-supplied paths or follow a network share to identify an install.
+fn same_install_path(a: &str, b: &str) -> bool {
+    let normalize = |s: &str| {
+        let s = s.trim();
+        let s = s
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(s);
+        let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+        s.trim_end_matches(['\\', '/']).replace('/', r"\")
+    };
+    normalize(a).eq_ignore_ascii_case(&normalize(b))
+}
+
+fn registered_install_format(
+    key_name: &str,
+    product_name: &str,
+    install_location: &str,
+    windows_installer: bool,
+    current_dir: &str,
+    current_uninstaller: &str,
+    uninstall_string: &str,
+) -> Option<InstallFormat> {
+    if !["MenuBarHome", "MenuBarMijia"].contains(&product_name)
+        || !same_install_path(install_location, current_dir)
+    {
+        return None;
+    }
+    if windows_installer {
+        return Some(InstallFormat::Msi);
+    }
+    if key_name == product_name
+        && !current_uninstaller.is_empty()
+        && same_install_path(uninstall_string, current_uninstaller)
+    {
+        return Some(InstallFormat::Exe);
+    }
+    None
+}
+
+fn unique_install_format(formats: impl IntoIterator<Item = InstallFormat>) -> Option<InstallFormat> {
+    let mut formats = formats.into_iter();
+    let first = formats.next()?;
+    formats.all(|format| format == first).then_some(first)
+}
+
+#[cfg(windows)]
+fn detect_install_format() -> Option<InstallFormat> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
+        System::Registry::*,
+    };
+
+    struct Key(HKEY);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+    impl Key {
+        fn open(parent: HKEY, name: &[u16], view: REG_SAM_FLAGS) -> Option<Self> {
+            let mut handle = std::ptr::null_mut();
+            let status = unsafe {
+                RegOpenKeyExW(parent, name.as_ptr(), 0, KEY_READ | view, &mut handle)
+            };
+            (status == ERROR_SUCCESS).then(|| Self(handle))
+        }
+
+        fn string(&self, name: &str) -> Option<String> {
+            let name = wide(name);
+            let mut buf = [0u16; 1024];
+            let mut bytes = std::mem::size_of_val(&buf) as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    self.0, std::ptr::null(), name.as_ptr(), RRF_RT_REG_SZ,
+                    std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return None;
+            }
+            String::from_utf16(&buf[..buf.iter().position(|c| *c == 0)?]).ok()
+        }
+
+        fn msi(&self) -> bool {
+            let name = wide("WindowsInstaller");
+            let mut value = 0u32;
+            let mut bytes = std::mem::size_of_val(&value) as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    self.0, std::ptr::null(), name.as_ptr(), RRF_RT_REG_DWORD,
+                    std::ptr::null_mut(), (&mut value as *mut u32).cast(), &mut bytes,
+                )
+            };
+            status == ERROR_SUCCESS && value == 1
+        }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let exe = std::env::current_exe().ok()?;
+    let current_dir = exe.parent()?.to_str()?;
+    let uninstaller = exe.with_file_name("uninstall.exe");
+    let uninstaller = if uninstaller.is_file() {
+        uninstaller.to_str()?
+    } else {
+        ""
+    };
+    let uninstall_key = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
+    let mut formats = Vec::with_capacity(2);
+    // A per-user EXE and a machine-wide MSI may coexist. Only evidence tied
+    // to the running executable is relevant; conflicting records fail closed.
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let Some(parent) = Key::open(hive, &uninstall_key, view) else {
+                continue;
+            };
+            for index in 0.. {
+                // Windows registry key names are at most 255 characters.
+                let mut name = [0u16; 256];
+                let mut len = name.len() as u32;
+                let status = unsafe {
+                    RegEnumKeyExW(
+                        parent.0, index, name.as_mut_ptr(), &mut len, std::ptr::null_mut(),
+                        std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
+                    )
+                };
+                if status == ERROR_NO_MORE_ITEMS {
+                    break;
+                }
+                if status != ERROR_SUCCESS {
+                    return None;
+                }
+                let Ok(key_name) = String::from_utf16(&name[..len as usize]) else {
+                    continue;
+                };
+                let Some(entry) = Key::open(parent.0, &wide(&key_name), view) else {
+                    continue;
+                };
+                let Some(product_name) = entry.string("DisplayName") else {
+                    continue;
+                };
+                if !["MenuBarHome", "MenuBarMijia"].contains(&product_name.as_str()) {
+                    continue;
+                }
+                let Some(install_location) = entry.string("InstallLocation") else {
+                    continue;
+                };
+                if let Some(format) = registered_install_format(
+                    &key_name, &product_name, &install_location, entry.msi(), current_dir,
+                    uninstaller, &entry.string("UninstallString").unwrap_or_default(),
+                ) {
+                    formats.push(format);
+                }
+            }
+        }
+    }
+    unique_install_format(formats)
+}
+
+#[cfg(not(windows))]
+fn detect_install_format() -> Option<InstallFormat> {
+    None
+}
+
 pub(crate) fn validated_release_asset_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw.trim()).map_err(|_| "更新包下载地址无效".to_string())?;
     if url.scheme() != "https"
@@ -364,7 +554,15 @@ pub(crate) fn launch_installer(installer_path: &std::path::Path) -> Result<(), S
 }
 
 #[tauri::command]
-pub(crate) async fn install_update(app: AppHandle, asset: InstallerAssetPayload) -> Result<(), String> {
+pub(crate) async fn install_update(app: AppHandle, assets: Vec<InstallerAssetPayload>) -> Result<bool, String> {
+    // No matching official asset means manual download. Preserve the signed
+    // manifest, minimum-version and hash checks for the chosen asset below.
+    let format = tauri::async_runtime::spawn_blocking(detect_install_format)
+        .await
+        .map_err(|err| format!("无法读取当前安装格式：{err}"))?;
+    let Some(asset) = format.and_then(|format| installer_for_format(&assets, format)) else {
+        return Ok(false);
+    };
     let pair = update_manifest::release_pair(&asset.name, &asset.download_url, &asset.manifest_url)?;
     let running_version = app.package_info().version.to_string();
 
@@ -513,7 +711,84 @@ pub(crate) async fn install_update(app: AppHandle, asset: InstallerAssetPayload)
         shutdown_ha_camera_proxy();
         app_for_exit.exit(0);
     });
-    Ok(())
+    Ok(true)
+}
+
+#[cfg(test)]
+mod installer_format_tests {
+    use super::*;
+
+    fn asset(name: &str) -> InstallerAssetPayload {
+        InstallerAssetPayload {
+            name: name.to_string(),
+            download_url: String::new(),
+            size_bytes: 0,
+            manifest_url: String::new(),
+        }
+    }
+
+    #[test]
+    fn only_a_single_matching_installer_is_accepted() {
+        let exe = asset("MenuBarHome-1.5.2-windows-x64-setup.exe");
+        let msi = asset("MenuBarHome-1.5.2-windows-x64.msi");
+        let assets = [exe.clone(), msi.clone()];
+        assert_eq!(
+            installer_for_format(&assets, InstallFormat::Msi).unwrap().name,
+            msi.name,
+        );
+        assert_eq!(
+            installer_for_format(&assets, InstallFormat::Exe).unwrap().name,
+            exe.name,
+        );
+        assert!(installer_for_format(&[exe.clone()], InstallFormat::Msi).is_none());
+        assert!(installer_for_format(&[exe.clone(), exe], InstallFormat::Exe).is_none());
+        assert!(installer_for_format(&[msi], InstallFormat::Exe).is_none());
+    }
+
+    #[test]
+    fn only_records_for_this_executable_are_used() {
+        let dir = r"C:\Apps\MenuBarHome";
+        let uninstall = r"C:\Apps\MenuBarHome\uninstall.exe";
+        assert_eq!(
+            registered_install_format(
+                "MenuBarHome", "MenuBarHome", r#""c:\apps\MenuBarHome""#, false,
+                dir, uninstall, r#""C:\Apps\MenuBarHome\uninstall.exe""#,
+            ),
+            Some(InstallFormat::Exe),
+        );
+        assert_eq!(
+            registered_install_format(
+                "{product-code}", "MenuBarHome", r"C:\Apps\MenuBarHome\", true,
+                dir, "", "msiexec.exe",
+            ),
+            Some(InstallFormat::Msi),
+        );
+        assert_eq!(
+            registered_install_format(
+                "{product-code}", "MenuBarHome", r"C:\Program Files\MenuBarHome\", true,
+                dir, uninstall, "msiexec.exe",
+            ),
+            None,
+        );
+        assert_eq!(
+            registered_install_format("MenuBarHome", "MenuBarHome", dir, false, dir, "", ""),
+            None,
+        );
+        assert_eq!(
+            registered_install_format("Other", "Not MenuBarHome", dir, true, dir, "", ""),
+            None,
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_unregistered_formats_never_select_an_asset() {
+        assert_eq!(unique_install_format([]), None);
+        assert_eq!(unique_install_format([InstallFormat::Msi, InstallFormat::Exe]), None);
+        assert_eq!(
+            unique_install_format([InstallFormat::Exe, InstallFormat::Exe]),
+            Some(InstallFormat::Exe),
+        );
+    }
 }
 
 #[tauri::command]

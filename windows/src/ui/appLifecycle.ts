@@ -9,12 +9,14 @@ import { isHostAttachedToActiveWindow, type OptimisticLockRootLike } from "../co
 import {
   UPDATE_RELEASES_PAGE,
   UPDATE_RELEASES_URL,
+  UPDATE_RETRY_COOLDOWN_MS,
   UPDATE_STORAGE_KEY,
   checkForUpdate,
   isNewerVersion,
   loadOrCreateUpdateInstallId,
   parseUpdateState,
   serializeUpdateState,
+  shouldCheckForUpdate,
 } from "../core/updateChecker.js";
 import { credentialsFromSettings, hasCredentials } from "../core/secureStore.js";
 import { normalizeMiCloudRegion } from "../core/miCloudClient.js";
@@ -549,6 +551,16 @@ export function saveUpdateState(host: MenuMijiaWindowsApp): void {
     }
   }
 
+function readLatestUpdateState(host: MenuMijiaWindowsApp): MenuMijiaWindowsApp["updateState"] {
+  try {
+    const saved = localStorage.getItem(UPDATE_STORAGE_KEY);
+    if (saved !== null) return parseUpdateState(saved);
+  } catch {
+    // Keep the in-memory schedule when storage is unavailable.
+  }
+  return host.updateState;
+}
+
   /**
    * Automatic check is skipped outside Tauri (browser preview/tests) because the CSP only
    * allows `native_http`. `manual` is an explicit user action, so it bypasses the daily
@@ -568,11 +580,13 @@ export async function checkForAppUpdate(host: MenuMijiaWindowsApp, manual: boole
       }
       return;
     }
-    if (!manual && !window.__TAURI_INTERNALS__?.invoke) return;
+    if (!manual && (host.isStandaloneSettingsWindow || !window.__TAURI_INTERNALS__?.invoke)) return;
     if (!manual && !hasAnyConnectedOrSelectedDataSource(host) && !host.settings.hasCompletedOnboarding) return;
     if (host.isCheckingUpdate || host.isInstallingUpdate) return;
+    // The panel and standalone settings share storage, but are separate WebViews.
+    host.updateState = readLatestUpdateState(host);
+    host.isCheckingUpdate = true;
     if (manual) {
-      host.isCheckingUpdate = true;
       host.updateStatusMessage = null;
       host.render();
     }
@@ -580,6 +594,7 @@ export async function checkForAppUpdate(host: MenuMijiaWindowsApp, manual: boole
       currentVersion: APP_VERSION,
       enabled: manual || host.settings.autoCheckUpdates,
       lastCheckedAtMs: host.updateState.lastCheckedAtMs,
+      lastFailedAtMs: host.updateState.lastFailedAtMs,
       nowMs: Date.now(),
       force: manual,
       installId: loadOrCreateUpdateInstallId(typeof localStorage !== "undefined" ? localStorage : null),
@@ -595,14 +610,14 @@ export async function checkForAppUpdate(host: MenuMijiaWindowsApp, manual: boole
         }),
     });
     host.isCheckingUpdate = false;
-    if (!result.requested) return;
+    if (!result.requested || !isLifecycleHostAttached(host) || hostLifecycles.get(host)?.disposed) return;
 
-    // A failed check (offline, rate limit) knows nothing new: keep the release found earlier.
-    host.updateState = {
-      lastCheckedAtMs: result.checkedAtMs,
-      release: result.failed ? host.updateState.release : result.release,
-    };
+    // Do not overwrite a successful manual check completed by another window while awaiting the request.
+    host.updateState = result.failed
+      ? { ...readLatestUpdateState(host), lastFailedAtMs: Date.now() }
+      : { lastCheckedAtMs: result.checkedAtMs, release: result.release };
     saveUpdateState(host);
+    syncTimerLoopSchedule(host);
     if (result.updateAvailable && result.release) {
       host.availableUpdate = result.release;
       host.updateStatusMessage = null;
@@ -672,8 +687,8 @@ export async function startUpdateInstall(host: MenuMijiaWindowsApp): Promise<voi
       host.render();
       return;
     }
-    const asset = host.availableUpdate.installerAsset;
-    if (!asset) {
+    const assets = host.availableUpdate.installerAssets;
+    if (!assets?.length) {
       openUpdatePage(host);
       return;
     }
@@ -690,9 +705,21 @@ export async function startUpdateInstall(host: MenuMijiaWindowsApp): Promise<voi
     };
     host.render();
     try {
-      await invoke("install_update", { asset });
+      const started = await invoke<boolean>("install_update", { assets });
       clearUpdateProgress(host);
       host.isInstallingUpdate = false;
+      if (!started) {
+        // Do not automatically switch from an EXE install to MSI (or vice versa).
+        host.updateStatusMessage = {
+          text: tr3(
+            "无法匹配当前安装格式，请在发布页手动选择原来使用的安装包（EXE 或 MSI）。",
+            "無法配對目前的安裝格式，請在發布頁手動選擇原先使用的安裝套件（EXE 或 MSI）。",
+            "No update matches this installation. On the release page, choose the same format you originally installed (EXE or MSI).",
+          ),
+          isError: false,
+        };
+        openUpdatePage(host);
+      }
       host.render();
     } catch (error) {
       clearUpdateProgress(host);
@@ -1191,6 +1218,7 @@ export function bindLifecycleRecovery(
       disposeAppLifecycle(host);
       return;
     }
+    state.syncTimerSchedule?.();
     controller.trigger("online");
   };
   const onOffline = () => {
@@ -1199,6 +1227,7 @@ export function bindLifecycleRecovery(
       return;
     }
     controller.noteOffline();
+    state.syncTimerSchedule?.();
   };
   const onSystemSleep = () => {
     if (state.disposed || !isLifecycleHostAttached(host)) {
@@ -1447,13 +1476,27 @@ function canScheduleBackgroundCloudRefresh(host: ResumeRecoveryHost): boolean {
   return canRefreshDevicesInBackground({ ...host, isSyncingCloud: false });
 }
 
+function nextFailedUpdateRetryAtMs(host: MenuMijiaWindowsApp, nowMs: number): number | null {
+  const failedAt = host.updateState?.lastFailedAtMs;
+  if (
+    failedAt === undefined || host.isCheckingUpdate || host.isInstallingUpdate ||
+    !host.settings.autoCheckUpdates || host.settings.connectionMode === "demo" ||
+    !window.__TAURI_INTERNALS__?.invoke || window.navigator.onLine === false ||
+    (!host.settings.hasCompletedOnboarding && !hasAnyConnectedOrSelectedDataSource(host))
+  ) return null;
+  if (shouldCheckForUpdate(nowMs, host.updateState.lastCheckedAtMs, failedAt)) return nowMs;
+  return shouldCheckForUpdate(nowMs, host.updateState.lastCheckedAtMs)
+    ? failedAt + UPDATE_RETRY_COOLDOWN_MS
+    : null;
+}
+
 function nextHiddenWakeTargetMs(
   host: MenuMijiaWindowsApp,
   state: HostLifecycleState,
   nowMs: number,
   intervalMs: number,
 ): number | null {
-  let targetMs: number | null = null;
+  let targetMs = nextFailedUpdateRetryAtMs(host, nowMs);
   const panelVisible = !state.displayAsleep && host.isPanelVisible();
   if (canScheduleBackgroundCloudRefresh(host)) {
     const pollIntervalMs = cloudRefreshIntervalMs(nowMs, panelVisible, pollingDecayInputs(host));
@@ -1533,6 +1576,10 @@ export function startTimerLoop(
     }
 
     const now = scheduler.now();
+    const updateRetryAtMs = nextFailedUpdateRetryAtMs(host, now);
+    if (updateRetryAtMs !== null && updateRetryAtMs <= now) {
+      void host.checkForAppUpdate(false).finally(syncTimerSchedule);
+    }
     state.lastTimerTickAtMs = now;
     let undoExpired = false;
     if (!isUndoHoverPaused(host) && host.lastUndoAction && host.lastUndoAction.expiresAtMs <= now) {

@@ -3719,10 +3719,10 @@ describe("Windows update check (#39)", () => {
       },
     });
 
-    assert.equal(parseUpdateState(legacyState).release?.installerAsset, undefined);
+    assert.equal(parseUpdateState(legacyState).release?.installerAssets, undefined);
   });
 
-  it("prefers Windows setup.exe over MSI and requires the update manifest", () => {
+  it("keeps both Windows installer formats and requires the update manifest", () => {
     const sha = "a".repeat(64);
     const manifest = {
       name: "MenuBarHome-1.2.0.update.json",
@@ -3758,7 +3758,7 @@ describe("Windows update check (#39)", () => {
     });
     const parsed = parseLatestRelease(fullPayload);
     assert.equal(parsed?.notes, "支持应用内一键更新");
-    assert.deepEqual(parsed?.installerAsset, {
+    assert.deepEqual(parsed?.installerAssets?.[0], {
       name: "MenuBarHome-1.2.0-windows-x64-setup.exe",
       downloadUrl:
         "https://github.com/jryang2026-code/MenuBarHome/releases/download/v1.2.0/MenuBarHome-1.2.0-windows-x64-setup.exe",
@@ -3767,6 +3767,12 @@ describe("Windows update check (#39)", () => {
         "https://github.com/jryang2026-code/MenuBarHome/releases/download/v1.2.0/MenuBarHome-1.2.0.update.json",
     });
 
+    assert.deepEqual(parsed?.installerAssets?.[1], {
+      name: "MenuBarHome-1.2.0-windows-x64.msi",
+      downloadUrl: "https://github.com/jryang2026-code/MenuBarHome/releases/download/v1.2.0/MenuBarHome-1.2.0-windows-x64.msi",
+      sizeBytes: 4096,
+      manifestUrl: parsed?.installerAssets?.[0]?.manifestUrl,
+    });
     const roundTrip = parseUpdateState(serializeUpdateState({ lastCheckedAtMs: 123, release: parsed }));
     assert.deepEqual(roundTrip.release, parsed);
 
@@ -3774,7 +3780,7 @@ describe("Windows update check (#39)", () => {
     withoutManifest.assets = withoutManifest.assets.filter(
       (asset) => (asset as { name?: string }).name !== "MenuBarHome-1.2.0.update.json",
     );
-    assert.equal(parseLatestRelease(JSON.stringify(withoutManifest))?.installerAsset, undefined);
+    assert.equal(parseLatestRelease(JSON.stringify(withoutManifest))?.installerAssets, undefined);
   });
 });
 

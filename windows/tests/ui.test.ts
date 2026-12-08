@@ -1781,7 +1781,7 @@ describe("Update notice (#39)", () => {
     });
   });
 
-  it("installs an update directly in-app when a verified installer asset is present", async () => {
+  it("hands off to native for the matching Windows installer", async () => {
     localStorage.removeItem("menumijia.windows.update.v1");
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     const expectedAsset = JSON.parse(
@@ -1809,6 +1809,7 @@ describe("Update notice (#39)", () => {
       if (name === "native_http" && String(args["url"]).startsWith("https://api.github.com/")) {
         return { status: 200, headers: {}, body: releaseBody };
       }
+      if (name === "install_update") return true;
       return undefined;
     };
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke }, configurable: true });
@@ -1826,7 +1827,8 @@ describe("Update notice (#39)", () => {
     assert.match(document.body.textContent ?? "", /新增应用内直接更新/);
     await click("#btn-install-update");
     const installCall = calls.find((call) => call.name === "install_update");
-    assert.deepEqual(installCall?.args, { asset: expectedAsset });
+    assert.deepEqual(installCall?.args, { assets: [expectedAsset] });
+    assert.equal(calls.some((call) => call.name === "open_release_page"), false);
   });
 
   it("makes no request when automatic checks are switched off", async () => {

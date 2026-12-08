@@ -1054,7 +1054,7 @@ function renderUpdateDownloadProgress(
 
   export function renderUpdateSection(ctx: SettingsViewContext): string {
     const release = ctx.availableUpdate;
-    const hasInstaller = Boolean(release?.installerAsset);
+    const hasInstaller = Boolean(release?.installerAssets?.length);
     const notes = release?.notes?.trim() ?? "";
     const statusText = ctx.updateStatusMessage?.text ?? "";
     const activeProgress = ctx.isInstallingUpdate

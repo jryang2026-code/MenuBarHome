@@ -1,8 +1,8 @@
 /**
  * Minimal GitHub release update check (#39).
  *
- * The panel asks at most once per local calendar day, remembers the last attempt in
- * `localStorage`, and never runs when the user turned "自动检查更新" off. The network
+ * The panel checks successfully at most once per local calendar day. Failed checks
+ * retry after a cooldown; the automatic check preference still gates all background work. The network
  * call is injected (`requestLatest`) so the rules are testable without a WebView or
  * GitHub. In production the UI passes the existing `native_http` transport; the Rust
  * allowlist includes `api.github.com` (#29).
@@ -15,6 +15,7 @@ export const UPDATE_RELEASES_URL =
 export const UPDATE_RELEASES_PAGE = "https://github.com/jryang2026-code/MenuBarHome/releases/latest";
 export const UPDATE_STORAGE_KEY = "menumijia.windows.update.v1";
 export const UPDATE_INSTALL_ID_STORAGE_KEY = "menumijia.windows.update.installId.v1";
+export const UPDATE_RETRY_COOLDOWN_MS = 15 * 60_000;
 const UPDATE_ROLLOUT_HASH_DOMAIN = "menubarhome-update-rollout-v1";
 /** Offline Ed25519 public key (ADR-0005), shared with `UpdateChecker.updateSigningPublicKeyBase64` on macOS. */
 export const UPDATE_SIGNING_PUBLIC_KEY_BASE64 = "rLwWXuP0sOZvgd/KusLTTmBXN9DAZ9EzPBNhFSn9yUo=";
@@ -39,14 +40,16 @@ export interface GitHubRelease {
   readonly htmlURL: string;
   /** Optional release notes markdown (`body`). */
   readonly notes?: string;
-  /** Optional verified Windows installer asset (`.exe` preferred over `.msi`). */
-  readonly installerAsset?: WindowsInstallerAsset;
+  /** Available package formats; the native host selects the one matching its installation. */
+  readonly installerAssets?: readonly WindowsInstallerAsset[];
   /** Optional staged rollout percentage (0–100). Missing means 100. */
   readonly rolloutPercentage?: number;
 }
 
 export interface UpdateState {
+  /** Last successful release request. Legacy storage used this key for the last attempt. */
   readonly lastCheckedAtMs: number | null;
+  readonly lastFailedAtMs?: number;
   readonly release: GitHubRelease | null;
 }
 
@@ -89,9 +92,15 @@ export function updateCheckDayKey(nowMs: number): string {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-export function shouldCheckForUpdate(nowMs: number, lastCheckedAtMs: number | null): boolean {
-  if (lastCheckedAtMs === null) return true;
-  return updateCheckDayKey(nowMs) !== updateCheckDayKey(lastCheckedAtMs);
+export function shouldCheckForUpdate(
+  nowMs: number,
+  lastCheckedAtMs: number | null,
+  lastFailedAtMs?: number,
+): boolean {
+  if (lastCheckedAtMs !== null && updateCheckDayKey(nowMs) === updateCheckDayKey(lastCheckedAtMs)) return false;
+  // Do not suppress updates after the system clock moves backwards.
+  return lastFailedAtMs === undefined || lastFailedAtMs > nowMs ||
+    nowMs - lastFailedAtMs >= UPDATE_RETRY_COOLDOWN_MS;
 }
 
 function clampRolloutPercentage(value: number): number {
@@ -208,8 +217,8 @@ function parseInstallerAssetRecord(raw: unknown): WindowsInstallerAsset | null {
   return { name, downloadUrl, sizeBytes: assetSize(record["sizeBytes"]), manifestUrl };
 }
 
-export function selectWindowsInstallerAsset(version: string, rawAssets: unknown): WindowsInstallerAsset | null {
-  if (!/^\d+\.\d+\.\d+$/.test(version) || !Array.isArray(rawAssets)) return null;
+export function collectWindowsInstallerAssets(version: string, rawAssets: unknown): WindowsInstallerAsset[] {
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !Array.isArray(rawAssets)) return [];
   const names = new Set<string>();
   const sizeByName = new Map<string, number>();
   for (const item of rawAssets) {
@@ -221,17 +230,15 @@ export function selectWindowsInstallerAsset(version: string, rawAssets: unknown)
     if (!sizeByName.has(name)) sizeByName.set(name, assetSize(record["size"]));
   }
   const manifestName = `MenuBarHome-${version}.update.json`;
-  if (!names.has(manifestName)) return null;
-  const exeName = `MenuBarHome-${version}-windows-x64-setup.exe`;
-  const msiName = `MenuBarHome-${version}-windows-x64.msi`;
-  const chosen = names.has(exeName) ? exeName : names.has(msiName) ? msiName : null;
-  if (!chosen) return null;
-  return {
-    name: chosen,
-    downloadUrl: releaseDownloadURL(version, chosen),
-    sizeBytes: sizeByName.get(chosen) ?? 0,
-    manifestUrl: releaseDownloadURL(version, manifestName),
-  };
+  if (!names.has(manifestName)) return [];
+  return [`MenuBarHome-${version}-windows-x64-setup.exe`, `MenuBarHome-${version}-windows-x64.msi`]
+    .filter((name) => names.has(name))
+    .map((name) => ({
+      name,
+      downloadUrl: releaseDownloadURL(version, name),
+      sizeBytes: sizeByName.get(name) ?? 0,
+      manifestUrl: releaseDownloadURL(version, manifestName),
+    }));
 }
 
 /** Parses `GET /repos/.../releases/latest`; rejects drafts/odd payloads without a tag. */
@@ -250,14 +257,14 @@ export function parseLatestRelease(body: string): GitHubRelease | null {
   const rawURL = typeof record["html_url"] === "string" ? record["html_url"].trim() : "";
   const htmlURL = /^https:\/\/github\.com\/[^\s]+$/i.test(rawURL) ? rawURL : UPDATE_RELEASES_PAGE;
   const notes = typeof record["body"] === "string" ? record["body"].trim() : "";
-  const installerAsset = selectWindowsInstallerAsset(version, record["assets"]);
+  const installerAssets = collectWindowsInstallerAssets(version, record["assets"]);
   const rolloutPercentage = parseRolloutPercentage(record);
   return {
     version,
     tag,
     htmlURL,
     ...(notes ? { notes } : {}),
-    ...(installerAsset ? { installerAsset } : {}),
+    ...(installerAssets.length ? { installerAssets } : {}),
     ...(rolloutPercentage !== undefined ? { rolloutPercentage } : {}),
   };
 }
@@ -270,6 +277,9 @@ export function parseUpdateState(raw: string | null): UpdateState {
       typeof parsed["lastCheckedAtMs"] === "number" && Number.isFinite(parsed["lastCheckedAtMs"])
         ? parsed["lastCheckedAtMs"]
         : null;
+    const lastFailedAtMs = typeof parsed["lastFailedAtMs"] === "number" && Number.isFinite(parsed["lastFailedAtMs"])
+      ? parsed["lastFailedAtMs"]
+      : undefined;
     const stored = parsed["release"];
     let release: GitHubRelease | null = null;
     if (stored !== null && typeof stored === "object" && !Array.isArray(stored)) {
@@ -278,19 +288,22 @@ export function parseUpdateState(raw: string | null): UpdateState {
       if (version) {
         const rawURL = typeof record["htmlURL"] === "string" ? record["htmlURL"].trim() : "";
         const notes = typeof record["notes"] === "string" ? record["notes"].trim() : "";
-        const installerAsset = parseInstallerAssetRecord(record["installerAsset"]);
+        const installerAssets = (Array.isArray(record["installerAssets"])
+          ? record["installerAssets"].slice(0, 2)
+          : [record["installerAsset"]]
+        ).map(parseInstallerAssetRecord).filter((asset) => asset !== null);
         const rolloutPercentage = parseRolloutPercentage(record);
         release = {
           version,
           tag: typeof record["tag"] === "string" ? record["tag"] : `v${version}`,
           htmlURL: /^https:\/\/github\.com\/[^\s]+$/i.test(rawURL) ? rawURL : UPDATE_RELEASES_PAGE,
           ...(notes ? { notes } : {}),
-          ...(installerAsset ? { installerAsset } : {}),
+          ...(installerAssets.length ? { installerAssets } : {}),
           ...(rolloutPercentage !== undefined ? { rolloutPercentage } : {}),
         };
       }
     }
-    return { lastCheckedAtMs, release };
+    return { lastCheckedAtMs, ...(lastFailedAtMs !== undefined ? { lastFailedAtMs } : {}), release };
   } catch {
     return { lastCheckedAtMs: null, release: null };
   }
@@ -299,13 +312,14 @@ export function parseUpdateState(raw: string | null): UpdateState {
 export function serializeUpdateState(state: UpdateState): string {
   return JSON.stringify({
     lastCheckedAtMs: state.lastCheckedAtMs,
+    lastFailedAtMs: state.lastFailedAtMs,
     release: state.release
       ? {
           version: state.release.version,
           tag: state.release.tag,
           htmlURL: state.release.htmlURL,
           ...(state.release.notes ? { notes: state.release.notes } : {}),
-          ...(state.release.installerAsset ? { installerAsset: state.release.installerAsset } : {}),
+          ...(state.release.installerAssets?.length ? { installerAssets: state.release.installerAssets } : {}),
           ...(state.release.rolloutPercentage !== undefined
             ? { rolloutPercentage: state.release.rolloutPercentage }
             : {}),
@@ -330,6 +344,7 @@ export interface UpdateCheckOptions {
   readonly currentVersion: string;
   readonly enabled: boolean;
   readonly lastCheckedAtMs: number | null;
+  readonly lastFailedAtMs?: number;
   readonly nowMs: number;
   /** Injected network call; resolves the HTTP status and body. */
   readonly requestLatest: () => Promise<{ readonly status: number; readonly body: string }>;
@@ -343,7 +358,7 @@ export async function checkForUpdate(options: UpdateCheckOptions): Promise<Updat
   if (!options.enabled) {
     return { requested: false, release: null, updateAvailable: false, checkedAtMs: options.lastCheckedAtMs, failed: false };
   }
-  if (!options.force && !shouldCheckForUpdate(options.nowMs, options.lastCheckedAtMs)) {
+  if (!options.force && !shouldCheckForUpdate(options.nowMs, options.lastCheckedAtMs, options.lastFailedAtMs)) {
     return { requested: false, release: null, updateAvailable: false, checkedAtMs: options.lastCheckedAtMs, failed: false };
   }
 

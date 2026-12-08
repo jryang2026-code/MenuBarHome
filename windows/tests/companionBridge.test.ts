@@ -668,12 +668,12 @@ describe("Desktop shell polish: Lock-screen guard, Launch at Login, Tray tooltip
       tag: "v9.9.0",
       htmlURL: "https://github.com/jryang2026-code/MenuBarHome/releases/tag/v9.9.0",
       notes: "### 更新项\n- 分块进度显示",
-      installerAsset: {
+      installerAssets: [{
         name: "MenuBarHome_9.9.0_x64-setup.exe",
         downloadUrl: "https://github.com/jryang2026-code/MenuBarHome/releases/download/v9.9.0/setup.exe",
         sizeBytes: 10 * 1024 * 1024,
         manifestUrl: "https://github.com/jryang2026-code/MenuBarHome/releases/download/v9.9.0/manifest.json",
-      },
+      }],
     };
     app.isInstallingUpdate = true;
     app.activeSheet = "settings";
