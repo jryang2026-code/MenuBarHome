@@ -134,8 +134,8 @@ extension ClassicControlCenterPanel {
                             count: store.allOffTargets.count,
                             helpText: copy.tooltip,
                             onConfirm: {
-                                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { _ = store.turnAllOff() }
-                                SoundFeedback.playSuccess()
+                                let bulk = withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.turnAllOff() }
+                                SoundFeedback.playSuccess(after: bulk.map { task in Task { await task.value == .completed } })
                             },
                             onTap: {
                                 store.showToast(L10n.tr(
