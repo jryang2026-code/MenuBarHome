@@ -3,7 +3,10 @@ import { describe, it } from "node:test";
 import {
   UPDATE_RELEASES_URL,
   UPDATE_RETRY_COOLDOWN_MS,
+  UPDATE_RETRY_MAX_COOLDOWN_MS,
   UPDATE_STORAGE_KEY,
+  shouldCheckForUpdate,
+  updateRetryCooldownMs,
   parseLatestRelease,
   parseUpdateState,
   serializeUpdateState,
@@ -57,6 +60,7 @@ describe("Windows update continuity", () => {
       assert.equal(calls, 1);
       assert.equal(app.updateState.lastCheckedAtMs, priorSuccess);
       assert.equal(app.updateState.lastFailedAtMs, start);
+      assert.equal(app.updateState.failedAttempts, 1);
       assert.equal(app.updateState.release?.version, VERSION);
       assert.deepEqual(parseUpdateState(localStorage.getItem(UPDATE_STORAGE_KEY)), app.updateState);
 
@@ -70,9 +74,59 @@ describe("Windows update continuity", () => {
       assert.equal(calls, 2, "a restored connection is checked the same day");
       assert.equal(app.updateState.lastCheckedAtMs, scheduler.now());
       assert.equal(app.updateState.lastFailedAtMs, undefined);
+      assert.equal(app.updateState.failedAttempts, undefined);
 
       await app.checkForAppUpdate(false);
       assert.equal(calls, 2, "successful checks still consume the daily limit");
+    } finally {
+      app.dispose();
+      Date.now = realNow;
+      await closeTestWindow(dom);
+    }
+  });
+
+  it("backs off repeated failed automatic checks up to a cap", async () => {
+    assert.equal(updateRetryCooldownMs(1), UPDATE_RETRY_COOLDOWN_MS);
+    assert.equal(updateRetryCooldownMs(2), UPDATE_RETRY_COOLDOWN_MS * 2);
+    assert.equal(updateRetryCooldownMs(3), UPDATE_RETRY_COOLDOWN_MS * 4);
+    assert.equal(updateRetryCooldownMs(50), UPDATE_RETRY_MAX_COOLDOWN_MS);
+    const failedAt = new Date(2026, 11, 8, 10, 0).getTime();
+    assert.equal(shouldCheckForUpdate(failedAt + UPDATE_RETRY_COOLDOWN_MS, null, failedAt, 3), false);
+    assert.equal(shouldCheckForUpdate(failedAt + UPDATE_RETRY_COOLDOWN_MS * 4, null, failedAt, 3), true);
+
+    const dom = mountTestWindow();
+    const realNow = Date.now;
+    const scheduler = new FakeLifecycleScheduler(failedAt);
+    Date.now = () => scheduler.now();
+    let calls = 0;
+    Object.defineProperty(window.navigator, "onLine", { get: () => true, configurable: true });
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: { invoke: async (cmd: string) => {
+        if (cmd !== "native_http") return null;
+        calls += 1;
+        return { status: 403, body: "", headers: {} };
+      } },
+    });
+    localStorage.removeItem(UPDATE_STORAGE_KEY);
+    const app = startDemoApp({ autoCheckUpdates: true, interfaceLanguage: "zh-Hans" });
+    app.settings.connectionMode = "homeAssistant";
+    app.isPanelVisible = () => false;
+    startTimerLoop(app, { scheduler });
+    try {
+      await app.checkForAppUpdate(false);
+      assert.equal(calls, 1);
+      scheduler.advanceBy(UPDATE_RETRY_COOLDOWN_MS);
+      await flushAsync();
+      assert.equal(calls, 2);
+      assert.equal(app.updateState.failedAttempts, 2);
+      scheduler.advanceBy(UPDATE_RETRY_COOLDOWN_MS);
+      await flushAsync();
+      assert.equal(calls, 2, "the second failure waits twice as long");
+      scheduler.advanceBy(UPDATE_RETRY_COOLDOWN_MS);
+      await flushAsync();
+      assert.equal(calls, 3);
+      assert.equal(parseUpdateState(localStorage.getItem(UPDATE_STORAGE_KEY)).failedAttempts, 3);
     } finally {
       app.dispose();
       Date.now = realNow;

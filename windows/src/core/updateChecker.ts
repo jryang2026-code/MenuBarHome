@@ -16,6 +16,14 @@ export const UPDATE_RELEASES_PAGE = "https://github.com/jryang2026-code/MenuBarH
 export const UPDATE_STORAGE_KEY = "menumijia.windows.update.v1";
 export const UPDATE_INSTALL_ID_STORAGE_KEY = "menumijia.windows.update.installId.v1";
 export const UPDATE_RETRY_COOLDOWN_MS = 15 * 60_000;
+/** Longest wait between automatic retries while GitHub stays unreachable or refuses requests. */
+export const UPDATE_RETRY_MAX_COOLDOWN_MS = 4 * 60 * 60_000;
+
+/** 15 min after the first failure, doubling per consecutive failure, capped at 4 h. */
+export function updateRetryCooldownMs(failedAttempts = 1): number {
+  const doublings = Math.min(Math.max(0, Math.floor(failedAttempts) - 1), 8);
+  return Math.min(UPDATE_RETRY_COOLDOWN_MS * 2 ** doublings, UPDATE_RETRY_MAX_COOLDOWN_MS);
+}
 const UPDATE_ROLLOUT_HASH_DOMAIN = "menubarhome-update-rollout-v1";
 /** Offline Ed25519 public key (ADR-0005), shared with `UpdateChecker.updateSigningPublicKeyBase64` on macOS. */
 export const UPDATE_SIGNING_PUBLIC_KEY_BASE64 = "rLwWXuP0sOZvgd/KusLTTmBXN9DAZ9EzPBNhFSn9yUo=";
@@ -50,6 +58,8 @@ export interface UpdateState {
   /** Last successful release request. Legacy storage used this key for the last attempt. */
   readonly lastCheckedAtMs: number | null;
   readonly lastFailedAtMs?: number;
+  /** Consecutive failed checks since the last success; sets the retry backoff. */
+  readonly failedAttempts?: number;
   readonly release: GitHubRelease | null;
 }
 
@@ -96,11 +106,12 @@ export function shouldCheckForUpdate(
   nowMs: number,
   lastCheckedAtMs: number | null,
   lastFailedAtMs?: number,
+  failedAttempts?: number,
 ): boolean {
   if (lastCheckedAtMs !== null && updateCheckDayKey(nowMs) === updateCheckDayKey(lastCheckedAtMs)) return false;
   // Do not suppress updates after the system clock moves backwards.
   return lastFailedAtMs === undefined || lastFailedAtMs > nowMs ||
-    nowMs - lastFailedAtMs >= UPDATE_RETRY_COOLDOWN_MS;
+    nowMs - lastFailedAtMs >= updateRetryCooldownMs(failedAttempts);
 }
 
 function clampRolloutPercentage(value: number): number {
@@ -280,6 +291,11 @@ export function parseUpdateState(raw: string | null): UpdateState {
     const lastFailedAtMs = typeof parsed["lastFailedAtMs"] === "number" && Number.isFinite(parsed["lastFailedAtMs"])
       ? parsed["lastFailedAtMs"]
       : undefined;
+    const rawAttempts = parsed["failedAttempts"];
+    const failedAttempts = lastFailedAtMs !== undefined && typeof rawAttempts === "number" &&
+      Number.isInteger(rawAttempts) && rawAttempts > 0
+      ? rawAttempts
+      : undefined;
     const stored = parsed["release"];
     let release: GitHubRelease | null = null;
     if (stored !== null && typeof stored === "object" && !Array.isArray(stored)) {
@@ -303,7 +319,12 @@ export function parseUpdateState(raw: string | null): UpdateState {
         };
       }
     }
-    return { lastCheckedAtMs, ...(lastFailedAtMs !== undefined ? { lastFailedAtMs } : {}), release };
+    return {
+      lastCheckedAtMs,
+      ...(lastFailedAtMs !== undefined ? { lastFailedAtMs } : {}),
+      ...(failedAttempts !== undefined ? { failedAttempts } : {}),
+      release,
+    };
   } catch {
     return { lastCheckedAtMs: null, release: null };
   }
@@ -313,6 +334,7 @@ export function serializeUpdateState(state: UpdateState): string {
   return JSON.stringify({
     lastCheckedAtMs: state.lastCheckedAtMs,
     lastFailedAtMs: state.lastFailedAtMs,
+    failedAttempts: state.failedAttempts,
     release: state.release
       ? {
           version: state.release.version,
@@ -345,6 +367,7 @@ export interface UpdateCheckOptions {
   readonly enabled: boolean;
   readonly lastCheckedAtMs: number | null;
   readonly lastFailedAtMs?: number;
+  readonly failedAttempts?: number;
   readonly nowMs: number;
   /** Injected network call; resolves the HTTP status and body. */
   readonly requestLatest: () => Promise<{ readonly status: number; readonly body: string }>;
@@ -358,7 +381,7 @@ export async function checkForUpdate(options: UpdateCheckOptions): Promise<Updat
   if (!options.enabled) {
     return { requested: false, release: null, updateAvailable: false, checkedAtMs: options.lastCheckedAtMs, failed: false };
   }
-  if (!options.force && !shouldCheckForUpdate(options.nowMs, options.lastCheckedAtMs, options.lastFailedAtMs)) {
+  if (!options.force && !shouldCheckForUpdate(options.nowMs, options.lastCheckedAtMs, options.lastFailedAtMs, options.failedAttempts)) {
     return { requested: false, release: null, updateAvailable: false, checkedAtMs: options.lastCheckedAtMs, failed: false };
   }
 

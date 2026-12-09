@@ -9,7 +9,7 @@ import { isHostAttachedToActiveWindow, type OptimisticLockRootLike } from "../co
 import {
   UPDATE_RELEASES_PAGE,
   UPDATE_RELEASES_URL,
-  UPDATE_RETRY_COOLDOWN_MS,
+  updateRetryCooldownMs,
   UPDATE_STORAGE_KEY,
   checkForUpdate,
   isNewerVersion,
@@ -595,6 +595,7 @@ export async function checkForAppUpdate(host: MenuMijiaWindowsApp, manual: boole
       enabled: manual || host.settings.autoCheckUpdates,
       lastCheckedAtMs: host.updateState.lastCheckedAtMs,
       lastFailedAtMs: host.updateState.lastFailedAtMs,
+      failedAttempts: host.updateState.failedAttempts,
       nowMs: Date.now(),
       force: manual,
       installId: loadOrCreateUpdateInstallId(typeof localStorage !== "undefined" ? localStorage : null),
@@ -613,8 +614,9 @@ export async function checkForAppUpdate(host: MenuMijiaWindowsApp, manual: boole
     if (!result.requested || !isLifecycleHostAttached(host) || hostLifecycles.get(host)?.disposed) return;
 
     // Do not overwrite a successful manual check completed by another window while awaiting the request.
+    const latest = readLatestUpdateState(host);
     host.updateState = result.failed
-      ? { ...readLatestUpdateState(host), lastFailedAtMs: Date.now() }
+      ? { ...latest, lastFailedAtMs: Date.now(), failedAttempts: (latest.failedAttempts ?? 0) + 1 }
       : { lastCheckedAtMs: result.checkedAtMs, release: result.release };
     saveUpdateState(host);
     syncTimerLoopSchedule(host);
@@ -1478,15 +1480,16 @@ function canScheduleBackgroundCloudRefresh(host: ResumeRecoveryHost): boolean {
 
 function nextFailedUpdateRetryAtMs(host: MenuMijiaWindowsApp, nowMs: number): number | null {
   const failedAt = host.updateState?.lastFailedAtMs;
+  const failedAttempts = host.updateState?.failedAttempts;
   if (
-    failedAt === undefined || host.isCheckingUpdate || host.isInstallingUpdate ||
+    failedAt === undefined || host.isStandaloneSettingsWindow || host.isCheckingUpdate || host.isInstallingUpdate ||
     !host.settings.autoCheckUpdates || host.settings.connectionMode === "demo" ||
     !window.__TAURI_INTERNALS__?.invoke || window.navigator.onLine === false ||
     (!host.settings.hasCompletedOnboarding && !hasAnyConnectedOrSelectedDataSource(host))
   ) return null;
-  if (shouldCheckForUpdate(nowMs, host.updateState.lastCheckedAtMs, failedAt)) return nowMs;
+  if (shouldCheckForUpdate(nowMs, host.updateState.lastCheckedAtMs, failedAt, failedAttempts)) return nowMs;
   return shouldCheckForUpdate(nowMs, host.updateState.lastCheckedAtMs)
-    ? failedAt + UPDATE_RETRY_COOLDOWN_MS
+    ? failedAt + updateRetryCooldownMs(failedAttempts)
     : null;
 }
 
