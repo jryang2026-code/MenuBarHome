@@ -28,6 +28,7 @@ import {
   normalizeMiCloudRegion,
 } from "../core/miCloudClient.js";
 import {
+  UPDATE_STORAGE_KEY,
   type GitHubRelease,
   type UpdateState,
 } from "../core/updateChecker.js";
@@ -577,6 +578,8 @@ export class MenuMijiaWindowsApp {
     });
     const onSelectSettingsTab = (event: Event) => {
       if (!this.root.isConnected || !this.isStandaloneSettingsWindow) return;
+      // The tray's update action reuses this window; show a release the panel found meanwhile.
+      this.restoreUpdateState();
       const detail = (event as CustomEvent<{ tab?: unknown; anchor?: unknown } | undefined>).detail;
       const nextAnchor = normalizeSettingsAnchor(detail?.anchor);
       this.activeSheet = "settings";
@@ -597,6 +600,14 @@ export class MenuMijiaWindowsApp {
     const onCrossWindowSettingsSync = (event?: Event) => {
       if (!this.root.isConnected) return;
       const storageKey = event && "key" in event ? (event as StorageEvent).key : null;
+      if (storageKey === UPDATE_STORAGE_KEY) {
+        // Only the panel checks automatically; settings shows what it found.
+        if (this.isStandaloneSettingsWindow) {
+          this.restoreUpdateState();
+          this.render();
+        }
+        return;
+      }
       if (storageKey && storageKey !== STORAGE_KEY) {
         return;
       }

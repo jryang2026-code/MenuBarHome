@@ -12,8 +12,9 @@ import {
   serializeUpdateState,
 } from "../src/core/updateChecker.js";
 import { startTimerLoop } from "../src/ui/appLifecycle.js";
+import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { FakeLifecycleScheduler } from "./helpers/fixtures.js";
-import { clickElement, closeTestWindow, flushAsync, mountTestWindow, startDemoApp } from "./uiHarness.js";
+import { clickElement, closeTestWindow, element, flushAsync, mountTestWindow, startDemoApp } from "./uiHarness.js";
 
 const VERSION = "9.9.9";
 const RELEASE_PAGE = "https://github.com/jryang2026-code/MenuBarHome/releases/tag/v9.9.9";
@@ -130,6 +131,27 @@ describe("Windows update continuity", () => {
     } finally {
       app.dispose();
       Date.now = realNow;
+      await closeTestWindow(dom);
+    }
+  });
+
+  it("shows a release the panel found in an already open settings window", async () => {
+    const dom = mountTestWindow();
+    const win = window as unknown as Record<string, unknown>;
+    win.__MENUMIJIA_WINDOW_MODE__ = "settings";
+    localStorage.removeItem(UPDATE_STORAGE_KEY);
+    const app = new MenuMijiaWindowsApp(element("#app"));
+    try {
+      const available = () => app.availableUpdate;
+      assert.equal(app.isStandaloneSettingsWindow, true);
+      assert.equal(available(), null);
+      const serialized = serializeUpdateState({ lastCheckedAtMs: Date.now(), release: parseLatestRelease(releaseBody) });
+      localStorage.setItem(UPDATE_STORAGE_KEY, serialized);
+      window.dispatchEvent(new window.StorageEvent("storage", { key: UPDATE_STORAGE_KEY, newValue: serialized }));
+      assert.equal(available()?.version, VERSION);
+    } finally {
+      app.dispose();
+      delete win.__MENUMIJIA_WINDOW_MODE__;
       await closeTestWindow(dom);
     }
   });
