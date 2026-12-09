@@ -874,10 +874,7 @@ struct ManualControlSafetyTests {
             #expect(store.optimisticLockUntil[livingLight.id] == nil)
 
             let banner = try #require(store.undoBanner)
-            #expect(banner.restoreCommands == [
-                .setLightBrightness(entityId: "light.study", percent: 80),
-                .setLightColorTemp(entityId: "light.study", kelvin: 4000),
-            ])
+            #expect(banner.restoreCommands == [.setLightBrightness(entityId: "light.study", percent: 80)])
             #expect(banner.previousDevices.map(\.id) == [studyLight.id])
             #expect(banner.deviceCount == 1)
             #expect(store.toastNotice?.isError == true)

@@ -17,10 +17,13 @@ import {
   makeMiSession,
   makePlugDevice,
   makeSpeakerDevice,
+  okMiResponse,
   stubMiCloudRuntime,
 } from "./helpers/fixtures.js";
+import { switchHome } from "../src/ui/sourceSwitch.js";
+import { MI_ACCOUNTS_INDEX_STORAGE_KEY } from "../src/core/miAccountsStore.js";
 import { setLanguage } from "../src/core/i18n.js";
-import { MiCloudError, type HttpTransport, type MiSession } from "../src/core/miCloud/session.js";
+import { MiCloudError, type HttpResponse, type HttpTransport, type MiSession } from "../src/core/miCloud/session.js";
 import type { MiotDeviceSpec } from "../src/core/miCloud/spec.js";
 import {
   SPEAKER_TEXT_MAX_LENGTH,
@@ -604,7 +607,69 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
     });
     assert.equal(app.miSessionExpired, true);
     assert.equal(app.replyBanner?.text, "吸顶灯 操作未生效：登录已过期，请前往设置重新连接");
+
+    // The index lists a secondary account that has not been hydrated yet, so the command ran on
+    // the single-account provider. Its rejection must still reach the panel.
+    localStorage.setItem(MI_ACCOUNTS_INDEX_STORAGE_KEY, JSON.stringify([{ id: "a" }, { id: "b" }]));
+    try {
+      assert.equal(app.multiAccountState, null);
+      app.miSessionExpired = false;
+      await applyCommand(app, {
+        kind: "setLightPower",
+        entityId: "miot:lamp_err:2",
+        isOn: false,
+      });
+      assert.equal(app.miSessionExpired, true);
+    } finally {
+      localStorage.removeItem(MI_ACCOUNTS_INDEX_STORAGE_KEY);
+    }
   });
+
+  for (const outcome of ["accepted write", "accepted batch", "failed read-back"] as const) {
+    it(`ignores an old home's ${outcome} after the next home is displayed`, async () => {
+      const light = makeLightDevice({ id: "shared", entityId: "miot:shared:2", isOn: false });
+      const app = new MenuMijiaWindowsApp(element("#app"));
+      app.refreshDevices = async () => {};
+      await setImmediate();
+      app.settings.connectionMode = "xiaomiCloud";
+      app.settings.miSession = TEST_MI_SESSION;
+      app.devices = [light];
+
+      let parked!: () => void;
+      let finish!: (response: HttpResponse) => void;
+      const waiting = new Promise<void>((resolve) => { parked = resolve; });
+      const response = new Promise<HttpResponse>((resolve) => { finish = resolve; });
+      stubMiCloudRuntime(app, { [light.model]: TEST_LIGHT_SPEC }, async (req) => {
+        if (outcome === "failed read-back" && req.url.endsWith("/prop/set")) {
+          return okMiResponse([{ did: "shared", siid: 2, piid: 1, code: 0 }]);
+        }
+        parked();
+        return response;
+      });
+
+      const pending = outcome === "accepted batch"
+        ? app.executeIntents([{ targetId: light.id, operation: { kind: "power", isOn: true } }], "Old home batch", "Test")
+        : app.executeSingleCommand(light, { kind: "setLightPower", entityId: "miot:shared:2", isOn: true },
+          "Old home write", undefined, outcome === "failed read-back");
+      await waiting;
+      switchHome(app);
+      const newLight = structuredClone(light); // Identical device ID in the new home's snapshot.
+      app.devices = [newLight];
+      app.cloudValuesStale = false;
+      app.lastUndoAction = null;
+      const newBanner = { text: "device offline", source: "New home status", isError: true };
+      app.replyBanner = newBanner;
+      finish(outcome !== "failed read-back" ? okMiResponse([{ did: "shared", siid: 2, piid: 1, code: 0 }]) :
+        { status: 401, headers: {}, body: "" });
+      await pending;
+
+      assert.equal(newLight.kind.kind === "light" && newLight.kind.isOn, false);
+      assert.equal(app.replyBanner, newBanner);
+      assert.equal(app.cloudValuesStale, false);
+      assert.equal(app.miSessionExpired, false);
+      assert.equal(app.lastUndoAction, null);
+    });
+  }
 
   it("performs lightweight single-device 2200ms echo read-back and invalidates stale generations on newer writes", async () => {
     const lightSpec = TEST_LIGHT_SPEC;

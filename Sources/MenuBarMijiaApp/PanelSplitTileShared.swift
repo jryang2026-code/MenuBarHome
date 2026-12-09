@@ -56,21 +56,18 @@ public enum DeviceTileActionLayout: Equatable, Sendable {
                 }
             }
             store.openCameraLiveView(device.id)
-            if device.isPrimaryToggleable, cam.isOn || wakeTask != nil {
-                SoundFeedback.playSuccess()
-            }
+            SoundFeedback.playSuccess(after: wakeTask)
             return wakeTask
         }
         if device.isLocalLightGroup {
             guard device.isOnline, let task = store.toggleLocalLightGroupPower(device.id) else { return nil }
-            SoundFeedback.playSuccess()
-            return Task { await task.value == .completed }
+            let write = Task { await task.value == .completed }
+            SoundFeedback.playSuccess(after: write)
+            return write
         }
         guard device.isPrimaryToggleable else { return nil }
         let task = store.togglePrimary(device)
-        if task != nil, device.isOnline {
-            SoundFeedback.playSuccess()
-        }
+        SoundFeedback.playSuccess(after: task)
         return task
     }
 

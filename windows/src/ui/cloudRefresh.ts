@@ -1488,7 +1488,7 @@ async function refreshMultiAccountXiaomiDevices(
     }
 
     const allExpired = enabledAccounts.every((acc) => merged.accountTokenStatuses[acc.id]?.kind === "expired");
-    host.miSessionExpired = allExpired;
+    host.setMiAccountsExpired(allExpired);
     syncMultiAccountLoginRefused426(host, enabledAccounts, children);
     if (merged.aggregateStatus.kind === "disconnected") {
       host.lastMiCloudSyncFailed = true;

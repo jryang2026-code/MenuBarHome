@@ -195,6 +195,66 @@ describe("Real-mode built-in QuickActions & bidirectional undo (#1)", () => {
     assert.equal(app.devices[1]!.kind.colorTempKelvin, 4800);
   });
 
+  it("undoes only reported night light settings and restores the prior effect last", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }));
+    const app = new MenuMijiaWindowsApp(element("#app"));
+    app.devices = [makeLight({ id: "l1", brightnessPercent: null, colorTempKelvin: 4200, currentEffect: "Reading" })];
+    const { executeBuiltInQuickAction } = await import("../src/ui/speechGuard.js");
+
+    const sent: DeviceCommand[] = [];
+    app.applyCommand = async (cmd) => {
+      sent.push(cmd);
+      const target = app.devices[0]!;
+      if (target.kind.kind === "light") {
+        if (cmd.kind === "setLightBrightness") target.kind.brightnessPercent = cmd.percent;
+        if (cmd.kind === "setLightColorTemp") {
+          target.kind.colorTempKelvin = cmd.kelvin;
+          target.kind.currentEffect = null;
+        }
+        if (cmd.kind === "setLightEffect") target.kind.currentEffect = cmd.effect;
+      }
+      return true;
+    };
+
+    await executeBuiltInQuickAction(app, "softNightLight");
+    assert.match(app.replyBanner?.text ?? "", /原值未知/);
+    assert.ok(app.lastUndoAction);
+    sent.length = 0;
+    await app.performUndo();
+    assert.deepEqual(sent, [
+      { kind: "setLightColorTemp", entityId: "light.l1", kelvin: 4200 },
+      { kind: "setLightEffect", entityId: "light.l1", effect: "Reading" },
+    ]);
+    assert.ok(app.devices[0]!.kind.kind === "light");
+    assert.equal(app.devices[0]!.kind.brightnessPercent, 15, "do not fake the unknown previous brightness on the card");
+    assert.equal(app.devices[0]!.kind.currentEffect, "Reading");
+    assert.match(app.replyBanner?.text ?? "", /原值已知/);
+  });
+
+  it("offers no night light undo when both prior settings are unknown, and undoes only accepted writes", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ connectionMode: "demo", hasCompletedOnboarding: true }));
+    const app = new MenuMijiaWindowsApp(element("#app"));
+    app.devices = [makeLight({ id: "l1", brightnessPercent: null, colorTempKelvin: null })];
+    const { executeBuiltInQuickAction } = await import("../src/ui/speechGuard.js");
+    app.applyCommand = async () => true;
+    app.lastUndoAction = {
+      summary: "older action",
+      steps: [{ deviceId: "l1", commands: [{ kind: "setLightPower", entityId: "light.l1", isOn: false }] }],
+      expiresAtMs: Date.now() + 10_000,
+    };
+    await executeBuiltInQuickAction(app, "softNightLight");
+    const unsupportedUndo = app.lastUndoAction;
+    assert.equal(unsupportedUndo, null, "an older action's undo must not stay next to this result");
+    assert.match(app.replyBanner?.text ?? "", /原值未知/);
+
+    app.devices = [makeLight({ id: "l1", brightnessPercent: 55, colorTempKelvin: 4200, currentEffect: "Reading" })];
+    app.applyCommand = async (cmd) => cmd.kind !== "setLightColorTemp";
+    await executeBuiltInQuickAction(app, "softNightLight");
+    assert.deepEqual(app.lastUndoAction?.steps[0]?.commands, [
+      { kind: "setLightBrightness", entityId: "light.l1", percent: 55 },
+    ]);
+  });
+
   it("gates Home Assistant Soft Night Light on advertised supported_color_modes and preserves cached capability flags", async () => {
     const baseSnapshot = {
       areas: [{ area_id: "living", name: "客厅" }],

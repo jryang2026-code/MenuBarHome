@@ -1648,12 +1648,19 @@ export class MultiAccountMiCloudProvider implements HomeCommandProvider {
         throw new MiCloudError("sessionExpired", "Xiaomi scene requires an active session");
       }
       if (options.beforeSendAsync) await options.beforeSendAsync();
-      return executeMiScene(
-        new MiCloudClient(account.session, this.dependencies.transport),
-        this.dependencies.sceneForEntity?.(command.entityId),
-        options.beforeSend,
-        options.userInitiated,
-      );
+      try {
+        return await executeMiScene(
+          new MiCloudClient(account.session, this.dependencies.transport),
+          this.dependencies.sceneForEntity?.(command.entityId),
+          options.beforeSend,
+          options.userInitiated,
+        );
+      } catch (error) {
+        if (error instanceof MiCloudError && error.kind === "sessionExpired") {
+          markAccountSessionRejected(account.session, true, { storage: this.dependencies.storage });
+        }
+        throw error;
+      }
     }
     const parsed = parseMiotActionAddress(command.entityId) ?? parseMiotAddress(command.entityId);
     if (!parsed) {
@@ -1720,6 +1727,10 @@ export class MultiAccountMiCloudProvider implements HomeCommandProvider {
         try {
           read = await client.getProps([power]);
         } catch (error) {
+          // The write was accepted. Record a refused read on its owner, but never replay the write.
+          if (error instanceof MiCloudError && error.kind === "sessionExpired") {
+            markAccountSessionRejected(account.session, true, { storage: this.dependencies.storage });
+          }
           throw new PowerReadBackError(error);
         }
         const isOn = readMiotPower(read.get(propKeyString(power)));

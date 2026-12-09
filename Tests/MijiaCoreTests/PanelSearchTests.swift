@@ -285,6 +285,14 @@ struct PanelSearchTests {
         )
     }
 
+    @Test("A lost explicit pick does not execute a command-shaped query")
+    func returnAfterLostPickDoesNotRunCommand() {
+        #expect(action(
+            .init(kind: .return), query: "打开客厅灯", hasSelection: false,
+            hasExplicitSelection: true, queryKind: .command, resultCount: 0
+        ) == .selectBestMatch)
+    }
+
     @Test("The command example names a real room with a light, and reads as a command")
     func commandExampleUsesRealRoom() {
         L10n.$overrideLanguage.withValue(.zhHans) {

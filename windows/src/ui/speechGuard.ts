@@ -7,7 +7,7 @@ import {
 import { allOffResultText, t, tr3 } from "../core/i18n.js";
 import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { cameraSupportsLiveView, hasDetailDrawer, isActiveDevice, type EnvironmentReading, type SmartDevice } from "../core/models.js";
-import { planQuickAction, type QuickActionId } from "../core/quickActions.js";
+import { planQuickAction, softNightLightRestore, type QuickActionId } from "../core/quickActions.js";
 import { formatTemperature } from "../core/temperature.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { UNDO_BANNER_MULTI_DEVICE_THRESHOLD, UNDO_BANNER_SECONDS, UNDO_BANNER_SECONDS_MULTI } from "./appConstants.js";
@@ -492,6 +492,8 @@ export async function executeBuiltInQuickAction(
   let succeededCount = 0;
   let failedCount = 0;
   let lastFailureMessage = "";
+  let incompleteNightLightUndo = false;
+  let anyAccepted = false;
 
   for (const outcome of outcomes) {
     if (outcome.status === "rejected") {
@@ -502,8 +504,16 @@ export async function executeBuiltInQuickAction(
     }
     const { target, accepted, failed, failureMessage } = outcome.value;
     if (accepted > 0) {
-      steps.push({ deviceId: target.deviceId, commands: target.restoreCommands });
-      kindMap.set(target.deviceId, target.previousKind);
+      anyAccepted = true;
+      const undo = actionId === "softNightLight" && target.previousKind.kind === "light"
+        ? softNightLightRestore(target.previousKind, accepted)
+        : { commands: target.restoreCommands, incomplete: false };
+      incompleteNightLightUndo ||= undo.incomplete;
+      if (undo.commands.length > 0) {
+        steps.push({ deviceId: target.deviceId, commands: undo.commands });
+        // Do not overwrite successfully restored fields with an incomplete old snapshot.
+        if (!undo.incomplete) kindMap.set(target.deviceId, target.previousKind);
+      }
     }
     if (!failed && accepted === target.commands.length) {
       succeededCount += 1;
@@ -515,16 +525,29 @@ export async function executeBuiltInQuickAction(
   }
 
   const habitReceipt = succeededHabitIntents.length > 0 ? recordHabits(host, succeededHabitIntents) : null;
+  const incompleteExplanation = incompleteNightLightUndo
+    ? tr3(
+        "有些夜灯设置的原值未知或不可恢复，无法撤销这些设置。",
+        "有些夜燈設定的原值未知或無法恢復，無法撤銷這些設定。",
+        "Some previous night light settings are unknown or cannot be restored.",
+      )
+    : "";
   if (steps.length > 0) {
     host.lastManuallyUsedLightId = planned.nextLastManuallyUsedLightId;
     const undoAction: UndoAction = {
-      summary: tr3(`已执行「${planned.title}」`, `已執行「${planned.title}」`, `Executed "${planned.title}"`),
+      summary: incompleteNightLightUndo
+        ? tr3("原值已知的夜灯设置", "原值已知的夜燈設定", "Night light settings with known previous values")
+        : tr3(`已执行「${planned.title}」`, `已執行「${planned.title}」`, `Executed "${planned.title}"`),
       steps,
       expiresAtMs: Date.now() + undoBannerMs(undoDeviceCount(steps)),
       habitReceipt: habitReceipt ?? undefined,
     };
     recordUndoKindSnapshots(undoAction, kindMap);
     host.lastUndoAction = undoAction;
+  } else if (anyAccepted) {
+    // Devices changed but nothing here can be undone. An older action's 撤销 must not stay
+    // next to this result, where it would read as undoing this action.
+    host.lastUndoAction = null;
   }
 
   host.replyBanner =
@@ -533,13 +556,16 @@ export async function executeBuiltInQuickAction(
           text: t("已执行 {ok} 项，{failed} 项失败。{message}", {
             ok: succeededCount,
             failed: failedCount,
-            message: lastFailureMessage,
+            message: [lastFailureMessage, incompleteExplanation].filter(Boolean).join(" "),
           }),
           source: t("控制失败"),
           isError: true,
         }
       : {
-          text: tr3(`已执行「${planned.title}」`, `已執行「${planned.title}」`, `Executed "${planned.title}"`),
+          text: [
+            tr3(`已执行「${planned.title}」`, `已執行「${planned.title}」`, `Executed "${planned.title}"`),
+            incompleteExplanation,
+          ].filter(Boolean).join(" "),
           source: t("本地直达"),
         };
   host.render();

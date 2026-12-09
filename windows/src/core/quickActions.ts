@@ -59,7 +59,8 @@ export function supportsSoftNightLight(dev: SmartDevice): boolean {
     dev.isOnline &&
     dev.kind.kind === "light" &&
     dev.kind.brightnessWritable !== false &&
-    dev.kind.colorWritable !== false
+    dev.kind.colorWritable !== false &&
+    (dev.kind.isOn || dev.kind.powerWritable !== false)
   );
 }
 
@@ -126,6 +127,48 @@ export interface PlannedQuickAction {
   readonly nextLastManuallyUsedLightId: string | null;
 }
 
+/** Undo only values the device reported, in the order that preserves a prior effect. */
+export function softNightLightRestore(
+  light: Extract<SmartDevice["kind"], { kind: "light" }>,
+  acceptedCount: number,
+): { readonly commands: DeviceCommand[]; readonly incomplete: boolean } {
+  if (acceptedCount < 1) return { commands: [], incomplete: false };
+  if (!light.isOn) {
+    return {
+      commands: [{ kind: "setLightPower", entityId: light.entityId, isOn: false }],
+      incomplete: false,
+    };
+  }
+
+  const { entityId, brightnessPercent, colorTempKelvin, currentEffect } = light;
+  const commands: DeviceCommand[] = [];
+  let incomplete = false;
+  if (brightnessPercent !== null && Number.isInteger(brightnessPercent) &&
+      brightnessPercent >= 1 && brightnessPercent <= 100) {
+    commands.push({ kind: "setLightBrightness", entityId, percent: brightnessPercent });
+  } else {
+    incomplete = true;
+  }
+  // Only an accepted colour write can have replaced the active effect.
+  if (acceptedCount > 1) {
+    if (colorTempKelvin !== null && Number.isInteger(colorTempKelvin) &&
+        colorTempKelvin > 0 && colorTempKelvin >= light.minKelvin && colorTempKelvin <= light.maxKelvin) {
+      commands.push({ kind: "setLightColorTemp", entityId, kelvin: colorTempKelvin });
+    } else {
+      incomplete = true;
+    }
+    if (currentEffect != null) {
+      const effect = light.availableEffects.find((option) => option.toLowerCase() === currentEffect.toLowerCase());
+      if (effect !== undefined) {
+        commands.push({ kind: "setLightEffect", entityId, effect });
+      } else {
+        incomplete = true;
+      }
+    }
+  }
+  return { commands, incomplete };
+}
+
 /**
  * Plans a built-in `QuickAction` with bidirectional undo snapshots (`CODING_STANDARDS.md` §2,
  * `HomeStore+Undo.swift:133-244`). When `softNightLight` turns a previously-off light on,
@@ -181,17 +224,7 @@ export function planQuickAction(
           s.maxKelvin >= s.minKelvin
             ? Math.min(s.maxKelvin, Math.max(s.minKelvin, 2700))
             : Math.max(s.minKelvin, 2700);
-        const prevBri = s.brightnessPercent ?? 80;
-        const prevKelvin = s.colorTempKelvin ?? 4000;
-        const restoreCommands: DeviceCommand[] = s.isOn
-          ? [
-              { kind: "setLightBrightness", entityId: s.entityId, percent: prevBri },
-              { kind: "setLightColorTemp", entityId: s.entityId, kelvin: prevKelvin },
-              ...(s.currentEffect !== null
-                ? [{ kind: "setLightEffect" as const, entityId: s.entityId, effect: s.currentEffect }]
-                : []),
-            ]
-          : [{ kind: "setLightPower", entityId: s.entityId, isOn: false }];
+        const { commands: restoreCommands } = softNightLightRestore(s, 2);
 
         targets.push({
           deviceId: dev.id,

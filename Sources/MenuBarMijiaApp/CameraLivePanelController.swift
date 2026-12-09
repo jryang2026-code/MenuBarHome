@@ -58,6 +58,12 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     public private(set) var isLoadingStream = false
     public private(set) var errorMessage: String?
     public private(set) var snapshotImage: NSImage?
+    enum SnapshotFrameStatus: Equatable {
+        case waiting
+        case live
+        case unavailable(lastReceivedAt: Date?)
+    }
+    private(set) var snapshotFrameStatus: SnapshotFrameStatus = .waiting
     public var isPinnedOnTop = true {
         didSet { syncWindowLevel() }
     }
@@ -91,6 +97,8 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     private var resolveTask: Task<Void, Never>?
     private var cancelledResolveTask: Task<Void, Never>?
     private(set) var snapshotLoopTask: Task<Void, Never>?
+    private var snapshotExpiryTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSnapshotFrameReceivedAt: Date?
     private var streamLoopGeneration: UInt64 = 0
     private var mjpegSession: URLSession?
     private(set) var closeReleaseTask: Task<Void, Never>?
@@ -111,6 +119,7 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
     var frameDefaults: UserDefaults = .standard
     var consumeMJPEGOverride: (@MainActor (URL, @escaping @MainActor (NSImage) -> Void) async -> Void)?
     var fetchSnapshotFrameOverride: (@MainActor (URL) async -> NSImage?)?
+    var snapshotExpirySleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     var pendingStopCount: Int { pendingStopTasks.count }
     private(set) var terminationTask: Task<Void, Never>?
     private var isClosing = false
@@ -404,6 +413,10 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         }
         snapshotLoopTask?.cancel()
         snapshotLoopTask = nil
+        snapshotExpiryTask?.cancel()
+        snapshotExpiryTask = nil
+        lastSnapshotFrameReceivedAt = nil
+        snapshotFrameStatus = .waiting
         streamLoopGeneration &+= 1
         setMJPEGSession(nil)
         detectedAudioTrack = nil
@@ -613,8 +626,12 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         snapshotLoopTask?.cancel()
         streamLoopGeneration &+= 1
         let loopGeneration = streamLoopGeneration
+        armSnapshotExpiry(generation: loopGeneration, deviceID: targetDeviceID)
         snapshotLoopTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            let pollInterval: Duration = .milliseconds(900)
+            let maximumRetryDelay: Duration = .seconds(10)
+            var nextPollDelay = pollInterval
             while !Task.isCancelled,
                   self.isVisible,
                   self.streamLoopGeneration == loopGeneration,
@@ -630,9 +647,35 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
                       self.activeDeviceId == targetDeviceID else { return }
                 if let img {
                     self.snapshotImage = img
+                    self.lastSnapshotFrameReceivedAt = Date()
+                    if self.snapshotFrameStatus != .live { self.snapshotFrameStatus = .live }
+                    self.armSnapshotExpiry(generation: loopGeneration, deviceID: targetDeviceID)
+                    nextPollDelay = pollInterval
                 }
-                try? await Task.sleep(for: .milliseconds(900))
+                try? await Task.sleep(for: nextPollDelay)
+                if img == nil { nextPollDelay = min(nextPollDelay * 2, maximumRetryDelay) }
             }
+        }
+    }
+
+    // The expiry runs independently of a fetch so an in-flight request cannot leave the old
+    // frame marked live. Use a monotonic sleep; the wall clock is only used for the label.
+    private func armSnapshotExpiry(generation: UInt64, deviceID: String) {
+        snapshotExpiryTask?.cancel()
+        let sleep = snapshotExpirySleep
+        snapshotExpiryTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                try await sleep(.seconds(6))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  self.streamLoopGeneration == generation,
+                  self.activeDeviceId == deviceID else { return }
+            self.snapshotExpiryTask = nil
+            self.snapshotFrameStatus = .unavailable(lastReceivedAt: self.lastSnapshotFrameReceivedAt)
         }
     }
 
@@ -1726,21 +1769,29 @@ struct CameraLivePanelView: View {
                     }
                 }
             case .mjpeg, .snapshot:
-                if let img = controller.snapshotImage {
-                    rotatedMedia {
-                        Image(nsImage: img)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .allowsHitTesting(false)
+                ZStack(alignment: controller.snapshotImage == nil ? .center : .bottom) {
+                    if let img = controller.snapshotImage {
+                        rotatedMedia {
+                            Image(nsImage: img)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .allowsHitTesting(false)
+                        }
                     }
-                } else {
-                    let waitText = if case .mjpeg = source {
-                        CameraStreamWaitCopy.mjpeg
-                    } else {
-                        L10n.tr("正在拉取实时抓拍帧…", "Fetching live snapshot frames…")
+
+                    if case .snapshot = source,
+                       case .unavailable(let lastReceivedAt) = controller.snapshotFrameStatus {
+                        snapshotUnavailableNotice(lastReceivedAt: lastReceivedAt)
+                    } else if controller.snapshotImage == nil {
+                        let waitText = if case .mjpeg = source {
+                            CameraStreamWaitCopy.mjpeg
+                        } else {
+                            L10n.tr("正在拉取实时抓拍帧…", "Fetching live snapshot frames…")
+                        }
+                        CameraStreamWait(text: waitText, reduceMotion: reduceMotion)
                     }
-                    CameraStreamWait(text: waitText, reduceMotion: reduceMotion)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .demo:
                 rotatedMedia {
                     demoLiveCanvas
@@ -1885,9 +1936,42 @@ struct CameraLivePanelView: View {
         CameraControlBarView(spec: spec, device: device, store: store, controller: controller)
     }
 
+    private func snapshotUnavailableNotice(lastReceivedAt: Date?) -> some View {
+        VStack(spacing: 4) {
+            Label(
+                lastReceivedAt == nil
+                    ? L10n.tr("未收到抓拍画面 · 正在重试", "No snapshot frames · Retrying")
+                    : L10n.tr("抓拍已中断 · 正在重试", "Snapshots interrupted · Retrying"),
+                systemImage: "exclamationmark.triangle"
+            )
+            .font(.system(size: DesignTokens.TypeSize.caption, weight: .semibold))
+            .foregroundStyle(.white)
+            if let lastReceivedAt {
+                HStack(spacing: 4) {
+                    Text(L10n.tr("最后收到：", "Last received:"))
+                    Text(lastReceivedAt, format: .dateTime.hour().minute().second())
+                        .monospacedDigit()
+                }
+                .font(.system(size: DesignTokens.TypeSize.caption))
+                .foregroundStyle(.white.opacity(0.85))
+            }
+            Button(L10n.tr("立即重连", "Reconnect now")) {
+                controller.userReloadStream()
+            }
+            .buttonStyle(PillActionButtonStyle(tintColor: .orange))
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 8))
+        .padding(8)
+    }
+
     private var statusDotColor: Color {
         guard let spec = cameraSpec, spec.isOn else { return .gray }
         if controller.isLoadingStream { return .orange }
+        if case .snapshot = controller.streamSource {
+            return controller.snapshotFrameStatus == .live ? .green : .orange
+        }
         if controller.streamSource != nil { return .green }
         return .orange
     }

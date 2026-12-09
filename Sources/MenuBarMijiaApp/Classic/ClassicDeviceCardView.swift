@@ -1171,8 +1171,7 @@ public struct ClassicDeviceCardView: View {
                 pillStrip {
                     if spec.powerWritable {
                         Button {
-                            _ = store.togglePrimary(device)
-                            if device.isOnline { SoundFeedback.playSuccess() }
+                            SoundFeedback.playSuccess(after: store.togglePrimary(device))
                         } label: {
                             Label(device.isActiveOn ? L10n.tr("关机待机", "Standby") : L10n.tr("唤醒开机", "Wake"), systemImage: "power")
                         }

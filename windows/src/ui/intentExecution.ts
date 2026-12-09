@@ -412,7 +412,8 @@ export async function executeIntents(
       return false;
     }
   }
-  const sourceRevision = host.sourceRevision;
+  const { sourceRevision, homeRevision } = host;
+  const stillCurrent = () => sourceRevision === host.sourceRevision && homeRevision === host.homeRevision;
   const commands: Array<{ deviceId: string; command: DeviceCommand; intentIndex: number }> = [];
   const candidateIntents: Array<{ intent: DeviceIntent; commandCount: number; succeededCount: number }> = [];
   let failed = 0;
@@ -559,7 +560,7 @@ export async function executeIntents(
   try {
     for (const phase of phases) {
       if (runningBatch.isStopped) break;
-      if (sourceRevision !== host.sourceRevision) {
+      if (!stillCurrent()) {
         runningBatch.stop("sourceChanged");
         return false;
       }
@@ -573,7 +574,7 @@ export async function executeIntents(
             runningBatch.stop("disabled");
             return;
           }
-          if (sourceRevision !== host.sourceRevision) {
+          if (!stillCurrent()) {
             runningBatch.stop("sourceChanged");
             return;
           }
@@ -583,6 +584,7 @@ export async function executeIntents(
             const prevBanner = host.replyBanner;
             try {
               const ok = await runningBatch.trackInFlight(() => host.applyCommand(command, false, options.userInitiated, { allowWhileLocked: options.allowWhileLocked === true }));
+              if (!stillCurrent()) return;
               if (ok) {
                 succeeded += 1;
                 const entry = candidateIntents[intentIndex];
@@ -607,6 +609,7 @@ export async function executeIntents(
                 }
               }
             } catch (err) {
+              if (!stillCurrent()) return;
               if (isCancellationError(err)) {
                 host.replyBanner = prevBanner;
                 cancelledCount += 1;
@@ -652,7 +655,7 @@ export async function executeIntents(
                   : currentDeviceWriteClaim(host, deviceId);
               runningBatch.recordWriteClaim(deviceId, claim);
               const ok = await sendPromise;
-              if (sourceRevision !== host.sourceRevision) {
+              if (!stillCurrent()) {
                 runningBatch.stop("sourceChanged");
                 return;
               }
@@ -695,7 +698,7 @@ export async function executeIntents(
                 }
               }
             } catch (err) {
-              if (sourceRevision !== host.sourceRevision) {
+              if (!stillCurrent()) {
                 runningBatch.stop("sourceChanged");
                 return;
               }
@@ -743,7 +746,7 @@ export async function executeIntents(
       });
       await Promise.allSettled(workers);
 
-      if (sourceRevision !== host.sourceRevision) {
+      if (!stillCurrent()) {
         runningBatch.stop("sourceChanged");
         return false;
       }
@@ -866,7 +869,8 @@ export async function executeSingleCommand(
       return;
     }
   }
-  const sourceRevision = host.sourceRevision;
+  const { sourceRevision, homeRevision } = host;
+  const stillCurrent = () => sourceRevision === host.sourceRevision && homeRevision === host.homeRevision;
   const preKind = structuredClone(device.kind);
   const inverses = inverseCommands(device, command);
   const capturedFacet =
@@ -886,6 +890,7 @@ export async function executeSingleCommand(
     }
     applied = await sendPromise;
   } catch (err) {
+    if (!stillCurrent()) return;
     if (isCancellationError(err)) {
       host.replyBanner = prevBanner;
       return;
@@ -902,6 +907,7 @@ export async function executeSingleCommand(
     return;
   }
 
+  if (!stillCurrent()) return;
   if (!applied) {
     const rawBanner =
       host.replyBanner !== prevBanner && host.replyBanner?.isError
@@ -934,7 +940,6 @@ export async function executeSingleCommand(
     return;
   }
 
-  if (sourceRevision !== host.sourceRevision) return;
   // Momentary buttons (Wake-on-LAN) complete without reporting an on/off state to compare.
   const isMomentaryButton = command.kind === "setSwitch" && command.entityId.startsWith("button.");
   // A cover motor write has no boolean power to read back; the accepted write is the

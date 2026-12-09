@@ -878,8 +878,8 @@ public struct ClassicControlCenterPanel: View {
     }
 
     private func toggleSearchResult(_ device: SmartDevice) {
-        withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { _ = store.togglePrimary(device) }
-        if device.isOnline { SoundFeedback.playSuccess() }
+        let write = withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.togglePrimary(device) }
+        SoundFeedback.playSuccess(after: write)
     }
 
     @ViewBuilder
@@ -892,7 +892,8 @@ public struct ClassicControlCenterPanel: View {
                 Text(L10n.tr("没有匹配的设备", "No matching devices"))
                     .font(.system(size: DesignTokens.TypeSize.body, weight: .semibold))
                     .foregroundStyle(.primary)
-                if PanelSearch.kind(of: search.query, devices: store.devices, scenes: store.scenes) == .command {
+                if !search.isExplicitSelection,
+                   PanelSearch.kind(of: search.query, devices: store.devices, scenes: store.scenes) == .command {
                     Text(L10n.tr("回车按本机口令执行", "Press Return to run this as a local command"))
                         .font(.system(size: DesignTokens.TypeSize.caption))
                         .foregroundStyle(.secondary)
@@ -921,7 +922,12 @@ public struct ClassicControlCenterPanel: View {
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                     // Return toggles only a single or picked match, so several matches say how to pick.
-                    if results.count > 1 {
+                    if search.isExplicitSelection, search.selected(in: results) == nil {
+                        Text(L10n.tr("设备已移出结果，回车重新选择", "Device no longer listed. Return to pick again."))
+                            .font(.system(size: DesignTokens.TypeSize.caption))
+                            .foregroundStyle(ClassicDesign.secondaryInk)
+                            .lineLimit(1)
+                    } else if results.count > 1 {
                         Text(L10n.tr("↑↓ 选择，回车开关", "↑↓ to pick, Return to toggle"))
                             .font(.system(size: DesignTokens.TypeSize.caption))
                             .foregroundStyle(ClassicDesign.secondaryInk)

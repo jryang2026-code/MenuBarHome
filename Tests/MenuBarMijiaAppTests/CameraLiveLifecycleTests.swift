@@ -1037,6 +1037,95 @@ struct CameraLiveLifecycleTests {
         #expect(controller.snapshotImage === imageB, "late snapshot from camera A must not replace camera B's frame")
     }
 
+    @Test("A stalled snapshot is unavailable until a new frame arrives",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func snapshotFreshnessFollowsReceivedFrames(startsLive: Bool) async throws {
+        _ = NSApplication.shared
+        let url = try #require(URL(string: "http://192.0.2.10:8123/api/camera_proxy/camera.freshness"))
+        let camera = Self.makeCameraDevice(id: "cam-snapshot-freshness")
+        let firstImage = NSImage(size: NSSize(width: 12, height: 12))
+        let recoveredImage = NSImage(size: NSSize(width: 24, height: 24))
+        let provider = MultiCameraLifecycleProvider(streamsByDeviceID: [camera.id: .snapshot(url)])
+        let defaults = InMemoryUserDefaults()
+        let store = HomeStore(provider: provider, defaults: defaults)
+        store.devices = [camera]
+
+        let controller = CameraLivePanelController()
+        controller.presentsActively = false
+        controller.frameDefaults = defaults
+        controller.install(with: store)
+        let initialRequest = CameraFrameGate()
+        let stalledRequest = CameraFrameGate()
+        let initialExpiry = CameraFrameGate()
+        let liveExpiry = CameraFrameGate()
+        let recoveredExpiry = CameraFrameGate()
+        let postRecoveryRequest = CameraFrameGate()
+        defer {
+            controller.closePanel()
+            initialRequest.release()
+            stalledRequest.release()
+            initialExpiry.release()
+            liveExpiry.release()
+            recoveredExpiry.release()
+            postRecoveryRequest.release()
+        }
+
+        var requestCount = 0
+        controller.fetchSnapshotFrameOverride = { _ in
+            requestCount += 1
+            if requestCount == 1 {
+                await initialRequest.park()
+                return startsLive ? firstImage : nil
+            }
+            if requestCount == 2 {
+                await stalledRequest.park()
+                return recoveredImage
+            }
+            await postRecoveryRequest.park()
+            return nil
+        }
+        controller.snapshotExpirySleep = { [weak controller] _ in
+            if controller?.snapshotFrameStatus == .waiting {
+                await initialExpiry.park()
+            } else if controller?.snapshotImage === firstImage {
+                await liveExpiry.park()
+            } else {
+                await recoveredExpiry.park()
+            }
+        }
+
+        controller.present(device: camera)
+        await initialRequest.waitUntilEntered()
+        #expect(controller.snapshotFrameStatus == .waiting)
+        initialRequest.release()
+        await stalledRequest.waitUntilEntered()
+        if startsLive {
+            #expect(controller.snapshotFrameStatus == .live)
+            #expect(controller.snapshotImage === firstImage)
+            liveExpiry.release()
+        } else {
+            #expect(controller.snapshotFrameStatus == .waiting)
+            initialExpiry.release()
+        }
+
+        // The independent deadline fires even while the second request is still in flight.
+        try await awaitState {
+            if case .unavailable = controller.snapshotFrameStatus { return true }
+            return false
+        }
+        if case .unavailable(let lastReceivedAt) = controller.snapshotFrameStatus {
+            #expect((lastReceivedAt != nil) == startsLive)
+        }
+        #expect(controller.snapshotImage === (startsLive ? firstImage : nil))
+
+        stalledRequest.release()
+        try await awaitState { controller.snapshotFrameStatus == .live && controller.snapshotImage === recoveredImage }
+
+        controller.closePanel()
+        #expect(controller.snapshotFrameStatus == .waiting)
+        #expect(controller.snapshotImage == nil)
+    }
+
     @Test("Stale MJPEG frame from previous camera does not replace active camera image (MBH-14)", .timeLimit(.minutes(1)))
     func staleMJPEGFrameDoesNotReplaceSwitchedCameraImage() async throws {
         let urlA = try #require(URL(string: "http://192.0.2.10:8123/api/stream.mjpeg?src=a"))

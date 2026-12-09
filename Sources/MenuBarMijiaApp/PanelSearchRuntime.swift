@@ -91,9 +91,9 @@ final class PanelSearchState {
         )
     }
 
-    /// The highlighted device: the user's pick while it is still visible, else the best match.
+    /// An explicit pick is tied to that device, even when it is no longer in the results.
     func selected(in results: [SmartDevice]) -> SmartDevice? {
-        if let selectionId, let picked = results.first(where: { $0.id == selectionId }) { return picked }
+        if let selectionId { return results.first(where: { $0.id == selectionId }) }
         return results.first
     }
 
@@ -212,8 +212,8 @@ enum PanelSearchKeyboard {
 
         case .toggleSelection:
             guard let device = state.selected(in: results) else { return false }
-            withAnimation(AppleMotion.resolve(.snappy)) { _ = store.togglePrimary(device) }
-            if device.isOnline { SoundFeedback.playSuccess() }
+            let write = withAnimation(AppleMotion.resolve(.snappy)) { store.togglePrimary(device) }
+            SoundFeedback.playSuccess(after: write)
             return true
 
         case .selectBestMatch:

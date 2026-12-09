@@ -112,8 +112,8 @@ struct ClassicClimatePanelModule: View {
             if spec.powerWritable {
             Button {
                 guard !isEditingLayout else { return }
-                withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { _ = store.togglePrimary(device) }
-                if device.isOnline { SoundFeedback.playSuccess() }
+                let write = withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) { store.togglePrimary(device) }
+                SoundFeedback.playSuccess(after: write)
             } label: {
                 ZStack {
                     orbCircle

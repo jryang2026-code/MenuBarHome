@@ -38,6 +38,48 @@ struct PanelSearchReturnTests {
         #expect(!search.isExplicitSelection)
     }
 
+    @Test("A vanished pick is not replaced by a different device on Return", arguments: [0, 1, 2])
+    func returnAfterExplicitDeviceDisappears(remainingCount: Int) {
+        let lights = (0...2).map { index in
+            SmartDevice(
+                id: "light-\(index)", name: "客厅灯 \(index)", roomId: "living", roomName: "客厅",
+                model: "yeelink.light.lamp4", isOnline: true,
+                kind: .light(LightSpec(entityId: "light.l\(index)", isOn: false))
+            )
+        }
+        let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: lights, scenes: []))
+        let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
+        let search = PanelSearchState()
+        search.query = "客厅"
+        search.moveSelection(1, in: lights)
+        #expect(search.selected(in: lights)?.id == lights[0].id)
+
+        let remaining = Array(lights.dropFirst().prefix(remainingCount))
+        #expect(search.selected(in: remaining) == nil)
+        let key = PanelSearchKey(kind: .return)
+        let stale = PanelSearchKeyboard.searchContext(state: search, store: store, results: remaining)
+        #expect(PanelSearch.action(for: key, context: stale) == .selectBestMatch)
+
+        search.selectBestMatch(in: remaining)
+        let next = PanelSearchKeyboard.searchContext(state: search, store: store, results: remaining)
+        #expect(PanelSearch.action(for: key, context: next) ==
+            (remaining.isEmpty ? .selectBestMatch : .toggleSelection))
+        #expect(search.selected(in: remaining)?.id == remaining.first?.id)
+    }
+
+    @Test("Success audio ignores declined and failed writes")
+    func soundRequiresSuccessfulWrite() async {
+        var successCount = 0
+        await SoundFeedback.afterSuccessfulWrite(nil) { successCount += 1 }
+        let rejected = Task<Bool, Never> { false }
+        await SoundFeedback.afterSuccessfulWrite(rejected) { successCount += 1 }
+        #expect(successCount == 0)
+
+        let accepted = Task<Bool, Never> { true }
+        await SoundFeedback.afterSuccessfulWrite(accepted) { successCount += 1 }
+        #expect(successCount == 1)
+    }
+
     @Test("The assistant's no-match reply carries a sentence the user can copy")
     func noMatchReplyHasExample() async throws {
         let light = SmartDevice(
