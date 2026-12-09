@@ -149,6 +149,11 @@ describe("Windows update continuity", () => {
       localStorage.setItem(UPDATE_STORAGE_KEY, serialized);
       window.dispatchEvent(new window.StorageEvent("storage", { key: UPDATE_STORAGE_KEY, newValue: serialized }));
       assert.equal(available()?.version, VERSION);
+
+      const retired = serializeUpdateState({ lastCheckedAtMs: Date.now(), release: null });
+      localStorage.setItem(UPDATE_STORAGE_KEY, retired);
+      window.dispatchEvent(new window.StorageEvent("storage", { key: UPDATE_STORAGE_KEY, newValue: retired }));
+      assert.equal(available(), null, "a retired release leaves settings too");
     } finally {
       app.dispose();
       delete win.__MENUMIJIA_WINDOW_MODE__;

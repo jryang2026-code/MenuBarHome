@@ -540,6 +540,10 @@ export function restoreUpdateState(host: MenuMijiaWindowsApp): void {
     if (release && isNewerVersion(release.version, APP_VERSION)) {
       host.availableUpdate = release;
       invokeTauriVoid("set_update_available", { version: release.version });
+    } else {
+      // The settings window re-reads this after the panel's checks, which may retire an offer
+      // (withdrawn release, rollout exclusion). The panel already cleared the tray badge.
+      host.availableUpdate = null;
     }
   }
 
