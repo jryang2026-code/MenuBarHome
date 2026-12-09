@@ -1277,9 +1277,13 @@ export async function applyCommand(
     appDiagnosticsLog.record({ error, category: sessionExpired ? "auth" : "command" });
 
     if (effectiveMode === "xiaomiCloud" && sessionExpired) {
-      if (hasMultipleMiAccountsForHost(host)) {
-        // This command only tried owners of its target, not every enabled account.
-        const enabled = resolveEnabledMiAccountsForHost(host);
+      // Mirror buildXiaomiHomeProvider: before accounts are hydrated the command ran through the
+      // single-account provider, which does not record the rejection, so park the session here.
+      const knownAccounts = host.miAccountsOverride ?? getHostMiAccountsState(host)?.accounts ?? [];
+      if (hasMultipleMiAccountsForHost(host) && knownAccounts.length > 0) {
+        // The multi-account provider recorded the rejection on the owner it tried; this command
+        // did not try every enabled account.
+        const enabled = resolveEnabledMiAccountsForHost(host, knownAccounts);
         host.setMiAccountsExpired(
           enabled.length > 0 && enabled.every((account) => getAccountTokenStatus(account).kind === "expired"),
         );

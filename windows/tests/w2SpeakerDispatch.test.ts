@@ -21,6 +21,7 @@ import {
   stubMiCloudRuntime,
 } from "./helpers/fixtures.js";
 import { switchHome } from "../src/ui/sourceSwitch.js";
+import { MI_ACCOUNTS_INDEX_STORAGE_KEY } from "../src/core/miAccountsStore.js";
 import { setLanguage } from "../src/core/i18n.js";
 import { MiCloudError, type HttpResponse, type HttpTransport, type MiSession } from "../src/core/miCloud/session.js";
 import type { MiotDeviceSpec } from "../src/core/miCloud/spec.js";
@@ -606,6 +607,22 @@ describe("Wave 2 A11: classifyControlFailure, 2200ms echo read-back, and Facet U
     });
     assert.equal(app.miSessionExpired, true);
     assert.equal(app.replyBanner?.text, "吸顶灯 操作未生效：登录已过期，请前往设置重新连接");
+
+    // The index lists a secondary account that has not been hydrated yet, so the command ran on
+    // the single-account provider. Its rejection must still reach the panel.
+    localStorage.setItem(MI_ACCOUNTS_INDEX_STORAGE_KEY, JSON.stringify([{ id: "a" }, { id: "b" }]));
+    try {
+      assert.equal(app.multiAccountState, null);
+      app.miSessionExpired = false;
+      await applyCommand(app, {
+        kind: "setLightPower",
+        entityId: "miot:lamp_err:2",
+        isOn: false,
+      });
+      assert.equal(app.miSessionExpired, true);
+    } finally {
+      localStorage.removeItem(MI_ACCOUNTS_INDEX_STORAGE_KEY);
+    }
   });
 
   for (const outcome of ["accepted write", "accepted batch", "failed read-back"] as const) {
