@@ -263,6 +263,13 @@ public enum IntentValidator {
 
         case (.lightEffect(let raw), .light(let s)):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            // A name the device lists wins over an alias, so "Moonlight" stays "Moonlight" when the
+            // device offers it (same order as Windows `intent.ts`).
+            if let direct = s.availableEffects.first(where: {
+                $0.caseInsensitiveCompare(trimmed) == .orderedSame
+            }) {
+                return .lightEffect(direct)
+            }
             let canonical = lightEffectAliases[trimmed.lowercased()] ?? lightEffectAliases[trimmed] ?? trimmed
             guard let matched = s.availableEffects.first(where: {
                 $0.caseInsensitiveCompare(canonical) == .orderedSame

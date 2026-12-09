@@ -361,7 +361,10 @@ extension HomeStore {
         let bannerTitle = L10n.tr("已执行「\(action.title)」", "Executed \"\(action.title)\"")
         let bannerId: UUID
         if restoreCommands.isEmpty {
-            // The action still runs when nothing can be safely undone.
+            // The action still runs when nothing can be safely undone. An older banner must not
+            // stay up, where its 撤销 would read as undoing this action.
+            undoTimerTask?.cancel()
+            undoBanner = nil
             bannerId = UUID()
         } else {
             scheduleUndoBanner(

@@ -237,9 +237,14 @@ describe("Real-mode built-in QuickActions & bidirectional undo (#1)", () => {
     app.devices = [makeLight({ id: "l1", brightnessPercent: null, colorTempKelvin: null })];
     const { executeBuiltInQuickAction } = await import("../src/ui/speechGuard.js");
     app.applyCommand = async () => true;
+    app.lastUndoAction = {
+      summary: "older action",
+      steps: [{ deviceId: "l1", commands: [{ kind: "setLightPower", entityId: "light.l1", isOn: false }] }],
+      expiresAtMs: Date.now() + 10_000,
+    };
     await executeBuiltInQuickAction(app, "softNightLight");
     const unsupportedUndo = app.lastUndoAction;
-    assert.equal(unsupportedUndo, null);
+    assert.equal(unsupportedUndo, null, "an older action's undo must not stay next to this result");
     assert.match(app.replyBanner?.text ?? "", /原值未知/);
 
     app.devices = [makeLight({ id: "l1", brightnessPercent: 55, colorTempKelvin: 4200, currentEffect: "Reading" })];

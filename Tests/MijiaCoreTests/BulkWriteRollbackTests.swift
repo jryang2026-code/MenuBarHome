@@ -168,6 +168,49 @@ struct BulkWriteRollbackTests {
         #expect(store.toastNotice?.message.contains("原值未知") == true)
     }
 
+    @Test("Night light with nothing undoable removes an older undo banner")
+    @MainActor
+    func nightLightWithoutUndoClearsOlderBanner() async throws {
+        var light = Self.ceiling
+        light.kind = .light(LightSpec(entityId: "light.ceiling", isOn: true))
+        let (store, _) = try await makeStore([light])
+        store.scheduleUndoBanner(
+            title: "older action",
+            restoreCommands: [.setLightPower(entityId: "light.ceiling", isOn: false)],
+            previousDevices: [light],
+            deviceCount: 1
+        )
+        store.pauseUndoBannerCountdown()
+        #expect(store.undoBanner?.title == "older action")
+
+        let action = try #require(store.executeQuickAction(.softNightLight))
+        await action.value
+        #expect(store.undoBanner == nil, "the older banner's 撤销 must not read as undoing night light")
+    }
+
+    @Test("Night light undo keeps an effect name that is also an alias")
+    @MainActor
+    func nightLightUndoRestoresAliasedEffectName() async throws {
+        var light = Self.ceiling
+        light.kind = .light(LightSpec(
+            entityId: "light.ceiling", isOn: true, brightnessPercent: 60, colorTempKelvin: 4200,
+            currentEffect: "Moonlight", availableEffects: ["Moonlight", "Daylight"]
+        ))
+        let (store, mock) = try await makeStore([light])
+        let action = try #require(store.executeQuickAction(.softNightLight))
+        store.pauseUndoBannerCountdown()
+        await action.value
+
+        let expected: [DeviceCommand] = [
+            .setLightBrightness(entityId: "light.ceiling", percent: 60),
+            .setLightColorTemp(entityId: "light.ceiling", kelvin: 4200),
+            .setLightEffect(entityId: "light.ceiling", effect: "Moonlight"),
+        ]
+        #expect(store.undoBanner?.restoreCommands == expected)
+        await store.undoTurnAllOff()?.value
+        #expect(Array((await mock.executedCommands).dropFirst(2)) == expected)
+    }
+
     @Test("When every device refuses, the banner goes away and nothing stays locked")
     @MainActor
     func totalFailureRemovesTheBanner() async throws {

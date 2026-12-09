@@ -493,6 +493,7 @@ export async function executeBuiltInQuickAction(
   let failedCount = 0;
   let lastFailureMessage = "";
   let incompleteNightLightUndo = false;
+  let anyAccepted = false;
 
   for (const outcome of outcomes) {
     if (outcome.status === "rejected") {
@@ -503,6 +504,7 @@ export async function executeBuiltInQuickAction(
     }
     const { target, accepted, failed, failureMessage } = outcome.value;
     if (accepted > 0) {
+      anyAccepted = true;
       const undo = actionId === "softNightLight" && target.previousKind.kind === "light"
         ? softNightLightRestore(target.previousKind, accepted)
         : { commands: target.restoreCommands, incomplete: false };
@@ -542,6 +544,10 @@ export async function executeBuiltInQuickAction(
     };
     recordUndoKindSnapshots(undoAction, kindMap);
     host.lastUndoAction = undoAction;
+  } else if (anyAccepted) {
+    // Devices changed but nothing here can be undone. An older action's 撤销 must not stay
+    // next to this result, where it would read as undoing this action.
+    host.lastUndoAction = null;
   }
 
   host.replyBanner =
