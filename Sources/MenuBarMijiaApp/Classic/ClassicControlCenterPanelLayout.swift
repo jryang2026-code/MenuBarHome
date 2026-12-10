@@ -612,6 +612,10 @@ extension ClassicControlCenterPanel {
                         pressTask = Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(450))
                             guard !Task.isCancelled else { return }
+                            // #698: a press on a hold-to-confirm control (heater power, temperature
+                            // steps…) needs 650 ms; entering layout edit at 450 ms would cancel it.
+                            // The control owns this press, so the layout hold stands down.
+                            guard !PanelTransientUIState.shared.isConfirmationGestureActive else { return }
                             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
                             withAnimation(AppleMotion.resolve(.snappy, reduceMotion: reduceMotion)) {
                                 store.expandedDeviceId = nil

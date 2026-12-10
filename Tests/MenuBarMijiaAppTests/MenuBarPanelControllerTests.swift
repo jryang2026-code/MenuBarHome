@@ -1856,6 +1856,20 @@ struct MenuBarPanelControllerTests {
         #expect(transient.consumeConfirmedHold(session: nextPress))
     }
 
+    @Test("#698: a device hold-to-confirm owns the press, so the layout long-press stands down until it ends")
+    func deviceControlHoldBlocksLayoutEditHold() {
+        let transient = PanelTransientUIState.shared
+        defer { transient.resetForTesting() }
+
+        #expect(transient.isConfirmationGestureActive == false)
+        var cancelled = 0
+        let session = transient.beginDeviceControlGesture { cancelled += 1 }
+        #expect(transient.isConfirmationGestureActive, "the tile container's 450 ms layout hold must yield")
+        transient.endDeviceControlGesture(session)
+        #expect(transient.isConfirmationGestureActive == false)
+        #expect(cancelled == 0, "ending a finished hold is not a cancel")
+    }
+
     @Test("P0-7: Panel uses .nonactivatingPanel, allows inactive tooltips, and accepts first mouse")
     func nonActivatingPanelConfigurationAndFirstClickGuard() async throws {
         let (store, _) = try await makeStore()
