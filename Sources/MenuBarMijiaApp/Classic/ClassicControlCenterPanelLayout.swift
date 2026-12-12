@@ -229,9 +229,6 @@ extension ClassicControlCenterPanel {
         let devices: [SmartDevice]
     }
 
-    /// Saved card order and sizes for this store's defaults.
-    var panelLayout: PanelLayoutStore { PanelLayoutStore.shared(for: store.userDefaults) }
-
     var collapsedGroups: Set<String> { DeviceAliasPrefs.set(collapsedRaw) }
 
     /// Collapse state is per page: folding "更多设备" in All must not hide "其他" in a room.
@@ -244,27 +241,12 @@ extension ClassicControlCenterPanel {
         let offlineDevices: [SmartDevice]
     }
 
-    var visibleLocalLightGroupCards: [SmartDevice] {
-        store.visibleLocalLightGroups.map { store.localLightGroupCardDevice(for: $0) }
-    }
-
     var combinedVisibleDevices: [SmartDevice] {
-        LocalLightGroupPresentation.mergeVisibleDevices(
-            groupCards: visibleLocalLightGroupCards,
-            devices: store.visibleDevices
+        let snapshot = store.panelDeviceSnapshot
+        return LocalLightGroupPresentation.mergeVisibleDevices(
+            groupCards: snapshot.groups.map { $0.makeCardDevice() },
+            devices: snapshot.devices
         )
-    }
-
-    private func orderedFavorites(from pool: [SmartDevice]) -> [SmartDevice] {
-        let favs = pool.filter { store.favoriteDeviceIds.contains($0.id) }
-        guard !store.favoriteOrder.isEmpty else { return favs }
-        let orderIndex = Dictionary(store.favoriteOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return favs.enumerated().sorted { lhs, rhs in
-            let ia = orderIndex[lhs.element.id] ?? Int.max
-            let ib = orderIndex[rhs.element.id] ?? Int.max
-            if ia != ib { return ia < ib }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
     }
 
     var classicRoomBrowseOptions: [PanelRoomBrowseOption] {
@@ -287,7 +269,7 @@ extension ClassicControlCenterPanel {
     func buildPartitionedPageSections() -> PartitionedPageSections {
         let order = currentOrder
         let visiblePool = combinedVisibleDevices
-        let allFavorites = orderedFavorites(from: visiblePool)
+        let allFavorites = store.selectedRoomId == nil ? store.orderedFavorites(from: visiblePool) : []
         if isEditingLayout {
             var editSections: [PageSection] = []
             let editPool: [SmartDevice]

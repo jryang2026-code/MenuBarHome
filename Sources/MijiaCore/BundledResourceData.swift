@@ -7,30 +7,46 @@ import Foundation
 enum BundledResourceData {
     static func load(named name: String, withExtension ext: String = "json") -> Data? {
         let filename = "\(name).\(ext)"
-        var urls: [URL] = []
         #if !os(macOS)
+        var moduleURLs: [URL] = []
         if let url = Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Resources") {
-            urls.append(url)
+            moduleURLs.append(url)
         }
         if let url = Bundle.module.url(forResource: name, withExtension: ext) {
-            urls.append(url)
+            moduleURLs.append(url)
         }
         if let root = Bundle.module.resourceURL {
-            urls.append(root.appendingPathComponent("Resources/\(filename)"))
-            urls.append(root.appendingPathComponent(filename))
+            moduleURLs.append(root.appendingPathComponent("Resources/\(filename)"))
+            moduleURLs.append(root.appendingPathComponent(filename))
         }
+        if let data = firstNonEmptyData(in: moduleURLs) { return data }
         #endif
-        for base in L10n.translationSearchBases {
-            urls.append(base.appendingPathComponent("Resources/\(filename)"))
-            urls.append(base.appendingPathComponent(filename))
-            for dirName in L10n.resourceDirectoryNames(in: base) {
-                let bundle = base.appendingPathComponent(dirName)
-                urls.append(bundle.appendingPathComponent("Resources/\(filename)"))
-                urls.append(bundle.appendingPathComponent("Contents/Resources/Resources/\(filename)"))
-                urls.append(bundle.appendingPathComponent("Contents/Resources/\(filename)"))
-                urls.append(bundle.appendingPathComponent(filename))
-            }
+        return firstNonEmptyData(in: candidates(for: filename, in: L10n.translationSearchBases))
+    }
+
+    /// Candidate locations in search order. Lazy on purpose: naming a base's resource bundles lists
+    /// that directory, and the bases climb to `/Applications` and above. The packaged app finds the
+    /// file in its first base, so building the whole list up front spent about 7 ms per document.
+    static func candidates(
+        for filename: String,
+        in bases: some Sequence<URL>,
+        bundleNames: @escaping (URL) -> [String] = L10n.resourceDirectoryNames(in:)
+    ) -> some Sequence<URL> {
+        bases.lazy.flatMap { base in
+            [base.appendingPathComponent("Resources/\(filename)"), base.appendingPathComponent(filename)]
+                + bundleNames(base).flatMap { name in
+                    let bundle = base.appendingPathComponent(name)
+                    return [
+                        bundle.appendingPathComponent("Resources/\(filename)"),
+                        bundle.appendingPathComponent("Contents/Resources/Resources/\(filename)"),
+                        bundle.appendingPathComponent("Contents/Resources/\(filename)"),
+                        bundle.appendingPathComponent(filename),
+                    ]
+                }
         }
+    }
+
+    static func firstNonEmptyData(in urls: some Sequence<URL>) -> Data? {
         for url in urls {
             if let data = try? Data(contentsOf: url), !data.isEmpty { return data }
         }

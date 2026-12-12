@@ -5,11 +5,12 @@ extension HomeStore {
     // MARK: - Computed Views of State
 
     public var activeDeviceCount: Int {
-        devices.filter { !hiddenDeviceIds.contains($0.id) && DeviceListCut.active.matches($0) }.count
+        let hidden = hiddenDeviceIds
+        return devices.count { !hidden.contains($0.id) && DeviceListCut.active.matches($0) }
     }
 
     public var onlineDeviceCount: Int {
-        devices.filter(\.isOnline).count
+        devices.count(where: \.isOnline)
     }
 
     public var homeSummary: HomeSummary {
@@ -158,29 +159,26 @@ extension HomeStore {
     /// local light group with `hideMembers` enabled) is currently on screen. `filteredDevices` keeps
     /// the full set so all-off, scenes, search and assistant targeting still see every member.
     public var foldedDeviceIds: Set<String> {
-        foldedDeviceIds(in: filteredDevices)
+        foldedDeviceIds(in: filteredDevices, groups: visibleLocalLightGroupStates)
     }
 
-    private func foldedDeviceIds(in filtered: [SmartDevice]) -> Set<String> {
+    private func foldedDeviceIds(in filtered: [SmartDevice], groups: [LocalLightGroupState]) -> Set<String> {
         let needsMiFold = hideGroupedLights && !lightGroupOwners.isEmpty
-        let needsLocalFold = !localLightGroups.isEmpty
+        let needsLocalFold = groups.contains { $0.group.hideMembers && $0.isAvailable }
         guard needsMiFold || needsLocalFold else { return [] }
         var folded: Set<String> = []
         if needsMiFold {
-            let listed = Dictionary(filtered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let listed = Dictionary(filtered.lazy.map { ($0.id, $0.isOnline) }, uniquingKeysWith: { first, _ in first })
             for device in filtered {
                 // An offline group card cannot drive its members, so never fold them behind it.
                 guard let groupDid = lightGroupOwners[device.id],
-                      let group = listed[groupDid],
-                      group.isOnline else { continue }
+                      listed[groupDid] == true else { continue }
                 folded.insert(device.id)
             }
         }
         if needsLocalFold {
-            let filteredIds = Set(filtered.map(\.id))
-            for group in visibleLocalLightGroups where group.hideMembers {
-                let state = localLightGroupState(for: group)
-                guard state.isAvailable else { continue }
+            let filteredIds = Set(filtered.lazy.map(\.id))
+            for state in groups where state.group.hideMembers && state.isAvailable {
                 for member in state.members where filteredIds.contains(member.id) {
                     folded.insert(member.id)
                 }
@@ -191,10 +189,14 @@ extension HomeStore {
 
     /// The panel list: `filteredDevices` with member lights folded into their visible group card.
     public var visibleDevices: [SmartDevice] {
+        panelDeviceSnapshot.devices
+    }
+
+    public var panelDeviceSnapshot: (devices: [SmartDevice], groups: [LocalLightGroupState]) {
         let filtered = filteredDevices
-        let folded = foldedDeviceIds(in: filtered)
-        guard !folded.isEmpty else { return filtered }
-        return filtered.filter { !folded.contains($0.id) }
+        let groups = visibleLocalLightGroupStates
+        let folded = foldedDeviceIds(in: filtered, groups: groups)
+        return (folded.isEmpty ? filtered : filtered.filter { !folded.contains($0.id) }, groups)
     }
 
     public var kindChips: [DeviceKindTag] {
@@ -205,7 +207,11 @@ extension HomeStore {
     }
 
     public var favoriteDevices: [SmartDevice] {
-        let favs = visibleDevices.filter { favoriteDeviceIds.contains($0.id) }
+        orderedFavorites(from: visibleDevices)
+    }
+
+    public func orderedFavorites(from pool: [SmartDevice]) -> [SmartDevice] {
+        let favs = pool.filter { favoriteDeviceIds.contains($0.id) }
         guard !favoriteOrder.isEmpty else { return favs }
         let orderIndex = Dictionary(favoriteOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return favs.sorted { a, b in
@@ -221,17 +227,24 @@ extension HomeStore {
     }
 
     public var orderedVisibleDevices: [SmartDevice] {
-        let base = selectedRoomId == nil ? (favoriteDevices + nonFavoriteDevices) : visibleDevices
+        let visible = visibleDevices
+        let base = selectedRoomId == nil && !favoriteDeviceIds.isEmpty
+            ? orderedFavorites(from: visible) + visible.filter { !favoriteDeviceIds.contains($0.id) }
+            : visible
         return base.filter(\.isOnline) + base.filter { !$0.isOnline }
     }
 
     public func menuBarIconState() -> MenuBarIconState {
-        MenuBarIconState.resolve(MenuBarIconStateInput(
+        MenuBarIconState.resolve(menuBarIconInput)
+    }
+
+    package var menuBarIconInput: MenuBarIconStateInput {
+        MenuBarIconStateInput(
             miSessionBlocksControl: miSessionBlocksControl,
             activeDeviceCount: activeDeviceCount,
             hasSafetyAlert: menuBarShowsHazard,
             panelHealth: panelHealth
-        ))
+        )
     }
 
     public var menuBarSymbolName: String {
@@ -239,6 +252,10 @@ extension HomeStore {
     }
 
     public var menuBarText: String? {
+        menuBarText(activeCount: nil)
+    }
+
+    package func menuBarText(activeCount: Int?) -> String? {
         if deviceValuesAreStale {
             return L10n.tr("可能过期", "Possibly stale")
         }
@@ -279,10 +296,12 @@ extension HomeStore {
                 return String(format: "%.0fW", watts)
             }
         }
-        if menuBarTargetId == "active:count" {
+        func countLabel() -> String? {
             let _ = effectiveLanguage
-            return activeDeviceCount > 0 ? L10n.tr("\(activeDeviceCount)开", "\(activeDeviceCount) On") : nil
+            let count = activeCount ?? activeDeviceCount
+            return count > 0 ? L10n.tr("\(count)开", "\(count) On") : nil
         }
+        if menuBarTargetId == "active:count" { return countLabel() }
         if menuBarTargetId == "icon:only" {
             return nil
         }
@@ -298,8 +317,7 @@ extension HomeStore {
             }
             return nil
         case .activeCount:
-            let _ = effectiveLanguage
-            return activeDeviceCount > 0 ? L10n.tr("\(activeDeviceCount)开", "\(activeDeviceCount) On") : nil
+            return countLabel()
         }
     }
 

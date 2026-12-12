@@ -71,6 +71,7 @@ public struct ClassicControlCenterPanel: View {
     @AppStorage(PanelHeight.storageKey) private var panelHeightRaw: String = PanelHeight.standard.rawValue
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw: String = AppAppearance.system.rawValue
     public let store: HomeStore
+    let panelLayout: PanelLayoutStore
 
     private static let panelWidth: CGFloat = 376
     private var panelHeight: CGFloat { (PanelHeight(rawValue: panelHeightRaw) ?? .standard).points }
@@ -87,6 +88,7 @@ public struct ClassicControlCenterPanel: View {
         initialOfflineExpanded: Bool = false
     ) {
         self.store = store
+        self.panelLayout = PanelLayoutStore.shared(for: store.userDefaults)
         _activitiesExpanded = State(initialValue: initialActivitiesExpanded)
         _isOfflineDrawerExpanded = State(initialValue: initialOfflineExpanded)
         self.initialTransientExpanded = initialTransientExpanded
@@ -250,8 +252,8 @@ public struct ClassicControlCenterPanel: View {
     }
 
     private var hasVisibleOfflineDevices: Bool {
-        store.visibleDevices.contains { !$0.isOnline }
-            || visibleLocalLightGroupCards.contains { !$0.isOnline }
+        let snapshot = store.panelDeviceSnapshot
+        return snapshot.devices.contains { !$0.isOnline } || snapshot.groups.contains { !$0.isAvailable }
     }
 
     private var isOfflineDrawerStateActive: Bool {

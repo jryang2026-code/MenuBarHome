@@ -237,6 +237,7 @@ struct MijiaCoreTests {
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.slice2.\(UUID().uuidString)")
         try await store.waitForTestSnapshot()
 
+        store.selectQuickIndex(.min)
         store.selectQuickIndex(1)
         for _ in 0..<50 where store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn != false {
             try await Task.sleep(for: .milliseconds(10))
@@ -249,6 +250,10 @@ struct MijiaCoreTests {
 
         // 2. Focus movement & Space/Enter toggle
         store.moveFocus(delta: 1) // focuses first device (dev_1)
+        #expect(store.focusedDeviceId == "dev_1")
+        store.moveFocus(delta: -3)
+        #expect(store.focusedDeviceId == "dev_2")
+        store.moveFocus(delta: .max)
         #expect(store.focusedDeviceId == "dev_1")
         store.toggleFocusedDevice() // turns dev_1 back on
         for _ in 0..<50 where store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn != true {

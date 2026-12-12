@@ -782,6 +782,29 @@ struct MenuBarPanelControllerTests {
         #expect(button.attributedTitle.string.trimmingCharacters(in: .whitespaces) == expectedTitle)
     }
 
+    @Test("The idle status item tracks visibility, label mode and pinned readings without a manual sync")
+    func idleStatusObservesChanges() async throws {
+        let (store, _) = try await makeStore()
+        store.menuBarTargetId = "active:count"
+        let controller = makeController(store: store)
+        defer { controller.uninstall() }
+        let button = try #require(controller.statusItem?.button)
+        let initial = try #require(store.menuBarText)
+        #expect(button.attributedTitle.string == " " + initial)
+        store.hiddenDeviceIds = Set(store.devices.map(\.id))
+        await waitUntil { button.attributedTitle.string.isEmpty && button.toolTip == MenuBarStatusSummary.text(for: store) }
+        #expect(controller.labelSymbol == store.menuBarSymbolName)
+        store.hiddenDeviceIds = []
+        await waitUntil { button.attributedTitle.string == " " + initial }
+        store.menuBarTargetId = "icon:only"
+        await waitUntil { button.attributedTitle.string.isEmpty }
+        let reading = try #require(store.environmentReadings.first { $0.temperature != nil })
+        store.setMenuBarPinnedReadout("temp:\(reading.id)", at: 0)
+        let pinned = try #require(store.menuBarText)
+        await waitUntil { button.attributedTitle.string == " " + pinned }
+        #expect(button.accessibilityLabel() == MenuBarStatusSummary.text(for: store))
+    }
+
     @Test("Status bar icon stays template for normal and attention badges, red for safety alerts")
     func statusBarImageTemplateAndBadgeModes() throws {
         let normal = try #require(MenuBarPanelController.statusBarImage(for: MenuBarIconState(symbolName: "house.fill", badge: .none)))

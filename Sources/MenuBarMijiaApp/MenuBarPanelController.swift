@@ -684,7 +684,8 @@ final class MenuBarPanelController: NSObject {
         guard didInstall, generation == observationGeneration, store != nil else { return }
         withObservationTracking {
             syncStatusItem()
-            readObservableStatusInputs()
+            _ = store?.undoBanner?.id
+            _ = store?.toastNotice?.id
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.didInstall, generation == self.observationGeneration else { return }
@@ -692,17 +693,6 @@ final class MenuBarPanelController: NSObject {
             }
         }
         updateLabelTimer()
-    }
-
-    private func readObservableStatusInputs() {
-        if let store {
-            _ = store.menuBarIconState()
-            _ = store.menuBarPinnedReadouts
-            _ = store.menuBarText
-            _ = MenuBarStatusSummary.text(for: store)
-            _ = store.undoBanner?.id
-            _ = store.toastNotice?.id
-        }
     }
 
     private func startLabelUpdates() {
@@ -728,10 +718,14 @@ final class MenuBarPanelController: NSObject {
 
     /// Pushes icon, text, tooltip and accessibility label onto the status button without animation.
     func syncStatusItem() {
-        guard let statusItem, let button = statusItem.button, let store else { return }
-        let iconState = store.menuBarIconState()
-        let text = store.menuBarText
-        let summary = MenuBarStatusSummary.text(for: store)
+        guard let store else { return }
+        let input = store.menuBarIconInput
+        let iconState = MenuBarIconState.resolve(input)
+        let text = store.menuBarText(activeCount: input.activeDeviceCount)
+        let summary = MenuBarStatusSummary.text(for: store, input: input)
+        guard let statusItem, let button = statusItem.button else { return }
+        guard iconState != labelIconState || text != labelText || summary != tooltipText
+            || MenuBarWidthStabilizer.needsSettle(widthState) else { return }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)

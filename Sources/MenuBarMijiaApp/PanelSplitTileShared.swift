@@ -395,27 +395,23 @@ public enum PanelDeviceOrganizer {
         let favRank = Dictionary(favoriteOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let habitRank = Dictionary(habitOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
 
-        return devices.enumerated().sorted { lhs, rhs in
-            let a = lhs.element
-            let b = rhs.element
-            let aFav = favoriteIds.contains(a.id)
-            let bFav = favoriteIds.contains(b.id)
-            if aFav != bFav { return aFav }
-            if aFav && bFav {
-                let fa = favRank[a.id] ?? Int.max
-                let fb = favRank[b.id] ?? Int.max
-                if fa != fb { return fa < fb }
-            }
-            let ha = habitRank[a.id] ?? Int.max
-            let hb = habitRank[b.id] ?? Int.max
-            if ha != hb { return ha < hb }
-
-            let aa = isActive(a) ? 0 : 1
-            let ba = isActive(b) ? 0 : 1
-            if aa != ba { return aa < ba }
-
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+        // One key per device, so `isActive` (a store readout) runs once per device instead of on
+        // every comparison, and the sort moves small keys instead of whole devices.
+        return devices.enumerated().map { offset, device in
+            let isFavorite = favoriteIds.contains(device.id)
+            return (
+                favorite: isFavorite ? 0 : 1,
+                favoriteRank: isFavorite ? favRank[device.id] ?? Int.max : 0,
+                habitRank: habitRank[device.id] ?? Int.max,
+                active: isActive(device) ? 0 : 1,
+                offset: offset
+            )
+        }
+        .sorted { lhs, rhs in
+            (lhs.favorite, lhs.favoriteRank, lhs.habitRank, lhs.active, lhs.offset)
+                < (rhs.favorite, rhs.favoriteRank, rhs.habitRank, rhs.active, rhs.offset)
+        }
+        .map { devices[$0.offset] }
     }
 
     /// Orders a non-favorite online device pool (custom group, room, kind, or ungrouped rest),

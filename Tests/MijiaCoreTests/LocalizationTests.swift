@@ -286,6 +286,102 @@ struct LocalizationTests {
         #expect(L10n.resourceDirectoryNames(in: root).contains("MenuBarMijia_MijiaCore.bundle"))
     }
 
+    @Test("Choosing Simplified Chinese or English never reads a translation table")
+    func builtInLanguagesSkipTables() throws {
+        final class Reads: @unchecked Sendable { var count = 0 }
+        let reads = Reads()
+        try Self.withTemporaryTables(["fr.json": Self.frenchTable]) { _ in
+            L10n.$onTranslationTablesRead.withValue({ reads.count += 1 }) {
+                #expect(AppLanguagePreference.system.resolved(preferredLanguages: ["zh-Hans-CN", "fr"]) == .zhHans)
+                #expect(AppLanguagePreference.system.resolved(preferredLanguages: ["en-GB"]) == .en)
+                #expect(AppLanguagePreference(rawValue: "ZH-hans")?.resolved(preferredLanguages: ["fr"]) == .zhHans)
+                #expect(AppLanguagePreference(rawValue: "en")?.resolved(preferredLanguages: ["fr"]) == .en)
+                L10n.$overrideLanguage.withValue(.zhHans) { #expect(L10n.tr("已关闭", "Off") == "已关闭") }
+                L10n.$overrideLanguage.withValue(.en) { #expect(L10n.tr("已关闭", "Off") == "Off") }
+                #expect(reads.count == 0)
+
+                // The table still decides as soon as a language outside the call sites is asked for.
+                #expect(AppLanguagePreference.system.resolved(preferredLanguages: ["fr-FR", "en"]) == AppLanguage(rawValue: "fr"))
+                #expect(reads.count == 1)
+            }
+        }
+    }
+
+    @Test("The table-free language answer agrees with the full match", arguments: [
+        "zh", "zh-Hans-CN", "zh_CN", "ZH-Hans-SG", "zh-Hant", "zh-TW", "zh_HK", "zh-MO", "zh-Hans-HK",
+        "en", "EN_us", "en-GB", "eng", "fr-FR", "zho", "", "-",
+    ])
+    func builtInMatchAgreesWithFullMatch(identifier: String) {
+        guard let quick = AppLanguage.builtInMatch(identifier) else { return }
+        for available in [[.zhHans, .en], [.zhHans, .zhHant, .en], [.zhHans, .en, AppLanguage(rawValue: "en-GB")]] as [[AppLanguage]] {
+            #expect(AppLanguage.match(identifier, in: available) == quick)
+        }
+    }
+
+    @Test("Traditional Chinese regions are left to the tables", arguments: ["zh-Hant", "zh-TW", "zh_HK", "zh-MO", "fr-FR"])
+    func builtInMatchDefersToTables(identifier: String) {
+        #expect(AppLanguage.builtInMatch(identifier) == nil)
+    }
+
+    @Test("Wildcard patterns keep the longest literal first and every capture in order")
+    func wildcardPatternLookup() throws {
+        try Self.withTemporaryTables([
+            "zh-Hant.json": """
+            { "id": "zh-Hant", "strings": {
+              "* 台开启": "* 台開啟", "* · 温度": "* · 溫度", "* 台设备开启中 · 共 * 台在线": "共 * 台／* 台在線",
+              "开启 *": "開啟 *", "开启 * 分钟": "開啟 * 分鐘" } }
+            """
+        ]) { _ in
+            L10n.$overrideLanguage.withValue(.zhHant) {
+                #expect(L10n.tr("3 台开启", "3 on") == "3 台開啟")
+                #expect(L10n.tr("客厅 · 灯 · 温度", "Temp") == "客厅 · 灯 · 溫度")
+                #expect(L10n.tr("3 台设备开启中 · 共 12 台在线", "3 of 12") == "共 3 台／12 台在線")
+                #expect(L10n.tr("开启 5 分钟", "On for 5 min") == "開啟 5 分鐘")
+                #expect(L10n.tr("开启 书房", "Turn on") == "開啟 书房")
+                // A wildcard may match nothing, but prefix and suffix may not share characters.
+                #expect(L10n.tr("开启 分钟", "n/a") == "開啟 分钟")
+            }
+        }
+        #expect(L10n.captures(pattern: "ab*ba", against: "aba") == nil)
+        #expect(L10n.captures(pattern: "ab*ba", against: "abba") == [""])
+    }
+
+    @Test("A bundled document stops the search at the first base that has it")
+    func bundledDocumentSearchIsLazy() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BundledResource.\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bases = ["first", "second", "third"].map { root.appendingPathComponent($0) }
+        let bundle = L10n.resourceBundleName + ".bundle"
+        func write(_ text: String, to url: URL) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        // An empty file does not count, exactly like a missing one.
+        try write("", to: bases[0].appendingPathComponent("\(bundle)/Contents/Resources/doc.json"))
+        try write("second", to: bases[1].appendingPathComponent("\(bundle)/Contents/Resources/doc.json"))
+        try write("third", to: bases[2].appendingPathComponent("doc.json"))
+
+        var listed: [String] = []
+        let found = BundledResourceData.firstNonEmptyData(
+            in: BundledResourceData.candidates(for: "doc.json", in: bases) { base in
+                listed.append(base.lastPathComponent)
+                return L10n.resourceDirectoryNames(in: base)
+            }
+        )
+        #expect(found == Data("second".utf8))
+        #expect(listed == ["first", "second"])
+
+        let missing = BundledResourceData.candidates(for: "absent.json", in: bases)
+        #expect(BundledResourceData.firstNonEmptyData(in: missing) == nil)
+        // Search order inside one base: plain folders first, then the package's resource bundle.
+        #expect(Array(BundledResourceData.candidates(for: "doc.json", in: [bases[2]]) { _ in ["B"] })
+            .map { String($0.path.dropFirst(bases[2].path.count + 1)) } == [
+                "Resources/doc.json", "doc.json", "B/Resources/doc.json",
+                "B/Contents/Resources/Resources/doc.json", "B/Contents/Resources/doc.json", "B/doc.json",
+            ])
+    }
+
     @Test("Numeric runs collapse so one table entry serves every value")
     func numericNormalisation() {
         #expect(L10n.normalizedNumbers("已同步 12 台设备") == "已同步 # 台设备")

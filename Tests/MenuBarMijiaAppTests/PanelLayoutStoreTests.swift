@@ -9,6 +9,21 @@ struct PanelLayoutStoreTests {
         UserDefaults(suiteName: "test.panellayout.\(UUID().uuidString)")!
     }
 
+    @Test("The shared layout survives while in use and reloads saved data after release")
+    func sharedLayoutLifetime() {
+        let defaults = freshDefaults()
+        weak var released: PanelLayoutStore?
+        autoreleasepool {
+            let layout = PanelLayoutStore.shared(for: defaults)
+            released = layout
+            layout.setOrder(["b", "a"])
+            #expect(PanelLayoutStore.shared(for: defaults) === layout)
+            #expect(PanelLayoutStore.shared(for: freshDefaults()) !== layout)
+        }
+        #expect(released == nil)
+        #expect(PanelLayoutStore.shared(for: defaults).order == ["b", "a"])
+    }
+
     @Test("Writes show immediately and land on the existing keys")
     func writesPersistToKeys() {
         let defaults = freshDefaults()

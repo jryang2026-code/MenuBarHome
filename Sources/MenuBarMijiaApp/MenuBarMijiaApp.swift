@@ -206,20 +206,21 @@ final class MenuBarMijiaAppDelegate: NSObject, NSApplicationDelegate {
 /// Xiaomi Cloud connected". Disconnected shows the reason instead of the backend name.
 @MainActor
 enum MenuBarStatusSummary {
-    static func text(for store: HomeStore) -> String {
+    static func text(for store: HomeStore, input: MenuBarIconStateInput? = nil) -> String {
         let _ = store.effectiveLanguage
         var parts: [String] = ["MenuBarHome"]
         if store.deviceValuesAreStale {
             parts.append(L10n.tr("可能过期", "Possibly stale"))
         } else {
-            parts.append(L10n.tr("\(store.activeDeviceCount) 台开启", "\(store.activeDeviceCount) on"))
+            let count = input?.activeDeviceCount ?? store.activeDeviceCount
+            parts.append(L10n.tr("\(count) 台开启", "\(count) on"))
             if let reading = store.preferredEnvironmentReading,
                let temperature = reading.temperature {
                 parts.append("\(L10n.displayRoomName(reading.label)) \(L10n.temperature(temperature, fractionDigits: 1))")
             }
         }
 
-        switch store.panelHealth {
+        switch input?.panelHealth ?? store.panelHealth {
         case .ok:
             if let expiresAt = store.miSessionExpiringSoonDate {
                 let dateText = expiresAt.formatted(date: .abbreviated, time: .omitted)

@@ -93,6 +93,21 @@ struct LocalLightGroupTests {
 
     // MARK: - Eligibility & CRUD Validation
 
+    @Test("Panel groups share a snapshot, preserving member order and updating after a device disappears")
+    func panelGroupSnapshot() async throws {
+        let lights = ["a", "b", "c"].map { makeLight($0, name: $0) }
+        let (store, _, _) = try await makeStore(devices: lights)
+        store.localLightGroups = [
+            LocalLightGroup(name: "First", memberIds: ["b", "a"]),
+            LocalLightGroup(name: "Second", memberIds: ["b", "c"], hideMembers: false)
+        ]
+        let snapshot = store.panelDeviceSnapshot
+        #expect(snapshot.groups.map { $0.members.map(\.id) } == [["b", "a"], ["b", "c"]])
+        #expect(snapshot.devices.map(\.id) == ["c"])
+        store.devices.removeAll { $0.id == "b" }
+        #expect(store.panelDeviceSnapshot.groups.map(\.missingMemberIds) == [["b"], ["b"]])
+    }
+
     @Test("Validation enforces 2-12 eligible members (lights + marked wall switches) and rejects everything else")
     func eligibilityAndValidation() async throws {
         let l1 = makeLight("mi_l1", name: "米家吸顶灯", entityId: "miot:mi_l1:2", accountId: "acc1")
