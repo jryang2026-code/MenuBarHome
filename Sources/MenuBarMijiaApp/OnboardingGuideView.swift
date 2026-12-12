@@ -75,7 +75,6 @@ public struct OnboardingGuideView: View {
             if route == .connectMi || route == .connectHA || route == .connectedSummary {
                 store.isKeepingOnboardingGuideOpenForDualSource = true
             }
-            launchAtLogin.refresh()
             if let savedDraft = store.onboardingHAURLDraft {
                 haURLDraft = savedDraft
             } else {
@@ -84,6 +83,7 @@ public struct OnboardingGuideView: View {
             let initialHAToken = HAConnectionSaveGuard.loadInitialToken(from: store)
             haTokenDraft = initialHAToken.token
         }
+        .task { await launchAtLogin.refreshInBackground() }
         .onDisappear {
             haDiscoveryTask?.cancel()
             haDiscoveryTask = nil

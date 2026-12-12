@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct FirstRunOnboardingSettingsTests {
     @MainActor
-    private final class SpyLaunchAtLoginSystem: LaunchAtLoginSystem {
+    final class SpyLaunchAtLoginSystem: LaunchAtLoginSystem {
         var status: LaunchAtLoginStatus = .notRegistered
         var registerCalls = 0
         var unregisterCalls = 0

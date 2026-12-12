@@ -146,6 +146,9 @@ struct SnapshotTests {
     func settingsSnapshots() async throws {
         let fixture = try await SnapshotFixture(configuredHASource: false)
         defer { fixture.restore() }
+        fixture.store.launchAtLoginSystem = FirstRunOnboardingSettingsTests.SpyLaunchAtLoginSystem()
+        await LaunchAtLoginCoordinator.live(store: fixture.store).refreshInBackground()
+        try #require(fixture.store.launchAtLoginReadState == .available)
         for tab in [SettingsTab.general, .connection, .appearance, .privacy, .about] {
             assertRendered(
                 SettingsWindowView(store: fixture.store, selectedTab: tab)
