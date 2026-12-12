@@ -102,7 +102,7 @@ public struct ClassicControlCenterPanel: View {
             // Frequently opened utility: show immediately, including keyboard invocation.
             .onReceive(NotificationCenter.default.publisher(for: MenuBarPanelController.didShowNotification)) { _ in
                 Task { @MainActor in
-                    LaunchAtLoginCoordinator.live(store: store).refresh()
+                    await LaunchAtLoginCoordinator.live(store: store).refreshInBackground()
                 }
                 prioritySnapshot = .capture(from: store)
                 isPresented = true

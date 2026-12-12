@@ -440,6 +440,13 @@ public final class HomeStore {
     /// Last observed `SMAppService` state. Never persisted, so Settings cannot show a remembered
     /// preference as the system's real state (#281).
     public var launchAtLoginStatus: LaunchAtLoginStatus = .notRegistered
+    public internal(set) var launchAtLoginReadState: LaunchAtLoginReadState = .pending
+    let launchAtLoginReader = LaunchAtLoginReader()
+    /// Newest login-item read or change, so a slower background read cannot overwrite it.
+    @ObservationIgnored var launchAtLoginReadGeneration: UInt64 = 0
+    /// Requests during a refresh share a single follow-up read.
+    @ObservationIgnored var isReadingLaunchAtLogin = false
+    @ObservationIgnored var needsLaunchAtLoginRead = false
     /// Result of the last register/unregister attempt. Persisted so the manual hint survives a
     /// relaunch until macOS reports the item enabled (#281).
     public var launchAtLoginRegistrationFailed: Bool = false { didSet { userDefaults.set(launchAtLoginRegistrationFailed, forKey: Self.launchAtLoginRegistrationFailedKey) } }

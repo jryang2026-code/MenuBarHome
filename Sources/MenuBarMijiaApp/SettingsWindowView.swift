@@ -714,10 +714,22 @@ private struct GeneralSettingsTab: View {
             }
 
             SettingsSection(title: L10n.tr("启动与快捷键", "Startup & Shortcuts")) {
-                SettingsToggleRow(
-                    title: L10n.tr("登录 Mac 时自动启动", "Launch at Login"),
-                    isOn: Binding(get: { store.launchAtLoginPolicy.settingsToggleIsOn }, set: { launchAtLogin.setEnabled($0) })
-                )
+                let loginTitle = L10n.tr("登录 Mac 时自动启动", "Launch at Login")
+                switch store.launchAtLoginReadState {
+                case .available:
+                    SettingsToggleRow(
+                        title: loginTitle,
+                        isOn: Binding(get: { store.launchAtLoginPolicy.settingsToggleIsOn }, set: { launchAtLogin.setEnabled($0) })
+                    )
+                case .pending:
+                    SettingsValueRow(title: loginTitle) { ProgressView().controlSize(.small) }
+                case .failed:
+                    SettingsValueRow(title: loginTitle) {
+                        Button(L10n.tr("重试", "Retry")) {
+                            Task { await launchAtLogin.refreshInBackground() }
+                        }
+                    }
+                }
 
                 if store.launchAtLoginPolicy.needsManualApproval {
                     LaunchAtLoginManualApprovalRow { launchAtLogin.openSystemSettings() }
@@ -877,10 +889,10 @@ private struct GeneralSettingsTab: View {
                 hideGroupedLights: store.hideGroupedLights,
                 hasPinnedMenuBarReadouts: !store.menuBarPinnedReadouts.isEmpty
             )
-            launchAtLogin.refresh()
         }
+        .task { await launchAtLogin.refreshInBackground() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            launchAtLogin.refresh()
+            Task { await launchAtLogin.refreshInBackground() }
         }
         .sheet(item: $editingLocalLightGroup) { target in
             ClassicLocalLightGroupEditorSheet(store: store, target: target, inPanel: false) {

@@ -53,9 +53,46 @@ public struct LaunchAtLoginPolicy: Equatable, Sendable {
 @MainActor
 public protocol LaunchAtLoginSystem {
     var status: LaunchAtLoginStatus { get }
+    /// The same answer as `status` without holding the main actor: the live read is a synchronous
+    /// XPC round trip to the system's login-item service.
+    func readStatus() async -> LaunchAtLoginStatus
     func register() throws
     func unregister() throws
     func openSystemSettings()
+}
+
+extension LaunchAtLoginSystem {
+    public func readStatus() async -> LaunchAtLoginStatus { status }
+}
+
+public enum LaunchAtLoginReadState: Sendable {
+    case pending, available, failed
+}
+
+@MainActor
+final class LaunchAtLoginReader {
+    private(set) var outstanding = 0
+    var timeout: Duration = .seconds(5)
+
+    func read(_ system: LaunchAtLoginSystem) async -> LaunchAtLoginStatus? {
+        guard outstanding < 2 else { return nil }
+        outstanding += 1
+        return await withCheckedContinuation { continuation in
+            var pending: CheckedContinuation<LaunchAtLoginStatus?, Never>? = continuation
+            let deadline = Task { [timeout] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                pending?.resume(returning: nil)
+                pending = nil
+            }
+            Task {
+                let result = await system.readStatus()
+                outstanding -= 1
+                deadline.cancel()
+                pending?.resume(returning: result)
+                pending = nil
+            }
+        }
+    }
 }
 
 /// Applies the guide's choice to macOS and keeps the store's view of the system status honest.
@@ -72,8 +109,32 @@ public final class LaunchAtLoginCoordinator {
 
     /// Reads the real login-item state. Call when a window appears or the app becomes active.
     public func refresh() {
-        store.launchAtLoginStatus = system.status
-        if system.status.isEnabled {
+        store.launchAtLoginReadGeneration &+= 1
+        store.needsLaunchAtLoginRead = false
+        apply(system.status)
+    }
+
+    /// Coalesce refreshes and ignore results overtaken by a newer request or a settings change.
+    public func refreshInBackground() async {
+        store.launchAtLoginReadGeneration &+= 1
+        store.needsLaunchAtLoginRead = true
+        guard !store.isReadingLaunchAtLogin else { return }
+        store.isReadingLaunchAtLogin = true
+        defer { store.isReadingLaunchAtLogin = false }
+        while store.needsLaunchAtLoginRead {
+            store.needsLaunchAtLoginRead = false
+            let generation = store.launchAtLoginReadGeneration
+            if store.launchAtLoginReadState == .failed { store.launchAtLoginReadState = .pending }
+            let status = await store.launchAtLoginReader.read(system)
+            guard generation == store.launchAtLoginReadGeneration else { continue }
+            if let status { apply(status) } else { store.launchAtLoginReadState = .failed }
+        }
+    }
+
+    private func apply(_ status: LaunchAtLoginStatus) {
+        if store.launchAtLoginStatus != status { store.launchAtLoginStatus = status }
+        if store.launchAtLoginReadState != .available { store.launchAtLoginReadState = .available }
+        if status.isEnabled, store.launchAtLoginRegistrationFailed {
             store.launchAtLoginRegistrationFailed = false
         }
     }
