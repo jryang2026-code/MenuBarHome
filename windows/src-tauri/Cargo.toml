@@ -1,6 +1,6 @@
 [package]
 name = "menubarmijia-windows"
-version = "1.5.1"
+version = "1.5.2"
 description = "MenuBarHome for Windows 11 System Tray"
 authors = ["jryang1997"]
 edition = "2021"

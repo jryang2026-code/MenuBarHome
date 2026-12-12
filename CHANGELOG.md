@@ -2,6 +2,19 @@
 
 ## 未发布
 
+## [1.5.2] - 2026-12-12
+
+### 修复
+
+- **macOS 长按确认**（[#699](https://github.com/jryang2026-code/MenuBarHome/pull/699)）：长按取暖器等设备的开关、温度或模式控件时，不再提前进入布局编辑而中断确认。
+- **控制反馈与撤销**（[#693](https://github.com/jryang2026-code/MenuBarHome/pull/693)、[#695](https://github.com/jryang2026-code/MenuBarHome/pull/695)、[#696](https://github.com/jryang2026-code/MenuBarHome/pull/696)）：修正 macOS 搜索控制目标和摄像头状态，只有「全关」完成后才播放成功提示音；夜灯原设置未知时不再猜测撤销值；Windows 按家庭和小米账号区分控制结果。
+- **Windows 更新与读数**（[#694](https://github.com/jryang2026-code/MenuBarHome/pull/694)、[#702](https://github.com/jryang2026-code/MenuBarHome/pull/702)）：更新沿用原安装包格式，检查失败后逐步延长重试间隔，设置窗口同步更新提示。小米账号刷新失败时，相关传感器标为可能过期，不再把旧值记为新样本。
+
+### 性能优化
+
+- **macOS 启动与面板**（[#700](https://github.com/jryang2026-code/MenuBarHome/pull/700)、[#701](https://github.com/jryang2026-code/MenuBarHome/pull/701)）：在后台读取开机启动状态，超时后可在设置中重试。按需加载翻译资源，减少设备排序、灯组和菜单栏统计的重复计算。
+- **双端传感器历史**（[#702](https://github.com/jryang2026-code/MenuBarHome/pull/702)）：按时间索引查找历史记录，复用已读取的数据计算摘要。
+
 ## [1.5.1] - 2026-12-06
 
 ### 新功能
