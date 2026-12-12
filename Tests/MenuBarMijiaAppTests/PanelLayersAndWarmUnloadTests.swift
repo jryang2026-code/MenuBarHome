@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import Foundation
 import PreferencesTestSupport
+import StateTestSupport
 import Testing
 @testable import MenuBarMijiaApp
 @testable import MijiaCore
@@ -252,6 +253,80 @@ struct PanelLayersAndWarmUnloadTests {
         _ = panel.makeFirstResponder(textView)
         #expect(activations == 1, "#474 on-demand activation stays intact after warm unload + recreate")
         controller.presentsActively = false
+    }
+
+    @Test("Rapid open and close keeps one live unload, shows updates made while hidden, and frees the tree", .timeLimit(.minutes(1)))
+    func rapidTogglesStayCurrentAndReleaseTheTree() async throws {
+        func home(activeId: String) -> SynthesizedHome {
+            SynthesizedHome(
+                rooms: [RoomArea(id: "r", name: "书房", sortOrder: 0)],
+                devices: ["a", "b", "c"].map { id in
+                    SmartDevice(id: id, name: id, roomId: "r", roomName: "书房", model: "m", isOnline: true,
+                                kind: .light(LightSpec(entityId: "light.\(id)", isOn: id == activeId, brightnessPercent: 50)))
+                },
+                scenes: []
+            )
+        }
+        let defaults = InMemoryUserDefaults()
+        let provider = MockHomeProvider(snapshot: home(activeId: "a"))
+        let store = HomeStore(provider: provider, defaults: defaults)
+        store.completeOnboarding()
+        try await store.waitForTestSnapshot()
+        // Favorites keep their saved order; without them the active device leads.
+        store.favoriteDeviceIds = []
+        store.favoriteOrder = []
+        let controller = MenuBarPanelController(userDefaults: defaults)
+        controller.presentsActively = false
+        var scheduled: [DispatchWorkItem] = []
+        var reclaimCalls = 0
+        controller.warmUnloadScheduler = { _, work in scheduled.append(work) }
+        controller.reclaimMemory = { reclaimCalls += 1 }
+        controller.install(with: store)
+        defer { controller.uninstall() }
+
+        func liveUnloads() -> Int { scheduled.filter { !$0.isCancelled }.count }
+        // The quick-index order is registered by the panel view itself, so it says what was drawn.
+        func drawnOrder() -> [String]? { PanelQuickIndexState.shared.order?.deviceIds }
+        // Neither the registry nor the tree's lifetime is observable: drive layout until it lands.
+        func settle(until done: () -> Bool) async throws {
+            while !done() {
+                try Task.checkCancellation()
+                controller.panelWindow?.contentView?.layoutSubtreeIfNeeded()
+                await Task.yield()
+            }
+        }
+
+        controller.showPanel()
+        let panel = try #require(controller.panelWindow)
+        weak let hosting = panel.contentView
+        try await settle { drawnOrder() == ["a", "b", "c"] }
+        #expect(drawnOrder() == ["a", "b", "c"])
+
+        for cycle in 0..<6 {
+            let activeId = cycle.isMultiple(of: 2) ? "c" : "b"
+            controller.hidePanel(animated: false)
+            #expect(liveUnloads() == 1, "only the newest hide may unload")
+            await provider.updateSnapshot(home(activeId: activeId))
+            try await awaitState { store.devices.first { $0.id == activeId }.map(store.presentsAsActive) == true }
+            controller.showPanel()
+            #expect(panel.contentView === hosting, "a quick reopen reuses the warm tree")
+            #expect(liveUnloads() == 0)
+            try await settle { drawnOrder()?.first == activeId }
+            #expect(drawnOrder()?.first == activeId, "cycle \(cycle): the reopened panel ranks the new active device first")
+        }
+        scheduled.forEach { $0.perform() }
+        #expect(panel.contentView === hosting, "overtaken unloads never touch the visible panel")
+        #expect(reclaimCalls == 0)
+
+        controller.hidePanel(animated: false)
+        autoreleasepool { scheduled.last?.perform() }
+        #expect(panel.contentView == nil)
+        #expect(reclaimCalls == 1)
+        #expect(PanelTransientUIState.shared.collapseRemindersHandler == nil)
+        #expect(PanelTransientUIState.shared.collapseOfflineDrawerHandler == nil)
+        try await settle { hosting == nil && drawnOrder() == nil }
+        #expect(hosting == nil, "nothing keeps the unloaded tree alive")
+        #expect(drawnOrder() == nil)
     }
 
     @Test("P0-7: Memory pressure (.warning / .critical) unloads immediately when hidden and skips when visible")

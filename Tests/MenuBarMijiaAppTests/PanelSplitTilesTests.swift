@@ -412,6 +412,69 @@ struct PanelSplitTilesTests {
         #expect(reopenedOrder == ["lamp_3", "lamp_1", "lamp_2"])
     }
 
+    @Test("Online ordering asks for each device's active state once and matches the pairwise rule")
+    func prioritizeOnlineReadsActiveStateOnce() {
+        func plug(_ id: Int) -> SmartDevice {
+            SmartDevice(
+                id: "d\(id)", name: "d\(id)", roomId: "r", roomName: "r", model: "m", isOnline: true,
+                kind: .plug(PlugSpec(switchEntityId: "switch.d\(id)", isOn: false))
+            )
+        }
+        var seed: UInt64 = 42
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        for round in 0..<40 {
+            let devices = (0..<(round + 1)).map(plug)
+            let ids = devices.map(\.id)
+            let favorites = Set(ids.filter { _ in next(4) == 0 })
+            // Saved orders may repeat an id, skip a favorite, or name a device that is gone.
+            let favoriteOrder = (0..<next(12)).map { _ in "d\(next(devices.count + 3))" }
+            let habitOrder = (0..<next(12)).map { _ in "d\(next(devices.count + 3))" }
+            let active = Set(ids.filter { _ in next(2) == 0 })
+            func rank(_ order: [String], _ id: String) -> Int { order.firstIndex(of: id) ?? Int.max }
+            let expected = devices.enumerated().sorted { lhs, rhs in
+                let a = lhs.element.id, b = rhs.element.id
+                if favorites.contains(a) != favorites.contains(b) { return favorites.contains(a) }
+                if favorites.contains(a), rank(favoriteOrder, a) != rank(favoriteOrder, b) {
+                    return rank(favoriteOrder, a) < rank(favoriteOrder, b)
+                }
+                if rank(habitOrder, a) != rank(habitOrder, b) { return rank(habitOrder, a) < rank(habitOrder, b) }
+                if active.contains(a) != active.contains(b) { return active.contains(a) }
+                return lhs.offset < rhs.offset
+            }.map(\.element.id)
+
+            var reads: [String: Int] = [:]
+            let ordered = PanelDeviceOrganizer.prioritizeOnline(
+                devices, favoriteIds: favorites, favoriteOrder: favoriteOrder,
+                habitOrder: habitOrder, customOrder: [],
+                isActive: { reads[$0.id, default: 0] += 1; return active.contains($0.id) }
+            ).map(\.id)
+            #expect(ordered == expected)
+            #expect(reads.count == devices.count && reads.values.allSatisfy { $0 == 1 })
+        }
+    }
+
+    @Test("Cards and rooms share one saved order rule: known ids first, the rest in incoming order")
+    func savedOrderAppliesToCardsAndRooms() {
+        let ids = ["a", "b", "c", "d", "e"]
+        let rooms = ids.map { RoomArea(id: $0, name: $0, sortOrder: 0) }
+        let devices = ids.map {
+            SmartDevice(id: $0, name: $0, roomId: "r", roomName: "r", model: "m", isOnline: true,
+                        kind: .plug(PlugSpec(switchEntityId: "switch.\($0)", isOn: false)))
+        }
+        for (order, expected) in [
+            ([], ids),
+            (["d", "b"], ["d", "b", "a", "c", "e"]),
+            (["gone", "e", "a", "e"], ["e", "a", "b", "c", "d"]),
+            (["e", "d", "c", "b", "a"], ["e", "d", "c", "b", "a"]),
+        ] as [([String], [String])] {
+            #expect(DeviceLayoutPrefs.apply(order: order, to: devices).map(\.id) == expected)
+            #expect(RoomPrefs.apply(order: order, to: rooms).map(\.id) == expected)
+        }
+    }
+
     @Test("Online ordering prioritizes favorites, frequent habits, and active devices; >8 devices in All view offer long-tail expand and room browse")
     func priorityOrderingAndOverEightLongTail() async throws {
         let now = Date(timeIntervalSince1970: 1_710_000_000)

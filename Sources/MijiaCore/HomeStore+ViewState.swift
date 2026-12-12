@@ -5,10 +5,10 @@ extension HomeStore {
     // MARK: - Keyboard Navigation & Quick Number Shortcuts
 
     public func selectQuickIndex(_ oneBasedIndex: Int) {
+        guard oneBasedIndex > 0 else { return }
         let list = orderedVisibleDevices
-        let idx = oneBasedIndex - 1
-        guard idx >= 0 && idx < list.count else { return }
-        togglePrimary(list[idx])
+        guard oneBasedIndex <= list.count else { return }
+        togglePrimary(list[oneBasedIndex - 1])
     }
 
     public func moveFocus(delta: Int, in orderedIds: [String]? = nil) {
@@ -22,7 +22,7 @@ extension HomeStore {
             focusedDeviceId = delta >= 0 ? list.first?.id : list.last?.id
             return
         }
-        let nextIdx = (curIdx + delta + list.count) % list.count
+        let nextIdx = (curIdx + delta % list.count + list.count) % list.count
         focusedDeviceId = list[nextIdx].id
     }
 

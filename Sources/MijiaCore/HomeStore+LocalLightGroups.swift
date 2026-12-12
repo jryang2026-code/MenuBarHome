@@ -21,8 +21,13 @@ extension HomeStore {
 
     /// Groups visible in the current panel cut (`listCut`) and offline-visibility setting.
     public var visibleLocalLightGroups: [LocalLightGroup] {
-        localLightGroups.filter { group in
-            let state = localLightGroupState(for: group)
+        visibleLocalLightGroupStates.map(\.group)
+    }
+
+    public var visibleLocalLightGroupStates: [LocalLightGroupState] {
+        guard !localLightGroups.isEmpty else { return [] }
+        let resolver = LocalLightGroupState.Resolver(devices: devices, markedLightIds: switchLightMarkedIds)
+        return localLightGroups.lazy.map(resolver.resolve).filter { state in
             guard passesLocalLightGroupVisibility(state) else { return false }
             switch listCut {
             case .all, .kind(.light): return true
@@ -34,7 +39,9 @@ extension HomeStore {
     }
 
     var hasAnyVisibleLocalLightGroup: Bool {
-        localLightGroups.contains { passesLocalLightGroupVisibility(localLightGroupState(for: $0)) }
+        guard !localLightGroups.isEmpty else { return false }
+        let resolver = LocalLightGroupState.Resolver(devices: devices, markedLightIds: switchLightMarkedIds)
+        return localLightGroups.contains { passesLocalLightGroupVisibility(resolver.resolve($0)) }
     }
 
     private func passesLocalLightGroupVisibility(_ state: LocalLightGroupState) -> Bool {

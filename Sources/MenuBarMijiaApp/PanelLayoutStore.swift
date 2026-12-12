@@ -24,14 +24,15 @@ final class PanelLayoutStore {
     @ObservationIgnored private var isWritingSelf = false
     @ObservationIgnored private(set) var externalDecodeCount = 0
 
-    private static var instances: [ObjectIdentifier: PanelLayoutStore] = [:]
+    private static let instances = NSMapTable<UserDefaults, PanelLayoutStore>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .weakMemory
+    )
 
     /// The layout saved in `defaults`, shared by every view that renders from it.
     static func shared(for defaults: UserDefaults) -> PanelLayoutStore {
-        let key = ObjectIdentifier(defaults)
-        if let existing = instances[key] { return existing }
+        if let existing = instances.object(forKey: defaults) { return existing }
         let created = PanelLayoutStore(defaults: defaults)
-        instances[key] = created
+        instances.setObject(created, forKey: defaults)
         return created
     }
 

@@ -153,14 +153,20 @@ extension DeviceLayoutPrefs {
 
     /// Sorts by the saved order; devices not in it keep their incoming order after the known ones.
     public static func apply(order: [String], to devices: [SmartDevice]) -> [SmartDevice] {
-        guard !order.isEmpty else { return devices }
-        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        return devices.enumerated().sorted { a, b in
-            let ra = rank[a.element.id] ?? (order.count + a.offset)
-            let rb = rank[b.element.id] ?? (order.count + b.offset)
-            return ra < rb
-        }.map(\.element)
+        applySavedOrder(order, to: devices)
     }
+}
+
+/// Shared by cards and rooms. Sorts small keys, because moving whole devices costs far more than
+/// comparing them and the panel does this several times per render.
+private func applySavedOrder<Item: Identifiable>(_ order: [String], to items: [Item]) -> [Item]
+where Item.ID == String {
+    guard !order.isEmpty else { return items }
+    let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    return items.enumerated()
+        .map { offset, item in (rank: rank[item.id] ?? (order.count + offset), offset: offset) }
+        .sorted { $0 < $1 }
+        .map { items[$0.offset] }
 }
 
 // MARK: - Edit Mode (drag to reorder; card size via right-click menu)
@@ -266,13 +272,7 @@ public enum RoomPrefs {
     /// Sorts rooms by the saved order; rooms not in it keep their incoming order after the known
     /// ones, and ids that no longer match a room are ignored.
     public static func apply(order: [String], to rooms: [RoomArea]) -> [RoomArea] {
-        guard !order.isEmpty else { return rooms }
-        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return rooms.enumerated().sorted { lhs, rhs in
-            let left = rank[lhs.element.id] ?? (order.count + lhs.offset)
-            let right = rank[rhs.element.id] ?? (order.count + rhs.offset)
-            return left < right
-        }.map(\.element)
+        applySavedOrder(order, to: rooms)
     }
 
     /// Room ids in display order: the order the strip draws and Tab/Shift-Tab traverse. Rooms the

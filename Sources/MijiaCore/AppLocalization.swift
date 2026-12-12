@@ -118,11 +118,29 @@ public struct AppLanguage: RawRepresentable, Hashable, Identifiable, Codable, Se
     }
 
     public static func detectSystemLanguage(preferredLanguages: [String] = Locale.preferredLanguages) -> AppLanguage {
-        let available = L10n.availableLanguages
+        lazy var available = L10n.availableLanguages
         for preferred in preferredLanguages {
-            if let match = match(preferred, in: available) { return match }
+            if let match = builtInMatch(preferred) ?? match(preferred, in: available) { return match }
         }
         return .en
+    }
+
+    /// Languages whose text ships in the call sites, so choosing one needs no resource table.
+    static let builtIn: [AppLanguage] = [.zhHans, .en]
+
+    /// The answer `match` gives for every possible table set, or nil when the tables decide. It keeps
+    /// a Simplified Chinese or English launch from parsing, and then holding, tables it never reads.
+    static func builtInMatch(_ identifier: String) -> AppLanguage? {
+        let lower = identifier.lowercased()
+        switch lower.split(whereSeparator: { $0 == "-" || $0 == "_" }).first {
+        case "en": return .en
+        case "zh" where !impliesTraditionalChinese(lower): return .zhHans
+        default: return nil
+        }
+    }
+
+    private static func impliesTraditionalChinese(_ lowercasedIdentifier: String) -> Bool {
+        ["hant", "-tw", "_tw", "-hk", "_hk", "-mo", "_mo"].contains { lowercasedIdentifier.contains($0) }
     }
 
     /// Maps a BCP-47 identifier onto a supported language, honouring the Hant/Hans script and the
@@ -134,8 +152,7 @@ public struct AppLanguage: RawRepresentable, Hashable, Identifiable, Codable, Se
         }
         let code = String(languageSubtag)
         if code == "zh" {
-            let traditionalMarkers = ["hant", "-tw", "_tw", "-hk", "_hk", "-mo", "_mo"]
-            if traditionalMarkers.contains(where: { lower.contains($0) }),
+            if impliesTraditionalChinese(lower),
                let traditional = available.first(where: { $0 == .zhHant }) {
                 return traditional
             }
@@ -181,9 +198,10 @@ public struct AppLanguagePreference: RawRepresentable, Hashable, Identifiable, C
             return
         }
         guard !trimmed.isEmpty else { return nil }
-        if let language = AppLanguage.allCases.first(where: {
-            $0.rawValue.caseInsensitiveCompare(trimmed) == .orderedSame
-        }) {
+        let isSaved = { (language: AppLanguage) in
+            language.rawValue.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        if let language = AppLanguage.builtIn.first(where: isSaved) ?? AppLanguage.allCases.first(where: isSaved) {
             self.init(pinned: language.rawValue)
             return
         }
@@ -217,6 +235,7 @@ public struct AppLanguagePreference: RawRepresentable, Hashable, Identifiable, C
 
     public func resolved(preferredLanguages: [String] = Locale.preferredLanguages) -> AppLanguage {
         if let language {
+            if AppLanguage.builtIn.contains(language) { return language }
             let available = L10n.availableLanguages
             if available.contains(language) { return language }
             if let match = AppLanguage.match(language.rawValue, in: available) { return match }
@@ -282,6 +301,9 @@ public enum L10n {
     /// Pins the translation-table directory for a scope so parallel test suites never fight over one global path.
     @TaskLocal public static var overrideTranslationDirectory: URL?
 
+    /// Test seam: runs each time the tables are read from disk, so a test can prove a launch skips them.
+    @TaskLocal static var onTranslationTablesRead: (@Sendable () -> Void)?
+
     // MARK: Locked storage
 
     private final class LockedBox<Value>: @unchecked Sendable {
@@ -305,7 +327,8 @@ public enum L10n {
 
     private struct TranslationTable: Sendable {
         struct Pattern: Sendable {
-            let match: String
+            /// The table key split at its `*` wildcards, once. Splitting per lookup cost about 80 µs a call.
+            let parts: [String]
             let literalLength: Int
             let value: String
         }
@@ -322,7 +345,7 @@ public enum L10n {
             let collapsed = L10n.normalizedNumbers(text)
             if collapsed != text, let hit = strings[collapsed] { return hit }
             for pattern in patterns {
-                if let captures = L10n.captures(pattern: pattern.match, against: text) {
+                if let captures = L10n.captures(parts: pattern.parts, against: text) {
                     return L10n.fill(pattern.value, with: captures)
                 }
             }
@@ -498,6 +521,7 @@ public enum L10n {
     }
 
     private static func loadTranslationTables() -> [AppLanguage: TranslationTable] {
+        onTranslationTablesRead?()
         guard let directory = translationDirectory() else { return [:] }
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -515,7 +539,7 @@ public enum L10n {
                 .filter { $0.key.contains("*") }
                 .map {
                     TranslationTable.Pattern(
-                        match: $0.key,
+                        parts: $0.key.components(separatedBy: "*"),
                         literalLength: literalLength($0.key),
                         value: $0.value
                     )
@@ -660,14 +684,16 @@ public enum L10n {
 
     /// Extracts the `*` wildcards of a table pattern from a rendered string.
     static func captures(pattern: String, against text: String) -> [String]? {
-        let parts = pattern.components(separatedBy: "*")
-        guard parts.count > 1, let first = parts.first else { return nil }
-        guard text.hasPrefix(first) else { return nil }
+        captures(parts: pattern.components(separatedBy: "*"), against: text)
+    }
+
+    private static func captures(parts: [String], against text: String) -> [String]? {
+        guard parts.count > 1, let first = parts.first, let last = parts.last else { return nil }
+        guard text.hasPrefix(first), text.hasSuffix(last) else { return nil }
         var captures: [String] = []
         var index = text.index(text.startIndex, offsetBy: first.count)
         for (offset, part) in parts.enumerated().dropFirst() {
             if offset == parts.count - 1 {
-                guard text.hasSuffix(part) else { return nil }
                 let end = text.index(text.endIndex, offsetBy: -part.count)
                 guard end >= index else { return nil }
                 captures.append(String(text[index..<end]))

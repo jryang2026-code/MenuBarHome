@@ -153,13 +153,40 @@ public struct LocalLightGroupState: Equatable, Sendable {
         devices: [SmartDevice],
         markedLightIds: Set<String>
     ) -> LocalLightGroupState {
-        let byId = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        Resolver(devices: devices, markedLightIds: markedLightIds).resolve(group)
+    }
+
+    struct Resolver {
+        let devices: [SmartDevice]
+        let markedLightIds: Set<String>
+        private let indices: [String: Int]
+
+        init(devices: [SmartDevice], markedLightIds: Set<String>) {
+            self.devices = devices
+            self.markedLightIds = markedLightIds
+            var indices = [String: Int](minimumCapacity: devices.count)
+            for index in devices.indices.reversed() { indices[devices[index].id] = index }
+            self.indices = indices
+        }
+
+        func resolve(_ group: LocalLightGroup) -> LocalLightGroupState {
+            LocalLightGroupState.resolve(group: group, markedLightIds: markedLightIds) { id in
+                indices[id].map { devices[$0] }
+            }
+        }
+    }
+
+    private static func resolve(
+        group: LocalLightGroup,
+        markedLightIds: Set<String>,
+        lookup: (String) -> SmartDevice?
+    ) -> LocalLightGroupState {
         var members: [SmartDevice] = []
         var missingMemberIds: [String] = []
         var ineligibleMemberIds: [String] = []
 
         for memberId in group.memberIds {
-            guard let device = byId[memberId] else {
+            guard let device = lookup(memberId) else {
                 missingMemberIds.append(memberId)
                 continue
             }
