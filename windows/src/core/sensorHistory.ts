@@ -190,6 +190,15 @@ function addLocalDaysMs(dayStartMs: number, deltaDays: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + deltaDays, 0, 0, 0, 0).getTime();
 }
 
+function indexBuckets(buckets: readonly StoredBucketRecord[], slotStart: (timestamp: number) => number) {
+  const index = new Map<number, StoredBucketRecord>();
+  for (const bucket of buckets) {
+    const slot = slotStart(bucket.bucketStartMs);
+    if (!index.has(slot)) index.set(slot, bucket);
+  }
+  return index;
+}
+
 function isSameLocalHour(lhsMs: number, rhsMs: number): boolean {
   return Math.abs(startOfLocalHourMs(lhsMs) - startOfLocalHourMs(rhsMs)) < 1000;
 }
@@ -610,7 +619,7 @@ export class SensorHistoryStore {
     let shouldPersist = false;
 
     for (const device of devices) {
-      if (!device.isOnline || device.kind.kind !== "sensor") continue;
+      if (!device.isOnline || device.telemetryStale || device.kind.kind !== "sensor") continue;
       const live = extractSensorLiveMetrics(device, facetsMap[device.id] ?? []);
       if (ALL_SENSOR_METRICS.every((m) => live[m] === null)) continue;
 
@@ -658,23 +667,23 @@ export class SensorHistoryStore {
     }
 
     const key = this.scopedKey(deviceId);
-    const sameSlot = window === "24h" ? isSameLocalHour : isSameLocalDay;
-    const aggregatedIncoming: StoredBucketRecord[] = [];
+    const slotStart = window === "24h" ? startOfLocalHourMs : startOfLocalDayMs;
+    const aggregatedIncoming = new Map<number, StoredBucketRecord>();
 
     for (const sample of samples) {
       const tsMs = toTimestampMs(sample.timestamp);
       if (tsMs === null) continue;
-      const bucketStartMs = window === "24h" ? startOfLocalHourMs(tsMs) : startOfLocalDayMs(tsMs);
       const t = sanitizeTemperature(sample.temperature);
       const h = sanitizeHumidity(sample.humidity);
       const p = sanitizePm25(sample.pm25);
       const lx = sanitizeIlluminance(sample.illuminance);
       if (t === null && h === null && p === null && lx === null) continue;
 
-      let bucket = aggregatedIncoming.find((item) => sameSlot(item.bucketStartMs, bucketStartMs));
+      const bucketStartMs = slotStart(tsMs);
+      let bucket = aggregatedIncoming.get(bucketStartMs);
       if (!bucket) {
         bucket = { bucketStartMs, metrics: {} };
-        aggregatedIncoming.push(bucket);
+        aggregatedIncoming.set(bucketStartMs, bucket);
       }
       addMetricSample(bucket, "temperature", t, sample.minTemperature, sample.maxTemperature);
       addMetricSample(bucket, "humidity", h, sample.minHumidity, sample.maxHumidity);
@@ -682,7 +691,7 @@ export class SensorHistoryStore {
       addMetricSample(bucket, "illuminance", lx, sample.minIlluminance, sample.maxIlluminance);
     }
 
-    if (aggregatedIncoming.length === 0) {
+    if (aggregatedIncoming.size === 0) {
       this.revisionCounter += 1;
       return;
     }
@@ -691,8 +700,9 @@ export class SensorHistoryStore {
     const targetMap = window === "24h" ? this.stored.hourlyByDevice : this.stored.dailyByDevice;
     const list = targetMap[key] ?? [];
 
-    for (const incoming of aggregatedIncoming) {
-      const existing = list.find((item) => sameSlot(item.bucketStartMs, incoming.bucketStartMs));
+    const bySlot = indexBuckets(list, slotStart);
+    for (const incoming of aggregatedIncoming.values()) {
+      const existing = bySlot.get(incoming.bucketStartMs);
       if (existing) {
         if (mergeBucketReplacingMetrics(existing, incoming)) didChange = true;
       } else {
@@ -725,14 +735,15 @@ export class SensorHistoryStore {
     const key = this.scopedKey(deviceId);
     const count = windowBucketCount(window);
     const buckets = window === "24h" ? (this.stored.hourlyByDevice[key] ?? []) : (this.stored.dailyByDevice[key] ?? []);
-    const anchorMs = window === "24h" ? startOfLocalHourMs(nowMs) : startOfLocalDayMs(nowMs);
+    const slotStart = window === "24h" ? startOfLocalHourMs : startOfLocalDayMs;
+    const anchorMs = slotStart(nowMs);
     const stepFn = window === "24h" ? addLocalHoursMs : addLocalDaysMs;
-    const matchFn = window === "24h" ? isSameLocalHour : isSameLocalDay;
+    const bySlot = indexBuckets(buckets, slotStart);
 
     const result: SensorHistoryPoint[] = [];
     for (let offset = 0; offset < count; offset += 1) {
       const slotMs = stepFn(anchorMs, -(count - 1) + offset);
-      const match = buckets.find((b) => matchFn(b.bucketStartMs, slotMs));
+      const match = bySlot.get(slotMs);
       result.push(match ? bucketToPoint({ ...match, bucketStartMs: slotMs }) : emptyPoint(slotMs));
     }
     return result;
@@ -744,8 +755,12 @@ export class SensorHistoryStore {
     metric: SensorMetricKind,
     now: number | Date = Date.now(),
   ): SensorMetricSummary | null {
-    const pts = this.points(deviceId, window, now);
-    const values: number[] = [];
+    return this.summarizePoints(this.points(deviceId, window, now), metric);
+  }
+
+  public summarizePoints(pts: readonly SensorHistoryPoint[], metric: SensorMetricKind): SensorMetricSummary | null {
+    let sum = 0;
+    let observedCount = 0;
     let lo = Number.POSITIVE_INFINITY;
     let hi = Number.NEGATIVE_INFINITY;
     let latest: number | null = null;
@@ -753,16 +768,16 @@ export class SensorHistoryStore {
     for (const pt of pts) {
       const val = pointMetricValue(pt, metric);
       if (val === null || !Number.isFinite(val)) continue;
-      values.push(val);
+      sum += val;
+      observedCount += 1;
       latest = val;
       const range = pointMetricRange(pt, metric);
       lo = Math.min(lo, range ? range.min : val);
       hi = Math.max(hi, range ? range.max : val);
     }
 
-    if (values.length === 0 || latest === null || !Number.isFinite(lo) || !Number.isFinite(hi)) return null;
-    const average = round1(values.reduce((acc, item) => acc + item, 0) / values.length);
-    return { min: lo, max: hi, average, latest, observedCount: values.length };
+    if (latest === null || !Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+    return { min: lo, max: hi, average: round1(sum / observedCount), latest, observedCount };
   }
 
   public storedBucketCount(deviceId: string, kind: "hourly" | "daily"): number {
@@ -862,7 +877,11 @@ export class SensorHistoryStore {
     live: SensorMetricValues,
   ): boolean {
     const list = map[key] ?? [];
-    let bucket = list.find((b) => sameSlot(b.bucketStartMs, bucketStartMs));
+    const last = list.at(-1);
+    const previous = list.at(-2);
+    let bucket = last?.bucketStartMs === bucketStartMs && (!previous || !sameSlot(previous.bucketStartMs, bucketStartMs))
+      ? last
+      : list.find((item) => sameSlot(item.bucketStartMs, bucketStartMs));
     let changed = false;
     if (!bucket) {
       bucket = { bucketStartMs, metrics: {} };

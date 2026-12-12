@@ -12,6 +12,7 @@ import {
 } from "../core/miCloudClient.js";
 import { ALL_OFF_HOLD_MS, SF_ICONS, UNDO_BANNER_MULTI_DEVICE_THRESHOLD, UNDO_BANNER_SECONDS, UNDO_BANNER_SECONDS_MULTI } from "./appConstants.js";
 import type { ConnectionMode, QrLoginPhase } from "./appTypes.js";
+import { escapeHtmlFallback } from "./dom.js";
 import { isPlainHttpRemoteEndpoint, normalizeHaEndpoint } from "./haEndpoint.js";
 import {
   cancelHomeAssistantDiscovery,
@@ -144,15 +145,6 @@ export interface OnboardingRenderViewHost extends SettingsEventsHost {
   dualSourceEnabledOverride?: boolean | null;
   cancelXiaomiQRLogin?(): void;
   escapeHtml?(value: string): string;
-}
-
-function escapeHtmlFallback(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 function hasConnectedMi(host: OnboardingRenderViewHost): boolean {

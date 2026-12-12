@@ -70,6 +70,16 @@ describe("SensorHistoryStore core bucketing, pruning & scope isolation", () => {
     assert.equal(sanitizeIlluminance(500_000), null);
   });
 
+  it("ignores stale online readings and accepts fresh data for the same snapshot", () => {
+    const store = new SensorHistoryStore({ storage: new MapStorage() });
+    const sensor = makeSensor("s1", { temperature: 24, humidity: 48 });
+    const options = { now: new Date(2026, 4, 10, 14, 15), snapshotKey: "rev-1" };
+    assert.equal(store.record([{ ...sensor, telemetryStale: true }], options), false);
+    assert.equal(store.storedBucketCount("s1", "hourly"), 0);
+    assert.equal(store.record([sensor], options), true);
+    assert.equal(store.summary("s1", "24h", "temperature", options.now)?.latest, 24);
+  });
+
   it("aggregates hourly & daily buckets, deduplicates single-refresh snapshots, and persists cleanly", () => {
     const storage = new MapStorage();
     const store = new SensorHistoryStore({ storage, connectionScope: "mi:cn:10001" });

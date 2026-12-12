@@ -177,15 +177,15 @@ export function inputKeepsDraft(input: HTMLInputElement | HTMLTextAreaElement): 
   );
 }
 
-export function waitForCameraFrameGap(signal: AbortSignal, ms: number): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const finish = () => {
-      window.clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    };
-    const timer = window.setTimeout(finish, ms);
-    signal.addEventListener("abort", finish);
-  });
+/**
+ * Escapes text for element content and for either quoting style of an attribute. Views use it when
+ * their host supplies no `escapeHtml`; unlike the app's own escaper it also escapes `'`.
+ */
+export function escapeHtmlFallback(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }

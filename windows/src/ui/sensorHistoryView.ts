@@ -296,7 +296,7 @@ export function hasPlottableSensorMetrics(
   facets: readonly FacetControl[] = [],
   store: SensorHistoryStore = sharedSensorHistoryStore(),
 ): boolean {
-  if (dev.kind.kind !== "sensor") return false;
+  if (dev.kind.kind !== "sensor" || dev.telemetryStale) return false;
   const live = extractSensorLiveMetrics(dev, facets);
   if (
     live.temperature !== null ||
@@ -903,6 +903,7 @@ export function renderSensorHistorySection(
   escapeHtml: (value: string) => string,
   state?: SensorHistoryUiState,
 ): string {
+  if (dev.telemetryStale) return "";
   const store = sharedSensorHistoryStore();
   if (store.connectionScope === "default") {
     store.record([dev], { facetsByDevice: { [dev.id]: facets } });
@@ -920,7 +921,7 @@ export function renderSensorHistorySection(
     preferredMetric && metrics.includes(preferredMetric) ? preferredMetric : metrics[0]!;
 
   const tempUnit = getTemperatureUnit();
-  const summary = store.summary(dev.id, window, activeMetric);
+  const summary = store.summarizePoints(points, activeMetric);
   const live = extractSensorLiveMetrics(dev, facets);
   const currentRaw = live[activeMetric] ?? summary?.latest ?? null;
   const comfortInfo = metricComfortBadge(activeMetric, currentRaw, live.temperature, live.humidity);

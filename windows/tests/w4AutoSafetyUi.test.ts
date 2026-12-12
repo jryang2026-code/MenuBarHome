@@ -308,6 +308,15 @@ describe("Wave 4 · Issue #133 Partial-Account Staleness Guard & PM2.5 Sensor Fa
     };
 
     syncSensorHistoryHost(app);
+    assert.equal(app.valuesAreStale, false);
+    app.expandedDeviceId = retainedSensor.id;
+    const staleTile = app.renderDeviceTile(retainedSensor, 6, 0);
+    assert.match(staleTile, /可能过期/);
+    assert.doesNotMatch(staleTile, /26\.5|61%|data-sensor-card=|data-sensor-history-drawer=/);
+    assert.match(app.renderDeviceTile(activeSensor, 6, 1), /data-sensor-card="sensor.live"/);
+    const recovered = app.renderDeviceTile({ ...retainedSensor, telemetryStale: false }, 6, 0);
+    assert.match(recovered, /data-sensor-history-drawer="sensor.stale"/);
+    app.expandedDeviceId = null;
     const sensorStore = sharedSensorHistoryStore();
     assert.equal(
       sensorStore.points(retainedSensor.id, "24h").filter((pt) => pt.isObserved).length,

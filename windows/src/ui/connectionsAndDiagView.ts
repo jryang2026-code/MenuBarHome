@@ -57,6 +57,7 @@ import { APP_VERSION, SF_ICONS } from "./appConstants.js";
 import type { LoadedSettings, PendingHighRiskConfirmation, PersistedSettings, ReplyBannerState } from "./appTypes.js";
 import { adoptRecoveredPrimarySession, buildHostCapabilityContext, canUseDualSource, collectHostKnownScenes, getHostDualSourceState, getHostHaLifecyclePhase, getHostMiAccountsState, getHostMiAccountsStore, isDualSourceEnabled, isHostHaEnabled, recomputeHostDualSource, resolveHostMiSelectionState, setHostDeviceSourcePin, setHostDualSourceEnabled, setHostMiAccounts, type HostMultiAccountState } from "./cloudRefresh.js";
 import { cancelEchoReadBack } from "./commandDispatch.js";
+import { escapeHtmlFallback } from "./dom.js";
 import { applyOrder, type HomeOption, type LayoutPrefs } from "./panelPrefs.js";
 import { switchHome, switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
 import { isPlainHttpRemoteEndpoint } from "./haEndpoint.js";
@@ -86,15 +87,6 @@ export function tr3(
   lang: AppLanguage = activeLanguage(),
 ): string {
   return coreTr3(zhHans, zhHant, en, lang);
-}
-
-function escapeFallback(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
 }
 
 type ConnDiagModalSection = "accounts" | "title";
@@ -2075,7 +2067,7 @@ function resolveHostFromContext(ctx: ConnectionsAndDiagViewContext): Connections
 }
 
 export function renderCustomHomeTitleField(ctx: ConnectionsAndDiagViewContext): string {
-  const esc = ctx.escapeHtml ? (v: string) => ctx.escapeHtml!(v) : escapeFallback;
+  const esc = ctx.escapeHtml ? (v: string) => ctx.escapeHtml!(v) : escapeHtmlFallback;
   const host = resolveHostFromContext(ctx);
   const lang = activeLanguage(ctx.settings.interfaceLanguage);
   const session = host ? getHostConnDiagSession(host) : null;
@@ -2096,7 +2088,7 @@ export function renderConnectionsAndDiagSection(
   ctx: ConnectionsAndDiagViewContext,
   options: { readonly includeDashboardTitle?: boolean } = {},
 ): string {
-  const esc = ctx.escapeHtml ? (v: string) => ctx.escapeHtml!(v) : escapeFallback;
+  const esc = ctx.escapeHtml ? (v: string) => ctx.escapeHtml!(v) : escapeHtmlFallback;
   const host = resolveHostFromContext(ctx);
   const lang = activeLanguage(ctx.settings.interfaceLanguage);
   const includeDashboardTitle = options.includeDashboardTitle ?? !("activeTab" in ctx);
@@ -2274,7 +2266,7 @@ export function renderConnectionsAndDiagSection(
 
 export function renderConnectionsAndDiagModal(host: ConnectionsAndDiagHost): string {
   if (!isConnectionsAndDiagModalOpen(host)) return "";
-  const esc = host.escapeHtml ? (v: string) => host.escapeHtml!(v) : escapeFallback;
+  const esc = host.escapeHtml ? (v: string) => host.escapeHtml!(v) : escapeHtmlFallback;
   const lang = activeLanguage(host.settings.interfaceLanguage);
   return `
     <div class="cc-sheet-backdrop" id="conn-diag-modal-backdrop">
@@ -2432,7 +2424,7 @@ export function syncHaDisconnectRowOnHost(host: ConnectionsAndDiagHost): void {
   if (!existingRow) return;
   const session = getHostConnDiagSession(host);
   const hostEsc = host.escapeHtml;
-  const esc = hostEsc ? (v: string) => hostEsc.call(host, v) : escapeFallback;
+  const esc = hostEsc ? (v: string) => hostEsc.call(host, v) : escapeHtmlFallback;
   const wrapper = document.createElement("div");
   wrapper.innerHTML = renderHaDisconnectRowHtml(
     { settings: host.settings, devices: host.devices, host, escapeHtml: esc },
