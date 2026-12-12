@@ -41,6 +41,7 @@ import {
 import { formatTemperature, toCelsius } from "../core/temperature.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { SF_ICONS } from "./appConstants.js";
+import { escapeHtmlFallback } from "./dom.js";
 import {
   facetRowDomId,
   resetMoreSettingsState,
@@ -862,15 +863,6 @@ function cssEscape(raw: string): string {
   return raw.replace(/([^\w-])/g, "\\$1");
 }
 
-function escapeAttr(raw: string): string {
-  return raw
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 function speakerInputPlaceholder(mode: SpeakerTextMode): string {
   return mode === "directive"
     ? tr3("输入小爱静默指令…", "輸入小愛靜默指令…", "Enter silent command for XiaoAi…")
@@ -891,7 +883,7 @@ export function resolveSpeakerDrawerMode(
 export function renderSpeakerCommandBar(
   dev: SmartDevice,
   k: SpeakerSpec,
-  escapeHtml: (value: string) => string = escapeAttr,
+  escapeHtml: (value: string) => string = escapeHtmlFallback,
   options?: { readonly mode?: SpeakerTextMode; readonly draft?: string },
 ): string {
   const activeMode = resolveSpeakerDrawerMode(k, options?.mode);

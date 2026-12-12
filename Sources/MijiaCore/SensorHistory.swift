@@ -243,6 +243,7 @@ public final class SensorHistory {
     private let calendar: Calendar
     private let persistDebounce: Duration
     private var persistTask: Task<Void, Never>?
+    @ObservationIgnored private var lastPrunedHour: Date?
     private var stored: SensorHistoryStored
     private var lastCloudFetchAt: [String: Date] = [:]
     private var loadingKeys: Set<String> = []
@@ -323,25 +324,24 @@ public final class SensorHistory {
     // MARK: - Local Snapshot Recording
 
     private func upsertSample(
-        in map: inout [String: [SensorBucketRecord]],
-        key: String,
+        in buckets: inout [SensorBucketRecord],
         bucketStart: Date,
         temperature: Double?,
         humidity: Double?,
         sameBucket: (Date, Date) -> Bool
     ) -> Bool {
-        var buckets = map[key] ?? []
-        let changed: Bool
-        if let idx = buckets.firstIndex(where: { sameBucket($0.bucketStart, bucketStart) }) {
-            changed = buckets[idx].addSample(temperature: temperature, humidity: humidity)
-        } else {
-            var bucket = SensorBucketRecord(bucketStart: bucketStart)
-            _ = bucket.addSample(temperature: temperature, humidity: humidity)
-            buckets.append(bucket)
-            changed = true
+        if let last = buckets.indices.last, buckets[last].bucketStart == bucketStart,
+           last == 0 || !sameBucket(buckets[last - 1].bucketStart, bucketStart) {
+            return buckets[last].addSample(temperature: temperature, humidity: humidity)
         }
-        map[key] = buckets
-        return changed
+        if let idx = buckets.firstIndex(where: { sameBucket($0.bucketStart, bucketStart) }) {
+            return buckets[idx].addSample(temperature: temperature, humidity: humidity)
+        }
+        var bucket = SensorBucketRecord(bucketStart: bucketStart)
+        _ = bucket.addSample(temperature: temperature, humidity: humidity)
+        buckets.append(bucket)
+        lastPrunedHour = nil
+        return true
     }
 
     public func record(devices: [SmartDevice], now: Date = Date()) {
@@ -355,27 +355,32 @@ public final class SensorHistory {
             let h = Self.sanitizeHumidity(spec.humidity)
             guard t != nil || h != nil else { continue }
             let key = scopedKey(for: device.id)
-            if upsertSample(in: &stored.hourlyByDevice, key: key, bucketStart: hourStart, temperature: t, humidity: h, sameBucket: isSameHour) {
+            if upsertSample(in: &stored.hourlyByDevice[key, default: []], bucketStart: hourStart, temperature: t, humidity: h, sameBucket: isSameHour) {
                 shouldPersist = true
             }
-            if upsertSample(in: &stored.dailyByDevice, key: key, bucketStart: dayStart, temperature: t, humidity: h, sameBucket: { calendar.isDate($0, inSameDayAs: $1) }) {
+            if upsertSample(in: &stored.dailyByDevice[key, default: []], bucketStart: dayStart, temperature: t, humidity: h, sameBucket: { calendar.isDate($0, inSameDayAs: $1) }) {
                 shouldPersist = true
             }
         }
 
         guard shouldPersist else { return }
-        prune(now: now)
+        if lastPrunedHour != hourStart { prune(now: now) }
         schedulePersist()
         revision &+= 1
     }
 
     // MARK: - Cloud History Merging
 
-    private func isSameBucket(_ lhs: Date, _ rhs: Date, window: SensorHistoryWindow) -> Bool {
-        switch window {
-        case .last24Hours: return isSameHour(lhs, rhs)
-        case .last7Days: return calendar.isDate(lhs, inSameDayAs: rhs)
+    private func bucketStart(_ date: Date, window: SensorHistoryWindow) -> Date {
+        window == .last24Hours ? startOfHour(for: date) : calendar.startOfDay(for: date)
+    }
+
+    private func bucketIndices(_ buckets: [SensorBucketRecord], window: SensorHistoryWindow) -> [Date: Int] {
+        var indices = [Date: Int](minimumCapacity: buckets.count)
+        for index in buckets.indices.reversed() {
+            indices[bucketStart(buckets[index].bucketStart, window: window)] = index
         }
+        return indices
     }
 
     public func mergeCloudSamples(
@@ -388,34 +393,26 @@ public final class SensorHistory {
         guard !samples.isEmpty else { revision &+= 1; return }
 
         let key = scopedKey(for: deviceId)
-        var aggregatedIncoming: [SensorBucketRecord] = []
+        var aggregatedIncoming: [Date: SensorBucketRecord] = [:]
 
         for sample in samples {
             let t = Self.sanitizeTemperature(sample.temperature)
             let h = Self.sanitizeHumidity(sample.humidity)
             guard t != nil || h != nil else { continue }
-            let bucketDate = window == .last24Hours ? startOfHour(for: sample.timestamp) : calendar.startOfDay(for: sample.timestamp)
-            if let idx = aggregatedIncoming.firstIndex(where: { isSameBucket($0.bucketStart, bucketDate, window: window) }) {
-                _ = aggregatedIncoming[idx].addSample(
-                    temperature: t, minTemp: sample.minTemperature, maxTemp: sample.maxTemperature,
-                    humidity: h, minHum: sample.minHumidity, maxHum: sample.maxHumidity, replace: false
-                )
-            } else {
-                var bucket = SensorBucketRecord(bucketStart: bucketDate)
-                _ = bucket.addSample(
-                    temperature: t, minTemp: sample.minTemperature, maxTemp: sample.maxTemperature,
-                    humidity: h, minHum: sample.minHumidity, maxHum: sample.maxHumidity, replace: false
-                )
-                aggregatedIncoming.append(bucket)
-            }
+            let bucketDate = bucketStart(sample.timestamp, window: window)
+            _ = aggregatedIncoming[bucketDate, default: SensorBucketRecord(bucketStart: bucketDate)].addSample(
+                temperature: t, minTemp: sample.minTemperature, maxTemp: sample.maxTemperature,
+                humidity: h, minHum: sample.minHumidity, maxHum: sample.maxHumidity, replace: false
+            )
         }
 
         guard !aggregatedIncoming.isEmpty else { revision &+= 1; return }
 
         var didChange = false
         var existing = (window == .last24Hours ? stored.hourlyByDevice[key] : stored.dailyByDevice[key]) ?? []
-        for incoming in aggregatedIncoming {
-            if let idx = existing.firstIndex(where: { isSameBucket($0.bucketStart, incoming.bucketStart, window: window) }) {
+        let indices = bucketIndices(existing, window: window)
+        for (date, incoming) in aggregatedIncoming {
+            if let idx = indices[date] {
                 if existing[idx].mergeReplacingMetrics(from: incoming) { didChange = true }
             } else {
                 existing.append(incoming)
@@ -441,15 +438,16 @@ public final class SensorHistory {
         let count = window.bucketCount
         let isHourly = window == .last24Hours
         let component: Calendar.Component = isHourly ? .hour : .day
-        let anchor = isHourly ? startOfHour(for: now) : calendar.startOfDay(for: now)
+        let anchor = bucketStart(now, window: window)
         guard let firstSlot = calendar.date(byAdding: component, value: -(count - 1), to: anchor) else { return [] }
         let buckets = (isHourly ? stored.hourlyByDevice[key] : stored.dailyByDevice[key]) ?? []
+        let indices = bucketIndices(buckets, window: window)
         var result: [SensorHistoryPoint] = []
         result.reserveCapacity(count)
         for offset in 0..<count {
             guard let slot = calendar.date(byAdding: component, value: offset, to: firstSlot) else { continue }
-            if let match = buckets.first(where: { isSameBucket($0.bucketStart, slot, window: window) }) {
-                result.append(match.toPoint())
+            if !indices.isEmpty, let index = indices[bucketStart(slot, window: window)] {
+                result.append(buckets[index].toPoint())
             } else {
                 result.append(SensorHistoryPoint(bucketStart: slot))
             }
@@ -463,15 +461,20 @@ public final class SensorHistory {
         metric: SensorMetricKind,
         now: Date = Date()
     ) -> SensorMetricSummary? {
-        let pts = points(forDevice: deviceId, window: window, now: now)
-        var values: [Double] = []
+        Self.summary(points: points(forDevice: deviceId, window: window, now: now), metric: metric)
+    }
+
+    public static func summary(points: [SensorHistoryPoint], metric: SensorMetricKind) -> SensorMetricSummary? {
+        var sum = 0.0
+        var observedCount = 0
         var lo = Double.infinity
         var hi = -Double.infinity
         var latest: Double?
 
-        for pt in pts {
+        for pt in points {
             guard let v = pt.value(for: metric) else { continue }
-            values.append(v)
+            sum += v
+            observedCount += 1
             latest = v
             if let r = pt.range(for: metric) {
                 lo = min(lo, r.min)
@@ -481,14 +484,14 @@ public final class SensorHistory {
                 hi = max(hi, v)
             }
         }
-        guard !values.isEmpty, let latest, lo.isFinite, hi.isFinite else { return nil }
-        let avg = ((values.reduce(0, +) / Double(values.count)) * 10).rounded() / 10
+        guard let latest, lo.isFinite, hi.isFinite else { return nil }
+        let avg = ((sum / Double(observedCount)) * 10).rounded() / 10
         return SensorMetricSummary(
             min: lo,
             max: hi,
             average: avg,
             latest: latest,
-            observedCount: values.count
+            observedCount: observedCount
         )
     }
 
@@ -589,7 +592,9 @@ public final class SensorHistory {
     }
 
     private func prune(now: Date) {
-        let hourCutoff = calendar.date(byAdding: .hour, value: -(Self.retentionHours - 1), to: startOfHour(for: now)) ?? .distantPast
+        let hourStart = startOfHour(for: now)
+        lastPrunedHour = hourStart
+        let hourCutoff = calendar.date(byAdding: .hour, value: -(Self.retentionHours - 1), to: hourStart) ?? .distantPast
         pruneMap(&stored.hourlyByDevice, retention: Self.retentionHours) { $0.bucketStart >= hourCutoff }
         let dayCutoff = calendar.date(byAdding: .day, value: -(Self.retentionDays - 1), to: calendar.startOfDay(for: now)) ?? .distantPast
         pruneMap(&stored.dailyByDevice, retention: Self.retentionDays) { calendar.startOfDay(for: $0.bucketStart) >= dayCutoff }

@@ -32,6 +32,7 @@ import {
 import type { HostActivityCenter } from "./activityStackView.js";
 import type { PersistedSettings } from "./appTypes.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
+import { escapeHtmlFallback } from "./dom.js";
 import { renderSafetySettingsSections } from "./safetySettingsView.js";
 import {
   readCustomHomeTitle,
@@ -963,15 +964,6 @@ function renderAboutPanel(ctx: SettingsViewContext): string {
   `;
 }
 
-function defaultEscapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 function formatInlineReleaseNotes(escapedLine: string): string {
   return escapedLine
     .replace(/`([^`]+)`/g, "<code>$1</code>")
@@ -984,7 +976,7 @@ function formatInlineReleaseNotes(escapedLine: string): string {
  */
 export function renderReleaseNotesMarkdown(
   rawNotes: string,
-  escapeFn: (value: string) => string = defaultEscapeHtml,
+  escapeFn: (value: string) => string = escapeHtmlFallback,
 ): string {
   const safeEscape = (value: string) => escapeFn(value).replace(/'/g, "&#39;");
   const lines = rawNotes.replace(/\r\n?/g, "\n").split("\n");

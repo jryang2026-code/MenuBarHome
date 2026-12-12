@@ -299,11 +299,6 @@ struct ClassicSensorCardView: View {
         return store.sensorHistory.points(forDevice: device.id, window: selectedWindow)
     }
 
-    private var historySummary: SensorMetricSummary? {
-        guard let store else { return nil }
-        return store.sensorHistory.summary(forDevice: device.id, window: selectedWindow, metric: selectedMetric)
-    }
-
     private var isSyncingCloud: Bool {
         store?.sensorHistory.isLoading(deviceId: device.id, window: selectedWindow) ?? false
     }
@@ -429,7 +424,7 @@ struct ClassicSensorCardView: View {
                         .font(.system(size: DesignTokens.TypeSize.caption))
                         .foregroundStyle(muted)
                 }
-            } else if let summary = historySummary {
+            } else if let summary = SensorHistory.summary(points: points, metric: selectedMetric) {
                 HStack(spacing: 8) {
                     statBadge(label: L10n.tr("最新", "Latest"), value: formatMetric(summary.latest, kind: selectedMetric))
                     statBadge(label: L10n.tr("最高", "High"), value: formatMetric(summary.max, kind: selectedMetric))

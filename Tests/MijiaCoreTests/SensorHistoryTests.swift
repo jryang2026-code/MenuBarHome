@@ -11,6 +11,42 @@ struct SensorHistoryTests {
         return cal
     }
 
+    @Test("Both occurrences of the repeated local hour share the same readings")
+    @MainActor
+    func repeatedLocalHour() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let history = SensorHistory(defaults: InMemoryUserDefaults(), calendar: calendar)
+        let now = try Date("2025-11-02T06:30:00Z", strategy: .iso8601)
+        history.mergeCloudSamples(deviceId: "sensor", window: .last24Hours, samples: [
+            SensorHistorySample(timestamp: now, temperature: 24),
+            SensorHistorySample(timestamp: now.addingTimeInterval(-3600), temperature: 20)
+        ], now: now)
+        let points = history.points(forDevice: "sensor", window: .last24Hours, now: now.addingTimeInterval(3600))
+        #expect(points.compactMap(\.temperature) == [22, 22])
+    }
+
+    @Test("Repeated and out-of-order local samples retain their weights and chronological order")
+    @MainActor
+    func outOfOrderLocalSamples() {
+        let defaults = InMemoryUserDefaults()
+        let history = SensorHistory(defaults: defaults, calendar: Self.fixedCalendar())
+        let now = Date(timeIntervalSince1970: 1_760_000_400)
+        func record(_ value: Double, hoursAgo: Int) {
+            let sensor = SmartDevice(id: "sensor", name: "Sensor", roomId: "room", roomName: "Room",
+                                     model: "sensor", isOnline: true, kind: .sensor(SensorSpec(temperature: value, humidity: 50)))
+            history.record(devices: [sensor], now: now.addingTimeInterval(Double(-3600 * hoursAgo)))
+        }
+        record(20, hoursAgo: 0)
+        record(20, hoursAgo: 0)
+        record(16, hoursAgo: 2)
+        record(26, hoursAgo: 0)
+        record(18, hoursAgo: 2)
+        let reloaded = SensorHistory(defaults: defaults, calendar: Self.fixedCalendar())
+        let points = reloaded.points(forDevice: "sensor", window: .last24Hours, now: now)
+        #expect(points.compactMap(\.temperature) == [17, 22])
+    }
+
     @Test("Records live sensor snapshots into hourly and daily buckets and persists them")
     @MainActor
     func recordsAndPersistsSnapshots() throws {

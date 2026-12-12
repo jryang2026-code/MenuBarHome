@@ -33,6 +33,7 @@ import {
 import { writeSettingsForStorage } from "./settings.js";
 import { setPendingMiVaultDeletion } from "./speechGuard.js";
 import { switchSource, type SourceSwitchHost } from "./sourceSwitch.js";
+import { escapeHtmlFallback } from "./dom.js";
 import { invokeTauriVoid } from "./transport.js";
 import { bindSafetySettingsEvents } from "./safetySettingsView.js";
 import { bindConnectionsAndDiagEvents, copyDiagnosticsReportOnHost, type ConnectionsAndDiagHost } from "./connectionsAndDiagView.js";
@@ -140,12 +141,7 @@ function cancelSettingsHaDiscovery(session: SettingsUiSessionState, clearResults
 function escapeSettingsHtml(host: SettingsEventsHost, raw: string): string {
   const hostEscape = (host as { escapeHtml?: (value: string) => string }).escapeHtml;
   if (typeof hostEscape === "function") return hostEscape(raw);
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+  return escapeHtmlFallback(raw);
 }
 
 function syncSettingsHaDiscoveryUi(host: SettingsEventsHost, session: SettingsUiSessionState): void {

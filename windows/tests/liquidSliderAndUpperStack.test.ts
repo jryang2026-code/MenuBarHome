@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
+import { assertMissing } from "./dom.js";
 import { closeTestWindow, element, mountTestWindow } from "./uiHarness.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
+import { renderDeviceTile, type DeviceTileViewState } from "../src/ui/deviceViews.js";
+import { renderSpeakerCommandBar } from "../src/ui/detailDrawers.js";
 import { SliderStepSnap } from "../src/ui/liquidGlassSlider.js";
 import { StackedCardGeometry, collectUpperStackCards, dismissUpperStackCard, getHostActivityCenter, recordSafetyAlerts } from "../src/ui/activityStackView.js";
 import { scopedKey } from "../src/ui/panelPrefs.js";
-import type { DeviceCommand } from "../src/core/models.js";
+import { setLanguage } from "../src/core/i18n.js";
+import type { DeviceCommand, SmartDevice, SpeakerSpec } from "../src/core/models.js";
+import { makeCoverDevice, makeFanDevice, makeLightDevice, makeSpeakerDevice, makeTvDevice } from "./helpers/fixtures.js";
 
 let dom: Window;
 let app: MenuMijiaWindowsApp | null = null;
@@ -116,6 +121,76 @@ describe("SliderStepSnap & LiquidGlassSlider 28px Pill Track", () => {
     humInput.dispatchEvent(new Event("change", { bubbles: true }));
     await setImmediate();
     assert.equal(dispatched.some((c) => c.kind === "setHumidity" && c.percent === 55), true);
+  });
+});
+
+describe("collapsed inline sliders by device kind", () => {
+  afterEach(() => setLanguage("zh-Hans"));
+
+  const tile = (dev: SmartDevice, state: Partial<DeviceTileViewState> = {}): Element => {
+    const host = document.createElement("div");
+    host.innerHTML = renderDeviceTile(dev, {
+      span: 6, index: 0, size: "full", animateEntrance: false, poppedDeviceId: null, draggingId: null, isEditingLayout: false,
+      selectedRoom: "全部", valuesAreStale: false, expandedDeviceId: null, pendingHighRisk: null, waitingDeviceIds: new Set(),
+      dimPreview: null, deviceFacets: {}, allowAdvancedFacetWrites: false, escapeHtml: (v) => app!.escapeHtml(v), ...state,
+    });
+    return host;
+  };
+  const humidifier = (targetHumidity: number | null, currentHumidity: number | null, minHumidity: number, maxHumidity: number): SmartDevice => ({
+    ...makeFanDevice({ id: "h", name: "H" }),
+    kind: { kind: "humidifier", entityId: "miot:h:2", isOn: true, currentMode: null, availableModes: [], modeWritable: false, targetHumidity, minHumidity, maxHumidity, step: 1, humidityWritable: true, currentHumidity, powerWritable: true },
+  });
+
+  it("keeps each kind's own range, rounding, fallback, label and tone", () => {
+    app = new MenuMijiaWindowsApp(element("#app"));
+    setLanguage("en");
+    const cases: ReadonlyArray<readonly [SmartDevice, string, string, number, number, number, string]> = [
+      [makeLightDevice({ id: "l", name: "L", brightnessPercent: 0 }), "brightness", "L Brightness", 1, 100, 1, "is-amber"],
+      [makeLightDevice({ id: "l", name: "L", brightnessPercent: null }), "brightness", "L Brightness", 1, 100, 80, "is-amber"],
+      [makeCoverDevice({ id: "c", name: "C", positionPercent: null }), "coverpos", "C Position", 0, 100, 0, "is-blue"],
+      [makeCoverDevice({ id: "c", name: "C", subtype: "clothes-airer", positionPercent: 140 }), "coverpos", "C Height", 0, 100, 100, "is-blue"],
+      [makeFanDevice({ id: "f", name: "F", percentage: 0 }), "fanpercent", "F Fan speed", 1, 100, 1, "is-blue"],
+      [humidifier(null, 44.5, 30, 80), "humidity", "H Target humidity", 30, 80, 45, "is-blue"],
+      [humidifier(null, null, 60, 20), "humidity", "H Target humidity", 60, 61, 60, "is-blue"],
+      [makeSpeakerDevice({ id: "s", name: "S", state: "playing", volumePercent: -3 }), "volume", "S Volume", 0, 100, 0, ""],
+      [makeTvDevice({ id: "t", name: "T", state: "playing", volumePercent: 30 }), "volume", "T Volume", 0, 100, 30, ""],
+    ];
+    for (const [dev, attr, label, min, max, value, tone] of cases) {
+      const input = tile(dev).querySelector(`input[data-inline-${attr}="${dev.id}"][data-inline-slider="${dev.id}"]`);
+      assert.ok(input, `${label} renders its slider`);
+      const read = ["aria-label", "min", "max", "value", "aria-valuenow", "aria-valuetext"].map((name) => input.getAttribute(name));
+      assert.deepEqual(read, [label, String(min), String(max), String(value), String(value), `${value}%`]);
+      assert.equal(["is-amber", "is-blue"].filter((cls) => input.classList.contains(cls)).join(), tone);
+    }
+  });
+
+  it("escapes names, follows the dim preview, locks while editing, and stays hidden where a card must not offer one", () => {
+    app = new MenuMijiaWindowsApp(element("#app"));
+    const light = makeLightDevice({ id: 'l"<1>', name: `A&"<b>` });
+    const input = tile(light, { dimPreview: { id: light.id, percent: 37 }, isEditingLayout: true }).querySelector("input[data-inline-brightness]")!;
+    assert.equal(input.getAttribute("data-inline-slider"), light.id);
+    assert.equal(input.getAttribute("aria-label"), `A&"<b> 亮度`);
+    assert.equal(input.getAttribute("value"), "37");
+    assert.ok(input.hasAttribute("disabled"));
+
+    const hidden: ReadonlyArray<readonly [SmartDevice, Partial<DeviceTileViewState>?]> = [
+      [makeLightDevice({ isOn: false })],
+      [makeLightDevice({ brightnessWritable: false })],
+      [makeLightDevice(), { size: "half" }],
+      [makeLightDevice(), { valuesAreStale: true }],
+      [makeCoverDevice({ subtype: "garage-door" })],
+      [makeFanDevice({ percentage: null })],
+      [makeSpeakerDevice({ state: "paused" })],
+      [makeTvDevice({ state: "playing", volumePresent: false })],
+    ];
+    for (const [dev, state] of hidden) assertMissing(tile(dev, state).querySelector("[data-inline-slider-wrap]"));
+    assert.ok(tile(makeCoverDevice({ positionPercent: 0 })).querySelector("[data-inline-coverpos]"), "a closed cover still offers its slider");
+  });
+
+  it("escapes both attribute quotes when a view is rendered without a host escaper", () => {
+    const speaker = makeSpeakerDevice({ id: "s", ttsActionId: "miot:s:5:1" });
+    const html = renderSpeakerCommandBar(speaker, speaker.kind as SpeakerSpec, undefined, { draft: `&amp;<i>"q" 'x'` });
+    assert.ok(html.includes('value="&amp;amp;&lt;i&gt;&quot;q&quot; &#39;x&#39;"'));
   });
 });
 

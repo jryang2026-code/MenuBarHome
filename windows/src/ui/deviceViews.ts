@@ -49,7 +49,7 @@ export {
   ): string {
     const c = comfort(k.temperature, k.humidity);
     const name = dev.name.replace(t("米家智能温湿度计"), t("温湿度计")) || dev.name;
-    if (valuesAreStale) {
+    if (valuesAreStale || dev.telemetryStale) {
       const label = t("可能过期");
       return `
         <div class="cc-tile cc-sensor ${compact ? "is-compact" : spansFullRow ? "is-span-row" : ""} is-stale ${motion}" ${attrs} role="group" aria-label="${escapeHtml(`${name}，${label}`)}">
@@ -716,25 +716,6 @@ function renderPinStarBadge(pinned: boolean, escape: (value: string) => string):
   return `<span class="cc-tile-pin-badge" title="${escape(label)}" aria-label="${escape(label)}">★</span>`;
 }
 
-function renderInlineRangeRow(options: {
-  readonly id: string;
-  readonly icon: string;
-  readonly rangeClass: string;
-  readonly min: number;
-  readonly max: number;
-  readonly val: number;
-  readonly dataAttr: string;
-  readonly ariaLabel: string;
-  readonly disabledAttr: string;
-}): string {
-  const { id, icon, rangeClass, min, max, val, dataAttr, ariaLabel, disabledAttr } = options;
-  return `<div class="cc-inline-slider-wrap" data-inline-slider-wrap="${id}">
-      <span class="cc-inline-slider-icon" aria-hidden="true">${icon}</span>
-      ${renderLiquidGlassSlider({ variant: "inline", min, max, step: 1, value: val, formattedValue: `${val}%`, leadingIconSvg: icon, toneClass: rangeClass, showDecileTicks: true, inputClassName: "cc-inline-range", inputDataAttrs: `data-inline-slider="${id}" ${dataAttr}="${id}"`, ariaAttrs: `aria-label="${ariaLabel}" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${val}" aria-valuetext="${val}%"`, disabledAttr })}
-      <strong class="cc-inline-slider-val">${val}%</strong>
-    </div>`;
-}
-
 function renderCollapsedInlineSlider(options: {
   readonly dev: SmartDevice;
   readonly size: Exclude<TileSize, "auto">;
@@ -751,83 +732,35 @@ function renderCollapsedInlineSlider(options: {
   }
   const id = escape(dev.id);
   const disabledAttr = isEditingLayout ? ' disabled aria-disabled="true"' : "";
+  const row = (dataAttr: string, title: string, icon: string, toneClass: string, min: number, max: number, raw: number): string => {
+    const val = Math.max(min, Math.min(max, Math.round(raw)));
+    return `<div class="cc-inline-slider-wrap" data-inline-slider-wrap="${id}">
+      <span class="cc-inline-slider-icon" aria-hidden="true">${icon}</span>
+      ${renderLiquidGlassSlider({ variant: "inline", min, max, step: 1, value: val, formattedValue: `${val}%`, leadingIconSvg: icon, toneClass, showDecileTicks: true, inputClassName: "cc-inline-range", inputDataAttrs: `data-inline-slider="${id}" ${dataAttr}="${id}"`, ariaAttrs: `aria-label="${escape(`${dev.name} ${title}`)}" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${val}" aria-valuetext="${val}%"`, disabledAttr })}
+      <strong class="cc-inline-slider-val">${val}%</strong>
+    </div>`;
+  };
   const k = dev.kind;
 
   if (k.kind === "light" && isOn && k.brightnessWritable !== false) {
-    const val = Math.max(1, Math.min(100, Math.round(dim ?? (k.brightnessPercent ?? 80))));
-    return renderInlineRangeRow({
-      id,
-      icon: SF_ICONS.sunMaxFill,
-      rangeClass: "is-amber",
-      min: 1,
-      max: 100,
-      val,
-      dataAttr: "data-inline-brightness",
-      ariaLabel: escape(`${dev.name} ${t("亮度")}`),
-      disabledAttr,
-    });
+    return row("data-inline-brightness", t("亮度"), SF_ICONS.sunMaxFill, "is-amber", 1, 100, dim ?? k.brightnessPercent ?? 80);
   }
-
   if (k.kind === "cover" && k.positionWritable && k.subtype !== "garage-door") {
-    const pos = Math.max(0, Math.min(100, Math.round(k.positionPercent ?? 0)));
-    const posTitle = k.subtype === "clothes-airer" ? t("升降高度") : t("开合位置");
-    const icon = k.subtype === "clothes-airer" ? DEVICE_ICONS.clothesAirer : DEVICE_ICONS.curtainOpen;
-    return renderInlineRangeRow({
-      id,
-      icon,
-      rangeClass: "is-blue",
-      min: 0,
-      max: 100,
-      val: pos,
-      dataAttr: "data-inline-coverpos",
-      ariaLabel: escape(`${dev.name} ${posTitle}`),
-      disabledAttr,
-    });
+    const isAirer = k.subtype === "clothes-airer";
+    const title = isAirer ? t("升降高度") : t("开合位置");
+    const icon = isAirer ? DEVICE_ICONS.clothesAirer : DEVICE_ICONS.curtainOpen;
+    return row("data-inline-coverpos", title, icon, "is-blue", 0, 100, k.positionPercent ?? 0);
   }
-
   if (k.kind === "fan" && isOn && k.speedWritable !== false && k.percentage !== null) {
-    const pct = Math.max(1, Math.min(100, Math.round(k.percentage)));
-    return renderInlineRangeRow({
-      id,
-      icon: SF_ICONS.fanbladesFill,
-      rangeClass: "is-blue",
-      min: 1,
-      max: 100,
-      val: pct,
-      dataAttr: "data-inline-fanpercent",
-      ariaLabel: escape(`${dev.name} ${t("风速")}`),
-      disabledAttr,
-    });
+    return row("data-inline-fanpercent", t("风速"), SF_ICONS.fanbladesFill, "is-blue", 1, 100, k.percentage);
   }
   if (k.kind === "humidifier" && isOn && k.humidityWritable) {
-    const min = k.minHumidity;
-    const max = Math.max(min + 1, k.maxHumidity);
-    const pct = Math.max(min, Math.min(max, Math.round(k.targetHumidity ?? k.currentHumidity ?? 50)));
-    return renderInlineRangeRow({
-      id,
-      icon: DEVICE_ICONS.humidifier,
-      rangeClass: "is-blue",
-      min,
-      max,
-      val: pct,
-      dataAttr: "data-inline-humidity",
-      ariaLabel: escape(`${dev.name} ${t("目标湿度")}`),
-      disabledAttr,
-    });
+    const max = Math.max(k.minHumidity + 1, k.maxHumidity);
+    const target = k.targetHumidity ?? k.currentHumidity ?? 50;
+    return row("data-inline-humidity", t("目标湿度"), DEVICE_ICONS.humidifier, "is-blue", k.minHumidity, max, target);
   }
   if ((k.kind === "speaker" || (k.kind === "tv" && k.volumePresent !== false)) && isOn && k.volumeWritable) {
-    const vol = Math.max(0, Math.min(100, Math.round(k.volumePercent)));
-    return renderInlineRangeRow({
-      id,
-      icon: SF_ICONS.speakerFill,
-      rangeClass: "",
-      min: 0,
-      max: 100,
-      val: vol,
-      dataAttr: "data-inline-volume",
-      ariaLabel: escape(`${dev.name} ${t("音量")}`),
-      disabledAttr,
-    });
+    return row("data-inline-volume", t("音量"), SF_ICONS.speakerFill, "", 0, 100, k.volumePercent);
   }
   return "";
 }
@@ -839,7 +772,8 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
   const isExpanded = dev.isOnline && state.expandedDeviceId === dev.id;
   const pinned = state.isPinned ?? false;
   const isWaiting = state.waitingDeviceIds.has(dev.id);
-  const readout = deviceReadout(isWaiting, state.valuesAreStale);
+  const staleSensor = dev.kind.kind === "sensor" && dev.telemetryStale === true;
+  const readout = deviceReadout(isWaiting, state.valuesAreStale || staleSensor);
   const isOn = devicePresentsAsActive(dev, readout === "possiblyStale");
   const kind = dev.kind.kind;
   const palette = devicePaletteClass(dev);
