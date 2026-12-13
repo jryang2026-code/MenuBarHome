@@ -416,10 +416,15 @@ jobs:
         with:
           path: .build
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
+      - name: Build Intel Release tests outside the app cache
+        timeout-minutes: 45
+        run: swift build --scratch-path "$RUNNER_TEMP/release-tests" -c release --build-tests -Xswiftc -enable-testing
+      - name: Check optimized localization table reads
+        timeout-minutes: 5
+        run: swift test --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip-build --filter LocalizationTests.builtInLanguagesSkipTables
       - name: Run Intel Release tests before tagging
-        run: |
-          swift build -c release --build-tests -Xswiftc -enable-testing
-          bash scripts/ci_swift_test.sh -c release --no-parallel --skip SnapshotTests --skip-build
+        timeout-minutes: 15
+        run: bash scripts/ci_swift_test.sh --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip SnapshotTests --skip-build
 
   ci:
     needs: [changes, nas-safety, linux-core, website, windows-core, windows-rust-test, windows-installer, macos-test, macos-release]
