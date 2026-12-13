@@ -416,6 +416,12 @@ jobs:
         with:
           path: .build
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
+      - name: Match the release test locale
+        run: |
+          defaults write -g AppleLocale zh_CN
+          defaults write -g AppleMetricUnits -bool true
+          defaults write -g AppleMeasurementUnits Centimeters
+          defaults write -g AppleTemperatureUnit Celsius
       - name: Build Intel Release tests outside the app cache
         timeout-minutes: 45
         run: swift build --scratch-path "$RUNNER_TEMP/release-tests" -c release --build-tests -Xswiftc -enable-testing
