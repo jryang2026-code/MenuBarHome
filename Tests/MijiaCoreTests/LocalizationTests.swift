@@ -288,10 +288,9 @@ struct LocalizationTests {
 
     @Test("Choosing Simplified Chinese or English never reads a translation table")
     func builtInLanguagesSkipTables() throws {
-        final class Reads: @unchecked Sendable { var count = 0 }
-        let reads = Reads()
+        let reads = L10n.TranslationTableReads()
         try Self.withTemporaryTables(["fr.json": Self.frenchTable]) { _ in
-            L10n.$onTranslationTablesRead.withValue({ reads.count += 1 }) {
+            L10n.$translationTableReads.withValue(reads) {
                 #expect(AppLanguagePreference.system.resolved(preferredLanguages: ["zh-Hans-CN", "fr"]) == .zhHans)
                 #expect(AppLanguagePreference.system.resolved(preferredLanguages: ["en-GB"]) == .en)
                 #expect(AppLanguagePreference(rawValue: "ZH-hans")?.resolved(preferredLanguages: ["fr"]) == .zhHans)

@@ -372,7 +372,7 @@ jobs:
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.macos_build == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: macos-26-intel
     # A cold optimized build can exceed 30 minutes (#404).
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -416,6 +416,10 @@ jobs:
         with:
           path: .build
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
+      - name: Run Intel Release tests before tagging
+        run: |
+          swift build -c release --build-tests -Xswiftc -enable-testing
+          bash scripts/ci_swift_test.sh -c release --no-parallel --skip SnapshotTests --skip-build
 
   ci:
     needs: [changes, nas-safety, linux-core, website, windows-core, windows-rust-test, windows-installer, macos-test, macos-release]

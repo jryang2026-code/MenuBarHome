@@ -301,8 +301,18 @@ public enum L10n {
     /// Pins the translation-table directory for a scope so parallel test suites never fight over one global path.
     @TaskLocal public static var overrideTranslationDirectory: URL?
 
-    /// Test seam: runs each time the tables are read from disk, so a test can prove a launch skips them.
-    @TaskLocal static var onTranslationTablesRead: (@Sendable () -> Void)?
+    final class TranslationTableReads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var total = 0
+
+        var count: Int { lock.withLock { total } }
+
+        fileprivate func record() {
+            lock.withLock { total += 1 }
+        }
+    }
+
+    @TaskLocal static var translationTableReads: TranslationTableReads?
 
     // MARK: Locked storage
 
@@ -521,7 +531,7 @@ public enum L10n {
     }
 
     private static func loadTranslationTables() -> [AppLanguage: TranslationTable] {
-        onTranslationTablesRead?()
+        translationTableReads?.record()
         guard let directory = translationDirectory() else { return [:] }
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory,
