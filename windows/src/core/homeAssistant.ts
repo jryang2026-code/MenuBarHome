@@ -500,16 +500,17 @@ function haNormalizedTranslationKey(raw: string): string {
 }
 
 /**
- * Strip a leading device name (e.g. `电热蚊香液 开关` -> `开关`) so the friendly name can be
- * used as the entity sub-label without matching a user's device name.
+ * Strip a leading device name (e.g. `电热蚊香液 开关` -> `开关`, `Countdown Plug` -> `""`)
+ * so entity labels can be inspected without matching a user-chosen device name.
  */
-function haStrippedSubLabel(raw: string, deviceName: string): string {
+function haStrippedSubLabel(raw: string, deviceNames: readonly string[]): string {
   const label = raw.trim();
   if (!label) return "";
-  const dev = deviceName.trim();
-  if (!dev) return label;
-  if (label.toLowerCase().startsWith(dev.toLowerCase())) {
-    return label.slice(dev.length).trim();
+  const lower = label.toLowerCase();
+  for (const dev of deviceNames) {
+    if (lower.startsWith(dev.toLowerCase())) {
+      return label.slice(dev.length).trim();
+    }
   }
   return label;
 }
@@ -556,12 +557,16 @@ function haIsGenericOnOrStatusSuffix(objectId: string): boolean {
 function haRankedPrimarySwitches(
   entities: readonly Row[],
   states: ReadonlyMap<string, HAState>,
-  deviceName: string,
+  deviceNames: readonly string[],
 ): Row[] {
-  const deviceNameLower = deviceName.trim().toLowerCase();
+  const normalizedDeviceNames = Array.from(
+    new Set(deviceNames.map((item) => item.trim()).filter(Boolean)),
+  ).sort((a, b) => b.length - a.length);
+  const deviceNameLowers = new Set(normalizedDeviceNames.map((item) => item.toLowerCase()));
   const ranked: Array<{
     entry: Row;
     tier: number;
+    hasOnP: boolean;
     siid: number;
     piid: number;
     index: number;
@@ -571,16 +576,19 @@ function haRankedPrimarySwitches(
     if (!entityId.startsWith("switch.")) return;
     if (entity.entity_category === "config" || entity.entity_category === "diagnostic") return;
     const state = states.get(entityId);
-    const deviceClass = text(state?.attributes.device_class).trim().toLowerCase();
+    if (!state) return;
+    const deviceClass = text(state.attributes.device_class).trim().toLowerCase();
     const isOutlet = deviceClass === "outlet";
     const objectId = haSwitchObjectId(entityId);
     const rawTranslationKey = haNormalizedLower(entity.translation_key);
     const normalizedTranslationKey = haNormalizedTranslationKey(rawTranslationKey);
-    const originalLabel = haNormalizedLower(entity.original_name);
-    const friendlyRaw = text(state?.attributes.friendly_name);
+    const originalRaw = text(entity.original_name);
+    const originalLabel = haNormalizedLower(originalRaw);
+    const strippedOriginal = haStrippedSubLabel(originalRaw, normalizedDeviceNames).toLowerCase();
+    const friendlyRaw = text(state.attributes.friendly_name);
     const friendlyLabel = haNormalizedLower(friendlyRaw);
-    const strippedFriendly = haStrippedSubLabel(friendlyRaw, deviceName).toLowerCase();
-    const auxLabels = [originalLabel, strippedFriendly].filter(Boolean);
+    const strippedFriendly = haStrippedSubLabel(friendlyRaw, normalizedDeviceNames).toLowerCase();
+    const auxLabels = [strippedOriginal, strippedFriendly].filter(Boolean);
     const auxByKey =
       haContainsUnderscoreBoundedToken(objectId, HA_EXCLUDED_SWITCH_TOKENS) ||
       haContainsUnderscoreBoundedToken(normalizedTranslationKey, HA_EXCLUDED_SWITCH_TOKENS);
@@ -588,7 +596,7 @@ function haRankedPrimarySwitches(
     if (!isOutlet && (auxByKey || auxByLabel)) return;
 
     const onP = haXiaomiHomeOnPParts(objectId) ?? haXiaomiHomeOnPParts(normalizedTranslationKey);
-    const allLabels = [originalLabel, friendlyLabel, strippedFriendly].filter(Boolean);
+    const allLabels = [originalLabel, strippedOriginal, friendlyLabel, strippedFriendly].filter(Boolean);
     const mainByTranslationKey = HA_MAIN_SWITCH_TRANSLATION_KEYS.has(rawTranslationKey);
     const mainByObjectId =
       objectId === "switch" ||
@@ -597,7 +605,7 @@ function haRankedPrimarySwitches(
       HA_MAIN_SWITCH_OBJECT_ID_SUFFIXES.some((suffix) => objectId.endsWith(suffix));
     const mainByLabel =
       auxLabels.some((label) => HA_MAIN_SWITCH_LABELS.has(label)) ||
-      (deviceNameLower.length > 0 && allLabels.includes(deviceNameLower));
+      allLabels.some((label) => deviceNameLowers.has(label));
     const explicitMain = mainByTranslationKey || mainByObjectId || mainByLabel;
     const generic = haIsGenericOnOrStatusSuffix(objectId);
     let tier: number;
@@ -610,6 +618,7 @@ function haRankedPrimarySwitches(
     ranked.push({
       entry: entity,
       tier,
+      hasOnP: onP !== null,
       siid: onP?.siid ?? Number.MAX_SAFE_INTEGER,
       piid: onP?.piid ?? Number.MAX_SAFE_INTEGER,
       index,
@@ -617,7 +626,7 @@ function haRankedPrimarySwitches(
   });
   ranked.sort((lhs, rhs) => {
     if (lhs.tier !== rhs.tier) return lhs.tier - rhs.tier;
-    if (lhs.tier === 2 || lhs.tier === 3) {
+    if (lhs.hasOnP && rhs.hasOnP) {
       if (lhs.siid !== rhs.siid) return lhs.siid - rhs.siid;
       if (lhs.piid !== rhs.piid) return lhs.piid - rhs.piid;
     }
@@ -626,10 +635,13 @@ function haRankedPrimarySwitches(
   return ranked.map((item) => item.entry);
 }
 
-function haChildLockSwitchEntity(entities: readonly Row[]): Row | undefined {
+function haChildLockSwitchEntity(
+  entities: readonly Row[],
+  states: ReadonlyMap<string, HAState>,
+): Row | undefined {
   return entities.find((entity) => {
     const entityId = text(entity.entity_id);
-    if (!entityId.startsWith("switch.")) return false;
+    if (!entityId.startsWith("switch.") || !states.has(entityId)) return false;
     const objectId = haSwitchObjectId(entityId);
     if (haContainsUnderscoreBoundedToken(objectId, HA_CHILD_LOCK_SWITCH_TOKENS)) return true;
     const normalizedTranslationKey = haNormalizedTranslationKey(
@@ -646,7 +658,11 @@ function buildKind(
   deviceName: string,
   claimed: Set<string>,
   allowBinaryFallback = false,
-  deviceMeta?: { readonly manufacturer?: string; readonly identifiers?: unknown },
+  deviceMeta?: {
+    readonly manufacturer?: string;
+    readonly identifiers?: unknown;
+    readonly rawNames?: readonly string[];
+  },
 ): { kind: DeviceKind; online: boolean } | null {
   const find = (
     domain: string,
@@ -746,7 +762,10 @@ function buildKind(
         text(entry.entity_id),
       ),
   );
-  const primarySwitches = haRankedPrimarySwitches(entities, states, deviceName);
+  const primarySwitches = haRankedPrimarySwitches(entities, states, [
+    deviceName,
+    ...(deviceMeta?.rawNames ?? []),
+  ]);
   const outletSwitch = primarySwitches.find(
     (entry) =>
       text(states.get(text(entry.entity_id))?.attributes.device_class).trim().toLowerCase() ===
@@ -965,17 +984,18 @@ function buildKind(
     };
   } else if (
     !entities.some((entry) => text(entry.entity_id).startsWith("media_player.")) &&
+    primarySwitches.length > 0 &&
     (model.includes("plug") ||
       entities.some((entry) => text(entry.entity_id).startsWith("switch.cuco")) ||
-      (primarySwitches.length > 0 &&
-        (outletSwitch !== undefined || (!hasTemperatureSensor && !hasHumiditySensor))))
+      outletSwitch !== undefined ||
+      (!hasTemperatureSensor && !hasHumiditySensor))
   ) {
     const switchEntry = primarySwitches[0];
     const switchState = switchEntry ? states.get(text(switchEntry.entity_id)) : undefined;
     if (!switchState) return null;
     state = switchState;
     claimed.add(state.entityId);
-    const lockEntry = haChildLockSwitchEntity(entities);
+    const lockEntry = haChildLockSwitchEntity(entities, states);
     const lockState = lockEntry ? states.get(text(lockEntry.entity_id)) : undefined;
     if (lockEntry) claimed.add(text(lockEntry.entity_id));
     kind = {
@@ -1145,11 +1165,19 @@ function synthesizeHAOwnerCards(
   states: Map<string, HAState>,
   areaNameById: ReadonlyMap<string, string>,
   allowBinaryFallback = false,
-  deviceMeta?: { readonly manufacturer?: string; readonly identifiers?: unknown },
+  deviceMeta?: {
+    readonly manufacturer?: string;
+    readonly identifiers?: unknown;
+    readonly rawNames?: readonly string[];
+  },
 ): PendingHACard[] {
   const out: PendingHACard[] = [];
   const { roomId, roomName } = resolveHARoom(areaId, areaNameById);
   const cleanName = cleanHADeviceName(rawName, roomName);
+  const mergedMeta = {
+    ...deviceMeta,
+    rawNames: [rawName, cleanName, ...(deviceMeta?.rawNames ?? [])],
+  };
   const pushSingle = (cardId: string, cardName: string, cardEntities: Row[]) => {
     const claimed = new Set<string>();
     const built = buildKind(
@@ -1159,7 +1187,7 @@ function synthesizeHAOwnerCards(
       cardName,
       claimed,
       allowBinaryFallback,
-      deviceMeta,
+      mergedMeta,
     );
     if (!built) return;
     out.push({
@@ -1335,7 +1363,11 @@ export class HomeAssistantSynthesizer {
         states,
         areaNameById,
         false,
-        { manufacturer: text(device.manufacturer), identifiers: device.identifiers },
+        {
+          manufacturer: text(device.manufacturer),
+          identifiers: device.identifiers,
+          rawNames: [text(device.name_by_user), text(device.name)].filter(Boolean),
+        },
       );
       for (const item of cards) pending.push(item);
     }
@@ -1761,7 +1793,11 @@ export class HAHomeSnapshot {
         this.states,
         this.areaNameById,
         false,
-        { manufacturer: text(device.manufacturer), identifiers: device.identifiers },
+        {
+          manufacturer: text(device.manufacturer),
+          identifiers: device.identifiers,
+          rawNames: [text(device.name_by_user), text(device.name)].filter(Boolean),
+        },
       );
     }
     if (ownerKey.startsWith("ent:")) {

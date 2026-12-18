@@ -911,6 +911,92 @@ describe("Xiaomi plug primary switch mapping (#705)", () => {
       assert.equal(plug.isChildLocked, true);
     }
   });
+
+  it("strips the device name from original_name and room-prefixed labels before excluding switches", () => {
+    const englishHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "countdown-plug", name: "Countdown Plug", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.bedroom_relay", device_id: "countdown-plug", original_name: "Countdown Plug" },
+      ],
+      states: [
+        { entity_id: "switch.bedroom_relay", state: "on", attributes: { friendly_name: "Countdown Plug" } },
+      ],
+    });
+    const { plug: englishPlug } = plugOf(englishHome, "countdown-plug");
+    assert.equal(englishPlug.switchEntityId, "switch.bedroom_relay");
+    assert.equal(englishPlug.isOn, true);
+
+    const roomPrefixedHome = HomeAssistantSynthesizer.synthesize({
+      areas: [{ area_id: "bedroom", name: "卧室" }],
+      devices: [{ id: "room-plug", area_id: "bedroom", name: "卧室 倒计时插座", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.room_relay", device_id: "room-plug", original_name: "卧室 倒计时插座 开关" },
+      ],
+      states: [
+        { entity_id: "switch.room_relay", state: "on", attributes: { friendly_name: "卧室 倒计时插座 开关" } },
+      ],
+    });
+    const { plug: roomPlug } = plugOf(roomPrefixedHome, "room-plug");
+    assert.equal(roomPlug.switchEntityId, "switch.room_relay");
+  });
+
+  it("preserves sensor fallback when a plug switch is disabled and skips stateless switches", () => {
+    const fallbackHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "plug-temp", name: "书房插座", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_switch", device_id: "plug-temp", disabled_by: "user" },
+        { entity_id: "sensor.cuco_v3_abcd_temperature", device_id: "plug-temp" },
+      ],
+      states: [
+        { entity_id: "sensor.cuco_v3_abcd_temperature", state: "29.5", attributes: { device_class: "temperature" } },
+      ],
+    });
+    const sensorDevice = fallbackHome.devices.find((item) => item.id === "plug-temp");
+    assert.ok(sensorDevice, "sensor fallback device synthesized");
+    assert.equal(sensorDevice.kind.kind, "sensor");
+    if (sensorDevice.kind.kind === "sensor") {
+      assert.equal(sensorDevice.kind.temperature, 29.5);
+    }
+
+    const statelessHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "plug-live", name: "书房插座", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_switch", device_id: "plug-live" },
+        { entity_id: "switch.cuco_v3_abcd_main", device_id: "plug-live" },
+        { entity_id: "switch.cuco_v3_abcd_child_lock", device_id: "plug-live" },
+        { entity_id: "switch.cuco_v3_abcd_physical_control_locked", device_id: "plug-live" },
+      ],
+      states: [
+        { entity_id: "switch.cuco_v3_abcd_main", state: "on", attributes: {} },
+        { entity_id: "switch.cuco_v3_abcd_physical_control_locked", state: "on", attributes: {} },
+      ],
+    });
+    const { plug: livePlug } = plugOf(statelessHome, "plug-live");
+    assert.equal(livePlug.switchEntityId, "switch.cuco_v3_abcd_main");
+    assert.equal(livePlug.childLockEntityId, "switch.cuco_v3_abcd_physical_control_locked");
+    assert.equal(livePlug.isChildLocked, true);
+  });
+
+  it("tie-breaks tier-1 on_p_<siid>_<piid> switches by lowest siid", () => {
+    const home = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "cuco-tie", name: "电热蚊香液", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_on_p_8_1", device_id: "cuco-tie", original_name: "开关" },
+        { entity_id: "switch.cuco_v3_abcd_on_p_2_1", device_id: "cuco-tie", original_name: "开关" },
+      ],
+      states: [
+        { entity_id: "switch.cuco_v3_abcd_on_p_8_1", state: "off", attributes: {} },
+        { entity_id: "switch.cuco_v3_abcd_on_p_2_1", state: "on", attributes: {} },
+      ],
+    });
+    const { plug } = plugOf(home, "cuco-tie");
+    assert.equal(plug.switchEntityId, "switch.cuco_v3_abcd_on_p_2_1");
+    assert.equal(plug.isOn, true);
+  });
 });
 
 describe("HA service mapping, subpath identity, and cache round-trip", () => {

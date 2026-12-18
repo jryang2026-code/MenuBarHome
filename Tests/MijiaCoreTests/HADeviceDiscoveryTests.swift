@@ -504,4 +504,115 @@ struct HADeviceDiscoveryTests {
             #expect(plug.isChildLocked)
         }
     }
+
+    @Test("Device-name protection applies to original_name and room-prefixed names (#705)")
+    func deviceNameProtectionOnOriginalName() throws {
+        let englishHome = DeviceSynthesizer.synthesize(
+            areas: [],
+            devices: [HADeviceEntry(id: "countdown-plug", name: "Countdown Plug", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(
+                    entity_id: "switch.bedroom_relay",
+                    device_id: "countdown-plug",
+                    original_name: "Countdown Plug"
+                ),
+            ],
+            states: [
+                "switch.bedroom_relay": HAEntityState(
+                    entityId: "switch.bedroom_relay",
+                    state: "on",
+                    attributes: ["friendly_name": .string("Countdown Plug")]
+                ),
+            ]
+        )
+        let englishPlug = try #require(Self.plugSpec(englishHome))
+        #expect(englishPlug.switchEntityId == "switch.bedroom_relay")
+        #expect(englishPlug.isOn)
+
+        let roomPrefixedHome = DeviceSynthesizer.synthesize(
+            areas: [HAAreaEntry(area_id: "bedroom", name: "卧室")],
+            devices: [HADeviceEntry(id: "room-plug", area_id: "bedroom", name: "卧室 倒计时插座", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(
+                    entity_id: "switch.room_relay",
+                    device_id: "room-plug",
+                    original_name: "卧室 倒计时插座 开关"
+                ),
+            ],
+            states: [
+                "switch.room_relay": HAEntityState(
+                    entityId: "switch.room_relay",
+                    state: "on",
+                    attributes: ["friendly_name": .string("卧室 倒计时插座 开关")]
+                ),
+            ]
+        )
+        let roomPlug = try #require(Self.plugSpec(roomPrefixedHome))
+        #expect(roomPlug.switchEntityId == "switch.room_relay")
+    }
+
+    @Test("Plug with disabled switch falls back to active temperature sensor and ignores stateless switches (#705)")
+    func plugSensorFallbackAndStatelessSwitchGuard() throws {
+        let fallbackHome = DeviceSynthesizer.synthesize(
+            areas: [],
+            devices: [HADeviceEntry(id: "plug-temp", name: "书房插座", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_switch", device_id: "plug-temp", disabled_by: "user"),
+                HAEntityEntry(entity_id: "sensor.cuco_v3_abcd_temperature", device_id: "plug-temp"),
+            ],
+            states: [
+                "sensor.cuco_v3_abcd_temperature": HAEntityState(
+                    entityId: "sensor.cuco_v3_abcd_temperature",
+                    state: "29.5",
+                    attributes: ["device_class": .string("temperature")]
+                ),
+            ]
+        )
+        let sensorDevice = try #require(fallbackHome.devices.first)
+        guard case .sensor(let sensor) = sensorDevice.kind else {
+            Issue.record("Expected sensor fallback, got \(sensorDevice.kind)")
+            return
+        }
+        #expect(sensor.temperature == 29.5)
+
+        let statelessHome = DeviceSynthesizer.synthesize(
+            areas: [],
+            devices: [HADeviceEntry(id: "plug-live", name: "书房插座", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_switch", device_id: "plug-live"),
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_main", device_id: "plug-live"),
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_child_lock", device_id: "plug-live"),
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_physical_control_locked", device_id: "plug-live"),
+            ],
+            states: [
+                "switch.cuco_v3_abcd_main": HAEntityState(entityId: "switch.cuco_v3_abcd_main", state: "on"),
+                "switch.cuco_v3_abcd_physical_control_locked": HAEntityState(
+                    entityId: "switch.cuco_v3_abcd_physical_control_locked", state: "on"
+                ),
+            ]
+        )
+        let livePlug = try #require(Self.plugSpec(statelessHome))
+        #expect(livePlug.switchEntityId == "switch.cuco_v3_abcd_main")
+        #expect(livePlug.childLockEntityId == "switch.cuco_v3_abcd_physical_control_locked")
+        #expect(livePlug.isChildLocked)
+    }
+
+    @Test("Tier-1 on_p_<siid>_<piid> ties still pick the lowest siid (#705)")
+    func tierOneOnPTieBreaksBySiid() throws {
+        let home = DeviceSynthesizer.synthesize(
+            areas: [],
+            devices: [HADeviceEntry(id: "cuco-tie", name: "电热蚊香液", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_on_p_8_1", device_id: "cuco-tie", original_name: "开关"),
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_on_p_2_1", device_id: "cuco-tie", original_name: "开关"),
+            ],
+            states: [
+                "switch.cuco_v3_abcd_on_p_8_1": HAEntityState(entityId: "switch.cuco_v3_abcd_on_p_8_1", state: "off"),
+                "switch.cuco_v3_abcd_on_p_2_1": HAEntityState(entityId: "switch.cuco_v3_abcd_on_p_2_1", state: "on"),
+            ]
+        )
+        let plug = try #require(Self.plugSpec(home))
+        #expect(plug.switchEntityId == "switch.cuco_v3_abcd_on_p_2_1")
+        #expect(plug.isOn)
+    }
 }

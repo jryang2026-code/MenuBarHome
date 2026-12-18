@@ -423,8 +423,9 @@ public enum DeviceSynthesizer {
             let cleanName = cleanDeviceName(rawDeviceName, roomName: roomName, model: model)
 
             var claimed: Set<String> = []
+            let deviceNames = [dev.name_by_user, dev.name, cleanName].compactMap { $0 }
             let builtDevice = buildSmartDevice(
-                deviceId: dev.id, name: cleanName, roomId: roomId, roomName: roomName, model: model,
+                deviceId: dev.id, name: cleanName, deviceNames: deviceNames, roomId: roomId, roomName: roomName, model: model,
                 manufacturer: dev.manufacturer, identifiers: dev.identifiers,
                 entities: devEntities, states: states, claimed: &claimed
             )
@@ -493,7 +494,7 @@ public enum DeviceSynthesizer {
             var claimed: Set<String> = []
             if let built = applyingSafetyObservations(
                 buildSmartDevice(
-                    deviceId: eid, name: orphanName, roomId: orphanRoomId, roomName: roomName,
+                    deviceId: eid, name: orphanName, deviceNames: [name, orphanName], roomId: orphanRoomId, roomName: roomName,
                     model: "", entities: orphanEntities, states: states, claimed: &claimed
                 ),
                 deviceId: eid, name: orphanName, roomId: orphanRoomId, roomName: roomName,
@@ -913,6 +914,7 @@ public enum DeviceSynthesizer {
     private static func buildSmartDevice(
         deviceId: String,
         name: String,
+        deviceNames: [String]? = nil,
         roomId: String,
         roomName: String,
         model: String,
@@ -1214,7 +1216,7 @@ public enum DeviceSynthesizer {
         }
 
         let primarySwitches = Self.haRankedPrimarySwitches(
-            entities: entities, states: states, deviceName: name
+            entities: entities, states: states, deviceNames: deviceNames ?? [name]
         )
         let outletSwitch = primarySwitches.first {
             (states[$0.entity_id]?.attributes["device_class"]?.stringValue ?? "")
@@ -1231,9 +1233,10 @@ public enum DeviceSynthesizer {
                 kind: .sensor(SensorSpec(battery: batSt.flatMap { Double($0.state).flatMap(Self.roundedInt) }, statusText: Self.haLockStatusText(lockSt)))
             )
         }
-        if model.contains("plug") || eids.contains(where: { $0.hasPrefix("switch.cuco") })
-            || (!primarySwitches.isEmpty && (outletSwitch != nil || (tempId == nil && humId == nil))
-                && !eids.contains(where: { $0.hasPrefix("media_player.") })) {
+        if !primarySwitches.isEmpty
+            && !eids.contains(where: { $0.hasPrefix("media_player.") })
+            && (model.contains("plug") || eids.contains(where: { $0.hasPrefix("switch.cuco") })
+                || outletSwitch != nil || (tempId == nil && humId == nil)) {
             guard let swId = primarySwitches.first?.entity_id,
                   let st = states[swId] else { return nil }
             let powerId = sensorId(deviceClass: "power", fallbackTokens: [], strictDeviceClass: true) ?? eids.first {
@@ -1249,7 +1252,7 @@ public enum DeviceSynthesizer {
                 if ["power", "power_factor", "apparent_power", "reactive_power"].contains(dc) { return false }
                 return $0.contains("power_consumption") || $0.contains("energy")
             }
-            let lockId = Self.haChildLockSwitchEntityId(entities: entities)
+            let lockId = Self.haChildLockSwitchEntityId(entities: entities, states: states)
             for id in [swId, powerId, energyId, lockId].compactMap({ $0 }) { claimed.insert(id) }
             return makeDevice(isOnline: st.isAvailable, kind: .plug(PlugSpec(
                 switchEntityId: swId,
@@ -1605,15 +1608,15 @@ public enum DeviceSynthesizer {
         raw.replacingOccurrences(of: ".", with: "_").replacingOccurrences(of: "-", with: "_")
     }
 
-    /// Strip a leading device name (e.g. `电热蚊香液 开关` → `开关`) so the friendly name can be
-    /// used as the entity sub-label without matching a user's device name.
-    private static func haStrippedSubLabel(_ raw: String, deviceName: String) -> String {
+    /// Strip a leading device name (e.g. `电热蚊香液 开关` → `开关`, `Countdown Plug` → `""`)
+    /// so entity labels can be inspected without matching a user-chosen device name.
+    private static func haStrippedSubLabel(_ raw: String, deviceNames: [String]) -> String {
         let label = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else { return "" }
-        let dev = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !dev.isEmpty else { return label }
-        if let range = label.range(of: dev, options: [.caseInsensitive, .anchored]) {
-            return String(label[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        for dev in deviceNames {
+            if let range = label.range(of: dev, options: [.caseInsensitive, .anchored]) {
+                return String(label[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
         return label
     }
@@ -1654,36 +1657,42 @@ public enum DeviceSynthesizer {
     private static func haRankedPrimarySwitches(
         entities: [HAEntityEntry],
         states: [String: HAEntityState],
-        deviceName: String
+        deviceNames: [String]
     ) -> [HAEntityEntry] {
-        let deviceNameLower = deviceName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var ranked: [(entry: HAEntityEntry, tier: Int, siid: Int, piid: Int, index: Int)] = []
+        let normalizedDeviceNames = Array(Set(
+            deviceNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        )).sorted { $0.count > $1.count }
+        let deviceNameLowers = Set(normalizedDeviceNames.map { $0.lowercased() })
+        var ranked: [(entry: HAEntityEntry, tier: Int, hasOnP: Bool, siid: Int, piid: Int, index: Int)] = []
         for (index, entity) in entities.enumerated() {
             guard entity.entity_id.hasPrefix("switch."),
-                  entity.entity_category != "config", entity.entity_category != "diagnostic" else { continue }
-            let deviceClass = (states[entity.entity_id]?.attributes["device_class"]?.stringValue ?? "")
+                  entity.entity_category != "config", entity.entity_category != "diagnostic",
+                  let entityState = states[entity.entity_id] else { continue }
+            let deviceClass = (entityState.attributes["device_class"]?.stringValue ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let isOutlet = deviceClass == "outlet"
             let objectId = haObjectId(entity.entity_id)
             let rawTranslationKey = haNormalizedLower(entity.translation_key)
             let normalizedTranslationKey = haNormalizedTranslationKey(rawTranslationKey)
-            let originalLabel = haNormalizedLower(entity.original_name)
-            let friendlyRaw = states[entity.entity_id]?.attributes["friendly_name"]?.stringValue ?? ""
+            let originalRaw = entity.original_name ?? ""
+            let originalLabel = haNormalizedLower(originalRaw)
+            let strippedOriginal = haStrippedSubLabel(originalRaw, deviceNames: normalizedDeviceNames).lowercased()
+            let friendlyRaw = entityState.attributes["friendly_name"]?.stringValue ?? ""
             let friendlyLabel = haNormalizedLower(friendlyRaw)
-            let strippedFriendly = haStrippedSubLabel(friendlyRaw, deviceName: deviceName).lowercased()
-            let auxLabels = [originalLabel, strippedFriendly].filter { !$0.isEmpty }
+            let strippedFriendly = haStrippedSubLabel(friendlyRaw, deviceNames: normalizedDeviceNames).lowercased()
+            let auxLabels = [strippedOriginal, strippedFriendly].filter { !$0.isEmpty }
             let auxByKey = containsUnderscoreBoundedToken(objectId[...], anyOf: excludedSwitchTokens)
                 || containsUnderscoreBoundedToken(normalizedTranslationKey[...], anyOf: excludedSwitchTokens)
             let auxByLabel = auxLabels.contains(where: haLabelHasAuxiliaryMarker)
             if !isOutlet && (auxByKey || auxByLabel) { continue }
 
             let onP = haXiaomiHomeOnPParts(objectId) ?? haXiaomiHomeOnPParts(normalizedTranslationKey)
-            let allLabels = [originalLabel, friendlyLabel, strippedFriendly].filter { !$0.isEmpty }
+            let allLabels = [originalLabel, strippedOriginal, friendlyLabel, strippedFriendly].filter { !$0.isEmpty }
             let mainByTranslationKey = mainSwitchTranslationKeys.contains(rawTranslationKey)
             let mainByObjectId = objectId == "switch" || objectId == "outlet" || objectId == "power"
                 || mainSwitchObjectIdSuffixes.contains { objectId.hasSuffix($0) }
             let mainByLabel = auxLabels.contains { mainSwitchLabels.contains($0) }
-                || (!deviceNameLower.isEmpty && allLabels.contains { $0 == deviceNameLower })
+                || allLabels.contains { deviceNameLowers.contains($0) }
             let explicitMain = mainByTranslationKey || mainByObjectId || mainByLabel
             let generic = haIsGenericOnOrStatusSuffix(objectId)
             let tier: Int
@@ -1700,11 +1709,11 @@ public enum DeviceSynthesizer {
             } else {
                 tier = 6
             }
-            ranked.append((entity, tier, onP?.siid ?? Int.max, onP?.piid ?? Int.max, index))
+            ranked.append((entity, tier, onP != nil, onP?.siid ?? Int.max, onP?.piid ?? Int.max, index))
         }
         return ranked.sorted { lhs, rhs in
             if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
-            if lhs.tier == 2 || lhs.tier == 3 {
+            if lhs.hasOnP && rhs.hasOnP {
                 if lhs.siid != rhs.siid { return lhs.siid < rhs.siid }
                 if lhs.piid != rhs.piid { return lhs.piid < rhs.piid }
             }
@@ -1712,9 +1721,13 @@ public enum DeviceSynthesizer {
         }.map { $0.entry }
     }
 
-    private static func haChildLockSwitchEntityId(entities: [HAEntityEntry]) -> String? {
+    private static func haChildLockSwitchEntityId(
+        entities: [HAEntityEntry],
+        states: [String: HAEntityState]
+    ) -> String? {
         entities.first { entity in
-            guard entity.entity_id.hasPrefix("switch.") else { return false }
+            guard entity.entity_id.hasPrefix("switch."),
+                  states[entity.entity_id] != nil else { return false }
             let objectId = haObjectId(entity.entity_id)
             if containsUnderscoreBoundedToken(objectId[...], anyOf: childLockSwitchTokens) { return true }
             let normalizedTranslationKey = haNormalizedTranslationKey(haNormalizedLower(entity.translation_key))
