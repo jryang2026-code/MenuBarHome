@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { Window } from "happy-dom";
 import { setLanguage } from "../src/core/i18n.js";
-import { MI_ACCOUNTS_INDEX_STORAGE_KEY, makeMiAccount, type MergedMiAccountsSnapshot } from "../src/core/miAccountsStore.js";
+import { MI_ACCOUNTS_INDEX_STORAGE_KEY, makeMiAccount, markAccountSessionRejected, type MergedMiAccountsSnapshot } from "../src/core/miAccountsStore.js";
 import { defaultSafetyStorage, saveSensorAlertPolicy } from "../src/core/safetyAndHealth.js";
 import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
@@ -648,6 +648,68 @@ describe("WP5b-1 · per-login expiry and dual-source partial failures", () => {
     assert.equal(text(".cc-footer-label"), "米家登录已过期 · 重新扫码");
     click("#btn-connection-status");
     assert.equal(badge("mi"), "reauth");
+  });
+
+  it("degrades on a command-parked account rejection before the next refresh catches up (#697)", () => {
+    const host = startDemo();
+    host.settings.connectionMode = "xiaomiCloud";
+    const primary = makeMiAccount(miSession("90001234"));
+    const secondary = makeMiAccount(miSession("90005678"));
+    host.settings.miSession = primary.session;
+    host.multiAccountState = {
+      accounts: [primary, secondary],
+      merged: {
+        accountTokenStatuses: {
+          [primary.id]: { kind: "valid" },
+          [secondary.id]: { kind: "valid" },
+        },
+        accountStatuses: { [primary.id]: { kind: "connected" }, [secondary.id]: { kind: "connected" } },
+      } as unknown as MergedMiAccountsSnapshot,
+      children: {},
+    };
+    host.render();
+    assert.equal(text(".cc-footer-label"), "设备同步正常");
+
+    // A command 401 parked the primary login between refreshes; the merged snapshot above is stale.
+    markAccountSessionRejected(primary.session, true);
+    host.render();
+    const status = resolveConnectionStatus(host);
+    assert.equal(status.tone, "degraded", "the footer must read the persisted rejection, not the stale snapshot");
+    assert.equal(text(".cc-footer-label"), "部分米家账号异常 · 部分设备暂无数据");
+    assert.equal(status.action?.kind, "retry");
+    assert.ok(el(".cc-status-dot").classList.contains("is-degraded"));
+    click("#btn-connection-status");
+    assert.equal(badge("mi"), "degraded");
+  });
+
+  it("folds a command-parked rejection into the HTTP 426 full-reauth verdict like Settings does (#697)", () => {
+    const host = startDemo();
+    host.settings.connectionMode = "xiaomiCloud";
+    const primary = makeMiAccount(miSession("90001234"));
+    const secondary = makeMiAccount(miSession("90005678"));
+    host.settings.miSession = primary.session;
+    host.multiAccountState = {
+      accounts: [primary, secondary],
+      merged: {
+        accountTokenStatuses: {
+          [primary.id]: { kind: "valid" },
+          [secondary.id]: { kind: "valid" },
+        },
+        accountStatuses: {
+          [primary.id]: { kind: "connected" },
+          [secondary.id]: { kind: "disconnected", reason: "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录" },
+        },
+      } as unknown as MergedMiAccountsSnapshot,
+      children: {},
+    };
+    // One account is parked by a 401 command, the other just got HTTP 426 on its poll: both
+    // logins now need a re-scan, so the footer must not stop at the partial-426 warning.
+    markAccountSessionRejected(primary.session, true);
+    host.render();
+    const status = resolveConnectionStatus(host);
+    assert.equal(status.tone, "offline");
+    assert.equal(status.action?.kind, "qr");
+    assert.equal(text(".cc-footer-label"), "米家云拒绝了当前登录 (HTTP 426)，请重新扫码登录");
   });
 
   it("reports a partial dual-source outage as degraded with the failing side's recovery", () => {

@@ -1,10 +1,9 @@
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
 import { isUnrecognizedHaBaseUrl } from "../core/haTransportGate.js";
 import type { LanguagePreference } from "../core/i18n.js";
-import { hasSecondaryMiAccountsInIndex, makeMiAccount } from "../core/miAccountsStore.js";
+import { getAccountTokenStatus, hasSecondaryMiAccountsInIndex, makeMiAccount } from "../core/miAccountsStore.js";
 import type { ConnectionStatus } from "../core/models.js";
 import { isCloudLoginRefused426Reason } from "../core/miCloudClient.js";
-import { miSessionExpiryState } from "../core/miCloud/session.js";
 import { tr3 } from "../core/safetyAndHealth.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { SF_ICONS } from "./appConstants.js";
@@ -92,8 +91,13 @@ function miExpirySummary(host: MenuMijiaWindowsApp): MiExpirySummary {
   const tokenStatuses = host.multiAccountState?.merged?.accountTokenStatuses ?? {};
   let expired = 0;
   for (const entry of entries) {
-    const rejected = entry.id !== "" && tokenStatuses[entry.id]?.kind === "expired";
-    if (rejected || miSessionExpiryState(entry.session).kind === "expired") expired += 1;
+    // The verdict must be the one Settings shows (`getAccountTokenStatus`): a command can park a
+    // per-account rejection (`markAccountSessionRejected`) between refreshes, and the cookie clock
+    // may also have moved on, so the last refresh's merged snapshot alone lags (#697).
+    const rejected =
+      (entry.id !== "" && tokenStatuses[entry.id]?.kind === "expired") ||
+      getAccountTokenStatus(entry.session).kind === "expired";
+    if (rejected) expired += 1;
   }
   // `miSessionExpired` is either the one live session's own rejection or, after a multi-account refresh, that
   // every configured account expired; both mean no usable Xiaomi login remains.
@@ -145,7 +149,7 @@ function miLoginRefused426Summary(host: MenuMijiaWindowsApp): MiLoginRefused426S
       refused += 1;
     } else if (
       tokenStatuses[acc.id]?.kind === "expired" ||
-      miSessionExpiryState(acc.session).kind === "expired"
+      getAccountTokenStatus(acc.session).kind === "expired"
     ) {
       expired += 1;
     }

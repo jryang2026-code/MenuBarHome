@@ -42,6 +42,7 @@ import {
 } from "../src/core/pollingPolicy.js";
 import { clearHostSessionAndDualSourceState } from "../src/ui/appLifecycle.js";
 import { homeProviderFor } from "../src/ui/commandDispatch.js";
+import { resolveConnectionStatus } from "../src/ui/connectionStatus.js";
 import {
   LIGHT_SPEC_RAW,
   TEST_MI_SSECURITY as SECURITY,
@@ -590,6 +591,175 @@ describe("B6: MiAccountsStore coexistence, <accountId>/ namespacing, shared did 
       [rejected.session.serviceToken, live.session.serviceToken, live.session.serviceToken],
       "a parked account is skipped instead of sending the dead credential again",
     );
+  });
+
+  /** Footer probes for the #697 tests: the panel mounts one connection trigger with one dot and label. */
+  const footerLabel = (app: MenuMijiaWindowsApp): string =>
+    app.root.querySelector(".cc-footer-label")?.textContent?.trim() ?? "";
+  const footerDotClass = (app: MenuMijiaWindowsApp): string =>
+    app.root.querySelector(".cc-status-dot")?.className ?? "";
+  const footerAction = (app: MenuMijiaWindowsApp): string =>
+    app.root.querySelector("#btn-connection-action")?.textContent?.trim() ?? "";
+  const sourceBadge = (app: MenuMijiaWindowsApp, id: "mi" | "ha"): string =>
+    app.root.querySelector(`[data-connection-source='${id}'] [data-connection-badge]`)?.getAttribute("data-connection-badge") ?? "";
+
+  function makeTwoHealthyAccountsTransport() {
+    const acc1 = makeMiAccount(SESSION_CN_PRIMARY);
+    const acc2 = makeMiAccount(SESSION_SG_SECONDARY);
+    let expireAcc1OnSetProps = false;
+    let expireAcc2OnSetProps = false;
+    let deviceListRequests = 0;
+    const transport: HttpTransport = async (req: HttpRequest): Promise<HttpResponse> => {
+      if (req.url.includes("miot-spec.org")) {
+        return { status: 200, headers: {}, body: JSON.stringify(LIGHT_SPEC_RAW) };
+      }
+      const { userId, path } = cookieHeaderAccount(req);
+      const payload = req.body ? decryptMiPayload(req.body) : {};
+      if (path === "v2/homeroom/gethome_merged" || path === "v2/homeroom/gethome") {
+        return okMi({
+          homelist: [
+            {
+              id: userId === SESSION_CN_PRIMARY.userId ? "home-cn-1" : "home-sg-1",
+              name: "我的家",
+              roomlist: [
+                {
+                  id: "room-living",
+                  name: "客厅",
+                  dids: userId === SESSION_CN_PRIMARY.userId ? ["did-cn-only"] : ["did-sg-only"],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (path === "v2/home/device_list_page" || path === "home/device_list") {
+        deviceListRequests += 1;
+        if (userId === SESSION_CN_PRIMARY.userId) {
+          return okMi({ list: [{ did: "did-cn-only", name: "国区台灯", model: LIGHT_MODEL, isOnline: true }] });
+        }
+        return okMi({ list: [{ did: "did-sg-only", name: "新加坡落地灯", model: LIGHT_MODEL, isOnline: true }] });
+      }
+      if (path === "miotspec/prop/get") {
+        const params = (payload["params"] as Array<{ did: string; siid: number; piid: number }>) ?? [];
+        return okMi(params.map((p) => ({ did: p.did, siid: p.siid, piid: p.piid, code: 0, value: p.piid === 1 ? true : 80 })));
+      }
+      if (path === "miotspec/prop/set") {
+        if (
+          (userId === SESSION_CN_PRIMARY.userId && expireAcc1OnSetProps) ||
+          (userId === SESSION_SG_SECONDARY.userId && expireAcc2OnSetProps)
+        ) {
+          return { status: 401, headers: {}, body: JSON.stringify({ code: 401, message: "invalid_token" }) };
+        }
+        const params = (payload["params"] as Array<{ did: string; siid: number; piid: number }>) ?? [];
+        return okMi(params.map((p) => ({ ...p, code: 0 })));
+      }
+      return okMi({});
+    };
+    return { acc1, acc2, transport, deviceList: () => deviceListRequests, expireAcc1: (v: boolean) => { expireAcc1OnSetProps = v; }, expireAcc2: (v: boolean) => { expireAcc2OnSetProps = v; } };
+  }
+
+  function mountMiCloudApp(transport: HttpTransport): MenuMijiaWindowsApp {
+    const specResolver = new MiotSpecResolver(transport, {
+      [LIGHT_MODEL]: parseMiotDeviceSpec(LIGHT_SPEC_RAW)!,
+    });
+    const app = new MenuMijiaWindowsApp(document.getElementById("app")!);
+    Object.assign(app, { transport, specResolver });
+    app.settings.connectionMode = "xiaomiCloud";
+    app.settings.hasCompletedOnboarding = true;
+    app.activeSheet = "none";
+    app.timerCredentialsReady = true;
+    return app;
+  }
+
+  it("degrades the footer right away when a command parks one account's rejection, without waiting for a refresh (#697)", async () => {
+    const mi = makeTwoHealthyAccountsTransport();
+    const app = mountMiCloudApp(mi.transport);
+    app.settings.miSession = SESSION_CN_PRIMARY;
+    setHostMiAccounts(app, [mi.acc1, mi.acc2]);
+
+    await refreshDevices(app, false);
+    assert.equal(app.devices.length, 2);
+    assert.equal(footerLabel(app), "设备同步正常");
+    assert.match(footerDotClass(app), /is-online/);
+    assert.equal(footerAction(app), "", "a healthy panel offers no recovery button");
+    const requestsAfterRefresh = mi.deviceList();
+
+    // The SG device's owner refuses the write; the multi-account provider parks that rejection.
+    mi.expireAcc2(true);
+    assert.equal(await app.applyCommand({ kind: "setLightPower", entityId: "miot:did-sg-only:2", isOn: false }), false);
+    assert.equal(mi.deviceList(), requestsAfterRefresh, "the footer must not wait for the next poll to catch up");
+    assert.equal(getAccountTokenStatus(mi.acc2).kind, "expired", "the command persisted the rejection");
+    assert.equal(getAccountTokenStatus(mi.acc1).kind, "valid", "the untouched sibling account stays valid");
+    assert.equal(app.miSessionExpired, false, "one healthy login keeps the platform alive");
+    assert.equal(footerLabel(app), "部分米家账号异常 · 部分设备暂无数据");
+    assert.match(footerDotClass(app), /is-degraded/);
+    assert.equal(footerAction(app), "重试连接");
+    assert.equal(resolveConnectionStatus(app).tone, "degraded");
+
+    // The last healthy owner refusing too is a full outage: re-scan, not a partial warning.
+    mi.expireAcc1(true);
+    assert.equal(await app.applyCommand({ kind: "setLightPower", entityId: "miot:did-cn-only:2", isOn: false }), false);
+    assert.equal(app.miSessionExpired, true, "only now are all enabled accounts expired");
+    assert.equal(mi.deviceList(), requestsAfterRefresh, "still no refresh has run");
+    assert.equal(footerLabel(app), "米家登录已过期 · 重新扫码");
+    assert.match(footerDotClass(app), /is-offline/);
+    assert.equal(footerAction(app), "重新扫码");
+
+    // A silent poll never re-validates a refused session, so the parked rejection survives it;
+    // the footer's retry runs a user-initiated refresh, which revalidates and heals both logins.
+    mi.expireAcc1(false);
+    mi.expireAcc2(false);
+    await refreshDevices(app, true);
+    assert.equal(getAccountTokenStatus(mi.acc1).kind, "expired", "a silent poll keeps a refused session parked");
+    assert.equal(footerLabel(app), "米家登录已过期 · 重新扫码");
+    await refreshDevices(app, false);
+    assert.equal(getAccountTokenStatus(mi.acc1).kind, "valid", "a user-initiated refresh revalidates and heals");
+    assert.equal(getAccountTokenStatus(mi.acc2).kind, "valid");
+    assert.equal(app.miSessionExpired, false);
+    assert.equal(footerLabel(app), "设备同步正常");
+    assert.match(footerDotClass(app), /is-online/);
+  });
+
+  it("degrades only the Xiaomi source in dual mode when a command parks one account's rejection (#697)", async () => {
+    const mi = makeTwoHealthyAccountsTransport();
+    const app = mountMiCloudApp(mi.transport);
+    app.settings.miSession = SESSION_CN_PRIMARY;
+    app.settings.haBaseURL = "https://ha.example.test:8123";
+    app.settings.haToken = "ha-tok";
+    setHostDualSourceEnabled(app, true, { persist: true });
+    setHostHAInvokeOverride(app, async <T>(cmd: string): Promise<T> => {
+      if (cmd === "ha_snapshot") {
+        return ({
+          areas: [{ area_id: "ha_living", name: "HA客厅" }],
+          devices: [{ id: "ha-dev-1", area_id: "ha_living", name: "HA客厅灯" }],
+          entities: [{ entity_id: "light.ha_living", device_id: "ha-dev-1" }],
+          states: [{ entity_id: "light.ha_living", state: "on", attributes: { friendly_name: "HA客厅灯" } }],
+        } as unknown) as T;
+      }
+      return (null as unknown) as T;
+    });
+    setHostMiAccounts(app, [mi.acc1, mi.acc2]);
+
+    await refreshDevices(app, false);
+    assert.ok(app.devices.some((d) => d.name === "HA客厅灯"), "the HA side of the dual merge is mounted");
+    assert.equal(footerLabel(app), "设备同步正常");
+    app.root.querySelector<HTMLButtonElement>("#btn-connection-status")!.click();
+    assert.equal(sourceBadge(app, "mi"), "online");
+    assert.equal(sourceBadge(app, "ha"), "online");
+    app.root.querySelector<HTMLButtonElement>("[data-close-connection-details]")!.click();
+    const requestsAfterRefresh = mi.deviceList();
+
+    mi.expireAcc2(true);
+    assert.equal(await app.applyCommand({ kind: "setLightPower", entityId: "miot:did-sg-only:2", isOn: false }), false);
+    assert.equal(mi.deviceList(), requestsAfterRefresh, "no refresh ran before the footer caught up");
+    assert.equal(getAccountTokenStatus(mi.acc2).kind, "expired");
+    assert.equal(app.miSessionExpired, false);
+    assert.equal(footerLabel(app), "部分米家账号异常 · 部分设备暂无数据");
+    assert.equal(resolveConnectionStatus(app).tone, "degraded");
+    // Per-source badges live in the keyboard-reachable detail card; open it to verify each side.
+    app.root.querySelector<HTMLButtonElement>("#btn-connection-status")!.click();
+    assert.equal(sourceBadge(app, "mi"), "degraded");
+    assert.equal(sourceBadge(app, "ha"), "online", "Home Assistant keeps serving devices");
   });
 });
 
