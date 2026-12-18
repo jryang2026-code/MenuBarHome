@@ -2,6 +2,13 @@
 
 ## 未发布
 
+## [1.5.4] - 2026-12-18
+
+### 修复
+
+- **Home Assistant 米家智能插座主开关映射**（[#706](https://github.com/jryang2026-code/MenuBarHome/pull/706)，修复 [#705](https://github.com/jryang2026-code/MenuBarHome/issues/705)）：修复双端接入 `cuco.plug.v3`（米家智能插座 3）等含多个附属开关的 Home Assistant 插座时，主电源错误映射到「快捷倒计时关闭」等附属开关的问题，并将附属开关归入「更多设置」、同步识别物理控制锁。
+- **Windows 多米家账号状态即时同步**（[#707](https://github.com/jryang2026-code/MenuBarHome/pull/707)，修复 [#697](https://github.com/jryang2026-code/MenuBarHome/issues/697)）：多小米账号下某个账号在执行控制时返回登录失效（401）后，面板页脚立即提示「部分米家账号异常」，不再等到下一次轮询才更新。
+
 ## [1.5.3] - 2026-12-13
 
 本版包含下方 1.5.2 的全部修复和性能优化。1.5.2 在 macOS 发布测试阶段中止，未公开发布，使用 1.5.1 的用户可直接升级到 1.5.3。
