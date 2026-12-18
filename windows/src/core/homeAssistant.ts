@@ -554,6 +554,28 @@ function haIsGenericOnOrStatusSuffix(objectId: string): boolean {
   );
 }
 
+function haSlugifyAscii(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+/**
+ * Strip a leading slugified device name (e.g. `countdown_plug` -> `""`,
+ * `countdown_plug_quick_countdown` -> `quick_countdown`) so device-name words in
+ * `entity_id` do not trigger auxiliary switch exclusion.
+ */
+function haStrippedObjectId(objectId: string, deviceNameSlugs: readonly string[]): string {
+  for (const slug of deviceNameSlugs) {
+    if (objectId === slug) return "";
+    if (objectId.startsWith(`${slug}_`)) {
+      return objectId.slice(slug.length + 1);
+    }
+  }
+  return objectId;
+}
+
 function haRankedPrimarySwitches(
   entities: readonly Row[],
   states: ReadonlyMap<string, HAState>,
@@ -563,10 +585,12 @@ function haRankedPrimarySwitches(
     new Set(deviceNames.map((item) => item.trim()).filter(Boolean)),
   ).sort((a, b) => b.length - a.length);
   const deviceNameLowers = new Set(normalizedDeviceNames.map((item) => item.toLowerCase()));
+  const deviceNameSlugs = Array.from(
+    new Set(normalizedDeviceNames.map(haSlugifyAscii).filter(Boolean)),
+  ).sort((a, b) => b.length - a.length);
   const ranked: Array<{
     entry: Row;
     tier: number;
-    hasOnP: boolean;
     siid: number;
     piid: number;
     index: number;
@@ -580,6 +604,7 @@ function haRankedPrimarySwitches(
     const deviceClass = text(state.attributes.device_class).trim().toLowerCase();
     const isOutlet = deviceClass === "outlet";
     const objectId = haSwitchObjectId(entityId);
+    const strippedObjectId = haStrippedObjectId(objectId, deviceNameSlugs);
     const rawTranslationKey = haNormalizedLower(entity.translation_key);
     const normalizedTranslationKey = haNormalizedTranslationKey(rawTranslationKey);
     const originalRaw = text(entity.original_name);
@@ -589,15 +614,21 @@ function haRankedPrimarySwitches(
     const friendlyLabel = haNormalizedLower(friendlyRaw);
     const strippedFriendly = haStrippedSubLabel(friendlyRaw, normalizedDeviceNames).toLowerCase();
     const auxLabels = [strippedOriginal, strippedFriendly].filter(Boolean);
-    const auxByKey =
-      haContainsUnderscoreBoundedToken(objectId, HA_EXCLUDED_SWITCH_TOKENS) ||
-      haContainsUnderscoreBoundedToken(normalizedTranslationKey, HA_EXCLUDED_SWITCH_TOKENS);
+    const mainByTranslationKey = HA_MAIN_SWITCH_TRANSLATION_KEYS.has(rawTranslationKey);
+    const auxByTranslationKey = haContainsUnderscoreBoundedToken(
+      normalizedTranslationKey,
+      HA_EXCLUDED_SWITCH_TOKENS,
+    );
+    const auxByObjectId = haContainsUnderscoreBoundedToken(
+      strippedObjectId,
+      HA_EXCLUDED_SWITCH_TOKENS,
+    );
     const auxByLabel = auxLabels.some(haLabelHasAuxiliaryMarker);
-    if (!isOutlet && (auxByKey || auxByLabel)) return;
+    const auxByMetadata = auxByTranslationKey || auxByLabel;
+    if (!isOutlet && (auxByMetadata || (auxByObjectId && !mainByTranslationKey))) return;
 
     const onP = haXiaomiHomeOnPParts(objectId) ?? haXiaomiHomeOnPParts(normalizedTranslationKey);
     const allLabels = [originalLabel, strippedOriginal, friendlyLabel, strippedFriendly].filter(Boolean);
-    const mainByTranslationKey = HA_MAIN_SWITCH_TRANSLATION_KEYS.has(rawTranslationKey);
     const mainByObjectId =
       objectId === "switch" ||
       objectId === "outlet" ||
@@ -610,15 +641,15 @@ function haRankedPrimarySwitches(
     const generic = haIsGenericOnOrStatusSuffix(objectId);
     let tier: number;
     if (isOutlet) tier = 0;
-    else if (explicitMain) tier = 1;
-    else if (onP) tier = onP.siid === 2 ? 2 : 3;
-    else if (!haIsNumberedOnSuffix(objectId) && !generic) tier = 4;
-    else if (generic) tier = 5;
-    else tier = 6;
+    else if (explicitMain && onP === null) tier = 1;
+    else if (explicitMain) tier = 2;
+    else if (onP) tier = onP.siid === 2 ? 3 : 4;
+    else if (!haIsNumberedOnSuffix(objectId) && !generic) tier = 5;
+    else if (generic) tier = 6;
+    else tier = 7;
     ranked.push({
       entry: entity,
       tier,
-      hasOnP: onP !== null,
       siid: onP?.siid ?? Number.MAX_SAFE_INTEGER,
       piid: onP?.piid ?? Number.MAX_SAFE_INTEGER,
       index,
@@ -626,10 +657,8 @@ function haRankedPrimarySwitches(
   });
   ranked.sort((lhs, rhs) => {
     if (lhs.tier !== rhs.tier) return lhs.tier - rhs.tier;
-    if (lhs.hasOnP && rhs.hasOnP) {
-      if (lhs.siid !== rhs.siid) return lhs.siid - rhs.siid;
-      if (lhs.piid !== rhs.piid) return lhs.piid - rhs.piid;
-    }
+    if (lhs.siid !== rhs.siid) return lhs.siid - rhs.siid;
+    if (lhs.piid !== rhs.piid) return lhs.piid - rhs.piid;
     return lhs.index - rhs.index;
   });
   return ranked.map((item) => item.entry);

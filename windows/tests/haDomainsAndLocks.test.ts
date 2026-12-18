@@ -997,6 +997,55 @@ describe("Xiaomi plug primary switch mapping (#705)", () => {
     assert.equal(plug.switchEntityId, "switch.cuco_v3_abcd_on_p_2_1");
     assert.equal(plug.isOn, true);
   });
+
+  it("protects device-name tokens in primary switch entity IDs and keeps ordering transitive", () => {
+    const countdownPlugHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "cd-plug", name: "Countdown Plug", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.countdown_plug_quick_countdown", device_id: "cd-plug" },
+        {
+          entity_id: "switch.countdown_plug",
+          device_id: "cd-plug",
+          original_name: "Switch",
+          translation_key: "switch",
+        },
+      ],
+      states: [
+        { entity_id: "switch.countdown_plug_quick_countdown", state: "off", attributes: {} },
+        { entity_id: "switch.countdown_plug", state: "on", attributes: {} },
+      ],
+    });
+    const { plug: countdownPlug } = plugOf(countdownPlugHome, "cd-plug");
+    assert.equal(countdownPlug.switchEntityId, "switch.countdown_plug");
+    assert.equal(countdownPlug.isOn, true);
+
+    const permutations = [
+      ["switch.plug_on_p_8_1", "switch.plug_switch", "switch.plug_on_p_2_1"],
+      ["switch.plug_on_p_8_1", "switch.plug_on_p_2_1", "switch.plug_switch"],
+      ["switch.plug_switch", "switch.plug_on_p_8_1", "switch.plug_on_p_2_1"],
+      ["switch.plug_on_p_2_1", "switch.plug_on_p_8_1", "switch.plug_switch"],
+    ];
+    for (const order of permutations) {
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "perm-plug", name: "插座", model: "cuco.plug.v3" }],
+        entities: order.map((entityId) => ({
+          entity_id: entityId,
+          device_id: "perm-plug",
+          original_name: "开关",
+        })),
+        states: order.map((entityId) => ({
+          entity_id: entityId,
+          state: entityId === "switch.plug_switch" ? "on" : "off",
+          attributes: {},
+        })),
+      });
+      const { plug } = plugOf(home, "perm-plug");
+      assert.equal(plug.switchEntityId, "switch.plug_switch");
+      assert.equal(plug.isOn, true);
+    }
+  });
 });
 
 describe("HA service mapping, subpath identity, and cache round-trip", () => {

@@ -615,4 +615,50 @@ struct HADeviceDiscoveryTests {
         #expect(plug.switchEntityId == "switch.cuco_v3_abcd_on_p_2_1")
         #expect(plug.isOn)
     }
+
+    @Test("Device-name tokens in primary switch entity_id are protected and comparator stays transitive (#705)")
+    func entityIdDeviceNameProtectionAndTransitiveOrdering() throws {
+        let countdownPlugHome = DeviceSynthesizer.synthesize(
+            areas: [],
+            devices: [HADeviceEntry(id: "cd-plug", name: "Countdown Plug", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(entity_id: "switch.countdown_plug_quick_countdown", device_id: "cd-plug"),
+                HAEntityEntry(
+                    entity_id: "switch.countdown_plug",
+                    device_id: "cd-plug",
+                    original_name: "Switch",
+                    translation_key: "switch"
+                ),
+            ],
+            states: [
+                "switch.countdown_plug_quick_countdown": HAEntityState(
+                    entityId: "switch.countdown_plug_quick_countdown", state: "off"
+                ),
+                "switch.countdown_plug": HAEntityState(entityId: "switch.countdown_plug", state: "on"),
+            ]
+        )
+        let countdownPlug = try #require(Self.plugSpec(countdownPlugHome))
+        #expect(countdownPlug.switchEntityId == "switch.countdown_plug")
+        #expect(countdownPlug.isOn)
+
+        let permutations = [
+            ["switch.plug_on_p_8_1", "switch.plug_switch", "switch.plug_on_p_2_1"],
+            ["switch.plug_on_p_8_1", "switch.plug_on_p_2_1", "switch.plug_switch"],
+            ["switch.plug_switch", "switch.plug_on_p_8_1", "switch.plug_on_p_2_1"],
+            ["switch.plug_on_p_2_1", "switch.plug_on_p_8_1", "switch.plug_switch"],
+        ]
+        for order in permutations {
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "perm-plug", name: "插座", model: "cuco.plug.v3")],
+                entities: order.map { HAEntityEntry(entity_id: $0, device_id: "perm-plug", original_name: "开关") },
+                states: Dictionary(uniqueKeysWithValues: order.map { id in
+                    (id, HAEntityState(entityId: id, state: id == "switch.plug_switch" ? "on" : "off"))
+                })
+            )
+            let plug = try #require(Self.plugSpec(home))
+            #expect(plug.switchEntityId == "switch.plug_switch")
+            #expect(plug.isOn)
+        }
+    }
 }

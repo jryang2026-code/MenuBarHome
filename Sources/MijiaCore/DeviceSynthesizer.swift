@@ -1654,6 +1654,35 @@ public enum DeviceSynthesizer {
             || objectId.hasSuffix("_on") || objectId.hasSuffix("_status")
     }
 
+    private static func haSlugifyAscii(_ raw: String) -> String {
+        var out = ""
+        var prevUnderscore = false
+        for scalar in raw.lowercased().unicodeScalars {
+            if (scalar.value >= 97 && scalar.value <= 122) || (scalar.value >= 48 && scalar.value <= 57) {
+                out.unicodeScalars.append(scalar)
+                prevUnderscore = false
+            } else if !out.isEmpty && !prevUnderscore {
+                out.append("_")
+                prevUnderscore = true
+            }
+        }
+        while out.hasSuffix("_") { out.removeLast() }
+        return out
+    }
+
+    /// Strip a leading slugified device name (e.g. `countdown_plug` → `""`,
+    /// `countdown_plug_quick_countdown` → `quick_countdown`) so device-name words in
+    /// `entity_id` do not trigger auxiliary switch exclusion.
+    private static func haStrippedObjectId(_ objectId: String, deviceNameSlugs: [String]) -> String {
+        for slug in deviceNameSlugs {
+            if objectId == slug { return "" }
+            if objectId.hasPrefix(slug + "_") {
+                return String(objectId.dropFirst(slug.count + 1))
+            }
+        }
+        return objectId
+    }
+
     private static func haRankedPrimarySwitches(
         entities: [HAEntityEntry],
         states: [String: HAEntityState],
@@ -1663,7 +1692,10 @@ public enum DeviceSynthesizer {
             deviceNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         )).sorted { $0.count > $1.count }
         let deviceNameLowers = Set(normalizedDeviceNames.map { $0.lowercased() })
-        var ranked: [(entry: HAEntityEntry, tier: Int, hasOnP: Bool, siid: Int, piid: Int, index: Int)] = []
+        let deviceNameSlugs = Array(Set(
+            normalizedDeviceNames.map(haSlugifyAscii).filter { !$0.isEmpty }
+        )).sorted { $0.count > $1.count }
+        var ranked: [(entry: HAEntityEntry, tier: Int, siid: Int, piid: Int, index: Int)] = []
         for (index, entity) in entities.enumerated() {
             guard entity.entity_id.hasPrefix("switch."),
                   entity.entity_category != "config", entity.entity_category != "diagnostic",
@@ -1672,6 +1704,7 @@ public enum DeviceSynthesizer {
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let isOutlet = deviceClass == "outlet"
             let objectId = haObjectId(entity.entity_id)
+            let strippedObjectId = haStrippedObjectId(objectId, deviceNameSlugs: deviceNameSlugs)
             let rawTranslationKey = haNormalizedLower(entity.translation_key)
             let normalizedTranslationKey = haNormalizedTranslationKey(rawTranslationKey)
             let originalRaw = entity.original_name ?? ""
@@ -1681,14 +1714,15 @@ public enum DeviceSynthesizer {
             let friendlyLabel = haNormalizedLower(friendlyRaw)
             let strippedFriendly = haStrippedSubLabel(friendlyRaw, deviceNames: normalizedDeviceNames).lowercased()
             let auxLabels = [strippedOriginal, strippedFriendly].filter { !$0.isEmpty }
-            let auxByKey = containsUnderscoreBoundedToken(objectId[...], anyOf: excludedSwitchTokens)
-                || containsUnderscoreBoundedToken(normalizedTranslationKey[...], anyOf: excludedSwitchTokens)
+            let mainByTranslationKey = mainSwitchTranslationKeys.contains(rawTranslationKey)
+            let auxByTranslationKey = containsUnderscoreBoundedToken(normalizedTranslationKey[...], anyOf: excludedSwitchTokens)
+            let auxByObjectId = containsUnderscoreBoundedToken(strippedObjectId[...], anyOf: excludedSwitchTokens)
             let auxByLabel = auxLabels.contains(where: haLabelHasAuxiliaryMarker)
-            if !isOutlet && (auxByKey || auxByLabel) { continue }
+            let auxByMetadata = auxByTranslationKey || auxByLabel
+            if !isOutlet && (auxByMetadata || (auxByObjectId && !mainByTranslationKey)) { continue }
 
             let onP = haXiaomiHomeOnPParts(objectId) ?? haXiaomiHomeOnPParts(normalizedTranslationKey)
             let allLabels = [originalLabel, strippedOriginal, friendlyLabel, strippedFriendly].filter { !$0.isEmpty }
-            let mainByTranslationKey = mainSwitchTranslationKeys.contains(rawTranslationKey)
             let mainByObjectId = objectId == "switch" || objectId == "outlet" || objectId == "power"
                 || mainSwitchObjectIdSuffixes.contains { objectId.hasSuffix($0) }
             let mainByLabel = auxLabels.contains { mainSwitchLabels.contains($0) }
@@ -1698,25 +1732,25 @@ public enum DeviceSynthesizer {
             let tier: Int
             if isOutlet {
                 tier = 0
-            } else if explicitMain {
+            } else if explicitMain && onP == nil {
                 tier = 1
+            } else if explicitMain {
+                tier = 2
             } else if let onP {
-                tier = onP.siid == 2 ? 2 : 3
+                tier = onP.siid == 2 ? 3 : 4
             } else if !haIsNumberedOnSuffix(objectId) && !generic {
-                tier = 4
-            } else if generic {
                 tier = 5
-            } else {
+            } else if generic {
                 tier = 6
+            } else {
+                tier = 7
             }
-            ranked.append((entity, tier, onP != nil, onP?.siid ?? Int.max, onP?.piid ?? Int.max, index))
+            ranked.append((entity, tier, onP?.siid ?? Int.max, onP?.piid ?? Int.max, index))
         }
         return ranked.sorted { lhs, rhs in
             if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
-            if lhs.hasOnP && rhs.hasOnP {
-                if lhs.siid != rhs.siid { return lhs.siid < rhs.siid }
-                if lhs.piid != rhs.piid { return lhs.piid < rhs.piid }
-            }
+            if lhs.siid != rhs.siid { return lhs.siid < rhs.siid }
+            if lhs.piid != rhs.piid { return lhs.piid < rhs.piid }
             return lhs.index < rhs.index
         }.map { $0.entry }
     }
