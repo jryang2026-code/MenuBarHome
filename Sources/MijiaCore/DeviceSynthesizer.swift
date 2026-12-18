@@ -1213,13 +1213,13 @@ public enum DeviceSynthesizer {
             )))
         }
 
-        let primarySwitches = entities.filter { entity in
-            guard entity.entity_id.hasPrefix("switch."),
-                  entity.entity_category != "config", entity.entity_category != "diagnostic" else { return false }
-            if states[entity.entity_id]?.attributes["device_class"]?.stringValue == "outlet" { return true }
-            return !Self.containsUnderscoreBoundedToken(entity.entity_id.dropFirst("switch.".count), anyOf: Self.excludedSwitchTokens)
+        let primarySwitches = Self.haRankedPrimarySwitches(
+            entities: entities, states: states, deviceName: name
+        )
+        let outletSwitch = primarySwitches.first {
+            (states[$0.entity_id]?.attributes["device_class"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "outlet"
         }
-        let outletSwitch = primarySwitches.first { states[$0.entity_id]?.attributes["device_class"]?.stringValue == "outlet" }
         // Companion switch.* entities (door relay, vendor power) must not hide lock.*.
         if Self.isLockModel(model) || eids.contains(where: { $0.hasPrefix("lock.") }) {
             let lockId = eids.first(where: { $0.hasPrefix("lock.") })
@@ -1234,9 +1234,7 @@ public enum DeviceSynthesizer {
         if model.contains("plug") || eids.contains(where: { $0.hasPrefix("switch.cuco") })
             || (!primarySwitches.isEmpty && (outletSwitch != nil || (tempId == nil && humId == nil))
                 && !eids.contains(where: { $0.hasPrefix("media_player.") })) {
-            guard let swId = outletSwitch?.entity_id
-                    ?? primarySwitches.first(where: { $0.entity_id.contains("_on_") })?.entity_id
-                    ?? primarySwitches.first?.entity_id,
+            guard let swId = primarySwitches.first?.entity_id,
                   let st = states[swId] else { return nil }
             let powerId = sensorId(deviceClass: "power", fallbackTokens: [], strictDeviceClass: true) ?? eids.first {
                 guard $0.hasPrefix("sensor.") else { return false }
@@ -1251,7 +1249,7 @@ public enum DeviceSynthesizer {
                 if ["power", "power_factor", "apparent_power", "reactive_power"].contains(dc) { return false }
                 return $0.contains("power_consumption") || $0.contains("energy")
             }
-            let lockId = eids.first(where: { $0.hasPrefix("switch.") && $0.contains("physical_controls_locked") })
+            let lockId = Self.haChildLockSwitchEntityId(entities: entities)
             for id in [swId, powerId, energyId, lockId].compactMap({ $0 }) { claimed.insert(id) }
             return makeDevice(isOnline: st.isAvailable, kind: .plug(PlugSpec(
                 switchEntityId: swId,
@@ -1565,12 +1563,164 @@ public enum DeviceSynthesizer {
     }
 
     private static let excludedSwitchTokens: [String] = [
-        "physical_controls_locked",
-        "child_lock",
-        "indicator",
-        "mute",
-        "sleep_mode",
+        "physical_controls_locked", "physical_control_locked", "child_lock", "indicator", "mute",
+        "sleep_mode", "countdown", "quick_countdown", "charging_protection", "charge_protection",
+        "max_power_limit", "over_use_ele_alert", "power_limit", "cycle",
     ]
+
+    private static let childLockSwitchTokens: [String] = [
+        "physical_controls_locked", "physical_control_locked", "child_lock",
+    ]
+
+    private static let auxiliarySwitchLabelMarkers: [String] = [
+        "倒计时", "充电保护", "最大功率限制", "过度用电提醒", "指示灯", "物理控制锁", "童锁",
+        "勿扰", "循环任务", "countdown", "charging protection", "max power limit", "over-use",
+        "overuse", "indicator", "physical control", "child lock", "status, true", "status,true",
+        "状态，true", "状态, true", "状态,true",
+    ]
+
+    private static let mainSwitchLabels: Set<String> = [
+        "开关", "開關", "插座", "主开关", "电源",
+        "switch", "switch status", "outlet", "power",
+    ]
+
+    private static let mainSwitchTranslationKeys: Set<String> = [
+        "switch", "switch.on", "switch_status", "outlet", "power",
+    ]
+
+    private static let mainSwitchObjectIdSuffixes: [String] = [
+        "_switch", "_switch_status", "_outlet", "_power",
+    ]
+
+    private static func haObjectId(_ entityId: String) -> String {
+        guard let dot = entityId.firstIndex(of: ".") else { return entityId.lowercased() }
+        return String(entityId[entityId.index(after: dot)...]).lowercased()
+    }
+
+    private static func haNormalizedLower(_ raw: String?) -> String {
+        (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func haNormalizedTranslationKey(_ raw: String) -> String {
+        raw.replacingOccurrences(of: ".", with: "_").replacingOccurrences(of: "-", with: "_")
+    }
+
+    /// Strip a leading device name (e.g. `电热蚊香液 开关` → `开关`) so the friendly name can be
+    /// used as the entity sub-label without matching a user's device name.
+    private static func haStrippedSubLabel(_ raw: String, deviceName: String) -> String {
+        let label = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return "" }
+        let dev = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dev.isEmpty else { return label }
+        if let range = label.range(of: dev, options: [.caseInsensitive, .anchored]) {
+            return String(label[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return label
+    }
+
+    private static func haLabelHasAuxiliaryMarker(_ label: String) -> Bool {
+        let lower = label.lowercased()
+        return auxiliarySwitchLabelMarkers.contains { lower.contains($0) }
+    }
+
+    /// `xiaomi_home` encodes MIoT service/property pairs as `on_p_<siid>_<piid>`.
+    private static func haXiaomiHomeOnPParts(_ text: String) -> (siid: Int, piid: Int)? {
+        let parts = text.split(separator: "_").filter { !$0.isEmpty }
+        guard parts.count >= 4,
+              parts[parts.count - 4] == "on",
+              parts[parts.count - 3] == "p" else { return nil }
+        let siidText = parts[parts.count - 2]
+        let piidText = parts[parts.count - 1]
+        guard !siidText.isEmpty, !piidText.isEmpty,
+              siidText.allSatisfy({ $0.isASCII && $0.isNumber }),
+              piidText.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let siid = Int(siidText), let piid = Int(piidText),
+              siid > 0, piid > 0 else { return nil }
+        return (siid, piid)
+    }
+
+    private static func haIsNumberedOnSuffix(_ objectId: String) -> Bool {
+        let parts = objectId.split(separator: "_").filter { !$0.isEmpty }
+        guard parts.count >= 2, parts[parts.count - 2] == "on" else { return false }
+        let last = parts[parts.count - 1]
+        return !last.isEmpty && last.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func haIsGenericOnOrStatusSuffix(_ objectId: String) -> Bool {
+        objectId == "on" || objectId == "status"
+            || objectId.hasSuffix("_on") || objectId.hasSuffix("_status")
+    }
+
+    private static func haRankedPrimarySwitches(
+        entities: [HAEntityEntry],
+        states: [String: HAEntityState],
+        deviceName: String
+    ) -> [HAEntityEntry] {
+        let deviceNameLower = deviceName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var ranked: [(entry: HAEntityEntry, tier: Int, siid: Int, piid: Int, index: Int)] = []
+        for (index, entity) in entities.enumerated() {
+            guard entity.entity_id.hasPrefix("switch."),
+                  entity.entity_category != "config", entity.entity_category != "diagnostic" else { continue }
+            let deviceClass = (states[entity.entity_id]?.attributes["device_class"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isOutlet = deviceClass == "outlet"
+            let objectId = haObjectId(entity.entity_id)
+            let rawTranslationKey = haNormalizedLower(entity.translation_key)
+            let normalizedTranslationKey = haNormalizedTranslationKey(rawTranslationKey)
+            let originalLabel = haNormalizedLower(entity.original_name)
+            let friendlyRaw = states[entity.entity_id]?.attributes["friendly_name"]?.stringValue ?? ""
+            let friendlyLabel = haNormalizedLower(friendlyRaw)
+            let strippedFriendly = haStrippedSubLabel(friendlyRaw, deviceName: deviceName).lowercased()
+            let auxLabels = [originalLabel, strippedFriendly].filter { !$0.isEmpty }
+            let auxByKey = containsUnderscoreBoundedToken(objectId[...], anyOf: excludedSwitchTokens)
+                || containsUnderscoreBoundedToken(normalizedTranslationKey[...], anyOf: excludedSwitchTokens)
+            let auxByLabel = auxLabels.contains(where: haLabelHasAuxiliaryMarker)
+            if !isOutlet && (auxByKey || auxByLabel) { continue }
+
+            let onP = haXiaomiHomeOnPParts(objectId) ?? haXiaomiHomeOnPParts(normalizedTranslationKey)
+            let allLabels = [originalLabel, friendlyLabel, strippedFriendly].filter { !$0.isEmpty }
+            let mainByTranslationKey = mainSwitchTranslationKeys.contains(rawTranslationKey)
+            let mainByObjectId = objectId == "switch" || objectId == "outlet" || objectId == "power"
+                || mainSwitchObjectIdSuffixes.contains { objectId.hasSuffix($0) }
+            let mainByLabel = auxLabels.contains { mainSwitchLabels.contains($0) }
+                || (!deviceNameLower.isEmpty && allLabels.contains { $0 == deviceNameLower })
+            let explicitMain = mainByTranslationKey || mainByObjectId || mainByLabel
+            let generic = haIsGenericOnOrStatusSuffix(objectId)
+            let tier: Int
+            if isOutlet {
+                tier = 0
+            } else if explicitMain {
+                tier = 1
+            } else if let onP {
+                tier = onP.siid == 2 ? 2 : 3
+            } else if !haIsNumberedOnSuffix(objectId) && !generic {
+                tier = 4
+            } else if generic {
+                tier = 5
+            } else {
+                tier = 6
+            }
+            ranked.append((entity, tier, onP?.siid ?? Int.max, onP?.piid ?? Int.max, index))
+        }
+        return ranked.sorted { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            if lhs.tier == 2 || lhs.tier == 3 {
+                if lhs.siid != rhs.siid { return lhs.siid < rhs.siid }
+                if lhs.piid != rhs.piid { return lhs.piid < rhs.piid }
+            }
+            return lhs.index < rhs.index
+        }.map { $0.entry }
+    }
+
+    private static func haChildLockSwitchEntityId(entities: [HAEntityEntry]) -> String? {
+        entities.first { entity in
+            guard entity.entity_id.hasPrefix("switch.") else { return false }
+            let objectId = haObjectId(entity.entity_id)
+            if containsUnderscoreBoundedToken(objectId[...], anyOf: childLockSwitchTokens) { return true }
+            let normalizedTranslationKey = haNormalizedTranslationKey(haNormalizedLower(entity.translation_key))
+            return containsUnderscoreBoundedToken(normalizedTranslationKey[...], anyOf: childLockSwitchTokens)
+        }?.entity_id
+    }
 
     private static let excludedButtonTokens: [String] = [
         "reboot",

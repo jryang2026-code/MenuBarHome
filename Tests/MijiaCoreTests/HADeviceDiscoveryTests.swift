@@ -267,4 +267,241 @@ struct HADeviceDiscoveryTests {
         }
         #expect(entitySensor.statusText == "已开锁")
     }
+
+    // MARK: - Xiaomi plug primary switch mapping (#705)
+
+    private static let cucoV3SwitchInfo: [String: (original: String, key: String, suffix: String)] = [
+        "switch.cuco_v3_abcd_switch": ("开关", "switch", "开关"),
+        "switch.cuco_v3_abcd_physical_control_locked": ("Physical Control Locked", "physical_control_locked", "物理控制锁"),
+        "switch.cuco_v3_abcd_indicator_light": ("Indicator Light", "indicator_light", "指示灯"),
+        "switch.cuco_v3_abcd_on": ("充电保护 开关", "charging_protection.on", "充电保护 开关"),
+        "switch.cuco_v3_abcd_status": ("状态，true：启用中；false：未启用", "cycle.status", "状态，true：启用中；false：未启用"),
+        "switch.cuco_v3_abcd_on_2": ("快捷倒计时关闭 倒计时关闭 开关", "quick_countdown.on", "快捷倒计时关闭 倒计时关闭 开关"),
+        "switch.cuco_v3_abcd_on_3": ("最大功率限制 开关", "max_power_limit.on", "最大功率限制 开关"),
+        "switch.cuco_v3_abcd_on_4": ("过度用电提醒 开关", "over_use_ele_alert.on", "过度用电提醒 开关"),
+    ]
+
+    private static let cucoV3DefaultOrder = [
+        "switch.cuco_v3_abcd_switch", "switch.cuco_v3_abcd_physical_control_locked",
+        "switch.cuco_v3_abcd_indicator_light", "switch.cuco_v3_abcd_on", "switch.cuco_v3_abcd_status",
+        "switch.cuco_v3_abcd_on_2", "switch.cuco_v3_abcd_on_3", "switch.cuco_v3_abcd_on_4",
+    ]
+
+    private static func cucoV3Home(
+        order: [String], includeMetadata: Bool = true, deviceName: String = "电热蚊香液",
+        model: String = "cuco.plug.v3"
+    ) -> SynthesizedHome {
+        let entities = order.map { id -> HAEntityEntry in
+            let info = includeMetadata ? cucoV3SwitchInfo[id] : nil
+            return HAEntityEntry(entity_id: id, device_id: "cuco-plugin", original_name: info?.original, translation_key: info?.key)
+        }
+        var states: [String: HAEntityState] = [:]
+        for id in order {
+            var attributes: [String: JSONValue] = [:]
+            if includeMetadata, let info = cucoV3SwitchInfo[id] {
+                attributes["friendly_name"] = .string("\(deviceName) \(info.suffix)")
+            }
+            states[id] = HAEntityState(entityId: id, state: id == "switch.cuco_v3_abcd_switch" ? "on" : "off", attributes: attributes)
+        }
+        return DeviceSynthesizer.synthesize(
+            areas: [], devices: [HADeviceEntry(id: "cuco-plugin", name: deviceName, model: model)],
+            entities: entities, states: states
+        )
+    }
+
+    private static func plugSpec(_ home: SynthesizedHome) -> PlugSpec? {
+        guard let device = home.devices.first, case .plug(let plug) = device.kind else { return nil }
+        return plug
+    }
+
+    @Test("Xiaomi Miot plug v3 maps only the main switch and keeps quick countdown in 更多设置 (#705)")
+    func cucoPlugV3MiomPrimarySwitch() throws {
+        let home = Self.cucoV3Home(order: Self.cucoV3DefaultOrder)
+        let device = try #require(home.devices.first)
+        let plug = try #require(Self.plugSpec(home))
+        #expect(plug.switchEntityId == "switch.cuco_v3_abcd_switch")
+        #expect(plug.isOn)
+        #expect(plug.childLockEntityId == "switch.cuco_v3_abcd_physical_control_locked")
+        #expect(!plug.isChildLocked)
+        let facetIds = home.deviceFacets[device.id]?.map(\.id) ?? []
+        #expect(facetIds.contains("switch.cuco_v3_abcd_on_2"))
+        #expect(!facetIds.contains("switch.cuco_v3_abcd_switch"))
+        #expect(!facetIds.contains("switch.cuco_v3_abcd_physical_control_locked"))
+    }
+
+    @Test("Reordered or metadata-free Xiaomi Miot plug v3 switches still pick the main switch (#705)")
+    func cucoPlugV3OrderIndependent() throws {
+        let shuffledOrder = [
+            "switch.cuco_v3_abcd_on_2", "switch.cuco_v3_abcd_on_3", "switch.cuco_v3_abcd_on_4",
+            "switch.cuco_v3_abcd_on", "switch.cuco_v3_abcd_status",
+            "switch.cuco_v3_abcd_physical_control_locked", "switch.cuco_v3_abcd_indicator_light",
+            "switch.cuco_v3_abcd_switch",
+        ]
+        for includeMetadata in [true, false] {
+            let home = Self.cucoV3Home(order: shuffledOrder, includeMetadata: includeMetadata)
+            let device = try #require(home.devices.first)
+            let plug = try #require(Self.plugSpec(home))
+            #expect(plug.switchEntityId == "switch.cuco_v3_abcd_switch")
+            #expect(plug.isOn)
+            #expect(plug.childLockEntityId == "switch.cuco_v3_abcd_physical_control_locked")
+            let facetIds = home.deviceFacets[device.id]?.map(\.id) ?? []
+            #expect(facetIds.contains("switch.cuco_v3_abcd_on_2"))
+        }
+    }
+
+    @Test("xiaomi_home on_p_<siid>_<piid> switches rank the main siid 2 property first (#705)")
+    func xiaomiHomeOnPSwitchRanking() throws {
+        let orders = [
+            ["switch.cuco_v3_abcd_on_p_8_1", "switch.cuco_v3_abcd_on_p_4_1", "switch.cuco_v3_abcd_on_p_13_1", "switch.cuco_v3_abcd_on_p_2_1"],
+            ["switch.cuco_v3_abcd_on_p_4_1", "switch.cuco_v3_abcd_on_p_2_1", "switch.cuco_v3_abcd_on_p_13_1", "switch.cuco_v3_abcd_on_p_8_1"],
+        ]
+        for order in orders {
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "cuco-plugin", name: "电热蚊香液", model: "cuco.plug.v3")],
+                entities: order.map { HAEntityEntry(entity_id: $0, device_id: "cuco-plugin") },
+                states: Dictionary(uniqueKeysWithValues: order.map { id in
+                    (id, HAEntityState(entityId: id, state: id == "switch.cuco_v3_abcd_on_p_2_1" ? "on" : "off"))
+                })
+            )
+            let plug = try #require(Self.plugSpec(home))
+            #expect(plug.switchEntityId == "switch.cuco_v3_abcd_on_p_2_1")
+            #expect(plug.isOn)
+        }
+
+        let explicitMain = DeviceSynthesizer.synthesize(
+            areas: [],
+            devices: [HADeviceEntry(id: "cuco-plugin", name: "电热蚊香液", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_on_p_8_1", device_id: "cuco-plugin"),
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_switch", device_id: "cuco-plugin"),
+            ],
+            states: [
+                "switch.cuco_v3_abcd_on_p_8_1": HAEntityState(entityId: "switch.cuco_v3_abcd_on_p_8_1", state: "on"),
+                "switch.cuco_v3_abcd_switch": HAEntityState(entityId: "switch.cuco_v3_abcd_switch", state: "off"),
+            ]
+        )
+        let explicitPlug = try #require(Self.plugSpec(explicitMain))
+        #expect(explicitPlug.switchEntityId == "switch.cuco_v3_abcd_switch")
+        #expect(!explicitPlug.isOn)
+    }
+
+    @Test("Renamed plug entities pick the main switch from original_name or stripped friendly_name (#705)")
+    func renamedPlugUsesSubLabels() throws {
+        let deviceName = "电热蚊香液"
+        for useOriginalName in [true, false] {
+            let mainId = "switch.kai_guan"
+            let auxId = "switch.kai_guan_2"
+            let entities = [auxId, mainId].map { id -> HAEntityEntry in
+                HAEntityEntry(
+                    entity_id: id,
+                    device_id: "cuco-plugin",
+                    original_name: useOriginalName
+                        ? (id == mainId ? "开关" : "快捷倒计时关闭 倒计时关闭 开关")
+                        : nil,
+                    translation_key: "on"
+                )
+            }
+            var states: [String: HAEntityState] = [
+                auxId: HAEntityState(entityId: auxId, state: "off"),
+                mainId: HAEntityState(entityId: mainId, state: "on"),
+            ]
+            if !useOriginalName {
+                states[auxId]?.attributes["friendly_name"] = .string(
+                    "\(deviceName) 快捷倒计时关闭 倒计时关闭 开关"
+                )
+                states[mainId]?.attributes["friendly_name"] = .string("\(deviceName) 开关")
+            }
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "cuco-plugin", name: deviceName, model: "cuco.plug.v3")],
+                entities: entities,
+                states: states
+            )
+            let device = try #require(home.devices.first)
+            let plug = try #require(Self.plugSpec(home))
+            #expect(plug.switchEntityId == mainId)
+            #expect(plug.isOn)
+            let facetIds = home.deviceFacets[device.id]?.map(\.id) ?? []
+            #expect(facetIds.contains(auxId))
+        }
+    }
+
+    @Test("User-named single-switch plugs are not falsely excluded as auxiliary (#705)")
+    func userNamedSingleSwitchPlug() throws {
+        for deviceName in ["充电器插座", "倒计时插座"] {
+            let entityId = "switch.charger_plug"
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "charger-plug", name: deviceName, model: "cuco.plug.v3")],
+                entities: [HAEntityEntry(entity_id: entityId, device_id: "charger-plug")],
+                states: [
+                    entityId: HAEntityState(
+                        entityId: entityId,
+                        state: "on",
+                        attributes: ["friendly_name": .string("\(deviceName) 开关")]
+                    )
+                ]
+            )
+            let plug = try #require(Self.plugSpec(home))
+            #expect(plug.switchEntityId == entityId)
+            #expect(plug.isOn)
+        }
+    }
+
+    @Test("Explicit device_class outlet wins over auxiliary-looking entity ids and other switches (#705)")
+    func explicitOutletClassWins() throws {
+        let home = DeviceSynthesizer.synthesize(
+            areas: [],
+            devices: [HADeviceEntry(id: "outlet", name: "书房插座", model: "cuco.plug.v3")],
+            entities: [
+                HAEntityEntry(entity_id: "switch.cuco_v3_abcd_switch", device_id: "outlet"),
+                HAEntityEntry(entity_id: "switch.indicator_lamp", device_id: "outlet"),
+            ],
+            states: [
+                "switch.cuco_v3_abcd_switch": HAEntityState(entityId: "switch.cuco_v3_abcd_switch", state: "on"),
+                "switch.indicator_lamp": HAEntityState(
+                    entityId: "switch.indicator_lamp",
+                    state: "off",
+                    attributes: ["device_class": .string("outlet")]
+                ),
+            ]
+        )
+        let plug = try #require(Self.plugSpec(home))
+        #expect(plug.switchEntityId == "switch.indicator_lamp")
+        #expect(!plug.isOn)
+    }
+
+    @Test("Child lock matches plural/singular physical-control-lock and child_lock translation keys (#705)")
+    func childLockMatchesTranslationKeys() throws {
+        for (translationKey, entityId) in [
+            ("physical_controls_locked", "switch.plug_flag"),
+            ("physical_control_locked", "switch.plug_flag"),
+            ("child_lock", "switch.plug_lock"),
+        ] {
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "plug", name: "书房插座", model: "cuco.plug.v3")],
+                entities: [
+                    HAEntityEntry(entity_id: "switch.plug_switch", device_id: "plug"),
+                    HAEntityEntry(
+                        entity_id: entityId,
+                        device_id: "plug",
+                        translation_key: translationKey
+                    ),
+                ],
+                states: [
+                    "switch.plug_switch": HAEntityState(
+                        entityId: "switch.plug_switch", state: "on",
+                        attributes: ["device_class": .string("outlet")]
+                    ),
+                    entityId: HAEntityState(entityId: entityId, state: "on"),
+                ]
+            )
+            let plug = try #require(Self.plugSpec(home))
+            #expect(plug.switchEntityId == "switch.plug_switch")
+            #expect(plug.childLockEntityId == entityId)
+            #expect(plug.isChildLocked)
+        }
+    }
 }

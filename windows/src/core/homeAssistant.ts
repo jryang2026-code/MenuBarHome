@@ -439,6 +439,206 @@ function cleanHADeviceName(name: string, roomName: string): string {
   return cleanName || name.trim();
 }
 
+const HA_EXCLUDED_SWITCH_TOKENS = [
+  "physical_controls_locked", "physical_control_locked", "child_lock", "indicator", "mute",
+  "sleep_mode", "countdown", "quick_countdown", "charging_protection", "charge_protection",
+  "max_power_limit", "over_use_ele_alert", "power_limit", "cycle",
+] as const;
+
+const HA_CHILD_LOCK_SWITCH_TOKENS = [
+  "physical_controls_locked", "physical_control_locked", "child_lock",
+] as const;
+
+const HA_AUXILIARY_SWITCH_LABEL_MARKERS = [
+  "倒计时", "充电保护", "最大功率限制", "过度用电提醒", "指示灯", "物理控制锁", "童锁",
+  "勿扰", "循环任务", "countdown", "charging protection", "max power limit", "over-use",
+  "overuse", "indicator", "physical control", "child lock", "status, true", "status,true",
+  "状态，true", "状态, true", "状态,true",
+] as const;
+
+const HA_MAIN_SWITCH_LABELS = new Set([
+  "开关", "開關", "插座", "主开关", "电源", "switch", "switch status", "outlet", "power",
+]);
+
+const HA_MAIN_SWITCH_TRANSLATION_KEYS = new Set([
+  "switch", "switch.on", "switch_status", "outlet", "power",
+]);
+
+const HA_MAIN_SWITCH_OBJECT_ID_SUFFIXES = ["_switch", "_switch_status", "_outlet", "_power"] as const;
+
+function haContainsUnderscoreBoundedToken(
+  value: string,
+  tokens: readonly string[],
+): boolean {
+  if (!value) return false;
+  for (const token of tokens) {
+    let start = 0;
+    while (start <= value.length - token.length) {
+      const index = value.indexOf(token, start);
+      if (index < 0) break;
+      const validStart = index === 0 || value[index - 1] === "_";
+      const end = index + token.length;
+      const validEnd = end === value.length || value[end] === "_";
+      if (validStart && validEnd) return true;
+      start = index + 1;
+    }
+  }
+  return false;
+}
+
+function haSwitchObjectId(entityId: string): string {
+  const dot = entityId.indexOf(".");
+  return (dot >= 0 ? entityId.slice(dot + 1) : entityId).toLowerCase();
+}
+
+function haNormalizedLower(value: unknown): string {
+  return text(value).trim().toLowerCase();
+}
+
+function haNormalizedTranslationKey(raw: string): string {
+  return raw.replace(/[.-]/g, "_");
+}
+
+/**
+ * Strip a leading device name (e.g. `电热蚊香液 开关` -> `开关`) so the friendly name can be
+ * used as the entity sub-label without matching a user's device name.
+ */
+function haStrippedSubLabel(raw: string, deviceName: string): string {
+  const label = raw.trim();
+  if (!label) return "";
+  const dev = deviceName.trim();
+  if (!dev) return label;
+  if (label.toLowerCase().startsWith(dev.toLowerCase())) {
+    return label.slice(dev.length).trim();
+  }
+  return label;
+}
+
+function haLabelHasAuxiliaryMarker(label: string): boolean {
+  const lower = label.toLowerCase();
+  return HA_AUXILIARY_SWITCH_LABEL_MARKERS.some((marker) => lower.includes(marker));
+}
+
+/** `xiaomi_home` encodes MIoT service/property pairs as `on_p_<siid>_<piid>`. */
+function haXiaomiHomeOnPParts(value: string): { siid: number; piid: number } | null {
+  const parts = value.split("_").filter(Boolean);
+  if (parts.length < 4) return null;
+  if (parts[parts.length - 4] !== "on" || parts[parts.length - 3] !== "p") return null;
+  const siidText = parts[parts.length - 2] ?? "";
+  const piidText = parts[parts.length - 1] ?? "";
+  if (!/^\d+$/.test(siidText) || !/^\d+$/.test(piidText)) return null;
+  const siid = Number(siidText);
+  const piid = Number(piidText);
+  if (!Number.isSafeInteger(siid) || !Number.isSafeInteger(piid) || siid <= 0 || piid <= 0) {
+    return null;
+  }
+  return { siid, piid };
+}
+
+function haIsNumberedOnSuffix(objectId: string): boolean {
+  const parts = objectId.split("_").filter(Boolean);
+  return (
+    parts.length >= 2 &&
+    parts[parts.length - 2] === "on" &&
+    /^\d+$/.test(parts[parts.length - 1] ?? "")
+  );
+}
+
+function haIsGenericOnOrStatusSuffix(objectId: string): boolean {
+  return (
+    objectId === "on" ||
+    objectId === "status" ||
+    objectId.endsWith("_on") ||
+    objectId.endsWith("_status")
+  );
+}
+
+function haRankedPrimarySwitches(
+  entities: readonly Row[],
+  states: ReadonlyMap<string, HAState>,
+  deviceName: string,
+): Row[] {
+  const deviceNameLower = deviceName.trim().toLowerCase();
+  const ranked: Array<{
+    entry: Row;
+    tier: number;
+    siid: number;
+    piid: number;
+    index: number;
+  }> = [];
+  entities.forEach((entity, index) => {
+    const entityId = text(entity.entity_id);
+    if (!entityId.startsWith("switch.")) return;
+    if (entity.entity_category === "config" || entity.entity_category === "diagnostic") return;
+    const state = states.get(entityId);
+    const deviceClass = text(state?.attributes.device_class).trim().toLowerCase();
+    const isOutlet = deviceClass === "outlet";
+    const objectId = haSwitchObjectId(entityId);
+    const rawTranslationKey = haNormalizedLower(entity.translation_key);
+    const normalizedTranslationKey = haNormalizedTranslationKey(rawTranslationKey);
+    const originalLabel = haNormalizedLower(entity.original_name);
+    const friendlyRaw = text(state?.attributes.friendly_name);
+    const friendlyLabel = haNormalizedLower(friendlyRaw);
+    const strippedFriendly = haStrippedSubLabel(friendlyRaw, deviceName).toLowerCase();
+    const auxLabels = [originalLabel, strippedFriendly].filter(Boolean);
+    const auxByKey =
+      haContainsUnderscoreBoundedToken(objectId, HA_EXCLUDED_SWITCH_TOKENS) ||
+      haContainsUnderscoreBoundedToken(normalizedTranslationKey, HA_EXCLUDED_SWITCH_TOKENS);
+    const auxByLabel = auxLabels.some(haLabelHasAuxiliaryMarker);
+    if (!isOutlet && (auxByKey || auxByLabel)) return;
+
+    const onP = haXiaomiHomeOnPParts(objectId) ?? haXiaomiHomeOnPParts(normalizedTranslationKey);
+    const allLabels = [originalLabel, friendlyLabel, strippedFriendly].filter(Boolean);
+    const mainByTranslationKey = HA_MAIN_SWITCH_TRANSLATION_KEYS.has(rawTranslationKey);
+    const mainByObjectId =
+      objectId === "switch" ||
+      objectId === "outlet" ||
+      objectId === "power" ||
+      HA_MAIN_SWITCH_OBJECT_ID_SUFFIXES.some((suffix) => objectId.endsWith(suffix));
+    const mainByLabel =
+      auxLabels.some((label) => HA_MAIN_SWITCH_LABELS.has(label)) ||
+      (deviceNameLower.length > 0 && allLabels.includes(deviceNameLower));
+    const explicitMain = mainByTranslationKey || mainByObjectId || mainByLabel;
+    const generic = haIsGenericOnOrStatusSuffix(objectId);
+    let tier: number;
+    if (isOutlet) tier = 0;
+    else if (explicitMain) tier = 1;
+    else if (onP) tier = onP.siid === 2 ? 2 : 3;
+    else if (!haIsNumberedOnSuffix(objectId) && !generic) tier = 4;
+    else if (generic) tier = 5;
+    else tier = 6;
+    ranked.push({
+      entry: entity,
+      tier,
+      siid: onP?.siid ?? Number.MAX_SAFE_INTEGER,
+      piid: onP?.piid ?? Number.MAX_SAFE_INTEGER,
+      index,
+    });
+  });
+  ranked.sort((lhs, rhs) => {
+    if (lhs.tier !== rhs.tier) return lhs.tier - rhs.tier;
+    if (lhs.tier === 2 || lhs.tier === 3) {
+      if (lhs.siid !== rhs.siid) return lhs.siid - rhs.siid;
+      if (lhs.piid !== rhs.piid) return lhs.piid - rhs.piid;
+    }
+    return lhs.index - rhs.index;
+  });
+  return ranked.map((item) => item.entry);
+}
+
+function haChildLockSwitchEntity(entities: readonly Row[]): Row | undefined {
+  return entities.find((entity) => {
+    const entityId = text(entity.entity_id);
+    if (!entityId.startsWith("switch.")) return false;
+    const objectId = haSwitchObjectId(entityId);
+    if (haContainsUnderscoreBoundedToken(objectId, HA_CHILD_LOCK_SWITCH_TOKENS)) return true;
+    const normalizedTranslationKey = haNormalizedTranslationKey(
+      haNormalizedLower(entity.translation_key),
+    );
+    return haContainsUnderscoreBoundedToken(normalizedTranslationKey, HA_CHILD_LOCK_SWITCH_TOKENS);
+  });
+}
+
 function buildKind(
   entities: Row[],
   states: Map<string, HAState>,
@@ -546,6 +746,14 @@ function buildKind(
         text(entry.entity_id),
       ),
   );
+  const primarySwitches = haRankedPrimarySwitches(entities, states, deviceName);
+  const outletSwitch = primarySwitches.find(
+    (entry) =>
+      text(states.get(text(entry.entity_id))?.attributes.device_class).trim().toLowerCase() ===
+      "outlet",
+  );
+  const hasTemperatureSensor = sensor("temperature") !== undefined;
+  const hasHumiditySensor = sensor("humidity") !== undefined;
   let state: HAState | undefined;
   let kind: DeviceKind;
   if ((state = find("climate"))) {
@@ -757,31 +965,27 @@ function buildKind(
     };
   } else if (
     !entities.some((entry) => text(entry.entity_id).startsWith("media_player.")) &&
-    (state = find(
-      "switch",
-      (entry) =>
-        entry.entity_category !== "config" &&
-        entry.entity_category !== "diagnostic" &&
-        (states.get(text(entry.entity_id))?.attributes.device_class === "outlet" ||
-          (!/(?:^|_)(?:physical_controls_locked|child_lock|indicator|mute|sleep_mode)(?:_|$)/.test(
-            text(entry.entity_id).split(".")[1] ?? "",
-          ) &&
-            (model.includes("plug") || (!sensor("temperature") && !sensor("humidity"))))),
-    ))
+    (model.includes("plug") ||
+      entities.some((entry) => text(entry.entity_id).startsWith("switch.cuco")) ||
+      (primarySwitches.length > 0 &&
+        (outletSwitch !== undefined || (!hasTemperatureSensor && !hasHumiditySensor))))
   ) {
+    const switchEntry = primarySwitches[0];
+    const switchState = switchEntry ? states.get(text(switchEntry.entity_id)) : undefined;
+    if (!switchState) return null;
+    state = switchState;
     claimed.add(state.entityId);
-    const lock = find("switch", (entry) =>
-      /child_lock|physical_controls_locked/.test(text(entry.entity_id)),
-    );
-    if (lock) claimed.add(lock.entityId);
+    const lockEntry = haChildLockSwitchEntity(entities);
+    const lockState = lockEntry ? states.get(text(lockEntry.entity_id)) : undefined;
+    if (lockEntry) claimed.add(text(lockEntry.entity_id));
     kind = {
       kind: "plug",
       switchEntityId: state.entityId,
       isOn: state.state === "on",
       powerWatts: haPowerWatts(claimSensor("power")),
       energyKwh: haEnergyKwh(claimSensor("energy")),
-      childLockEntityId: lock?.entityId ?? null,
-      isChildLocked: lock?.state === "on",
+      childLockEntityId: lockEntry ? text(lockEntry.entity_id) : null,
+      isChildLocked: lockState?.state === "on",
     };
   } else if (entities.some((entry) => text(entry.entity_id).startsWith("media_player."))) {
     return buildMediaPlayerKind(entities, states, claimed, model, { ...deviceMeta, name: deviceName });
