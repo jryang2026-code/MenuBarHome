@@ -223,7 +223,7 @@
       "en": "Local Light Groups",
       "zh": "本地灯组",
       "macos": "supported",
-      "windows": "unsupported"
+      "windows": "supported"
     },
     {
       "id": "code-signing",

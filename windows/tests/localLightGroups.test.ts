@@ -1,0 +1,469 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import type { Window } from "happy-dom";
+
+import {
+  LOCAL_LIGHT_GROUPS_STORAGE_KEY,
+  LOCAL_LIGHT_GROUP_ID_PREFIX,
+  LOCAL_LIGHT_GROUP_MAX_MEMBERS,
+  adoptLocalLightGroupMemberIds,
+  isEligibleLocalLightGroupMember,
+  loadLocalLightGroups,
+  mergeAndFoldLocalLightGroups,
+  normalizeLocalLightGroup,
+  resolveLocalLightGroupState,
+  saveLocalLightGroups,
+  validateLocalLightGroupInput,
+} from "../src/core/localLightGroup.js";
+import { SWITCH_LIGHT_MARKS_STORAGE_KEY, markSwitchAsLight, unmarkSwitchAsLight } from "../src/core/switchLightMarks.js";
+import type { SmartDevice } from "../src/core/models.js";
+import {
+  clickElement as click,
+  closeTestWindow,
+  element,
+  mountHADevices,
+  mountTestWindow,
+  suppressDailyUpdateCheck,
+} from "./uiHarness.js";
+import { makeLightDevice, makePlugDevice } from "./helpers/fixtures.js";
+
+let dom: Window;
+
+function makeLight(
+  id: string,
+  name: string,
+  opts: {
+    roomId?: string;
+    roomName?: string;
+    isOnline?: boolean;
+    isOn?: boolean;
+    brightnessPercent?: number | null;
+    brightnessWritable?: boolean;
+    colorTempKelvin?: number | null;
+    colorWritable?: boolean;
+    minKelvin?: number;
+    maxKelvin?: number;
+    sourceBackend?: "homeAssistant" | "xiaomiCloud";
+  } = {},
+): SmartDevice {
+  return makeLightDevice({
+    id,
+    name,
+    roomId: opts.roomId ?? "living",
+    roomName: opts.roomName ?? "客厅",
+    isOnline: opts.isOnline ?? true,
+    ...(opts.sourceBackend ? { sourceBackend: opts.sourceBackend } : {}),
+    entityId: `light.${id}`,
+    isOn: opts.isOn ?? false,
+    brightnessPercent: opts.brightnessPercent === undefined ? 60 : opts.brightnessPercent,
+    colorTempKelvin: opts.colorTempKelvin === undefined ? 4000 : opts.colorTempKelvin,
+    minKelvin: opts.minKelvin ?? 2700,
+    maxKelvin: opts.maxKelvin ?? 6500,
+    availableEffects: [],
+    brightnessWritable: opts.brightnessWritable ?? true,
+    colorWritable: opts.colorWritable ?? true,
+  });
+}
+
+function makeWallSwitch(
+  id: string,
+  name: string,
+  opts: { roomId?: string; roomName?: string; isOnline?: boolean; isOn?: boolean } = {},
+): SmartDevice {
+  return makePlugDevice({
+    id,
+    name,
+    model: "lumi.switch.b2nacn02",
+    roomId: opts.roomId ?? "living",
+    roomName: opts.roomName ?? "客厅",
+    isOnline: opts.isOnline ?? true,
+    switchEntityId: `switch.${id}`,
+    isOn: opts.isOn ?? false,
+    powerWatts: null,
+  });
+}
+
+beforeEach(() => {
+  dom = mountTestWindow();
+  suppressDailyUpdateCheck();
+  window.localStorage.removeItem(SWITCH_LIGHT_MARKS_STORAGE_KEY);
+  window.localStorage.removeItem(LOCAL_LIGHT_GROUPS_STORAGE_KEY);
+});
+
+afterEach(async () => {
+  window.localStorage.removeItem(SWITCH_LIGHT_MARKS_STORAGE_KEY);
+  await closeTestWindow(dom);
+});
+
+describe("Local Light Groups — Core Aggregation, Validation & Persistence", () => {
+  it("computes on/online counts, lit-only brightness average, CT intersection, and shared room", () => {
+    const l1 = makeLight("l1", "主灯", {
+      roomId: "living",
+      roomName: "客厅",
+      isOn: true,
+      brightnessPercent: 40,
+      colorTempKelvin: 3500,
+      minKelvin: 2700,
+      maxKelvin: 6000,
+    });
+    const l2 = makeLight("l2", "射灯", {
+      roomId: "living",
+      roomName: "客厅",
+      isOn: true,
+      brightnessPercent: 80,
+      colorTempKelvin: 4500,
+      minKelvin: 3000,
+      maxKelvin: 6500,
+    });
+    const l3 = makeLight("l3", "筒灯", {
+      roomId: "living",
+      roomName: "客厅",
+      isOn: false,
+      brightnessPercent: 100,
+      minKelvin: 2700,
+      maxKelvin: 5000,
+    });
+    const group = normalizeLocalLightGroup({
+      id: `${LOCAL_LIGHT_GROUP_ID_PREFIX}g1`,
+      name: "客厅全灯",
+      memberIds: ["l1", "l2", "l3"],
+    });
+    const state = resolveLocalLightGroupState(group, [l1, l2, l3], new Set());
+    assert.equal(state.isAvailable, true);
+    assert.equal(state.isOn, true);
+    assert.equal(state.onCount, 2);
+    assert.equal(state.onlineCount, 3);
+    // Average of lit dimmable members only: (40 + 80) / 2 = 60 (ignores off l3=100)
+    assert.equal(state.brightnessPercent, 60);
+    // Intersection of online CT ranges: [max(2700,3000,2700), min(6000,6500,5000)] = [3000, 5000]
+    assert.deepEqual(state.colorTempRange, { min: 3000, max: 5000 });
+    assert.equal(state.colorTempKelvin, 4000);
+    assert.equal(state.sharedRoomId, "living");
+    assert.equal(state.sharedRoomName, "客厅");
+  });
+
+  it("hides color temperature when online members have disjoint CT ranges and marks cross-room groups", () => {
+    const warm = makeLight("warm", "暖光灯", {
+      roomId: "living",
+      roomName: "客厅",
+      isOn: true,
+      minKelvin: 2200,
+      maxKelvin: 3000,
+    });
+    const cool = makeLight("cool", "冷光灯", {
+      roomId: "study",
+      roomName: "书房",
+      isOn: true,
+      minKelvin: 4000,
+      maxKelvin: 6500,
+    });
+    const group = normalizeLocalLightGroup({ name: "跨房灯组", memberIds: ["warm", "cool"] });
+    const state = resolveLocalLightGroupState(group, [warm, cool], new Set());
+    assert.equal(state.supportsColorTemp, false);
+    assert.equal(state.colorTempRange, null);
+    assert.equal(state.sharedRoomId, null);
+  });
+
+  it("handles wall switches marked as lights and detects revoked marks", () => {
+    const light = makeLight("l1", "吸顶灯", { isOn: true });
+    const wallSwitch = makeWallSwitch("sw1", "客厅左键", { isOn: false });
+    assert.equal(isEligibleLocalLightGroupMember(wallSwitch, new Set()), false);
+    assert.equal(isEligibleLocalLightGroupMember(wallSwitch, new Set(["sw1"])), true);
+
+    const group = normalizeLocalLightGroup({ name: "客厅组合", memberIds: ["l1", "sw1"] });
+    const withMark = resolveLocalLightGroupState(group, [light, wallSwitch], new Set(["sw1"]));
+    assert.equal(withMark.members.length, 2);
+    assert.equal(withMark.ineligibleMemberIds.length, 0);
+
+    // Revoking the mark turns sw1 into an ineligible member while preserving its ID.
+    const withoutMark = resolveLocalLightGroupState(group, [light, wallSwitch], new Set());
+    assert.equal(withoutMark.members.length, 1);
+    assert.deepEqual(withoutMark.ineligibleMemberIds, ["sw1"]);
+  });
+
+  it("validates name, min/max member counts, ineligible devices, and preserves missing IDs on edit", () => {
+    const lights = Array.from({ length: 13 }, (_, i) => makeLight(`l${i}`, `灯${i}`));
+    const plug = makePlugDevice({ id: "plug1", name: "咖啡机插座" });
+    const all = [...lights, plug];
+
+    assert.equal(
+      validateLocalLightGroupInput({ name: "   ", memberIds: ["l0", "l1"], devices: all, markedLightIds: new Set() }).ok,
+      false,
+    );
+    assert.equal(
+      validateLocalLightGroupInput({ name: "组", memberIds: ["l0"], devices: all, markedLightIds: new Set() }).ok,
+      false,
+    );
+    assert.equal(
+      validateLocalLightGroupInput({
+        name: "组",
+        memberIds: lights.map((l) => l.id),
+        devices: all,
+        markedLightIds: new Set(),
+      }).ok,
+      false,
+    );
+    assert.equal(
+      validateLocalLightGroupInput({ name: "组", memberIds: ["l0", "plug1"], devices: all, markedLightIds: new Set() }).ok,
+      false,
+    );
+    assert.equal(LOCAL_LIGHT_GROUP_MAX_MEMBERS, 12);
+
+    // Editing preserves a temporarily missing member ID from another home/account.
+    const editValid = validateLocalLightGroupInput({
+      name: "跨家庭灯组",
+      memberIds: ["l0", "other_home_light"],
+      devices: all,
+      markedLightIds: new Set(),
+      preservedMissingIds: new Set(["other_home_light"]),
+    });
+    assert.equal(editValid.ok, true);
+    if (editValid.ok) {
+      assert.deepEqual(editValid.value, ["l0", "other_home_light"]);
+    }
+  });
+
+  it("persists to localStorage and adopts member IDs across dual-source merges", () => {
+    const g = normalizeLocalLightGroup({
+      id: `${LOCAL_LIGHT_GROUP_ID_PREFIX}persist1`,
+      name: "卧室灯组",
+      memberIds: ["mi_light_1", "mi_light_2"],
+      hideMembers: false,
+    });
+    saveLocalLightGroups([g]);
+    const loaded = loadLocalLightGroups();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0]?.name, "卧室灯组");
+    assert.equal(loaded[0]?.hideMembers, false);
+    assert.deepEqual(loaded[0]?.memberIds, ["mi_light_1", "mi_light_2"]);
+
+    const adopted = adoptLocalLightGroupMemberIds(loaded, {
+      mi_light_1: "ha_light_1",
+    });
+    assert.equal(adopted.changed, true);
+    assert.deepEqual(adopted.groups[0]?.memberIds, ["ha_light_1", "mi_light_2"]);
+  });
+});
+
+describe("Local Light Groups — Power Fan-Out, Brightness/CT Control & Single-Action Undo", () => {
+  it("toggles lit members off when any are on, turns all online on when all off, and supports single-action Undo", async () => {
+    const l1 = makeLight("l1", "灯1", { isOn: true, brightnessPercent: 70 });
+    const l2 = makeLight("l2", "灯2", { isOn: false, brightnessPercent: 50 });
+    const l3 = makeLight("l3", "灯3", { isOnline: false, isOn: false });
+    const { app, serviceCalls } = await mountHADevices([l1, l2, l3]);
+
+    const created = app.createLocalLightGroup({ name: "客厅灯组", memberIds: ["l1", "l2", "l3"] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const groupId = created.value.id;
+
+    // 1. One member is on -> power toggle turns OFF only l1 (not l2 or offline l3).
+    click(`[data-tile-id="${groupId}"] [data-toggle-device="${groupId}"]`);
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(
+      serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}`),
+      ["light.turn_off:light.l1"],
+    );
+    assert.equal(app.lastUndoAction !== null, true);
+
+    // 2. Now all online members are off -> power toggle turns ON both online members (l1 & l2), skipping offline l3.
+    serviceCalls.length = 0;
+    click(`[data-tile-id="${groupId}"] [data-toggle-device="${groupId}"]`);
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(
+      serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}`),
+      ["light.turn_on:light.l1", "light.turn_on:light.l2"],
+    );
+
+    // 3. Single-action Undo restores both l1 and l2 back to off in one batch.
+    serviceCalls.length = 0;
+    await app.performUndo();
+    assert.deepEqual(
+      serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}`).sort(),
+      ["light.turn_off:light.l1", "light.turn_off:light.l2"],
+    );
+  });
+
+  it("brightness slider wakes online members when all are off, adjusts only lit members when some are on, and turns off at 0%", async () => {
+    const l1 = makeLight("l1", "灯1", { isOn: false, brightnessPercent: 40 });
+    const l2 = makeLight("l2", "灯2", { isOn: false, brightnessPercent: 40 });
+    const { app, serviceCalls } = await mountHADevices([l1, l2]);
+
+    const created = app.createLocalLightGroup({ name: "书房灯组", memberIds: ["l1", "l2"] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const groupId = created.value.id;
+
+    // Expand group drawer
+    app.expandedDeviceId = groupId;
+    app.render();
+
+    // Drag brightness to 55% while all are off -> wakes both l1 & l2 to 55%
+    const slider = element<HTMLInputElement>(`[data-group-brightness="${groupId}"]`);
+    slider.value = "55";
+    slider.dispatchEvent(new Event("change", { bubbles: true }));
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(
+      serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}:${c.data.brightness_pct}`),
+      ["light.turn_on:light.l1:55", "light.turn_on:light.l2:55"],
+    );
+
+    // Turn l2 off individually; now only l1 is lit
+    serviceCalls.length = 0;
+    const l2State = app.devices.find((d) => d.id === "l2");
+    if (l2State && l2State.kind.kind === "light") l2State.kind.isOn = false;
+    app.render();
+
+    // Adjust brightness to 80% -> only lit l1 receives the command
+    const slider2 = element<HTMLInputElement>(`[data-group-brightness="${groupId}"]`);
+    slider2.value = "80";
+    slider2.dispatchEvent(new Event("change", { bubbles: true }));
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(
+      serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}:${c.data.brightness_pct}`),
+      ["light.turn_on:light.l1:80"],
+    );
+
+    // Drag brightness to 0% -> turns off lit l1
+    serviceCalls.length = 0;
+    const slider3 = element<HTMLInputElement>(`[data-group-brightness="${groupId}"]`);
+    slider3.value = "0";
+    slider3.dispatchEvent(new Event("change", { bubbles: true }));
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(
+      serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}`),
+      ["light.turn_off:light.l1"],
+    );
+  });
+
+  it("color-temperature slider clamps to online intersection and only adjusts lit members", async () => {
+    const l1 = makeLight("l1", "灯1", {
+      isOn: true,
+      colorTempKelvin: 3500,
+      minKelvin: 3000,
+      maxKelvin: 5000,
+    });
+    const l2 = makeLight("l2", "灯2", {
+      isOn: false,
+      colorTempKelvin: 4000,
+      minKelvin: 2700,
+      maxKelvin: 6500,
+    });
+    const { app, serviceCalls } = await mountHADevices([l1, l2]);
+
+    const created = app.createLocalLightGroup({ name: "色温灯组", memberIds: ["l1", "l2"] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const groupId = created.value.id;
+
+    app.expandedDeviceId = groupId;
+    app.render();
+
+    const ctSlider = element<HTMLInputElement>(`[data-group-colortemp="${groupId}"]`);
+    assert.equal(ctSlider.min, "3000");
+    assert.equal(ctSlider.max, "5000");
+    ctSlider.value = "4200";
+    ctSlider.dispatchEvent(new Event("change", { bubbles: true }));
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(
+      serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}:${c.data.color_temp_kelvin}`),
+      ["light.turn_on:light.l1:4200"],
+    );
+  });
+});
+
+describe("Local Light Groups — Folding, Search, All Off & UI Editor", () => {
+  it("folds member cards when hideMembers is true, keeps them searchable and included in All Off, and never puts virtual group in All Off", async () => {
+    const l1 = makeLight("l1", "客厅左射灯", { isOn: true });
+    const l2 = makeLight("l2", "客厅右射灯", { isOn: true });
+    const l3 = makeLight("l3", "书房台灯", { roomId: "study", roomName: "书房", isOn: true });
+    const { app } = await mountHADevices([l1, l2, l3]);
+
+    const created = app.createLocalLightGroup({
+      name: "客厅射灯组",
+      memberIds: ["l1", "l2"],
+      hideMembers: true,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const groupId = created.value.id;
+
+    // Default view: group card is shown, folded members l1 & l2 are hidden, unrelated l3 stays visible
+    const shownIds = app.presentationDevices.map((d) => d.id);
+    assert.equal(shownIds.includes(groupId), true);
+    assert.equal(shownIds.includes("l1"), false);
+    assert.equal(shownIds.includes("l2"), false);
+    assert.equal(shownIds.includes("l3"), true);
+
+    // Search unfolds folded members AND can also match the group card itself
+    app.panelSearch.query = "左射灯";
+    assert.equal(app.presentationDevices.some((d) => d.id === "l1"), true);
+
+    app.panelSearch.query = "射灯组";
+    assert.equal(app.presentationDevices.some((d) => d.id === groupId), true);
+    app.panelSearch.query = "";
+
+    // All Off covers folded real members l1 & l2 and NEVER includes the virtual group card
+    const allOffIds = app.allOffTargets.map((d) => d.id);
+    assert.equal(allOffIds.includes("l1"), true);
+    assert.equal(allOffIds.includes("l2"), true);
+    assert.equal(allOffIds.includes(groupId), false);
+
+    // Unfolding via hideMembers = false reveals l1 and l2 alongside the group card
+    app.setLocalLightGroupHideMembers(groupId, false);
+    const unfoldedIds = app.presentationDevices.map((d) => d.id);
+    assert.equal(unfoldedIds.includes(groupId), true);
+    assert.equal(unfoldedIds.includes("l1"), true);
+    assert.equal(unfoldedIds.includes("l2"), true);
+  });
+
+  it("supports creating, editing, and deleting a local light group via the editor modal and Settings", async () => {
+    const l1 = makeLight("l1", "床头左灯", { roomId: "bed", roomName: "卧室", isOn: true });
+    const sw1 = makeWallSwitch("sw1", "卧室左键", { roomId: "bed", roomName: "卧室", isOn: false });
+    markSwitchAsLight("sw1");
+    const { app } = await mountHADevices([l1, sw1]);
+
+    // Open create editor preselecting l1
+    app.openLocalLightGroupEditor({ kind: "create", preselectedDeviceId: "l1" });
+    const nameInput = element<HTMLInputElement>("#group-editor-name");
+    nameInput.value = "卧室组合";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Select light-marked wall switch sw1
+    click(`[data-group-editor-member="sw1"]`);
+    click("[data-group-editor-save]");
+
+    assert.equal(app.prompt, null);
+    assert.equal(app.localLightGroups.length, 1);
+    const groupId = app.localLightGroups[0]!.id;
+    assert.equal(app.localLightGroups[0]!.name, "卧室组合");
+    assert.deepEqual(app.localLightGroups[0]!.memberIds, ["l1", "sw1"]);
+
+    // Settings General tab renders the Local Light Groups section
+    app.openSettingsSheet("general");
+    assert.ok(document.querySelector(`[data-settings-anchor="localLightGroups"]`));
+    assert.ok(document.querySelector(`[data-edit-local-group="${groupId}"]`));
+
+    // Delete from Settings
+    click(`[data-delete-local-group="${groupId}"]`);
+    assert.equal(app.localLightGroups.length, 0);
+    unmarkSwitchAsLight("sw1");
+  });
+
+  it("mergeAndFoldLocalLightGroups keeps order stable and avoids duplicate IDs", () => {
+    const l1 = makeLight("l1", "灯1");
+    const l2 = makeLight("l2", "灯2");
+    const l3 = makeLight("l3", "灯3");
+    const g = normalizeLocalLightGroup({ name: "组", memberIds: ["l1", "l2"], hideMembers: true });
+    const state = resolveLocalLightGroupState(g, [l1, l2, l3], new Set());
+    const merged = mergeAndFoldLocalLightGroups([state], [l1, l2, l3], { foldMembers: true });
+    assert.deepEqual(merged.map((d) => d.id), [g.id, "l3"]);
+  });
+});

@@ -183,7 +183,7 @@ Heading out or going to bed? Hold All Off for 0.6 seconds and every eligible dev
 ## What Else It Does
 
 - **Works with a lot of devices.** Lights, ACs, fans, plugs, TVs (including MIoT TVs and set-top boxes), curtains, window openers, clothes airers, air purifiers, humidifiers, fridges, water heaters, washers and dryers, bath heaters, range hoods, robot vacuums, speakers (with Now Playing and XiaoAI TTS / text directives on both platforms), cameras, locks, valves, and all sorts of sensors. Mi devices without a dedicated card still get a generic one when they expose a usable control or reading. [Check your own devices here.](docs/supported-devices.md)
-- **Local light groups (macOS; Windows planned).** Combine 2–12 lights (or light-marked wall switches) across rooms, Xiaomi accounts, and Home Assistant into one local card with one-tap power/undo, dim/CT sliders that only adjust currently lit members, optional member folding, and per-member drawer toggles.
+- **Local light groups.** Combine 2–12 lights (or light-marked wall switches) across rooms, Xiaomi accounts, and Home Assistant into one local card with one-tap power/undo, dim/CT sliders that only adjust currently lit members, optional member folding, and per-member drawer toggles.
 - **TVs & Speakers: Now Playing, draggable seek & D-pad remote.** Home Assistant `media_player.*` / `remote.*`, Xiaomi MIoT TVs / set-top boxes, and speakers share a **Now Playing** view (playback state, metadata, authenticated same-origin HA artwork with SHA-256 LRU cache, and a draggable seek bar with a 2 s anti-snap-back guard shown only when `canSeek` + `duration` + `position` are reported) plus a collapsible D-pad remote (ecosystem-adapted HA `remote.send_command` for Apple TV / Android TV / Sony Bravia / Roku / generic + verified MIoT actions).
 - **Home Assistant camera live view & doorbell alerts.** Click a Home Assistant camera card for live video: macOS opens a pinned live window (HLS loopback relay + MJPEG / snapshot fallback), while Windows opens an in-panel live modal backed by a pure-Rust `127.0.0.1` loopback proxy (MJPEG stream + snapshot fallback, 90° rotation, custom stream URL, and HA camera switcher) with no `go2rtc` or `ffmpeg` binaries required. Xiaomi Cloud cameras do not provide live video, but retain power switches (two-step confirmation for both on and off), night vision, and motion detection. Doorbell chimes and notifications (with snapshot thumbnails on macOS) work on both platforms.
 - **Climate trends and plug power/kWh readouts.** Sensors show a 24-hour hover sparkline right on the card plus full 24-hour and 7-day charts (local bucketed history with Mi Cloud / HA backfill); smart plugs report live wattage and hardware-reported cumulative kWh.
@@ -208,7 +208,7 @@ For what each platform supports, see the [platform comparison](docs/platform-mat
 | Type letters | Instant search by device name, room, or pinyin initials (e.g. `sftd`) |
 | `↑` / `↓` | Navigate through search matches and device cards |
 | `Return` / `Space` | Toggle the focused device; expand the detail drawer if not directly switchable |
-| `→` / `←` | Press Right to open details; then use Left and Right to adjust light brightness, AC temperature, or volume (macOS also adjusts local light groups and cover position; Windows also adjusts fan speed and target humidity) |
+| `→` / `←` | Press Right to open details; then use Left and Right to adjust light brightness, local light group brightness, AC temperature, or volume (macOS also adjusts cover position; Windows also adjusts fan speed and target humidity) |
 | `Tab` | Switch between room tabs (macOS & Windows) |
 | `Esc` | Clear search query, close drawer, or dismiss panel |
 
@@ -243,7 +243,7 @@ macOS is a native Swift 6 app; Windows 11 is a separate Tauri v2 implementation.
 | Mi Home + Home Assistant dual-source merge | ✅ | ✅ |
 | Sensor 24h / 7d trend charts & safety alerts | ✅ | ✅ |
 | URL Scheme (`menumijia://` / `menubarhome://`) | ✅ | ✅ |
-| Local light groups | ✅ | — (planned) |
+| Local light groups | ✅ | ✅ |
 | Signed installer | ⚠️ self-signed | ⚠️ unsigned |
 
 The full device-by-device table, with every capability and its status, is in [docs/platform-matrix.md](docs/platform-matrix.md).

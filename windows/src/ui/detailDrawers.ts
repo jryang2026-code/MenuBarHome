@@ -19,6 +19,8 @@ import {
   renderLiquidGlassSlider,
   syncLiquidGlassSlider,
 } from "./liquidGlassSlider.js";
+import { isLocalLightGroupId } from "../core/localLightGroup.js";
+import { setLocalLightGroupBrightness } from "./localLightGroupControl.js";
 import { sliderIsHighRisk, sliderUsesLAN, submitSliderWrite } from "./commandDispatch.js";
 import {
   applianceFaultNotice,
@@ -815,6 +817,12 @@ function bindCollapsedInlineSliders(
             host.queueBackgroundRender();
           }
         });
+        const inlineId = slider.dataset.inlineSlider ?? "";
+        if (slider.dataset.inlineBrightness && isLocalLightGroupId(inlineId)) {
+          const percent = Math.max(0, Math.min(100, Math.round(Number(slider.value))));
+          void setLocalLightGroupBrightness(host, inlineId, percent);
+          return;
+        }
         const resolved = resolveInlineCommand();
         if (!resolved) return;
         let revalidateBeforeSend: (() => string | null) | undefined;

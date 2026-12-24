@@ -34,6 +34,8 @@ import type { PersistedSettings } from "./appTypes.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
 import { escapeHtmlFallback } from "./dom.js";
 import { renderSafetySettingsSections } from "./safetySettingsView.js";
+import type { LocalLightGroup } from "../core/localLightGroup.js";
+import { renderLocalLightGroupsSettingsSection } from "./localLightGroupViews.js";
 import {
   readCustomHomeTitle,
   renderConnectionsAndDiagSection,
@@ -357,6 +359,7 @@ export interface SettingsViewContext {
   readonly sourceRevision?: number;
   readonly connDiagHost?: ConnectionsAndDiagHost;
   readonly layout?: LayoutPrefs;
+  readonly localLightGroups?: readonly LocalLightGroup[];
   escapeHtml(value: string): string;
 }
 
@@ -454,6 +457,7 @@ export function buildInactiveTabCacheKey(ctx: SettingsViewContext, tabId: Settin
       readCustomHomeTitle(ctx.settings), ctx.connDiagHost?.connDiagSession?.titleDraft,
       ctx.connDiagHost?.homeTitle, ctx.settings.selectedHomeId, ctx.connDiagHost?.homes.map((h) => [h.id, h.name]),
       hiddenDeviceIds(layout), layout?.aliases, layout?.roomAliases, ctx.devices.map((d) => [d.id, d.name, d.roomId, d.roomName]),
+      ctx.localLightGroups,
     ]);
   }
   return null;
@@ -592,6 +596,12 @@ function renderGeneralPanel(ctx: SettingsViewContext): string {
     renderSettingsSection("deviceVisibility", esc(tr3("设备可见性", "裝置可見性", "Device Visibility")),
       `<div class="cc-field" data-settings-anchor="hideOfflineDevices"><div class="cc-field-row"><label for="settings-hide-offline">${t("隐藏离线/未通电的设备")}</label><input id="settings-hide-offline" type="checkbox" ${ctx.settings.hideOfflineDevices ? "checked" : ""} /></div>${renderGeneralHiddenDevicesRestore(ctx)}</div>`,
     )
+  }${
+    renderLocalLightGroupsSettingsSection({
+      groups: ctx.localLightGroups ?? [],
+      devices: ctx.devices,
+      escapeHtml: esc,
+    })
   }<details class="cc-conn-secondary" data-conn-section="advancedDisplay" data-general-section="advancedDisplay"><summary class="cc-conn-secondary-summary">${esc(tr3("高级显示", "進階顯示", "Advanced Display"))}</summary><div class="cc-settings-group-card">${
     renderSettingsPills("panelHeight", t("面板高度"), "data-panel-height", ctx.settings.panelHeight, PANEL_HEIGHTS.map((h) => [h.id, h.title] as const))
   }<div class="cc-field" data-settings-anchor="panelOpacity"><div class="cc-slider-label"><label for="settings-panel-opacity">${t("面板不透明度")}</label><strong id="settings-panel-opacity-value">${ctx.settings.panelOpacity}%</strong></div><div class="cc-opacity-row"><input id="settings-panel-opacity" class="cc-range" type="range" min="${PANEL_OPACITY_MIN}" max="${PANEL_OPACITY_MAX}" step="1" value="${ctx.settings.panelOpacity}" aria-valuemin="${PANEL_OPACITY_MIN}" aria-valuemax="${PANEL_OPACITY_MAX}" aria-valuenow="${ctx.settings.panelOpacity}" /><span class="cc-opacity-preview" aria-hidden="true"><span class="cc-opacity-preview-panel">Aa</span></span></div></div>${

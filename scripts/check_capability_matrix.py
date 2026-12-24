@@ -354,8 +354,16 @@ CODE_ANCHORS = (
             ),
         },
         "windows": {
-            "roots": ("windows/src",),
-            "symbol": "localLightGroups",
+            "checks": (
+                {
+                    "path": "windows/src/core/localLightGroup.ts",
+                    "symbol": "LocalLightGroup",
+                },
+                {
+                    "path": "windows/src/ui/localLightGroupViews.ts",
+                    "symbols": ("renderLocalLightGroupDrawer", "renderLocalLightGroupEditorModal"),
+                },
+            ),
         },
     },
 )

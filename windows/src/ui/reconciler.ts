@@ -26,6 +26,7 @@ import { getUnsupportedLightEffects } from "./commandDispatch.js";
 import { readPanelQuickDrawerExpanded } from "./panelQuickDrawer.js";
 import { kindChips, showsKindRow } from "./listCut.js";
 import { syncSensorHistoryHost } from "./sensorHistoryView.js";
+import { isLocalLightGroupId } from "../core/localLightGroup.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 
 export function prefersReducedMotion(): boolean {
@@ -1429,6 +1430,14 @@ export class PanelRenderPipeline {
     const unsupportedSig =
       unsupported && unsupported.size > 0 ? [...unsupported].sort().join(",") : "";
     const dimPct = host.dimPreview?.id === device.id ? host.dimPreview.percent : -1;
+    let localGroupSig = "";
+    if (isLocalLightGroupId(device.id)) {
+      const group = host.localLightGroups.find((g) => g.id === device.id);
+      const state = group ? host.localLightGroupState(group) : null;
+      localGroupSig = group && state
+        ? `${group.name}|${group.hideMembers ? "1" : "0"}|${group.memberIds.join(",")}|${state.subtitle}|${state.onCount}/${state.onlineCount}/${state.missingMemberIds.length}/${state.ineligibleMemberIds.length}`
+        : "missing";
+    }
     return [
       device.id,
       device.name,
@@ -1452,6 +1461,7 @@ export class PanelRenderPipeline {
       host.panelSearch.selectedDeviceId === device.id ? "1" : "0",
       unsupportedSig,
       sensorSig,
+      localGroupSig,
     ].join("\x1f");
   }
 
@@ -1692,6 +1702,7 @@ export class PanelRenderPipeline {
         !externalDomMutated &&
         affectedDeviceIds &&
         !affectedDeviceIds.has(entry.device.id) &&
+        !isLocalLightGroupId(entry.device.id) &&
         !(sensorWindowRolled && entry.device.kind.kind === "sensor")
       ) {
         continue;
