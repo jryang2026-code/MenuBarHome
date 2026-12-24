@@ -348,6 +348,8 @@ Thanks to everyone who has contributed features, fixes, and feedback:
 
 Thanks to all contributors who have submitted PRs, reported issues, and helped refine the desktop smart home experience! If MenuBarHome helps you keep your hands on the keyboard, please give it a ⭐ Star on GitHub.
 
+> **Author & build notes**: SSPai column **「一群小羊说」** · Xiaohongshu **「赛博一只羊」**. MenuBarHome is now in stability-focused maintenance mode (prioritizing bug fixes and protocol compatibility).
+
 ---
 
 ## FAQ
