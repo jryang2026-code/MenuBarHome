@@ -113,10 +113,10 @@ await step("outside change", async () => {
 const open = async (n) => { const id = dev(n); await until(`document.querySelectorAll("[data-tile-id]").length>0`); if (!(await has(tile(id)))) await unfold(); if (!(await has(tile(id)))) throw new Error("no card for " + n); await click(`${tile(id)} [data-body-device]`); await sleep(500); return id; };
 await step("humidifier modes", async () => {
   const id = await open("Hygrostat"); await shot("07-humidifier");
-  const sel = `[data-humidifiermode="${id}:eco"]`; check("#712 humidifier shows its modes", await has(sel));
+  const sel = `[data-humidifiermode="${id}|eco"]`; check("#712 humidifier shows its modes", await has(sel));
   const c = await during(() => click(sel)); check("mode reaches Home Assistant", (await state("humidifier.hygrostat")).attributes.mode === "eco", c.map(fmt).join(" ; "));
 });
-await step("humidifier without modes", async () => { const id = await open("Humidifier"); check("humidifier without modes has a slider and no mode buttons", (await ev(`!document.querySelector('[data-humidifiermode^="${id}:"]')&&!!document.querySelector('${tile(id)} input[type=range], .cc-tile-drawer input[type=range]')`))); });
+await step("humidifier without modes", async () => { const id = await open("Humidifier"); check("humidifier without modes has a slider and no mode buttons", (await ev(`!document.querySelector('[data-humidifiermode^="${id}|"]')&&!!document.querySelector('${tile(id)} input[type=range], .cc-tile-drawer input[type=range]')`))); });
 await step("unsupported controls", async () => {
   const step1 = (n) => `[data-acstep="${dev(n)}:1"]`;
   await until(`!!document.querySelector('${tile(dev("Ecobee"))}')`); await ev(`document.querySelector('${tile(dev("Ecobee"))}').scrollIntoView()`); await shot("08-range-thermostat");

@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.run_id || '51622461891' }}
+      RUN_ID: ${{ inputs.run_id || '51643295655' }}
     defaults:
       run:
         shell: pwsh
@@ -40,15 +40,15 @@ jobs:
       - name: Download the packages
         run: |
           gh run download $env:RUN_ID -n MenuBarHome-Windows-x64 -D new
-          gh release download v1.5.3 -p '*windows-x64-setup.exe' -D old
+          gh release download v1.5.4 -p '*windows-x64-setup.exe' -D old
           Get-ChildItem new, old
-      - name: Install 1.5.3, then upgrade with the new setup.exe
+      - name: Install 1.5.4, then upgrade with the new setup.exe
         run: |
           function Setup($file) { $p = Start-Process $file -ArgumentList '/S' -Wait -PassThru; if ($p.ExitCode) { throw "$file exited $($p.ExitCode)" } }
           function Entry { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'MenuBarHome*' }
           Setup (Get-Item old/*.exe).FullName; Entry | Format-List DisplayName, DisplayVersion, InstallLocation
           Setup (Get-Item new/*setup.exe).FullName; $e = @(Entry); $e | Format-List DisplayName, DisplayVersion, InstallLocation, UninstallString
-          $version = (Get-Content VERSION -Raw).Trim()
+          $version = ((Get-Item new/*setup.exe).Name -split "-")[1]
           if ($e.Count -ne 1 -or $e[0].DisplayVersion -ne $version) { throw 'upgrade did not leave exactly one entry at the new version' }
           $exe = Get-ChildItem $e[0].InstallLocation.Trim('"') -Filter *.exe | Where-Object Name -notlike 'unins*' | Select-Object -First 1
           "EXE=$($exe.FullName)" >> $env:GITHUB_ENV; "UNINSTALL=$($e[0].UninstallString.Trim('"'))" >> $env:GITHUB_ENV
