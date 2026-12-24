@@ -1036,12 +1036,14 @@ public enum DeviceSynthesizer {
                 isOn: st.state == "on",
                 currentMode: st.attributes["mode"]?.stringValue,
                 availableModes: modes,
-                modeWritable: features.map { $0 & 2 != 0 } ?? !modes.isEmpty,
+                // HumidifierEntityFeature has a single bit, MODES = 1; target humidity is a base
+                // capability with no bit of its own (#712).
+                modeWritable: !modes.isEmpty && (features.map { $0 & 1 != 0 } ?? true),
                 targetHumidity: target,
                 minHumidity: st.attributes["min_humidity"]?.intValue ?? 0,
                 maxHumidity: st.attributes["max_humidity"]?.intValue ?? 100,
                 step: max(1, st.attributes["target_humidity_step"]?.intValue ?? 1),
-                humidityWritable: features.map { $0 & 1 != 0 } ?? (target != nil),
+                humidityWritable: target != nil,
                 currentHumidity: rawCurrent?.isFinite == true ? rawCurrent : nil,
                 powerWritable: true
             )))

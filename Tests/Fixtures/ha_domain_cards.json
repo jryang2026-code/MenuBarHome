@@ -45,7 +45,7 @@
         "max_humidity": 80,
         "target_humidity_step": 5,
         "current_humidity": 48,
-        "supported_features": 3
+        "supported_features": 1
       }
     },
     {

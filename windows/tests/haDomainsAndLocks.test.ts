@@ -58,6 +58,35 @@ afterEach(async () => {
 });
 
 describe("Home Assistant domain synthesis & golden fixtures", () => {
+  it("gates humidifier modes, never target humidity, on supported_features (#712)", () => {
+    const card = (extra: Record<string, unknown>) => {
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "h", name: "加湿器", model: "xiaomi.humidifier.4lite" }],
+        entities: [{ entity_id: "humidifier.h", device_id: "h" }],
+        states: [{ entity_id: "humidifier.h", state: "on", attributes: { min_humidity: 40, max_humidity: 70, ...extra } }],
+      });
+      const kind = home.devices[0]?.kind;
+      assert.ok(kind?.kind === "humidifier");
+      return kind;
+    };
+    const available_modes = ["auto", "sleep", "boost", "风干"];
+
+    const withModes = card({ available_modes, mode: "auto", humidity: 55, supported_features: 1 });
+    assert.equal(withModes.modeWritable, true);
+    assert.deepEqual(withModes.availableModes, available_modes);
+    assert.equal(withModes.humidityWritable, true);
+
+    const withoutModes = card({ humidity: 55, supported_features: 0 });
+    assert.equal(withoutModes.modeWritable, false);
+    assert.equal(withoutModes.humidityWritable, true, "set_humidity has no feature bit");
+
+    assert.equal(card({ available_modes, supported_features: 0 }).modeWritable, false);
+    assert.equal(card({ supported_features: 1 }).modeWritable, false, "nothing to pick from");
+    assert.equal(card({ supported_features: 1 }).humidityWritable, false, "no target reported");
+    assert.equal(card({ available_modes }).modeWritable, true, "integration that omits the bitmask");
+  });
+
   it("matches ha_domain_cards.json for humidifiers, water heaters, valves, and 更多设置 facets", () => {
     const raw = loadFixture("ha_domain_cards.json");
     const home = HomeAssistantSynthesizer.synthesize(raw);

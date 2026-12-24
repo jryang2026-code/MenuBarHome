@@ -141,6 +141,36 @@ struct HADomainCardsTests {
         #expect(device.isPrimaryToggleable)
     }
 
+    @Test("supported_features only gates humidifier modes, never target humidity (#712)")
+    func humidifierFeatureBits() throws {
+        func card(_ extra: [String: JSONValue]) throws -> HumidifierSpec {
+            var attributes: [String: JSONValue] = ["min_humidity": .number(40), "max_humidity": .number(70)]
+            attributes.merge(extra) { $1 }
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "h", name: "加湿器", model: "xiaomi.humidifier.4lite")],
+                entities: [HAEntityEntry(entity_id: "humidifier.h", device_id: "h")],
+                states: ["humidifier.h": HAEntityState(entityId: "humidifier.h", state: "on", attributes: attributes)]
+            )
+            return try #require(home.devices.first?.humidifierCard)
+        }
+        let modes = JSONValue.array(["auto", "sleep", "boost", "风干"].map(JSONValue.string))
+
+        let withModes = try card(["available_modes": modes, "mode": .string("auto"), "humidity": .number(55), "supported_features": .number(1)])
+        #expect(withModes.modeWritable)
+        #expect(withModes.availableModes == ["auto", "sleep", "boost", "风干"])
+        #expect(withModes.humidityWritable)
+
+        let withoutModes = try card(["humidity": .number(55), "supported_features": .number(0)])
+        #expect(!withoutModes.modeWritable)
+        #expect(withoutModes.humidityWritable, "set_humidity has no feature bit")
+
+        #expect(try !card(["available_modes": modes, "supported_features": .number(0)]).modeWritable)
+        #expect(try !card(["supported_features": .number(1)]).modeWritable, "nothing to pick from")
+        #expect(try !card(["supported_features": .number(1)]).humidityWritable, "no target reported")
+        #expect(try card(["available_modes": modes]).modeWritable, "integration that omits the bitmask")
+    }
+
     // MARK: - Water heater
 
     @Test("A Home Assistant water heater reuses the appliance card and confirms heat")

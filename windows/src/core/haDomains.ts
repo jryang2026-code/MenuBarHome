@@ -352,11 +352,10 @@ export function buildHumidifierKind(
   const currentHumidity =
     rawCurrent !== null && Number.isSafeInteger(Math.round(rawCurrent)) ? rawCurrent : null;
 
-  const humidityWritable =
-    online &&
-    (features !== null ? (features & 1) !== 0 : targetHumidity !== null) &&
-    maxH > minH;
-  const modeWritable = online && (features !== null ? (features & 2) !== 0 && modes.length > 0 : modes.length > 0);
+  // HumidifierEntityFeature has a single bit, MODES = 1; target humidity is a base capability
+  // with no bit of its own (#712).
+  const humidityWritable = online && targetHumidity !== null && maxH > minH;
+  const modeWritable = online && modes.length > 0 && (features === null || (features & 1) !== 0);
   claimed.add(humId);
   if (humiditySensorId) claimed.add(humiditySensorId);
 
