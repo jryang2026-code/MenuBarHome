@@ -11,6 +11,7 @@ import { APP_VERSION } from '../../utils/appVersion';
 import { handleTablistKeyDown } from '../../utils/tablist';
 import { formatStatCount, useGitHubStats } from '../../hooks/useGitHubStats';
 import { FancyStarButton } from '../shared/FancyStarButton';
+import { InstallGuidanceCard } from '../shared/InstallGuidanceCard';
 
 interface DownloadSectionProps {
   copy: SiteDictionary['download'];
@@ -275,9 +276,7 @@ export function DownloadSection({ copy, os, onChangeOs, unsupportedOs = false }:
 
         {/* Honest Signing & Supply-Chain Integrity Notes */}
         <div className="mt-5 space-y-3 text-[14.5px] leading-[1.62] text-[#4a433b]">
-          <p className="max-w-[68ch] text-pretty">
-            {os === 'macos' ? copy.signingMac : copy.signingWin}
-          </p>
+          <InstallGuidanceCard variant="inline" os={os} locale={locale} copy={copy} />
 
           <div className="flex flex-col justify-between gap-3 border-t border-[#1e1a16]/[0.08] pt-3.5 sm:flex-row sm:flex-wrap sm:items-center">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13.5px] text-[#4a433b] tabular-nums">

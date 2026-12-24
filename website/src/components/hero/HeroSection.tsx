@@ -22,6 +22,7 @@ import {
   type SiteDictionary,
 } from '../../content/siteCopy';
 import { FancyStarButton } from '../shared/FancyStarButton';
+import { InstallGuidanceCard } from '../shared/InstallGuidanceCard';
 import { MenuBarPopover } from './MenuBarPopover';
 import { CameraLiveDrawer } from './CameraLiveDrawer';
 import { SmokedGlassHud } from './SmokedGlassHud';
@@ -83,12 +84,14 @@ export function HeroSection({
 }: HeroSectionProps) {
   const heroRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const heroDownloadRef = useRef<HTMLAnchorElement>(null);
 
   const [inViewport, setInViewport] = useState(true);
   const [isMobile, setIsMobile] = useState(false);
   const [mount3D, setMount3D] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
   const [webglFallback, setWebglFallback] = useState(false);
+  const [showInstallGuidance, setShowInstallGuidance] = useState(false);
 
   const lampOn = useHomeStore((s) => s.lampOn);
   const lampBrightness = useHomeStore((s) => s.lampBrightness);
@@ -109,6 +112,19 @@ export function HeroSection({
   const focusSearch = useCallback(() => {
     searchInputRef.current?.focus();
   }, []);
+
+  const dismissInstallGuidance = useCallback((returnFocus = false) => {
+    setShowInstallGuidance(false);
+    if (returnFocus) {
+      heroDownloadRef.current?.focus();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isFocused) {
+      setShowInstallGuidance(false);
+    }
+  }, [isFocused]);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)');
@@ -471,7 +487,11 @@ export function HeroSection({
           {/* Primary Download Pill & Blue iMac Focus Action Pill */}
           <div className="hero-enter-item hero-enter-item-delay-2 mt-5 flex flex-wrap items-center gap-3">
             <a
+              ref={heroDownloadRef}
               href={primaryHref}
+              onClick={() => {
+                setShowInstallGuidance(true);
+              }}
               className="btn-tactile inline-flex h-11 items-center gap-2 rounded-full bg-[#1e1a16] px-5 text-[15px] font-medium tracking-[-0.01em] text-[#fbf9f5] shadow-[0_1px_1px_rgba(30,26,22,0.25),0_12px_26px_-10px_rgba(30,26,22,0.4)] hover:bg-[#312b25]"
             >
               <Download className="size-4" aria-hidden="true" />
@@ -523,6 +543,18 @@ export function HeroSection({
               {os === 'macos' ? copy.hero.switchToWin : copy.hero.switchToMac}
             </button>
           </div>
+
+          {/* Post-download platform-specific launch guidance card */}
+          {showInstallGuidance && !isFocused && (
+            <InstallGuidanceCard
+              os={os}
+              locale={locale}
+              copy={copy.download}
+              variant="hero"
+              onDismiss={() => dismissInstallGuidance(true)}
+              className="mt-3.5"
+            />
+          )}
         </div>
 
         {/* Desktop Click-to-Reveal Native macOS MenuBarHome Panel + Side-by-Side Live Camera Window */}

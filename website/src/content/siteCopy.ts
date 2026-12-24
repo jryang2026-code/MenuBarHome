@@ -27,6 +27,9 @@ export const RELEASE_URLS = {
   zhReadme: `${REPO_URL}/blob/main/README.zh-CN.md`,
 } as const;
 
+export const MAC_QUARANTINE_COMMAND =
+  'xattr -dr com.apple.quarantine /Applications/MenuBarHome.app';
+
 export const INSTALL_COMMANDS = {
   macos: `brew tap jryang2026-code/tap
 brew trust --cask jryang2026-code/tap/menubarhome
@@ -104,6 +107,16 @@ export interface StarInviteCopy {
   cta: string;
   ctaStarred: string;
   postDownloadNudge: string;
+}
+
+export interface InstallGuidanceCopy {
+  titleMac: string;
+  titleWin: string;
+  moreOptionsMac: string;
+  moreOptionsWin: string;
+  copyCommandAria: string;
+  copiedAnnouncement: string;
+  closeAria: string;
 }
 
 export interface ShortcutItem {
@@ -218,6 +231,7 @@ export interface SiteDictionary {
     verifyPrefix: string;
     signingMac: string;
     signingWin: string;
+    guidance: InstallGuidanceCopy;
     footprintNote: string;
     footprintNoteWin: string;
     stats: GitHubStatsCopy;
@@ -475,6 +489,15 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
         'Locally signed without paid Apple notarization. Allow first launch in System Settings → Privacy & Security → Open Anyway (or xattr -dr com.apple.quarantine /Applications/MenuBarHome.app); updates verify offline Ed25519.',
       signingWin:
         'Unsigned open-source installer. On SmartScreen prompt, choose More info → Run anyway and verify the release SHA-256 checksum.',
+      guidance: {
+        titleMac: 'First launch on macOS',
+        titleWin: 'First launch on Windows',
+        moreOptionsMac: 'Homebrew & checksums',
+        moreOptionsWin: 'PowerShell & .msi options',
+        copyCommandAria: 'Copy macOS quarantine removal command',
+        copiedAnnouncement: 'Command copied to clipboard',
+        closeAria: 'Dismiss install guidance',
+      },
       footprintNote: 'Native Swift 6 · 0 third-party Swift deps · Ed25519 updates',
       footprintNoteWin: 'Tauri v2 Classic panel · Rust loopback proxy · Ed25519 updates',
       stats: EN_STATS,
@@ -694,6 +717,15 @@ export const SITE_COPY: Record<Locale, SiteDictionary> = {
         '个人开源项目采用本地签名，首次打开请在「系统设置 → 隐私与安全性」点击「仍要打开」（或运行 xattr -dr com.apple.quarantine /Applications/MenuBarHome.app）；更新支持离线 Ed25519 验签。',
       signingWin:
         '无商业代码签名证书。若 SmartScreen 提示，点「更多信息 → 仍要运行」并核对官方 SHA-256 校验值。',
+      guidance: {
+        titleMac: 'macOS 首次打开提示',
+        titleWin: 'Windows 首次运行提示',
+        moreOptionsMac: 'Homebrew 与校验值',
+        moreOptionsWin: 'PowerShell 与 .msi 安装包',
+        copyCommandAria: '复制 macOS 解除隔离命令',
+        copiedAnnouncement: '命令已复制到剪贴板',
+        closeAria: '关闭安装提示',
+      },
       footprintNote: '原生 Swift 6 · 零第三方 Swift 依赖 · Ed25519 验签更新',
       footprintNoteWin: 'Tauri v2 经典面板 · 纯 Rust 回环代理 · Ed25519 验签更新',
       stats: ZH_STATS,
