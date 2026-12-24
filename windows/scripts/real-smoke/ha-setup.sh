@@ -6,6 +6,8 @@ set -euo pipefail
 version=2025.12.0
 root="${1:?usage: ha-setup.sh <dir>}"
 mkdir -p "$root/config/custom_components"
+# pyspeex-noise ships no Linux wheel.
+command -v c++ >/dev/null || { apt-get -qq update && apt-get -qq install -y g++ >/dev/null; }
 command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/0.9.17/install.sh | sh; export PATH="$HOME/.local/bin:$PATH"; }
 curl -fsSL "https://raw.githubusercontent.com/home-assistant/core/$version/homeassistant/package_constraints.txt" -o "$root/constraints.txt"
 [ -x "$root/venv/bin/python" ] || uv venv -q -p 3.13 "$root/venv"
