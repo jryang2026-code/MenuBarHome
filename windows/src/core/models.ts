@@ -717,6 +717,7 @@ export function deviceAcceptsControlWrites(device: SmartDevice): boolean {
  * to show: an empty drawer is a dead tap (§16).
  */
 export function hasDetailDrawer(device: SmartDevice, facets: readonly FacetControl[] = []): boolean {
+  if (device.id.startsWith("localgroup:")) return true;
   if (facets.length > 0) return true;
   const kind = device.kind;
   switch (kind.kind) {

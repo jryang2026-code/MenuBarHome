@@ -114,7 +114,9 @@ export function submitPanelInput(host: MenuMijiaWindowsApp, forceCommand = false
 
 function toggleSelection(host: MenuMijiaWindowsApp): void {
   const id = host.panelSearch.selectedDeviceId;
-  const device = host.devices.find((item) => item.id === id);
+  const device =
+    host.devices.find((item) => item.id === id) ??
+    host.presentationDevices.find((item) => item.id === id);
   if (!device?.isOnline || host.waitingDeviceIds.has(device.id) || host.valuesAreStale) return;
   const card = selectedTile(host);
   const primary = card?.querySelector<HTMLButtonElement>("[data-toggle-device], [data-open-camera]");
@@ -129,14 +131,17 @@ function expandSelection(host: MenuMijiaWindowsApp): void {
 }
 
 function adjustSelection(host: MenuMijiaWindowsApp, direction: number): void {
-  const device = host.devices.find((item) => item.id === host.panelSearch.selectedDeviceId);
+  const id = host.panelSearch.selectedDeviceId;
+  const device =
+    host.devices.find((item) => item.id === id) ??
+    host.presentationDevices.find((item) => item.id === id);
   if (!device?.isOnline || host.waitingDeviceIds.has(device.id) || host.valuesAreStale) return;
   if (host.expandedDeviceId !== device.id) expandSelection(host);
   const card = selectedTile(host);
   const step = [...(card?.querySelectorAll<HTMLButtonElement>("[data-acstep]") ?? [])]
     .find((button) => button.dataset.acstep === `${device.id}:${direction}`);
   if (step) { step.click(); return; }
-  const range = card?.querySelector<HTMLInputElement>("[data-brightness], [data-actemp], [data-fanpercent], [data-humidity], [data-volume]");
+  const range = card?.querySelector<HTMLInputElement>("[data-brightness], [data-group-brightness], [data-actemp], [data-fanpercent], [data-humidity], [data-volume]");
   if (!range || range.disabled) return;
   const delta = range.hasAttribute("data-actemp") ? Number(range.step) || 1 : 5;
   range.value = String(Math.min(Number(range.max), Math.max(Number(range.min), Number(range.value) + delta * direction)));

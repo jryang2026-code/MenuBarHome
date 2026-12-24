@@ -35,7 +35,9 @@ import {
   resolveHostMiAccounts,
 } from "./connectionsAndDiagView.js";
 import { ManualControlPolicy } from "../core/assistant.js";
-import { isSwitchMarkedAsLight } from "../core/switchLightMarks.js";
+import { isSwitchMarkedAsLight, switchLightMarkIds } from "../core/switchLightMarks.js";
+import { isEligibleLocalLightGroupMember, isLocalLightGroupId } from "../core/localLightGroup.js";
+import { renderLocalLightGroupEditorModal } from "./localLightGroupViews.js";
 
 export function renderHomeMenu(host: MenuMijiaWindowsApp): string {
     if (!host.isHomeMenuOpen) return "";
@@ -120,6 +122,41 @@ export function renderContextMenu(host: MenuMijiaWindowsApp): string {
           <div class="cc-menu-title">${host.escapeHtml(tr3("房间与分类栏", "房間與分類欄", "Rooms & Categories"))}</div>
           <button class="cc-menu-item" data-open-room-editor="rooms">${host.escapeHtml(tr3("调整房间与重命名…", "調整房間與重新命名…", "Reorder & Rename Rooms…"))}</button>
           <button class="cc-menu-item" data-open-room-editor="kinds">${host.escapeHtml(tr3("调整设备分类顺序…", "調整設備分類順序…", "Reorder Category Pills…"))}</button>
+        </div>`;
+    }
+    if (isLocalLightGroupId(m.deviceId)) {
+      const group = host.localLightGroups.find((g) => g.id === m.deviceId);
+      if (!group) return "";
+      const id = host.escapeHtml(group.id);
+      const size = chosenSize(host.layout, host.pageKey, group.id);
+      const pinned = isDevicePinned(group.id, host.layout);
+      const pinnedList = pinnedDeviceIds(host.layout);
+      const pinIdx = pinnedList.indexOf(group.id);
+      return `
+        <div class="cc-menu-scrim" data-close-menus></div>
+        <div class="cc-menu" style="${pos}">
+          <div class="cc-menu-title">${host.escapeHtml(group.name)}</div>
+          <div class="cc-menu-label">${t("卡片大小（本页）")}</div>
+          <div class="cc-menu-chips">
+            ${TILE_SIZES.map((sz) => `<button class="cc-menu-chip ${size === sz.id ? "is-active" : ""}" data-set-size="${id}:${sz.id}">${sz.title}</button>`).join("")}
+          </div>
+          <div class="cc-menu-sep"></div>
+          <button class="cc-menu-item ${pinned ? "is-checked" : ""}" data-toggle-pin="${id}">
+            <span>${host.escapeHtml(pinned ? tr3("取消常用（置顶）", "取消常用（置頂）", "Remove from Favorites") : tr3("设为常用（置顶）", "設為常用（置頂）", "Pin to Favorites"))}</span>
+          </button>
+          ${
+            pinned && pinnedList.length > 1
+              ? `<div class="cc-menu-chips">
+                  <button class="cc-menu-chip" data-move-pin="${id}:-1" ${pinIdx <= 0 ? "disabled" : ""}>${host.escapeHtml(tr3("↑ 常用前移", "↑ 常用前移", "↑ Move Earlier"))}</button>
+                  <button class="cc-menu-chip" data-move-pin="${id}:1" ${pinIdx >= pinnedList.length - 1 ? "disabled" : ""}>${host.escapeHtml(tr3("↓ 常用后移", "↓ 常用後移", "↓ Move Later"))}</button>
+                </div>`
+              : ""
+          }
+          <button class="cc-menu-item" data-edit-local-group="${id}">${t("编辑灯组…")}</button>
+          <button class="cc-menu-item ${group.hideMembers ? "is-checked" : ""}" data-toggle-group-hide-members="${id}">${t("隐藏成员单灯")}</button>
+          <button class="cc-menu-item" data-start-editing>${t("编辑布局")}</button>
+          <div class="cc-menu-sep"></div>
+          <button class="cc-menu-item is-danger" data-delete-local-group="${id}">${t("删除灯组")}</button>
         </div>`;
     }
     const dev = host.devices.find((d) => d.id === m.deviceId);
@@ -211,6 +248,14 @@ export function renderContextMenu(host: MenuMijiaWindowsApp): string {
         }
         <button class="cc-menu-item" data-rename-device="${id}">${t("重命名…")}</button>
         ${
+          isEligibleLocalLightGroupMember(
+            withAliases(host.layout, [dev])[0] ?? dev,
+            switchLightMarkIds(),
+          )
+            ? `<button class="cc-menu-item" data-create-local-group="${id}">${t("创建灯组…")}</button>`
+            : ""
+        }
+        ${
           ManualControlPolicy.wallSwitchMayControlLight(withAliases(host.layout, [dev])[0] ?? dev) &&
           isSwitchMarkedAsLight(dev.id)
             ? `<button class="cc-menu-item" data-unmark-switch-light="${id}">${t("撤销『这是灯』标记")}</button>`
@@ -231,6 +276,9 @@ export function renderPrompt(host: MenuMijiaWindowsApp): string {
       return renderConnectionsAndDiagModal(host);
     }
     const p = host.prompt;
+    if (p?.kind === "localLightGroupEditor") {
+      return renderLocalLightGroupEditorModal(host, p);
+    }
     if (!p || p.kind !== "renameDevice") return "";
     const dev = host.devices.find((d) => d.id === p.deviceId);
     const title = t("重命名设备");
@@ -291,6 +339,7 @@ export function renderSettingsModal(host: MenuMijiaWindowsApp): string {
       sourceRevision: host.sourceRevision,
       connDiagHost: host,
       layout: host.layout,
+      localLightGroups: host.localLightGroups,
       escapeHtml: (value) => host.escapeHtml(value),
     });
   }

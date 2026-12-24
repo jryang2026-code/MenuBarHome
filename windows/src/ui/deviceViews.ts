@@ -3,6 +3,8 @@ import { IntentReply } from "../core/assistant.js";
 import { trText } from "../core/quickActions.js";
 import type { SpeakerTextMode } from "../core/miCloud/speakerActions.js";
 import { renderApplianceDrawer, renderClimateSwingRow, renderCoverDrawer, renderGenericDrawer, renderPlugDrawer, renderSpeakerCommandBar } from "./detailDrawers.js";
+import { isLocalLightGroupId, type LocalLightGroup, type LocalLightGroupState } from "../core/localLightGroup.js";
+import { renderLocalLightGroupDrawer } from "./localLightGroupViews.js";
 import { renderMoreSettings } from "./facetViews.js";
 import { renderSpeakerMediaSection, renderTvMediaSection, speakerDrawerHasMedia, tvDrawerHasMedia } from "./tvMediaDrawer.js";
 import {
@@ -707,6 +709,9 @@ export interface DeviceTileViewState {
   readonly speakerDrawerState?: { readonly mode?: SpeakerTextMode; readonly draft?: string };
   readonly sensorHistoryUi?: SensorHistoryUiState;
   readonly isCompactGridMode?: boolean;
+  readonly localLightGroup?: LocalLightGroup | null;
+  readonly localLightGroupState?: LocalLightGroupState | null;
+  readonly deviceAliases?: Readonly<Record<string, string>>;
   readonly escapeHtml: (value: string) => string;
 }
 
@@ -743,7 +748,8 @@ function renderCollapsedInlineSlider(options: {
   const k = dev.kind;
 
   if (k.kind === "light" && isOn && k.brightnessWritable !== false) {
-    return row("data-inline-brightness", t("亮度"), SF_ICONS.sunMaxFill, "is-amber", 1, 100, dim ?? k.brightnessPercent ?? 80);
+    const minBrightness = isLocalLightGroupId(dev.id) ? 0 : 1;
+    return row("data-inline-brightness", t("亮度"), SF_ICONS.sunMaxFill, "is-amber", minBrightness, 100, dim ?? k.brightnessPercent ?? 80);
   }
   if (k.kind === "cover" && k.positionWritable && k.subtype !== "garage-door") {
     const isAirer = k.subtype === "clothes-airer";
@@ -817,8 +823,9 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
     state.pendingHighRisk.deviceId === dev.id &&
     state.pendingHighRisk.expiresAtMs > Date.now();
   const isTwoTapArmed = hasActiveHighRisk && state.pendingHighRisk?.confirm === undefined;
-  const subtitle =
-    state.selectedRoom === "全部"
+  const subtitle = state.localLightGroupState
+    ? state.localLightGroupState.subtitle
+    : state.selectedRoom === "全部"
       ? `${dev.roomName} · ${deviceStatusSummary(dev)}`
       : deviceStatusSummary(dev);
 
@@ -970,7 +977,14 @@ export function renderDeviceTile(dev: SmartDevice, state: DeviceTileViewState): 
         ${canPlotSensor && !isExpanded && dev.isOnline && staleClass === "" ? renderSensorHoverSparklineLayer(dev, facets, escape, false) : ""}
         ${
           isExpanded && hasDrawer
-            ? renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState)
+            ? state.localLightGroup && state.localLightGroupState
+              ? renderLocalLightGroupDrawer({
+                  group: state.localLightGroup,
+                  state: state.localLightGroupState,
+                  aliases: state.deviceAliases ?? {},
+                  escapeHtml: escape,
+                })
+              : renderDeviceDrawer(dev, escape, facets, state.allowAdvancedFacetWrites, state.pendingHighRisk, state.unsupportedLightEffects, state.speakerDrawerState)
             : ""
         }
         ${isExpanded && canPlotSensor ? `<div class="cc-expander-grid"><div class="cc-expander-clip">${renderSensorHistorySection(dev, facets, escape, state.sensorHistoryUi)}</div></div>` : ""}

@@ -1,5 +1,5 @@
 import { resolveLanguage, tr3, type LanguagePreference } from "../core/i18n.js";
-import type { FacetControl, SmartDevice } from "../core/models.js";
+import { devicePresentsAsActive, type FacetControl, type SmartDevice } from "../core/models.js";
 import { availableQuickActions } from "../core/quickActions.js";
 import { sharedSensorHistoryStore, startOfLocalDayMs, startOfLocalHourMs } from "../core/sensorHistory.js";
 import { getTemperatureUnit } from "../core/temperature.js";
@@ -26,6 +26,7 @@ import { getUnsupportedLightEffects } from "./commandDispatch.js";
 import { readPanelQuickDrawerExpanded } from "./panelQuickDrawer.js";
 import { kindChips, showsKindRow } from "./listCut.js";
 import { syncSensorHistoryHost } from "./sensorHistoryView.js";
+import { isLocalLightGroupId } from "../core/localLightGroup.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 
 export function prefersReducedMotion(): boolean {
@@ -1429,6 +1430,23 @@ export class PanelRenderPipeline {
     const unsupportedSig =
       unsupported && unsupported.size > 0 ? [...unsupported].sort().join(",") : "";
     const dimPct = host.dimPreview?.id === device.id ? host.dimPreview.percent : -1;
+    let localGroupSig = "";
+    if (isLocalLightGroupId(device.id)) {
+      const group = host.localLightGroups.find((g) => g.id === device.id);
+      const state = group ? host.localLightGroupState(group) : null;
+      if (group && state) {
+        const memberSig = state.members
+          .map((m) => {
+            const alias = host.layout.aliases[m.id]?.trim() || m.name;
+            const active = m.isOnline && devicePresentsAsActive(m, false) ? "1" : "0";
+            return `${m.id}:${m.isOnline ? "1" : "0"}:${active}:${alias}`;
+          })
+          .join(",");
+        localGroupSig = `${group.name}|${group.hideMembers ? "1" : "0"}|${group.memberIds.join(",")}|${state.subtitle}|${state.onCount}/${state.onlineCount}/${state.missingMemberIds.length}/${state.ineligibleMemberIds.length}|${memberSig}`;
+      } else {
+        localGroupSig = "missing";
+      }
+    }
     return [
       device.id,
       device.name,
@@ -1452,6 +1470,7 @@ export class PanelRenderPipeline {
       host.panelSearch.selectedDeviceId === device.id ? "1" : "0",
       unsupportedSig,
       sensorSig,
+      localGroupSig,
     ].join("\x1f");
   }
 
@@ -1490,7 +1509,10 @@ export class PanelRenderPipeline {
     readonly allOffHtml: string;
     readonly allOffHelper: string;
   } {
-    const kChips = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
+    const kChips = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, {
+      layout: host.layout,
+      hasVisibleLocalLightGroup: host.hasAnyVisibleLocalLightGroup,
+    });
     const status = resolveConnectionStatus(host);
     const allOffHtml = host.renderAllOffControl();
     const allOffHelper = allOffHtml ? host.allOffHelperText() : "";
@@ -1692,6 +1714,7 @@ export class PanelRenderPipeline {
         !externalDomMutated &&
         affectedDeviceIds &&
         !affectedDeviceIds.has(entry.device.id) &&
+        !isLocalLightGroupId(entry.device.id) &&
         !(sensorWindowRolled && entry.device.kind.kind === "sensor")
       ) {
         continue;

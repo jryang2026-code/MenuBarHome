@@ -37,6 +37,9 @@ import { facetTitle, facetValue } from "../core/miotFacetText.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { normalizeSearch } from "../core/panelSearch.js";
 import { markSwitchAsLight, unmarkSwitchAsLight } from "../core/switchLightMarks.js";
+import { isLocalLightGroupId } from "../core/localLightGroup.js";
+import { toggleLocalLightGroupPower } from "./localLightGroupControl.js";
+import { bindLocalLightGroupEvents } from "./localLightGroupViews.js";
 import { bindPanelInput, finishPanelComposition } from "./panelKeyboard.js";
 import { bindRoomOrderEditorEvents } from "./roomOrderEditor.js";
 import {
@@ -154,6 +157,10 @@ function confirmHighRiskForHost(
 }
 
 export function toggleDeviceForHost(host: MenuMijiaWindowsApp, id: string): void {
+  if (isLocalLightGroupId(id)) {
+    void toggleLocalLightGroupPower(host, id);
+    return;
+  }
   const dev = host.devices.find((d) => d.id === id);
   if (!dev) {
     if (host.settings.connectionMode !== "demo" || isDualSourceEnabled(host)) {
@@ -635,7 +642,9 @@ function ensureDelegatedControlEvents(host: MenuMijiaWindowsApp): void {
       event.stopPropagation();
       host.pipeline.recordTriggerOrigin(btn);
       const id = ds.expandDevice || null;
-      const dev = id ? host.devices.find((d) => d.id === id) : null;
+      const dev = id
+        ? (host.devices.find((d) => d.id === id) ?? host.presentationDevices.find((d) => d.id === id))
+        : null;
       if (!id || !dev || !dev.isOnline) return;
       host.expandedDeviceId = host.expandedDeviceId === id ? null : id;
       host.render();
@@ -883,7 +892,9 @@ function ensureDelegatedControlEvents(host: MenuMijiaWindowsApp): void {
     if (ds.bodyDevice !== undefined) {
       host.pipeline.recordTriggerOrigin(btn);
       const id = ds.bodyDevice;
-      const dev = id ? host.devices.find((d) => d.id === id) : null;
+      const dev = id
+        ? (host.devices.find((d) => d.id === id) ?? host.presentationDevices.find((d) => d.id === id))
+        : null;
       if (!id || !dev || !dev.isOnline) return;
       const facets = host.deviceFacets[id] ?? [];
       const actionLayout = resolveDeviceTileActionLayout(dev, facets, getUnsupportedLightEffects(host, id));
@@ -1356,6 +1367,7 @@ export function bindEvents(host: MenuMijiaWindowsApp): void {
   host.cameraLive.bindEvents();
   host.bindSettingsEvents();
   bindSensorHistoryEvents(host);
+  bindLocalLightGroupEvents(host);
   syncAllRanges(host.root);
 }
 

@@ -64,6 +64,7 @@ import {
   roomDisplayName,
   scopedKey,
   spans,
+  togglePinnedDevice,
   withAliases,
   type HomeOption,
 } from "./panelPrefs.js";
@@ -151,6 +152,29 @@ import {
   rejectIfControlBlockedWhileLocked, renderUrlConfirmationPrompt, restoreUndoKindSnapshot, shouldKeepPopoverPinned, syncUndoBannerClock, undoBannerMs, undoButtonVisible, undoDeviceCount,
 } from "./speechGuard.js";
 import { createPanelSearchState, normalizeSearch, PanelSearchIndex } from "../core/panelSearch.js";
+import { switchLightMarkIds } from "../core/switchLightMarks.js";
+import {
+  LOCAL_LIGHT_GROUPS_STORAGE_KEY,
+  filterVisibleLocalLightGroupStates,
+  isLocalLightGroupId,
+  loadLocalLightGroups,
+  makeLocalLightGroupCardDevice,
+  mergeAndFoldLocalLightGroups,
+  normalizeLocalLightGroup,
+  passesLocalLightGroupVisibility,
+  resolveLocalLightGroupState,
+  saveLocalLightGroups,
+  validateLocalLightGroupInput,
+  type LocalLightGroup,
+  type LocalLightGroupResult,
+  type LocalLightGroupState,
+  type LocalLightGroupVisibilityContext,
+} from "../core/localLightGroup.js";
+import {
+  createLocalLightGroupEditorDraft,
+  type LocalLightGroupEditorDraft,
+  type LocalLightGroupEditorTarget,
+} from "./localLightGroupViews.js";
 import { focusPanelOnActivate } from "./panelKeyboard.js";
 import { PanelRenderPipeline, prefersReducedMotion, syncDocumentLanguage } from "./reconciler.js";
 import {
@@ -282,6 +306,8 @@ export class MenuMijiaWindowsApp {
 
   public readonly panelSearch = createPanelSearchState();
   private readonly panelSearchIndex = new PanelSearchIndex();
+  private readonly localGroupSearchIndex = new PanelSearchIndex();
+  public localLightGroups: LocalLightGroup[] = loadLocalLightGroups();
   public readonly pipeline = new PanelRenderPipeline();
   public expandedDeviceId: string | null = null;
   public isLongTailExpanded = false;
@@ -478,6 +504,7 @@ export class MenuMijiaWindowsApp {
   public prompt:
     | { kind: "renameDevice"; deviceId: string }
     | { kind: "roomOrderEditor" }
+    | LocalLightGroupEditorDraft
     | null = null;
   public animateEntrance = false;
   public poppedDeviceId: string | null = null;
@@ -610,6 +637,11 @@ export class MenuMijiaWindowsApp {
           this.restoreUpdateState();
           this.render();
         }
+        return;
+      }
+      if (storageKey === LOCAL_LIGHT_GROUPS_STORAGE_KEY) {
+        this.localLightGroups = loadLocalLightGroups();
+        this.render();
         return;
       }
       if (storageKey && storageKey !== STORAGE_KEY) {
@@ -899,7 +931,165 @@ export class MenuMijiaWindowsApp {
 
   /** Cards on screen: the list cut, plus folding member lights into a visible group card (#214). */
   public get presentationDevices(): SmartDevice[] {
-    return this.foldGrouped(this.filteredDevices);
+    const query = normalizeSearch(this.panelSearch.query);
+    if (!query) {
+      const folded = this.foldGrouped(this.filteredDevices);
+      return mergeAndFoldLocalLightGroups(this.visibleLocalLightGroupStates, folded, {
+        foldMembers: true,
+        roomAliases: this.layout.roomAliases,
+      });
+    }
+    const searchableStates = this.localLightGroupStatesFor({ kind: "all" });
+    const groupCards = searchableStates.map((state) => makeLocalLightGroupCardDevice(state));
+    const groupById = new Map(groupCards.map((card) => [card.id, card]));
+    const matchedGroupCards = this.localGroupSearchIndex
+      .matches(query, groupCards, {})
+      .flatMap((entry) => {
+        const card = groupById.get(entry.deviceId);
+        return card ? [card] : [];
+      });
+    return [...matchedGroupCards, ...this.filteredDevices];
+  }
+
+  public localLightGroupState(group: LocalLightGroup): LocalLightGroupState {
+    return resolveLocalLightGroupState(
+      group,
+      withAliases(this.layout, this.devices),
+      switchLightMarkIds(),
+    );
+  }
+
+  public get hasAnyVisibleLocalLightGroup(): boolean {
+    if (this.localLightGroups.length === 0) return false;
+    const aliasedDevices = withAliases(this.layout, this.devices);
+    const marks = switchLightMarkIds();
+    return this.localLightGroups.some((group) =>
+      passesLocalLightGroupVisibility(
+        resolveLocalLightGroupState(group, aliasedDevices, marks),
+        this.localLightGroupVisibility,
+      ),
+    );
+  }
+
+  public get visibleLocalLightGroupStates(): LocalLightGroupState[] {
+    return this.localLightGroupStatesFor(this.listCut);
+  }
+
+  private get localLightGroupVisibility(): LocalLightGroupVisibilityContext {
+    return {
+      hideOfflineDevices: this.settings.hideOfflineDevices,
+      isDemoMode: this.settings.connectionMode === "demo",
+      homeCount: this.homes.length,
+      hasReceivedSnapshot: this.devices.length > 0 || this.lastCloudRefreshAt !== null,
+    };
+  }
+
+  private localLightGroupStatesFor(listCut: DeviceListCut): LocalLightGroupState[] {
+    return filterVisibleLocalLightGroupStates({
+      groups: this.localLightGroups,
+      devices: withAliases(this.layout, this.devices),
+      markedLightIds: switchLightMarkIds(),
+      listCut,
+      visibility: this.localLightGroupVisibility,
+    });
+  }
+
+  public createLocalLightGroup(input: {
+    readonly name: string;
+    readonly memberIds: readonly string[];
+    readonly hideMembers?: boolean;
+  }): LocalLightGroupResult<LocalLightGroup> {
+    const validated = validateLocalLightGroupInput({
+      name: input.name,
+      memberIds: input.memberIds,
+      devices: withAliases(this.layout, this.devices),
+      markedLightIds: switchLightMarkIds(),
+    });
+    if (!validated.ok) return validated;
+    const group = normalizeLocalLightGroup({
+      name: input.name.trim(),
+      memberIds: validated.value,
+      hideMembers: input.hideMembers ?? true,
+    });
+    this.localLightGroups = [...this.localLightGroups, group];
+    saveLocalLightGroups(this.localLightGroups);
+    this.render();
+    return { ok: true, value: group };
+  }
+
+  public updateLocalLightGroup(input: {
+    readonly id: string;
+    readonly name: string;
+    readonly memberIds: readonly string[];
+    readonly hideMembers?: boolean;
+  }): LocalLightGroupResult<LocalLightGroup> {
+    const existing = this.localLightGroups.find((g) => g.id === input.id);
+    if (!existing) {
+      return { ok: false, error: { kind: "groupNotFound", id: input.id } };
+    }
+    const aliasedDevices = withAliases(this.layout, this.devices);
+    const deviceIds = new Set(aliasedDevices.map((d) => d.id));
+    const preservedMissingIds = new Set(existing.memberIds.filter((id) => !deviceIds.has(id)));
+    const validated = validateLocalLightGroupInput({
+      name: input.name,
+      memberIds: input.memberIds,
+      devices: aliasedDevices,
+      markedLightIds: switchLightMarkIds(),
+      preservedMissingIds,
+    });
+    if (!validated.ok) return validated;
+    const updated = normalizeLocalLightGroup({
+      id: existing.id,
+      name: input.name.trim(),
+      memberIds: validated.value,
+      hideMembers: input.hideMembers ?? existing.hideMembers,
+    });
+    this.localLightGroups = this.localLightGroups.map((g) => (g.id === existing.id ? updated : g));
+    saveLocalLightGroups(this.localLightGroups);
+    this.render();
+    return { ok: true, value: updated };
+  }
+
+  public setLocalLightGroupHideMembers(groupId: string, hideMembers: boolean): void {
+    const existing = this.localLightGroups.find((g) => g.id === groupId);
+    if (!existing || existing.hideMembers === hideMembers) return;
+    const updated: LocalLightGroup = { ...existing, hideMembers };
+    this.localLightGroups = this.localLightGroups.map((g) => (g.id === groupId ? updated : g));
+    saveLocalLightGroups(this.localLightGroups);
+    this.render();
+  }
+
+  public deleteLocalLightGroup(groupId: string): void {
+    if (!this.localLightGroups.some((g) => g.id === groupId)) return;
+    this.localLightGroups = this.localLightGroups.filter((g) => g.id !== groupId);
+    if (this.expandedDeviceId === groupId) {
+      this.expandedDeviceId = null;
+    }
+    if (this.ctxMenu?.deviceId === groupId) {
+      this.ctxMenu = null;
+    }
+    if (isDevicePinned(groupId, this.layout)) {
+      togglePinnedDevice(groupId, this.layout);
+      this.saveLayout();
+    }
+    saveLocalLightGroups(this.localLightGroups);
+    this.render();
+  }
+
+  public openLocalLightGroupEditor(
+    target: LocalLightGroupEditorTarget = { kind: "create" },
+    options: { readonly confirmingDelete?: boolean } = {},
+  ): void {
+    const draft = createLocalLightGroupEditorDraft(this, target);
+    draft.confirmingDelete = options.confirmingDelete === true && target.kind === "edit";
+    this.openPrompt(draft);
+    if (draft.confirmingDelete) {
+      this.root.querySelector<HTMLElement>("[data-group-editor-cancel-delete]")?.focus();
+      return;
+    }
+    const input = this.root.querySelector<HTMLInputElement>("#group-editor-name");
+    input?.focus();
+    input?.select();
   }
 
   private foldGrouped(devices: readonly SmartDevice[]): SmartDevice[] {
@@ -1070,7 +1260,10 @@ export class MenuMijiaWindowsApp {
   }
 
   public renderKindBar(): string {
-    const chips = kindChips(this.devices, this.listCut, this.settings.hideOfflineDevices, { layout: this.layout });
+    const chips = kindChips(this.devices, this.listCut, this.settings.hideOfflineDevices, {
+      layout: this.layout,
+      hasVisibleLocalLightGroup: this.hasAnyVisibleLocalLightGroup,
+    });
     if (!showsKindRow(chips, this.listCut)) return "";
     const buttons = chips.map((tag) => {
       const chip = KIND_CHIP[tag];
@@ -2050,6 +2243,10 @@ export class MenuMijiaWindowsApp {
     if (this.sensorHistoryUi.lastRecordedDevicesRef !== this.devices) {
       syncSensorHistoryHost(this);
     }
+    const localLightGroup = isLocalLightGroupId(dev.id)
+      ? this.localLightGroups.find((g) => g.id === dev.id) ?? null
+      : null;
+    const localLightGroupState = localLightGroup ? this.localLightGroupState(localLightGroup) : null;
     return renderDeviceTileView(dev, {
       span,
       index,
@@ -2071,6 +2268,9 @@ export class MenuMijiaWindowsApp {
       speakerDrawerState: getSpeakerDrawerItemState(this, dev.id),
       sensorHistoryUi: this.sensorHistoryUi,
       isCompactGridMode: this.settings.isCompactGridMode,
+      localLightGroup,
+      localLightGroupState,
+      deviceAliases: this.layout.aliases,
       escapeHtml: (v) => this.escapeHtml(v),
     });
   }
@@ -2129,7 +2329,7 @@ export class MenuMijiaWindowsApp {
   public savePrompt(raw: string): void {
     const name = raw.trim();
     const p = this.prompt;
-    if (!p || p.kind === "roomOrderEditor") return;
+    if (!p || p.kind !== "renameDevice") return;
     const original = this.devices.find((d) => d.id === p.deviceId)?.name;
     if (!name || name === original) delete this.layout.aliases[p.deviceId];
     else this.layout.aliases[p.deviceId] = name;

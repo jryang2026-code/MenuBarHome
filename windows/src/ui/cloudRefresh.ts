@@ -35,6 +35,7 @@ import { isHostAttachedToActiveWindow, mergeHomeSnapshotRespectingLocks } from "
 import { STALE, type EpochToken, type SyncRunToken } from "./sourceEpoch.js";
 import { getUnsupportedLightEffects } from "./commandDispatch.js";
 import { switchLightMarkIds } from "../core/switchLightMarks.js";
+import { adoptLocalLightGroupMemberIds, saveLocalLightGroups } from "../core/localLightGroup.js";
 import type { HASnapshotLike } from "../core/doorbell.js";
 import { ingestHostHASnapshotForDoorbell, structuralActivityStackKey } from "./activityStackView.js";
 import { structuralSensorHistoryKey } from "./sensorHistoryView.js";
@@ -1153,7 +1154,10 @@ function structuralCapabilitiesForDevice(host: MenuMijiaWindowsApp, device: Smar
 }
 
 export function cloudPanelStructureFingerprint(host: MenuMijiaWindowsApp): string {
-  const kindChipsForPanel = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
+  const kindChipsForPanel = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, {
+    layout: host.layout,
+    hasVisibleLocalLightGroup: host.hasAnyVisibleLocalLightGroup,
+  });
   const quickActions =
     host.settings.showQuickActionsBar && host.settings.connectionMode !== "demo"
       ? availableQuickActions(foldGrouped(host, filterByListCut(host.devices, host.listCut, false, { layout: host.layout }))).map((action) => action.id)
@@ -1323,6 +1327,9 @@ function knownPreferenceIdsForHost(host: MenuMijiaWindowsApp): Set<string> {
   for (const id of Object.keys(host.settings.allOffOverrides)) ids.add(id);
   // #104: wall switches marked as lights keep their mark across a source handoff.
   for (const id of switchLightMarkIds()) ids.add(id);
+  for (const group of host.localLightGroups) {
+    for (const memberId of group.memberIds) ids.add(memberId);
+  }
   return ids;
 }
 
@@ -1672,6 +1679,11 @@ function applyDualSourceMergeToHost(host: MenuMijiaWindowsApp, merged: DeviceMer
   // real change keeps the periodic refresh from rewriting the settings store.
   if (adoptPairedDevicePreferences(host.settings.layout, merged.preferenceAdoptions)) {
     host.saveSettings();
+  }
+  const adoptedGroups = adoptLocalLightGroupMemberIds(host.localLightGroups, merged.preferenceAdoptions);
+  if (adoptedGroups.changed) {
+    host.localLightGroups = adoptedGroups.groups;
+    saveLocalLightGroups(host.localLightGroups);
   }
 }
 
