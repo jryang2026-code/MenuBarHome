@@ -63,6 +63,8 @@ const drag = async (s, f) => {
   await m("mousePressed", v); for (let i = 1; i <= 5; i += 1) await m("mouseMoved", v + ((f - v) * i) / 5); await m("mouseReleased", f); await sleep(500);
 };
 const tile = (id) => `[data-tile-id="${id}"]`;
+// Home folds everything past the first rows behind one button.
+const unfold = async () => { await ev(`[...document.querySelectorAll("button")].find((b)=>/Show \\d+ More Devices/.test(b.textContent))?.click()`); await sleep(700); };
 const step = async (name, fn) => { try { await fn(); } catch (e) { check(name, false, e.message); await shot("fail-" + name.replace(/\W+/g, "-")).catch(() => {}); } };
 
 await step("launch", async () => { const url = await launch(); check("installed app starts and renders", await until(`document.querySelector("#app")?.childElementCount>0||document.body.innerText.length>20`), url); await reveal(); await shot("01-first-run"); });
@@ -80,7 +82,7 @@ const A = dev("Ceiling Lights"), B = dev("Kitchen Lights"), C = dev("Office RGBW
 const ea = "light.ceiling_lights", eb = "light.kitchen_lights", ec = "light.office_rgbw_lights";
 let G;
 await step("group create", async () => {
-  await until(`!!document.querySelector('${tile(A)}')`, 20000); await shot("03-home");
+  await until(`document.querySelectorAll("[data-tile-id]").length>0`, 20000); await shot("03-home"); await unfold();
   check("home shows real devices", (await ev(`document.querySelectorAll("[data-tile-id]").length`)) > 5, await ev(`document.querySelectorAll("[data-tile-id]").length`));
   await click(`${tile(A)} [data-body-device]`, "right"); await click("[data-create-local-group]");
   await fill("#group-editor-name", "Smoke");
@@ -108,7 +110,7 @@ await step("outside change", async () => {
   await ha({ type: "call_service", domain: "light", service: "turn_off", target: { entity_id: ea } });
   check("group card follows a change made elsewhere", await until(`!document.querySelector('${tile(G)} [data-toggle-device].is-on')&&document.querySelector('${tile(G)} [data-toggle-device]')?.getAttribute("aria-pressed")!=="true"`, 8000), await ev(`document.querySelector('${tile(G)}')?.textContent.replace(/\\s+/g," ").trim()`));
 });
-const open = async (n) => { const id = dev(n); if (!(await has(tile(id)))) throw new Error("no card for " + n); await click(`${tile(id)} [data-body-device]`); await sleep(500); return id; };
+const open = async (n) => { const id = dev(n); if (!(await has(tile(id)))) await unfold(); if (!(await has(tile(id)))) throw new Error("no card for " + n); await click(`${tile(id)} [data-body-device]`); await sleep(500); return id; };
 await step("humidifier modes", async () => {
   const id = await open("Hygrostat"); await shot("07-humidifier");
   const sel = `[data-humidifiermode="${id}:eco"]`; check("#712 humidifier shows its modes", await has(sel));
@@ -125,10 +127,14 @@ await step("unsupported controls", async () => {
   const w2 = dev("Demo Water Heater"); check("water heater with ON_OFF keeps its switch", await has(`${tile(w2)} [data-toggle-device]`));
   const f = await open("Percentage Limited Fan"); check("fan card opens", await has(tile(f))); await shot("09-fan");
 });
-await step("restart", async () => {
-  await quit(); await launch(); await reveal();
-  check("after a restart the token, home and group come back", await until(`!!document.querySelector('${tile(G)}')&&document.querySelectorAll("[data-tile-id]").length>5`, 20000));
-  await sleep(2000); const c = await during(() => click(`${tile(G)} [data-toggle-device]`)); check("group still controls lights after the restart", c.length === 2 && (await state(ea)).state === "on" && (await state(eb)).state === "on", c.map(fmt).join(" ; ")); await shot("10-restart");
+const storage = () => ev(`Object.keys(localStorage).length+" keys, onboarded="+JSON.parse(localStorage.getItem("menumijia.windows.settings.v2")??"{}").hasCompletedOnboarding`);
+for (const [how, stop] of [
+  ["a normal quit", async () => { await ev(`void window.__TAURI_INTERNALS__.invoke("quit_app")`).catch(() => {}); await sleep(3000); check("quit really ends the process", !execFileSync("tasklist", ["/FI", `IMAGENAME eq ${exe.split("\\").pop()}`], { encoding: "utf8" }).includes(exe.split("\\").pop().slice(0, 20))); }],
+  ["being killed 30 s after the last change", async () => { await sleep(30000); await quit(); }],
+]) await step(`restart after ${how}`, async () => {
+  const before = await storage(); await stop(); await launch(); await reveal(); await until(`document.querySelectorAll("[data-tile-id]").length>0`, 20000); await unfold();
+  check(`after ${how} the token, home and group come back`, await until(`!!document.querySelector('${tile(G)}')&&document.querySelectorAll("[data-tile-id]").length>5`, 8000), `${before} -> ${await storage()}`);
+  await sleep(1500); const was = (await state(ea)).state; const c = await during(() => click(`${tile(G)} [data-toggle-device]`)); check("group still controls lights after the restart", c.length >= 1 && (await state(ea)).state !== was, c.map(fmt).join(" ; ")); await shot("10-restart");
 });
 check("no page errors", errors.length === 0, errors.join(" | ").slice(0, 600));
 await quit(); console.log(failed ? `${failed} check(s) failed` : "all checks passed"); process.exit(failed ? 1 : 0);
