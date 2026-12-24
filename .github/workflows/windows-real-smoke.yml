@@ -14,7 +14,7 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ inputs.run_id || '51622461891' }}
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Start Home Assistant in WSL
+      - name: Install Home Assistant in WSL
         run: |
           wsl --status
           wsl --install -d Ubuntu-24.04 --no-launch
@@ -37,9 +37,6 @@ jobs:
           $script = (wsl -d Ubuntu-24.04 -u root -- wslpath -a ("$PWD/windows/scripts/real-smoke/ha-setup.sh" -replace '\\','/')).Trim()
           wsl -d Ubuntu-24.04 -u root -- bash -lc "sed 's/\r$//' '$script' > /root/setup.sh && bash /root/setup.sh /root/ha"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Start-Process wsl -WindowStyle Hidden -ArgumentList '-d','Ubuntu-24.04','-u','root','--','/root/ha/venv/bin/hass','-c','/root/ha/config' -RedirectStandardOutput "$env:RUNNER_TEMP\ha.out" -RedirectStandardError "$env:RUNNER_TEMP\ha.log"
-          node windows/scripts/real-smoke/ha-token.mjs > "$env:RUNNER_TEMP\token.txt"
-          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\ha.log" -Tail 40; exit 1 }
       - name: Download the packages
         run: |
           gh run download $env:RUN_ID -n MenuBarHome-Windows-x64 -D new
@@ -56,20 +53,31 @@ jobs:
           $exe = Get-ChildItem $e[0].InstallLocation.Trim('"') -Filter *.exe | Where-Object Name -notlike 'unins*' | Select-Object -First 1
           "EXE=$($exe.FullName)" >> $env:GITHUB_ENV; "UNINSTALL=$($e[0].UninstallString.Trim('"'))" >> $env:GITHUB_ENV
       - name: Drive the installed app
+        timeout-minutes: 10
         run: |
-          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-File','windows/scripts/real-smoke/accept-origin.ps1','-Log',"$env:RUNNER_TEMP\dialog.txt"
+          # Started here because the runner ends background processes between steps.
+          $wsl = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-d','Ubuntu-24.04','-u','root','--','/root/ha/venv/bin/hass','-c','/root/ha/config' -RedirectStandardOutput "$env:RUNNER_TEMP\ha.out" -RedirectStandardError "$env:RUNNER_TEMP\ha.log"
+          node windows/scripts/real-smoke/ha-token.mjs > "$env:RUNNER_TEMP\token.txt"
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\ha.log" -Tail 40; exit 1 }
+          Start-Sleep 15
+          $yes = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-File','windows/scripts/real-smoke/accept-origin.ps1','-Log',"$env:RUNNER_TEMP\dialog.txt"
           node windows/scripts/real-smoke/smoke.mjs "$env:EXE" "$env:RUNNER_TEMP\token.txt" shots
           $code = $LASTEXITCODE
           'Native prompt text:'; if (Test-Path "$env:RUNNER_TEMP\dialog.txt") { Get-Content "$env:RUNNER_TEMP\dialog.txt" }
+          Stop-Process $yes, $wsl -Force -ErrorAction SilentlyContinue
           exit $code
       - name: Uninstall, then check the MSI installs, starts and uninstalls
         if: always() && env.EXE != ''
+        timeout-minutes: 5
         run: |
           Start-Process $env:UNINSTALL -ArgumentList '/S' -Wait; Start-Sleep 8
           if (Test-Path $env:EXE) { throw 'setup.exe uninstall left the program behind' }
           $msi = (Get-Item new/*.msi).FullName
-          $p = Start-Process msiexec -ArgumentList '/i',"`"$msi`"",'/qn','/norestart' -Wait -PassThru; if ($p.ExitCode) { throw "msi install $($p.ExitCode)" }
-          $exe = Get-ChildItem "$env:ProgramFiles\MenuBarHome" -Filter *.exe -Recurse | Select-Object -First 1; $exe.FullName
+          $p = Start-Process msiexec -ArgumentList '/i',"`"$msi`"",'/qn','/norestart','/l*v',"$env:RUNNER_TEMP\msi.log" -Wait -PassThru; if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\msi.log" -Tail 40; throw "msi install $($p.ExitCode)" }
+          $dirs = "$env:ProgramFiles\MenuBarHome", "${env:ProgramFiles(x86)}\MenuBarHome", "$env:LOCALAPPDATA\MenuBarHome", "$env:LOCALAPPDATA\Programs\MenuBarHome"
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'MenuBarHome*' | Format-List DisplayName, DisplayVersion, InstallLocation, UninstallString
+          $exe = Get-ChildItem ($dirs | Where-Object { Test-Path $_ }) -Filter menubar*.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'msi installed nothing we can find' }; $exe.FullName
           $run = Start-Process $exe.FullName -PassThru; Start-Sleep 12
           if ($run.HasExited) { throw "msi build exited with $($run.ExitCode)" } else { "PASS  msi build is running (pid $($run.Id))" }
           Stop-Process $run -Force; Start-Sleep 2
