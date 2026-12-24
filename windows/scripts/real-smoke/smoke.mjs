@@ -64,7 +64,7 @@ const drag = async (s, f) => {
 };
 const tile = (id) => `[data-tile-id="${id}"]`;
 // Home folds everything past the first rows behind one button.
-const unfold = async () => { await ev(`[...document.querySelectorAll("button")].find((b)=>/Show \\d+ More Devices/.test(b.textContent))?.click()`); await sleep(700); };
+const unfold = async () => { await ev(`[...document.querySelectorAll("button")].find((b)=>/Show \\d+ More Devices/.test(b.textContent))?.click()`); await sleep(700); console.log("  tiles:", await ev(`document.querySelectorAll('[data-tile-id]').length`)); };
 const step = async (name, fn) => { try { await fn(); } catch (e) { check(name, false, e.message); await shot("fail-" + name.replace(/\W+/g, "-")).catch(() => {}); } };
 
 await step("launch", async () => { const url = await launch(); check("installed app starts and renders", await until(`document.querySelector("#app")?.childElementCount>0||document.body.innerText.length>20`), url); await reveal(); await shot("01-first-run"); });
@@ -73,7 +73,7 @@ await step("connect", async () => {
   await click('[data-onboarding-mode="homeAssistant"]');
   await fill("#onboarding-ha-url", HA); await fill("#onboarding-ha-token", token);
   await click("#btn-onboarding-connect-ha");
-  const ok = await until(`!!document.querySelector("[data-onboarding-ha-verified]")||!!document.querySelector("#btn-finish-onboarding")`, 40000);
+  const ok = await until(`!!document.querySelector("[data-onboarding-ha-verified],[data-onboarding-ha-error]")`, 40000) && (await has("[data-onboarding-ha-verified]"));
   check("connects to a real Home Assistant through the native address prompt", ok, await ev(`(document.querySelector("[data-onboarding-ha-verified],[data-onboarding-ha-error]")?.textContent??"").trim()`));
   await shot("02-connected");
   await ev(`(document.querySelector("#btn-finish-onboarding")??document.querySelector("#btn-close-onboarding"))?.click()`); await sleep(1500);
@@ -110,7 +110,7 @@ await step("outside change", async () => {
   await ha({ type: "call_service", domain: "light", service: "turn_off", target: { entity_id: ea } });
   check("group card follows a change made elsewhere", await until(`!document.querySelector('${tile(G)} [data-toggle-device].is-on')&&document.querySelector('${tile(G)} [data-toggle-device]')?.getAttribute("aria-pressed")!=="true"`, 8000), await ev(`document.querySelector('${tile(G)}')?.textContent.replace(/\\s+/g," ").trim()`));
 });
-const open = async (n) => { const id = dev(n); if (!(await has(tile(id)))) await unfold(); if (!(await has(tile(id)))) throw new Error("no card for " + n); await click(`${tile(id)} [data-body-device]`); await sleep(500); return id; };
+const open = async (n) => { const id = dev(n); await until(`document.querySelectorAll("[data-tile-id]").length>0`); if (!(await has(tile(id)))) await unfold(); if (!(await has(tile(id)))) throw new Error("no card for " + n); await click(`${tile(id)} [data-body-device]`); await sleep(500); return id; };
 await step("humidifier modes", async () => {
   const id = await open("Hygrostat"); await shot("07-humidifier");
   const sel = `[data-humidifiermode="${id}:eco"]`; check("#712 humidifier shows its modes", await has(sel));
