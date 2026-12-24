@@ -26,6 +26,10 @@ import {
   mountTestWindow,
   suppressDailyUpdateCheck,
 } from "./uiHarness.js";
+import { ManualControlPolicy } from "../src/core/assistant.js";
+import { kindChips } from "../src/ui/listCut.js";
+import { isDevicePinned, togglePinnedDevice } from "../src/ui/panelPrefs.js";
+import { buildInactiveTabCacheKey, type SettingsViewContext } from "../src/ui/settingsViews.js";
 import { makeLightDevice, makePlugDevice } from "./helpers/fixtures.js";
 
 let dom: Window;
@@ -465,5 +469,157 @@ describe("Local Light Groups — Folding, Search, All Off & UI Editor", () => {
     const state = resolveLocalLightGroupState(g, [l1, l2, l3], new Set());
     const merged = mergeAndFoldLocalLightGroups([state], [l1, l2, l3], { foldMembers: true });
     assert.deepEqual(merged.map((d) => d.id), [g.id, "l3"]);
+  });
+
+  it("prunes deleted localgroup:* ID from layout.pinnedDeviceIds on group deletion", async () => {
+    const l1 = makeLight("l1", "灯1");
+    const l2 = makeLight("l2", "灯2");
+    const { app } = await mountHADevices([l1, l2]);
+
+    const created = app.createLocalLightGroup({ name: "置顶灯组", memberIds: ["l1", "l2"] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const groupId = created.value.id;
+
+    togglePinnedDevice(groupId, app.layout);
+    app.saveLayout();
+    assert.equal(isDevicePinned(groupId, app.layout), true);
+
+    app.deleteLocalLightGroup(groupId);
+    assert.equal(isDevicePinned(groupId, app.layout), false);
+    assert.equal((app.layout.pinnedDeviceIds ?? []).includes(groupId), false);
+  });
+
+  it("preserves #group-editor-name DOM node, focus, and IME composition after emptyName error", async () => {
+    const l1 = makeLight("l1", "灯1");
+    const l2 = makeLight("l2", "灯2");
+    const { app } = await mountHADevices([l1, l2]);
+
+    app.openLocalLightGroupEditor({ kind: "create", preselectedDeviceId: "l1" });
+    click(`[data-group-editor-member="l2"]`);
+    // Trigger emptyName validation error
+    click("[data-group-editor-save]");
+    assert.ok(document.querySelector(".cc-group-editor-error"));
+
+    const inputBefore = element<HTMLInputElement>("#group-editor-name");
+    inputBefore.focus();
+    assert.equal(document.activeElement, inputBefore);
+
+    // First keystroke clears the validation error in place without re-rendering or dropping focus
+    inputBefore.value = "客";
+    inputBefore.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(element<HTMLInputElement>("#group-editor-name"), inputBefore);
+    assert.equal(document.activeElement, inputBefore);
+    assert.equal(document.querySelector(".cc-group-editor-error"), null);
+
+    // Enter while composing (IME candidate confirmation) does not submit the modal
+    const composingEnter = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    Object.defineProperty(composingEnter, "isComposing", { value: true });
+    inputBefore.dispatchEvent(composingEnter);
+    assert.notEqual(app.prompt, null);
+    assert.equal(app.localLightGroups.length, 0);
+  });
+
+  it("surfaces user-facing feedback when confirmation-gated members are skipped (partial and full)", async () => {
+    const l1 = makeLight("l1", "普通灯", { isOn: false });
+    const l2 = makeLight("l2", "受控灯", { isOn: false });
+    const { app, serviceCalls } = await mountHADevices([l1, l2]);
+
+    const created = app.createLocalLightGroup({ name: "混合灯组", memberIds: ["l1", "l2"] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const groupId = created.value.id;
+
+    const origRequiresConfirmation = ManualControlPolicy.requiresConfirmation;
+    try {
+      // Partial block: l2 requires confirmation, l1 executes -> banner notes skipped member
+      ManualControlPolicy.requiresConfirmation = (intent) => intent.targetId === "l2";
+      click(`[data-tile-id="${groupId}"] [data-toggle-device="${groupId}"]`);
+      await setImmediate();
+      await setImmediate();
+      assert.deepEqual(
+        serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}`),
+        ["light.turn_on:light.l1"],
+      );
+      assert.ok(app.replyBanner?.text.includes("已跳过 1 盏需二次确认的成员"));
+
+      // Full block: all targeted members require confirmation -> error banner shown, no commands sent
+      serviceCalls.length = 0;
+      ManualControlPolicy.requiresConfirmation = () => true;
+      click(`[data-tile-id="${groupId}"] [data-toggle-device="${groupId}"]`);
+      await setImmediate();
+      await setImmediate();
+      assert.equal(serviceCalls.length, 0);
+      assert.equal(app.replyBanner?.isError, true);
+      assert.ok(app.replyBanner?.text.includes("需要二次确认，未执行"));
+    } finally {
+      ManualControlPolicy.requiresConfirmation = origRequiresConfirmation;
+    }
+  });
+
+  it("includes .light filter chip when a visible local light group exists without native light devices", async () => {
+    const sw1 = makeWallSwitch("sw1", "客厅左键", { isOn: false });
+    const sw2 = makeWallSwitch("sw2", "客厅右键", { isOn: true });
+    markSwitchAsLight("sw1");
+    markSwitchAsLight("sw2");
+    try {
+      // Pure unit check on kindChips
+      assert.deepEqual(kindChips([sw1, sw2], { kind: "all" }, false), ["plug"]);
+      assert.deepEqual(
+        kindChips([sw1, sw2], { kind: "all" }, false, { hasVisibleLocalLightGroup: true }),
+        ["light", "plug"],
+      );
+
+      // Integration check via app.renderKindBar()
+      const { app } = await mountHADevices([sw1, sw2]);
+      assert.equal(app.hasAnyVisibleLocalLightGroup, false);
+      const created = app.createLocalLightGroup({ name: "开关灯组", memberIds: ["sw1", "sw2"] });
+      assert.equal(created.ok, true);
+      assert.equal(app.hasAnyVisibleLocalLightGroup, true);
+      assert.ok(app.renderKindBar().includes('data-kind="light"'));
+    } finally {
+      unmarkSwitchAsLight("sw1");
+      unmarkSwitchAsLight("sw2");
+    }
+  });
+
+  it("invalidates Settings general tab cache key when local light group member online or power state changes", async () => {
+    const l1 = makeLight("l1", "灯1", { isOnline: true, isOn: false });
+    const l2 = makeLight("l2", "灯2", { isOnline: true, isOn: false });
+    const { app } = await mountHADevices([l1, l2]);
+    const created = app.createLocalLightGroup({ name: "缓存测试组", memberIds: ["l1", "l2"] });
+    assert.equal(created.ok, true);
+
+    const makeCtx = (): SettingsViewContext => ({
+      settings: app.settings,
+      layout: app.layout,
+      devices: app.devices,
+      localLightGroups: app.localLightGroups,
+      activeTab: "connection",
+      availableUpdate: null,
+      isCheckingUpdate: false,
+      isInstallingUpdate: false,
+      updateStatusMessage: null,
+      updateProgress: null,
+      panelAnchor: "auto",
+      isRecordingHotkey: false,
+      hotkeyNeedsHint: false,
+      hotkeyRegistrationError: null,
+      escapeHtml: (s: string) => s,
+    } as unknown as SettingsViewContext);
+
+    const keyInitial = buildInactiveTabCacheKey(makeCtx(), "general");
+
+    // Power state change on member l1 -> cache key must change
+    const liveL1 = app.devices.find((d) => d.id === "l1");
+    if (liveL1 && liveL1.kind.kind === "light") liveL1.kind.isOn = true;
+    const keyAfterPowerOn = buildInactiveTabCacheKey(makeCtx(), "general");
+    assert.notEqual(keyAfterPowerOn, keyInitial);
+
+    // Online state change on member l2 -> cache key must change
+    const liveL2 = app.devices.find((d) => d.id === "l2") as { isOnline: boolean } | undefined;
+    if (liveL2) liveL2.isOnline = false;
+    const keyAfterOffline = buildInactiveTabCacheKey(makeCtx(), "general");
+    assert.notEqual(keyAfterOffline, keyAfterPowerOn);
   });
 });

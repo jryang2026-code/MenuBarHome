@@ -1500,7 +1500,10 @@ export class PanelRenderPipeline {
     readonly allOffHtml: string;
     readonly allOffHelper: string;
   } {
-    const kChips = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
+    const kChips = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, {
+      layout: host.layout,
+      hasVisibleLocalLightGroup: host.hasAnyVisibleLocalLightGroup,
+    });
     const status = resolveConnectionStatus(host);
     const allOffHtml = host.renderAllOffControl();
     const allOffHelper = allOffHtml ? host.allOffHelperText() : "";

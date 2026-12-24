@@ -1103,6 +1103,15 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
     "「{name}」当前不可用（全部成员离线）",
     '"{name}" is currently unavailable (all members offline)',
   ],
+  "「{name}」中有 {count} 盏成员需要二次确认，未执行": [
+    "「{name}」中有 {count} 盏成员需要二次确认，未执行",
+    '"{name}" was not executed because {count} member(s) require confirmation',
+  ],
+  "需二次确认": ["需二次确认", "Confirmation required"],
+  "（已跳过 {count} 盏需二次确认的成员）": [
+    "（已跳过 {count} 盏需二次确认的成员）",
+    " (skipped {count} member(s) requiring confirmation)",
+  ],
   "已开启「{name}」（{count} 盏）": ["已开启「{name}」（{count} 盏）", 'Turned on "{name}" ({count})'],
   "已关闭「{name}」（{count} 盏）": ["已关闭「{name}」（{count} 盏）", 'Turned off "{name}" ({count})'],
   "已调整「{name}」亮度至 {percent}%（{count} 盏）": [

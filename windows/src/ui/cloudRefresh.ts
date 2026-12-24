@@ -1154,7 +1154,10 @@ function structuralCapabilitiesForDevice(host: MenuMijiaWindowsApp, device: Smar
 }
 
 export function cloudPanelStructureFingerprint(host: MenuMijiaWindowsApp): string {
-  const kindChipsForPanel = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, { layout: host.layout });
+  const kindChipsForPanel = kindChips(host.devices, host.listCut, host.settings.hideOfflineDevices, {
+    layout: host.layout,
+    hasVisibleLocalLightGroup: host.hasAnyVisibleLocalLightGroup,
+  });
   const quickActions =
     host.settings.showQuickActionsBar && host.settings.connectionMode !== "demo"
       ? availableQuickActions(foldGrouped(host, filterByListCut(host.devices, host.listCut, false, { layout: host.layout }))).map((action) => action.id)

@@ -495,13 +495,13 @@ export function bindLocalLightGroupEvents(host: MenuMijiaWindowsApp): void {
   const nameInput = host.root.querySelector<HTMLInputElement>("#group-editor-name");
   nameInput?.addEventListener("input", () => {
     draft.name = nameInput.value;
-    if (draft.validationError?.kind === "emptyName") {
+    if (draft.validationError?.kind === "emptyName" && nameInput.value.trim().length > 0) {
       draft.validationError = null;
-      host.render();
+      host.root.querySelector(".cc-group-editor-error")?.remove();
     }
   });
   nameInput?.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
       saveDraft(host, draft);
     }

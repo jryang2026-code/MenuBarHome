@@ -27,6 +27,7 @@ interface ListCutFilterOptions {
   readonly includeHidden?: boolean;
   readonly kindOrder?: readonly string[];
   readonly roomAliases?: Readonly<Record<string, string>>;
+  readonly hasVisibleLocalLightGroup?: boolean;
 }
 
 export const KIND_RANK: Record<DeviceKindTag, number> = {
@@ -149,6 +150,7 @@ export function kindChips(
 ): DeviceKindTag[] {
   const hiddenSet = resolveHiddenSet(options);
   const tags = new Set(visible(devices, hideOffline, hiddenSet).map((dev) => dev.kind.kind));
+  if (options?.hasVisibleLocalLightGroup) tags.add("light");
   if (cut.kind === "deviceKind") tags.add(cut.tag);
   const customKindOrder = options?.kindOrder ?? options?.layout?.kindOrder;
   return applyKindOrder(customKindOrder, [...tags], KIND_RANK);

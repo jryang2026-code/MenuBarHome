@@ -64,6 +64,7 @@ import {
   roomDisplayName,
   scopedKey,
   spans,
+  togglePinnedDevice,
   withAliases,
   type HomeOption,
 } from "./panelPrefs.js";
@@ -160,6 +161,7 @@ import {
   makeLocalLightGroupCardDevice,
   mergeAndFoldLocalLightGroups,
   normalizeLocalLightGroup,
+  passesLocalLightGroupVisibility,
   resolveLocalLightGroupState,
   saveLocalLightGroups,
   validateLocalLightGroupInput,
@@ -964,6 +966,23 @@ export class MenuMijiaWindowsApp {
     return resolveLocalLightGroupState(group, this.devices, switchLightMarkIds());
   }
 
+  public get hasAnyVisibleLocalLightGroup(): boolean {
+    if (this.localLightGroups.length === 0) return false;
+    const visibility = {
+      hideOfflineDevices: this.settings.hideOfflineDevices,
+      isDemoMode: this.settings.connectionMode === "demo",
+      homeCount: this.homes.length,
+      hasReceivedSnapshot: this.devices.length > 0 || this.lastCloudRefreshAt !== null,
+    };
+    const marks = switchLightMarkIds();
+    return this.localLightGroups.some((group) =>
+      passesLocalLightGroupVisibility(
+        resolveLocalLightGroupState(group, this.devices, marks),
+        visibility,
+      ),
+    );
+  }
+
   public get visibleLocalLightGroupStates(): LocalLightGroupState[] {
     return filterVisibleLocalLightGroupStates({
       groups: this.localLightGroups,
@@ -1051,6 +1070,10 @@ export class MenuMijiaWindowsApp {
     }
     if (this.ctxMenu?.deviceId === groupId) {
       this.ctxMenu = null;
+    }
+    if (isDevicePinned(groupId, this.layout)) {
+      togglePinnedDevice(groupId, this.layout);
+      this.saveLayout();
     }
     saveLocalLightGroups(this.localLightGroups);
     this.render();
@@ -1235,7 +1258,10 @@ export class MenuMijiaWindowsApp {
   }
 
   public renderKindBar(): string {
-    const chips = kindChips(this.devices, this.listCut, this.settings.hideOfflineDevices, { layout: this.layout });
+    const chips = kindChips(this.devices, this.listCut, this.settings.hideOfflineDevices, {
+      layout: this.layout,
+      hasVisibleLocalLightGroup: this.hasAnyVisibleLocalLightGroup,
+    });
     if (!showsKindRow(chips, this.listCut)) return "";
     const buttons = chips.map((tag) => {
       const chip = KIND_CHIP[tag];

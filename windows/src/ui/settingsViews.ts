@@ -34,7 +34,8 @@ import type { PersistedSettings } from "./appTypes.js";
 import { APP_VERSION, SF_ICONS } from "./appConstants.js";
 import { escapeHtmlFallback } from "./dom.js";
 import { renderSafetySettingsSections } from "./safetySettingsView.js";
-import type { LocalLightGroup } from "../core/localLightGroup.js";
+import { resolveLocalLightGroupState, type LocalLightGroup } from "../core/localLightGroup.js";
+import { switchLightMarkIds } from "../core/switchLightMarks.js";
 import { renderLocalLightGroupsSettingsSection } from "./localLightGroupViews.js";
 import {
   readCustomHomeTitle,
@@ -457,7 +458,19 @@ export function buildInactiveTabCacheKey(ctx: SettingsViewContext, tabId: Settin
       readCustomHomeTitle(ctx.settings), ctx.connDiagHost?.connDiagSession?.titleDraft,
       ctx.connDiagHost?.homeTitle, ctx.settings.selectedHomeId, ctx.connDiagHost?.homes.map((h) => [h.id, h.name]),
       hiddenDeviceIds(layout), layout?.aliases, layout?.roomAliases, ctx.devices.map((d) => [d.id, d.name, d.roomId, d.roomName]),
-      ctx.localLightGroups,
+      (ctx.localLightGroups ?? []).map((group) => {
+        const state = resolveLocalLightGroupState(group, ctx.devices, switchLightMarkIds());
+        return [
+          group.id,
+          group.name,
+          group.hideMembers,
+          group.memberIds,
+          state.isAvailable,
+          state.onlineMembers.length,
+          state.onMembers.length,
+          state.subtitle,
+        ];
+      }),
     ]);
   }
   return null;

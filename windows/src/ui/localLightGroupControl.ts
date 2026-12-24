@@ -51,11 +51,41 @@ function isPowerWritableLightOrSwitch(device: SmartDevice): boolean {
 function filterAllowedGroupIntents(
   host: MenuMijiaWindowsApp,
   intents: readonly DeviceIntent[],
-): DeviceIntent[] {
-  if (intents.length === 0) return [];
+): { readonly allowed: DeviceIntent[]; readonly blockedCount: number } {
+  if (intents.length === 0) return { allowed: [], blockedCount: 0 };
   const aliased = withAliases(host.layout, host.devices);
   const marks = switchLightMarkIds();
-  return intents.filter((intent) => !ManualControlPolicy.requiresConfirmation(intent, aliased, marks));
+  const allowed: DeviceIntent[] = [];
+  let blockedCount = 0;
+  for (const intent of intents) {
+    if (ManualControlPolicy.requiresConfirmation(intent, aliased, marks)) {
+      blockedCount += 1;
+    } else {
+      allowed.push(intent);
+    }
+  }
+  return { allowed, blockedCount };
+}
+
+function notifyAllMembersRequireConfirmation(
+  host: MenuMijiaWindowsApp,
+  group: LocalLightGroup,
+  blockedCount: number,
+): void {
+  host.replyBanner = {
+    text: t("「{name}」中有 {count} 盏成员需要二次确认，未执行", {
+      name: group.name,
+      count: blockedCount,
+    }),
+    source: t("需二次确认"),
+    isError: true,
+  };
+  host.render();
+}
+
+function appendSkippedConfirmationNotice(summary: string, blockedCount: number): string {
+  if (blockedCount <= 0) return summary;
+  return `${summary}${t("（已跳过 {count} 盏需二次确认的成员）", { count: blockedCount })}`;
 }
 
 /**
@@ -76,12 +106,16 @@ export async function toggleLocalLightGroupPower(
     targetId: member.id,
     operation: { kind: "power", isOn: turningOn },
   }));
-  const intents = filterAllowedGroupIntents(host, rawIntents);
-  if (intents.length === 0) return false;
+  const { allowed: intents, blockedCount } = filterAllowedGroupIntents(host, rawIntents);
+  if (intents.length === 0) {
+    if (blockedCount > 0) notifyAllMembersRequireConfirmation(host, group, blockedCount);
+    return false;
+  }
   host.poppedDeviceId = group.id;
-  const summary = turningOn
+  const baseSummary = turningOn
     ? t("已开启「{name}」（{count} 盏）", { name: group.name, count: intents.length })
     : t("已关闭「{name}」（{count} 盏）", { name: group.name, count: intents.length });
+  const summary = appendSkippedConfirmationNotice(baseSummary, blockedCount);
   return host.executeIntents(intents, summary, group.name, { recordHabits: recordsHabits });
 }
 
@@ -152,10 +186,13 @@ export async function setLocalLightGroupBrightness(
     }
   }
 
-  const intents = filterAllowedGroupIntents(host, rawIntents);
-  if (intents.length === 0) return false;
+  const { allowed: intents, blockedCount } = filterAllowedGroupIntents(host, rawIntents);
+  if (intents.length === 0) {
+    if (blockedCount > 0) notifyAllMembersRequireConfirmation(host, group, blockedCount);
+    return false;
+  }
 
-  const summary =
+  const baseSummary =
     clamped === 0
       ? t("已关闭「{name}」（{count} 盏）", { name: group.name, count: intents.length })
       : t("已调整「{name}」亮度至 {percent}%（{count} 盏）", {
@@ -163,6 +200,7 @@ export async function setLocalLightGroupBrightness(
           percent: clamped,
           count: intents.length,
         });
+  const summary = appendSkippedConfirmationNotice(baseSummary, blockedCount);
   return host.executeIntents(intents, summary, group.name, { recordHabits: recordsHabits });
 }
 
@@ -205,13 +243,17 @@ export async function setLocalLightGroupColorTemp(
     });
   }
 
-  const intents = filterAllowedGroupIntents(host, rawIntents);
-  if (intents.length === 0) return false;
+  const { allowed: intents, blockedCount } = filterAllowedGroupIntents(host, rawIntents);
+  if (intents.length === 0) {
+    if (blockedCount > 0) notifyAllMembersRequireConfirmation(host, group, blockedCount);
+    return false;
+  }
 
-  const summary = t("已调整「{name}」色温至 {kelvin}K（{count} 盏）", {
+  const baseSummary = t("已调整「{name}」色温至 {kelvin}K（{count} 盏）", {
     name: group.name,
     kelvin: clamped,
     count: intents.length,
   });
+  const summary = appendSkippedConfirmationNotice(baseSummary, blockedCount);
   return host.executeIntents(intents, summary, group.name, { recordHabits: recordsHabits });
 }
