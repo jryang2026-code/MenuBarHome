@@ -10,7 +10,6 @@
 import { ManualControlPolicy } from "../core/assistant.js";
 import { t } from "../core/i18n.js";
 import {
-  resolveLocalLightGroupState,
   type LocalLightGroup,
   type LocalLightGroupState,
 } from "../core/localLightGroup.js";
@@ -25,7 +24,7 @@ function prepareGroup(
 ): { readonly group: LocalLightGroup; readonly state: LocalLightGroupState } | null {
   const group = host.localLightGroups.find((item) => item.id === groupId);
   if (!group) return null;
-  const state = resolveLocalLightGroupState(group, host.devices, switchLightMarkIds());
+  const state = host.localLightGroupState(group);
   if (!state.isAvailable) {
     host.replyBanner = {
       text: t("「{name}」当前不可用（全部成员离线）", { name: group.name }),

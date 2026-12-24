@@ -1,5 +1,5 @@
 import { resolveLanguage, tr3, type LanguagePreference } from "../core/i18n.js";
-import type { FacetControl, SmartDevice } from "../core/models.js";
+import { devicePresentsAsActive, type FacetControl, type SmartDevice } from "../core/models.js";
 import { availableQuickActions } from "../core/quickActions.js";
 import { sharedSensorHistoryStore, startOfLocalDayMs, startOfLocalHourMs } from "../core/sensorHistory.js";
 import { getTemperatureUnit } from "../core/temperature.js";
@@ -1434,9 +1434,18 @@ export class PanelRenderPipeline {
     if (isLocalLightGroupId(device.id)) {
       const group = host.localLightGroups.find((g) => g.id === device.id);
       const state = group ? host.localLightGroupState(group) : null;
-      localGroupSig = group && state
-        ? `${group.name}|${group.hideMembers ? "1" : "0"}|${group.memberIds.join(",")}|${state.subtitle}|${state.onCount}/${state.onlineCount}/${state.missingMemberIds.length}/${state.ineligibleMemberIds.length}`
-        : "missing";
+      if (group && state) {
+        const memberSig = state.members
+          .map((m) => {
+            const alias = host.layout.aliases[m.id]?.trim() || m.name;
+            const active = m.isOnline && devicePresentsAsActive(m, false) ? "1" : "0";
+            return `${m.id}:${m.isOnline ? "1" : "0"}:${active}:${alias}`;
+          })
+          .join(",");
+        localGroupSig = `${group.name}|${group.hideMembers ? "1" : "0"}|${group.memberIds.join(",")}|${state.subtitle}|${state.onCount}/${state.onlineCount}/${state.missingMemberIds.length}/${state.ineligibleMemberIds.length}|${memberSig}`;
+      } else {
+        localGroupSig = "missing";
+      }
     }
     return [
       device.id,

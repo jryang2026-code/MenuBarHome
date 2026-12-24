@@ -5230,7 +5230,7 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   background: var(--win-control-bg-hover);
 }
 
-.cc-group-member-chip.is-on {
+.cc-group-member-chip.is-active {
   border-color: color-mix(in srgb, var(--amber) 45%, transparent);
   background: color-mix(in srgb, var(--amber) 14%, var(--win-control-bg));
 }
@@ -5240,16 +5240,23 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   cursor: default;
 }
 
-.cc-group-member-dot {
+.cc-group-member-icon {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
 }
 
-.cc-group-member-chip.is-on .cc-group-member-dot {
-  background: var(--amber);
+.cc-group-member-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cc-group-member-chip.is-active .cc-group-member-icon {
+  color: var(--amber);
 }
 
 .cc-group-member-name {
@@ -5258,12 +5265,6 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.cc-group-member-meta {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-secondary);
 }
 
 .cc-group-note {
@@ -5311,21 +5312,24 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   color: var(--text-secondary);
 }
 
-.cc-group-editor-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .cc-group-editor-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
 }
 
-.cc-group-editor-toggle {
+.cc-group-editor-empty {
+  margin: 0;
+  padding: 12px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.cc-group-editor-hide-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   font-size: 12px;
   color: var(--text-primary);
@@ -5422,29 +5426,21 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   white-space: nowrap;
 }
 
-.cc-group-editor-row-meta {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
 .cc-group-editor-error {
   margin: 0;
   font-size: 12px;
   color: var(--win-critical, #d13438);
 }
 
-.cc-group-editor-actions {
-  display: flex;
+.cc-group-editor-delete-confirm {
   align-items: center;
-  gap: 8px;
 }
 
-.cc-group-editor-actions-right {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.cc-group-editor-danger-text {
+  margin-right: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--win-critical, #d13438);
 }
 
 .cc-settings-group-list {
@@ -5472,14 +5468,16 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   min-width: 0;
 }
 
-.cc-settings-group-info strong {
+.cc-settings-group-name {
   font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.cc-settings-group-info small {
+.cc-settings-group-meta {
   font-size: 11px;
   color: var(--text-secondary);
 }

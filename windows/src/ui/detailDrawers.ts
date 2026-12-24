@@ -338,14 +338,19 @@ export function updateLiveSliderReadout(
     setGroupReadout(`${pct}%`, String(pct));
     return `${pct}%`;
   }
-  if (ds.volume !== undefined || ds.coverpos !== undefined || ds.humidity !== undefined) {
+  if (
+    ds.volume !== undefined ||
+    ds.coverpos !== undefined ||
+    ds.humidity !== undefined ||
+    ds.groupBrightness !== undefined
+  ) {
     const min = ds.humidity !== undefined ? Number(slider.min || "0") : 0;
     const max = ds.humidity !== undefined ? Number(slider.max || "100") : 100;
     const pct = Math.max(min, Math.min(max, Math.round(Number(slider.value))));
     setGroupReadout(`${pct}%`, String(pct));
     return `${pct}%`;
   }
-  if (ds.colortemp !== undefined) {
+  if (ds.colortemp !== undefined || ds.groupColortemp !== undefined) {
     const kelvin = Math.round(Number(slider.value));
     setGroupReadout(`${kelvin}K`, String(kelvin));
     return `${kelvin}K`;
@@ -415,7 +420,7 @@ export interface DetailDrawerBindCallbacks {
 }
 
 const LIVE_SLIDER_SELECTOR =
-  'input[type="range"][data-brightness], input[type="range"][data-colortemp], input[type="range"][data-actemp], input[type="range"][data-fanpercent], input[type="range"][data-humidity], input[type="range"][data-volume], input[type="range"][data-coverpos], input[type="range"][data-facet-number]';
+  'input[type="range"][data-brightness], input[type="range"][data-colortemp], input[type="range"][data-group-brightness], input[type="range"][data-group-colortemp], input[type="range"][data-actemp], input[type="range"][data-fanpercent], input[type="range"][data-humidity], input[type="range"][data-volume], input[type="range"][data-coverpos], input[type="range"][data-facet-number]';
 
 const DETAIL_CLICK_SELECTOR =
   "[data-covermotor], [data-pluglock], [data-more-settings-toggle], [data-more-settings-rest], [data-open-facet-settings], [data-facet-reveal], [data-humidifiermode], [data-tvsource], [data-copy-fault]";

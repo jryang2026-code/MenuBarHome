@@ -26,6 +26,7 @@ import {
   PANEL_OPACITY_MIN,
   hiddenDeviceIds,
   roomDisplayName,
+  withAliases,
   type LayoutPrefs,
   type PanelAnchor,
 } from "./panelPrefs.js";
@@ -459,7 +460,8 @@ export function buildInactiveTabCacheKey(ctx: SettingsViewContext, tabId: Settin
       ctx.connDiagHost?.homeTitle, ctx.settings.selectedHomeId, ctx.connDiagHost?.homes.map((h) => [h.id, h.name]),
       hiddenDeviceIds(layout), layout?.aliases, layout?.roomAliases, ctx.devices.map((d) => [d.id, d.name, d.roomId, d.roomName]),
       (ctx.localLightGroups ?? []).map((group) => {
-        const state = resolveLocalLightGroupState(group, ctx.devices, switchLightMarkIds());
+        const aliasedDevices = layout ? withAliases(layout, ctx.devices) : ctx.devices;
+        const state = resolveLocalLightGroupState(group, aliasedDevices, switchLightMarkIds());
         return [
           group.id,
           group.name,
@@ -612,7 +614,7 @@ function renderGeneralPanel(ctx: SettingsViewContext): string {
   }${
     renderLocalLightGroupsSettingsSection({
       groups: ctx.localLightGroups ?? [],
-      devices: ctx.devices,
+      devices: withAliases(ctx.layout ?? ctx.settings.layout, ctx.devices),
       escapeHtml: esc,
     })
   }<details class="cc-conn-secondary" data-conn-section="advancedDisplay" data-general-section="advancedDisplay"><summary class="cc-conn-secondary-summary">${esc(tr3("高级显示", "進階顯示", "Advanced Display"))}</summary><div class="cc-settings-group-card">${

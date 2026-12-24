@@ -248,7 +248,10 @@ export function renderContextMenu(host: MenuMijiaWindowsApp): string {
         }
         <button class="cc-menu-item" data-rename-device="${id}">${t("重命名…")}</button>
         ${
-          isEligibleLocalLightGroupMember(dev, switchLightMarkIds())
+          isEligibleLocalLightGroupMember(
+            withAliases(host.layout, [dev])[0] ?? dev,
+            switchLightMarkIds(),
+          )
             ? `<button class="cc-menu-item" data-create-local-group="${id}">${t("创建灯组…")}</button>`
             : ""
         }

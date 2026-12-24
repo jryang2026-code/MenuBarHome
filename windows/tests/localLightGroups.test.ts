@@ -28,6 +28,7 @@ import {
 } from "./uiHarness.js";
 import { ManualControlPolicy } from "../src/core/assistant.js";
 import { kindChips } from "../src/ui/listCut.js";
+import { eligibleLocalLightGroupMembersForHost } from "../src/ui/localLightGroupViews.js";
 import { isDevicePinned, togglePinnedDevice } from "../src/ui/panelPrefs.js";
 import { buildInactiveTabCacheKey, type SettingsViewContext } from "../src/ui/settingsViews.js";
 import { makeLightDevice, makePlugDevice } from "./helpers/fixtures.js";
@@ -621,5 +622,198 @@ describe("Local Light Groups — Folding, Search, All Off & UI Editor", () => {
     if (liveL2) liveL2.isOnline = false;
     const keyAfterOffline = buildInactiveTabCacheKey(makeCtx(), "general");
     assert.notEqual(keyAfterOffline, keyAfterPowerOn);
+  });
+
+  it("updates group drawer brightness (0-100%) and color-temp readouts live on input and sets pointerIsDown", async () => {
+    const l1 = makeLight("l1", "主灯", {
+      isOn: true,
+      brightnessPercent: 60,
+      colorTempKelvin: 4000,
+      minKelvin: 2700,
+      maxKelvin: 6500,
+    });
+    const l2 = makeLight("l2", "射灯", {
+      isOn: true,
+      brightnessPercent: 80,
+      colorTempKelvin: 4400,
+      minKelvin: 3000,
+      maxKelvin: 6000,
+    });
+    const { app } = await mountHADevices([l1, l2]);
+    const root = app.root;
+    const created = app.createLocalLightGroup({ name: "客厅灯组", memberIds: ["l1", "l2"] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+
+    app.expandedDeviceId = created.value.id;
+    app.render();
+
+    const briSlider = root.querySelector<HTMLInputElement>(`[data-group-brightness="${created.value.id}"]`);
+    const ctSlider = root.querySelector<HTMLInputElement>(`[data-group-colortemp="${created.value.id}"]`);
+    assert.ok(briSlider, "group brightness slider should render in expanded drawer");
+    assert.ok(ctSlider, "group color-temp slider should render in expanded drawer");
+
+    const briGroup = briSlider.closest(".cc-slider-group");
+    const briStrong = briGroup?.querySelector<HTMLElement>(".cc-slider-label strong");
+    const briReadout = briGroup?.querySelector<HTMLElement>(".cc-liquid-readout");
+    assert.equal(briStrong?.textContent, "70%");
+
+    // Drag brightness to 0% (must allow 0%, not clamp to 1%)
+    briSlider.value = "0";
+    briSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(app.pointerIsDown, true, "dragging group brightness slider should set pointerIsDown");
+    assert.equal(briStrong?.textContent, "0%");
+    assert.equal(briReadout?.textContent, "0%");
+    assert.equal(briSlider.getAttribute("aria-valuenow"), "0");
+    assert.equal(briSlider.getAttribute("aria-valuetext"), "0%");
+
+    // Drag brightness to 42%
+    briSlider.value = "42";
+    briSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(briStrong?.textContent, "42%");
+    assert.equal(briReadout?.textContent, "42%");
+    assert.equal(briSlider.getAttribute("aria-valuenow"), "42");
+    assert.equal(briSlider.getAttribute("aria-valuetext"), "42%");
+
+    // Commit change clears pointerIsDown
+    briSlider.dispatchEvent(new Event("change", { bubbles: true }));
+    assert.equal(app.pointerIsDown, false);
+
+    // Drag color temperature slider live
+    const ctGroup = ctSlider.closest(".cc-slider-group");
+    const ctStrong = ctGroup?.querySelector<HTMLElement>(".cc-slider-label strong");
+    const ctReadout = ctGroup?.querySelector<HTMLElement>(".cc-liquid-readout");
+    ctSlider.value = "5200";
+    ctSlider.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(app.pointerIsDown, true, "dragging group color-temp slider should set pointerIsDown");
+    assert.equal(ctStrong?.textContent, "5200K");
+    assert.equal(ctReadout?.textContent, "5200K");
+    assert.equal(ctSlider.getAttribute("aria-valuenow"), "5200");
+    assert.equal(ctSlider.getAttribute("aria-valuetext"), "5200K");
+
+    ctSlider.dispatchEvent(new Event("change", { bubbles: true }));
+    assert.equal(app.pointerIsDown, false);
+  });
+
+  it("invalidates reconciler deviceFastStateKey when expanded drawer member state swaps with equal onCount or alias changes", async () => {
+    const l1 = makeLight("l1", "灯A", { isOnline: true, isOn: true });
+    const l2 = makeLight("l2", "灯B", { isOnline: true, isOn: false });
+    const { app } = await mountHADevices([l1, l2]);
+    const root = app.root;
+    const created = app.createLocalLightGroup({ name: "客厅灯组", memberIds: ["l1", "l2"] });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+
+    const groupId = created.value.id;
+    app.expandedDeviceId = groupId;
+    app.render();
+
+    const pipeline = (app as unknown as {
+      pipeline: { deviceFastStateKey(host: typeof app, device: SmartDevice, span: number): string };
+    }).pipeline;
+    const findCard = (): SmartDevice => {
+      const card = app.presentationDevices.find((d) => d.id === groupId);
+      assert.ok(card, "group card should be present");
+      return card;
+    };
+
+    const keyBefore = pipeline.deviceFastStateKey(app, findCard(), 2);
+    assert.equal(
+      root.querySelector(`[data-group-member-toggle="l1"]`)?.classList.contains("is-active"),
+      true,
+    );
+    assert.equal(
+      root.querySelector(`[data-group-member-toggle="l2"]`)?.classList.contains("is-active"),
+      false,
+    );
+
+    // Swap power states: l1 off, l2 on (onCount remains 1/2!)
+    const liveL1 = app.devices.find((d) => d.id === "l1");
+    const liveL2 = app.devices.find((d) => d.id === "l2");
+    if (liveL1 && liveL1.kind.kind === "light") liveL1.kind.isOn = false;
+    if (liveL2 && liveL2.kind.kind === "light") liveL2.kind.isOn = true;
+
+    const keyAfterSwap = pipeline.deviceFastStateKey(app, findCard(), 2);
+    assert.notEqual(
+      keyAfterSwap,
+      keyBefore,
+      "deviceFastStateKey must change when member active states swap even with equal onCount",
+    );
+
+    app.render();
+    assert.equal(
+      root.querySelector(`[data-group-member-toggle="l1"]`)?.classList.contains("is-active"),
+      false,
+    );
+    assert.equal(
+      root.querySelector(`[data-group-member-toggle="l2"]`)?.classList.contains("is-active"),
+      true,
+    );
+
+    // Change member alias
+    app.layout.aliases.l1 = "沙发射灯";
+    const keyAfterAlias = pipeline.deviceFastStateKey(app, findCard(), 2);
+    assert.notEqual(
+      keyAfterAlias,
+      keyAfterSwap,
+      "deviceFastStateKey must change when a member alias changes",
+    );
+  });
+
+  it("uses aliased device names consistently for wall-switch eligibility across picker, context menu, and validation", async () => {
+    const l1 = makeLight("l1", "吸顶灯");
+    const plainSwitch = makeWallSwitch("sw_plain", "客厅开关");
+    const lightSwitch = makeWallSwitch("sw_light", "筒灯开关");
+    const { app } = await mountHADevices([l1, plainSwitch, lightSwitch]);
+    const root = app.root;
+
+    // Initially (unmarked): sw_plain has no light keyword -> ineligible; sw_light has "灯" -> eligible
+    let eligibleIds = eligibleLocalLightGroupMembersForHost(app).map((d) => d.id);
+    assert.equal(eligibleIds.includes("sw_plain"), false);
+    assert.equal(eligibleIds.includes("sw_light"), true);
+
+    // Alias sw_plain to include "灯", and alias sw_light to a hazardous appliance name
+    app.layout.aliases.sw_plain = "客厅主灯";
+    app.layout.aliases.sw_light = "热水器";
+    app.render();
+
+    eligibleIds = eligibleLocalLightGroupMembersForHost(app).map((d) => d.id);
+    assert.equal(
+      eligibleIds.includes("sw_plain"),
+      true,
+      "wall switch aliased to include 灯 should be eligible in picker",
+    );
+    assert.equal(
+      eligibleIds.includes("sw_light"),
+      false,
+      "wall switch aliased to a hazardous name should be ineligible in picker",
+    );
+
+    // Context menu for sw_plain shows "创建灯组…"
+    app.ctxMenu = { deviceId: "sw_plain", x: 10, y: 10 };
+    app.render();
+    assert.ok(
+      root.querySelector('[data-create-local-group="sw_plain"]'),
+      "context menu should offer Create Light Group for wall switch aliased as a light",
+    );
+
+    // Context menu for sw_light (aliased to 热水器) hides "创建灯组…"
+    app.ctxMenu = { deviceId: "sw_light", x: 10, y: 10 };
+    app.render();
+    assert.equal(
+      root.querySelector('[data-create-local-group="sw_light"]'),
+      null,
+      "context menu should not offer Create Light Group for wall switch aliased to hazardous name",
+    );
+
+    // Validation agrees with picker & context menu
+    const okRes = app.createLocalLightGroup({ name: "别名灯组", memberIds: ["l1", "sw_plain"] });
+    assert.equal(okRes.ok, true);
+
+    const badRes = app.createLocalLightGroup({ name: "危险别名组", memberIds: ["l1", "sw_light"] });
+    assert.equal(badRes.ok, false);
+    if (!badRes.ok) {
+      assert.equal(badRes.error.kind, "ineligibleMember");
+    }
   });
 });

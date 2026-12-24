@@ -963,7 +963,11 @@ export class MenuMijiaWindowsApp {
   }
 
   public localLightGroupState(group: LocalLightGroup): LocalLightGroupState {
-    return resolveLocalLightGroupState(group, this.devices, switchLightMarkIds());
+    return resolveLocalLightGroupState(
+      group,
+      withAliases(this.layout, this.devices),
+      switchLightMarkIds(),
+    );
   }
 
   public get hasAnyVisibleLocalLightGroup(): boolean {
@@ -974,10 +978,11 @@ export class MenuMijiaWindowsApp {
       homeCount: this.homes.length,
       hasReceivedSnapshot: this.devices.length > 0 || this.lastCloudRefreshAt !== null,
     };
+    const aliasedDevices = withAliases(this.layout, this.devices);
     const marks = switchLightMarkIds();
     return this.localLightGroups.some((group) =>
       passesLocalLightGroupVisibility(
-        resolveLocalLightGroupState(group, this.devices, marks),
+        resolveLocalLightGroupState(group, aliasedDevices, marks),
         visibility,
       ),
     );
@@ -986,7 +991,7 @@ export class MenuMijiaWindowsApp {
   public get visibleLocalLightGroupStates(): LocalLightGroupState[] {
     return filterVisibleLocalLightGroupStates({
       groups: this.localLightGroups,
-      devices: this.devices,
+      devices: withAliases(this.layout, this.devices),
       markedLightIds: switchLightMarkIds(),
       listCut: this.listCut,
       visibility: {
@@ -1006,7 +1011,7 @@ export class MenuMijiaWindowsApp {
     const validated = validateLocalLightGroupInput({
       name: input.name,
       memberIds: input.memberIds,
-      devices: this.devices,
+      devices: withAliases(this.layout, this.devices),
       markedLightIds: switchLightMarkIds(),
     });
     if (!validated.ok) return validated;
@@ -1031,12 +1036,13 @@ export class MenuMijiaWindowsApp {
     if (!existing) {
       return { ok: false, error: { kind: "groupNotFound", id: input.id } };
     }
-    const deviceIds = new Set(this.devices.map((d) => d.id));
+    const aliasedDevices = withAliases(this.layout, this.devices);
+    const deviceIds = new Set(aliasedDevices.map((d) => d.id));
     const preservedMissingIds = new Set(existing.memberIds.filter((id) => !deviceIds.has(id)));
     const validated = validateLocalLightGroupInput({
       name: input.name,
       memberIds: input.memberIds,
-      devices: this.devices,
+      devices: aliasedDevices,
       markedLightIds: switchLightMarkIds(),
       preservedMissingIds,
     });

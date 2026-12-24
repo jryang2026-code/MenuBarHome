@@ -25,7 +25,7 @@ import {
   setLocalLightGroupBrightness,
   setLocalLightGroupColorTemp,
 } from "./localLightGroupControl.js";
-import { roomDisplayName } from "./panelPrefs.js";
+import { roomDisplayName, withAliases } from "./panelPrefs.js";
 
 export type LocalLightGroupEditorTarget =
   | { readonly kind: "create"; readonly preselectedDeviceId?: string }
@@ -51,7 +51,9 @@ export interface EligibleRoomSection {
 
 export function eligibleLocalLightGroupMembersForHost(host: MenuMijiaWindowsApp): SmartDevice[] {
   const marks = switchLightMarkIds();
-  const eligible = host.devices.filter((dev) => isEligibleLocalLightGroupMember(dev, marks));
+  const eligible = withAliases(host.layout, host.devices).filter((dev) =>
+    isEligibleLocalLightGroupMember(dev, marks),
+  );
   const roomOrder = host.roomOptions;
   const roomRank = new Map<string, number>();
   roomOrder.forEach((opt, idx) => {
@@ -100,7 +102,7 @@ export function createLocalLightGroupEditorDraft(
   if (target.kind === "edit") {
     const group = host.localLightGroups.find((item) => item.id === target.groupId);
     if (group) {
-      const state = resolveLocalLightGroupState(group, host.devices, switchLightMarkIds());
+      const state = host.localLightGroupState(group);
       return {
         kind: "localLightGroupEditor",
         target,
