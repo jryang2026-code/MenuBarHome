@@ -34,6 +34,7 @@ export const ZH_HANT_CATALOG: Readonly<Record<string, string>> = {
   "{level}档": "{level}檔",
   "灯光：开": "燈光：開",
   "灯光：关": "燈光：關",
+  "节能": "節能",
   "节能①": "節能①",
   "节能②": "節能②",
   "快速": "快速",

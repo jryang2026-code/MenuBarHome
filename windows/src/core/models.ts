@@ -1562,10 +1562,10 @@ const APPLIANCE_STATUS_KEYS: Readonly<Record<string, string>> = {
 };
 
 const APPLIANCE_MODE_KEYS: Readonly<Record<string, string>> = {
-  standard: "标准", normal: "标准", 标准: "标准", energy1: "节能①", eco: "节能①", 节能: "节能①", energy2: "节能②",
+  standard: "标准", normal: "标准", 标准: "标准", energy1: "节能①", eco: "节能", 节能: "节能", energy2: "节能②",
   quick: "快速", fast: "快速", 快速: "快速", electricheating: "电加热", "electric heating": "电加热", 电加热: "电加热",
   auto: "自动", automatic: "自动", 自动: "自动", sleep: "睡眠", 睡眠: "睡眠",
-  strong: "强力", high: "强力", 强力: "强力", 强: "强力", baby: "婴儿", 婴儿: "婴儿", manual: "手动", 手动: "手动",
+  strong: "强力", high: "强力", boost: "强力", 强力: "强力", 强: "强力", baby: "婴儿", 婴儿: "婴儿", manual: "手动", 手动: "手动",
   off: "关闭", 关闭: "关闭", idle: "待机", 待机: "待机", working: "工作中", 工作中: "工作中",
   shower: "洗浴", bath: "洗浴", 洗浴: "洗浴", 沐浴: "洗浴", dry: "干燥", dryer: "干燥", 干燥: "干燥",
   defog: "除雾", 除雾: "除雾", "quick defog": "快速除雾", 快速除雾: "快速除雾",

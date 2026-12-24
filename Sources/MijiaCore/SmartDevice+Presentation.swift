@@ -375,13 +375,14 @@ extension SmartDevice {
     public static func localizeApplianceMode(_ mode: String) -> String {
         switch mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "standard", "normal", "标准": return L10n.tr("标准", "Standard")
-        case "energy1", "eco", "节能": return L10n.tr("节能①", "Energy 1")
+        case "eco", "节能": return L10n.tr("节能", "Eco")
+        case "energy1": return L10n.tr("节能①", "Energy 1")
         case "energy2": return L10n.tr("节能②", "Energy 2")
         case "quick", "fast", "快速": return L10n.tr("快速", "Quick")
         case "electricheating", "electric heating", "电加热": return L10n.tr("电加热", "Electric Heating")
         case "auto", "automatic", "自动": return L10n.tr("自动", "Auto")
         case "sleep", "睡眠": return L10n.tr("睡眠", "Sleep")
-        case "strong", "high", "强力", "强": return L10n.tr("强力", "Strong")
+        case "strong", "high", "boost", "强力", "强": return L10n.tr("强力", "Strong")
         case "baby", "婴儿": return L10n.tr("婴儿", "Baby")
         case "manual", "手动": return L10n.tr("手动", "Manual")
         case "off", "关闭": return L10n.tr("关闭", "Off")
