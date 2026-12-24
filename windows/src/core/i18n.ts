@@ -72,6 +72,7 @@ const CATALOG: Readonly<Record<string, readonly [string, string]>> = {
   "{level}档": ["{level}档", "Level {level}"],
   "灯光：开": ["灯光：开", "Light: on"],
   "灯光：关": ["灯光：关", "Light: off"],
+  "节能": ["节能", "Eco"],
   "节能①": ["节能①", "Energy 1"],
   "节能②": ["节能②", "Energy 2"],
   "快速": ["快速", "Quick"],

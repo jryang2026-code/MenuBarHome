@@ -173,6 +173,13 @@ struct HADomainCardsTests {
 
     // MARK: - Water heater
 
+    @Test("Home Assistant eco and boost modes keep their own names")
+    func modeNames() {
+        #expect(SmartDevice.localizeApplianceMode("eco") == L10n.tr("节能", "Eco"))
+        #expect(SmartDevice.localizeApplianceMode("Energy1") == L10n.tr("节能①", "Energy 1"))
+        #expect(SmartDevice.localizeApplianceMode("boost") == L10n.tr("强力", "Strong"))
+    }
+
     @Test("Water heater power needs the ON_OFF feature bit")
     func waterHeaterFeatureBits() throws {
         func powerWritable(_ features: Int?) throws -> Bool {

@@ -362,6 +362,9 @@ describe("A5 washer/dryer programmes, 27 fault notices, >4 mode <select>, and fa
       assert.equal(displayMiotValue("Level2"), "2 档");
       assert.equal(localizeApplianceMode("Night"), "夜晚");
       assert.equal(localizeApplianceMode("Quick"), "快速");
+      assert.equal(localizeApplianceMode("eco"), "节能");
+      assert.equal(localizeApplianceMode("Energy1"), "节能①");
+      assert.equal(localizeApplianceMode("boost"), "强力");
       assert.equal(localizeApplianceMode("Quick Wash"), "快速洗");
 
       for (const key of PROGRAMME_KEYS) {
