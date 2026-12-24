@@ -173,6 +173,76 @@ struct HADomainCardsTests {
 
     // MARK: - Water heater
 
+    @Test("Water heater power needs the ON_OFF feature bit")
+    func waterHeaterFeatureBits() throws {
+        func powerWritable(_ features: Int?) throws -> Bool {
+            var attributes: [String: JSONValue] = ["temperature": .number(50)]
+            if let features { attributes["supported_features"] = .number(Double(features)) }
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "w", name: "热水器", model: "generic")],
+                entities: [HAEntityEntry(entity_id: "water_heater.w", device_id: "w")],
+                states: ["water_heater.w": HAEntityState(entityId: "water_heater.w", state: "eco", attributes: attributes)]
+            )
+            guard case .appliance(let spec) = try #require(home.devices.first).kind else {
+                Issue.record("water_heater was not synthesized as .appliance")
+                return false
+            }
+            return spec.powerWritable
+        }
+        #expect(try !powerWritable(1 | 2 | 4))
+        #expect(try powerWritable(1 | 8))
+        #expect(try powerWritable(nil), "integration that omits the bitmask")
+    }
+
+    @Test("A range-only thermostat offers no single target temperature")
+    func climateFeatureBits() throws {
+        func temperatureWritable(_ features: Int?) throws -> Bool {
+            var attributes: [String: JSONValue] = ["target_temp_low": .number(20), "target_temp_high": .number(24)]
+            if let features { attributes["supported_features"] = .number(Double(features)) }
+            let home = DeviceSynthesizer.synthesize(
+                areas: [],
+                devices: [HADeviceEntry(id: "t", name: "温控器", model: "generic")],
+                entities: [HAEntityEntry(entity_id: "climate.t", device_id: "t")],
+                states: ["climate.t": HAEntityState(entityId: "climate.t", state: "heat_cool", attributes: attributes)]
+            )
+            guard case .climate(let spec) = try #require(home.devices.first).kind else {
+                Issue.record("climate was not synthesized as .climate")
+                return false
+            }
+            return spec.temperatureWritable
+        }
+        #expect(try !temperatureWritable(2 | 128 | 256))
+        #expect(try temperatureWritable(1 | 2))
+        #expect(try temperatureWritable(nil), "integration that omits the bitmask")
+    }
+
+    @Test("A stream-only camera entity offers no sleep control")
+    func cameraFeatureBits() throws {
+        func powerWritable(_ features: Int?, withSwitch: Bool = false) throws -> Bool {
+            var entities = [HAEntityEntry(entity_id: "camera.c", device_id: "c")]
+            var states = ["camera.c": HAEntityState(
+                entityId: "camera.c", state: "idle", attributes: features.map { ["supported_features": .number(Double($0))] } ?? [:]
+            )]
+            if withSwitch {
+                entities.append(HAEntityEntry(entity_id: "switch.c_on", device_id: "c"))
+                states["switch.c_on"] = HAEntityState(entityId: "switch.c_on", state: "on", attributes: [:])
+            }
+            let home = DeviceSynthesizer.synthesize(
+                areas: [], devices: [HADeviceEntry(id: "c", name: "摄像机", model: "generic.camera")], entities: entities, states: states
+            )
+            guard case .camera(let spec) = try #require(home.devices.first).kind else {
+                Issue.record("camera was not synthesized as .camera")
+                return false
+            }
+            return spec.powerWritable
+        }
+        #expect(try !powerWritable(2))
+        #expect(try powerWritable(1 | 2))
+        #expect(try powerWritable(nil))
+        #expect(try powerWritable(2, withSwitch: true), "the companion switch does the work")
+    }
+
     @Test("A Home Assistant water heater reuses the appliance card and confirms heat")
     func waterHeaterCard() throws {
         let (home, _) = try load()

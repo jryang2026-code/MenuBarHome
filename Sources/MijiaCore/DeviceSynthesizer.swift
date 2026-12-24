@@ -1053,6 +1053,7 @@ public enum DeviceSynthesizer {
         if let waterHeaterId = eids.first(where: { $0.hasPrefix("water_heater.") }), let st = states[waterHeaterId] {
             let modes = st.attributes["operation_list"]?.stringArrayValue ?? []
             let target = st.attributes["temperature"]?.doubleValue
+            let features = st.attributes["supported_features"]?.intValue
             let temperatureSensorId = sensorId(deviceClass: "temperature", fallbackTokens: [], strictDeviceClass: true)
             let current = st.attributes["current_temperature"]?.doubleValue
                 ?? temperatureSensorId.flatMap { states[$0] }.flatMap { $0.isAvailable ? Double($0.state) : nil }
@@ -1062,7 +1063,8 @@ public enum DeviceSynthesizer {
                 entityId: waterHeaterId,
                 isOn: st.isAvailable && st.state != "off",
                 powerPresent: true,
-                powerWritable: true,
+                // WaterHeaterEntityFeature.ON_OFF = 8: without it Home Assistant refuses turn_on/turn_off.
+                powerWritable: features.map { $0 & 8 != 0 } ?? true,
                 currentMode: st.attributes["operation_mode"]?.stringValue,
                 availableModes: modes,
                 modeWritable: !modes.isEmpty,
@@ -1154,6 +1156,8 @@ public enum DeviceSynthesizer {
                     ?? camSt?.attributes["access_token"]?.stringValue.flatMap { token in
                         cameraEntityId.map { "/api/camera_proxy/\($0)?token=\(token)" }
                     }
+                // CameraEntityFeature.ON_OFF = 1: a stream-only camera entity cannot be put to sleep.
+                let cameraFeatures = powerSwitchId == nil ? camSt?.attributes["supported_features"]?.intValue : nil
                 for id in [cameraEntityId, powerSwitchId, motionSw, nightSelectId].compactMap({ $0 }) { claimed.insert(id) }
                 return makeDevice(isOnline: primarySt.isAvailable, kind: .camera(CameraSpec(
                     entityId: controlEntityId,
@@ -1163,7 +1167,8 @@ public enum DeviceSynthesizer {
                     motionDetectionEntityId: motionEntityId,
                     isMotionDetectionOn: isMotionOn,
                     streamEntityId: cameraEntityId,
-                    snapshotPath: snapshotPath
+                    snapshotPath: snapshotPath,
+                    powerWritable: cameraFeatures.map { $0 & 1 != 0 } ?? true
                 )))
             }
         }
@@ -1447,6 +1452,8 @@ public enum DeviceSynthesizer {
         let fanModes = st.attributes["fan_modes"]?.stringArrayValue ?? []
         let swingMode = st.attributes["swing_mode"]?.stringValue
         let swingModes = st.attributes["swing_modes"]?.stringArrayValue ?? []
+        // ClimateEntityFeature.TARGET_TEMPERATURE = 1: range-only thermostats refuse a single target.
+        let takesSingleTarget = st.attributes["supported_features"]?.intValue.map { $0 & 1 != 0 } ?? true
 
         return ClimateSpec(
             entityId: entityId,
@@ -1462,7 +1469,7 @@ public enum DeviceSynthesizer {
             availableFanModes: fanModes,
             swingMode: swingMode,
             availableSwingModes: swingModes,
-            temperatureWritable: st.isAvailable && rawTarget != nil
+            temperatureWritable: st.isAvailable && rawTarget != nil && takesSingleTarget
         )
     }
 

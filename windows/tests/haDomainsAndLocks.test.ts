@@ -87,6 +87,62 @@ describe("Home Assistant domain synthesis & golden fixtures", () => {
     assert.equal(card({ available_modes }).modeWritable, true, "integration that omits the bitmask");
   });
 
+  it("offers power and single-target controls only when Home Assistant supports it", () => {
+    const build = (entityId: string, attributes: Record<string, unknown>, extraSwitch = false) =>
+      HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "d", name: "设备", model: "generic" }],
+        entities: [{ entity_id: entityId, device_id: "d" }, ...(extraSwitch ? [{ entity_id: "switch.d_on", device_id: "d" }] : [])],
+        states: [
+          { entity_id: entityId, state: "idle", attributes },
+          ...(extraSwitch ? [{ entity_id: "switch.d_on", state: "on", attributes: {} }] : []),
+        ],
+      });
+    const heater = (attributes: Record<string, unknown>) => {
+      const kind = build("water_heater.d", { temperature: 50, ...attributes }).devices[0]?.kind;
+      assert.ok(kind?.kind === "appliance");
+      return kind.powerWritable;
+    };
+    assert.equal(heater({ supported_features: 1 | 2 | 4 }), false);
+    assert.equal(heater({ supported_features: 1 | 8 }), true);
+    assert.equal(heater({}), true, "integration that omits the bitmask");
+
+    const climate = (attributes: Record<string, unknown>) => {
+      const kind = build("climate.d", { target_temp_low: 20, target_temp_high: 24, ...attributes }).devices[0]?.kind;
+      assert.ok(kind?.kind === "climate");
+      return kind.temperatureWritable !== false;
+    };
+    assert.equal(climate({ supported_features: 2 | 128 | 256 }), false, "range-only thermostats refuse a single target");
+    assert.equal(climate({ supported_features: 1 | 2 }), true);
+    assert.equal(climate({}), true);
+
+    const camera = (attributes: Record<string, unknown>, extraSwitch = false) => {
+      const home = build("camera.d", attributes, extraSwitch);
+      const device = home.devices[0];
+      assert.ok(device?.kind.kind === "camera");
+      const cached = parseCachedHAHome(JSON.parse(JSON.stringify({ identity: "test", home })))?.home.devices[0];
+      assert.ok(cached?.kind.kind === "camera");
+      assert.equal(cached.kind.powerWritable, device.kind.powerWritable, "survives the offline cache");
+      return deviceCanTogglePower(device);
+    };
+    assert.equal(camera({ supported_features: 2 }), false);
+    assert.equal(camera({ supported_features: 1 | 2 }), true);
+    assert.equal(camera({}), true);
+    assert.equal(camera({ supported_features: 2 }, true), true, "the companion switch does the work");
+  });
+
+  it("does not invent fan levels Home Assistant never reported", () => {
+    const fan = (attributes: Record<string, unknown>) =>
+      HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "f", name: "风扇", model: "generic" }],
+        entities: [{ entity_id: "fan.f", device_id: "f" }],
+        states: [{ entity_id: "fan.f", state: "on", attributes }],
+      }).devices[0]!;
+    assert.doesNotMatch(renderDeviceDrawer(fan({ percentage: 50 }), (s) => s), /data-fanpreset/);
+    assert.match(renderDeviceDrawer(fan({ preset_modes: ["sleep"], preset_mode: "sleep" }), (s) => s), /data-fanpreset="f:sleep"/);
+  });
+
   it("matches ha_domain_cards.json for humidifiers, water heaters, valves, and 更多设置 facets", () => {
     const raw = loadFixture("ha_domain_cards.json");
     const home = HomeAssistantSynthesizer.synthesize(raw);

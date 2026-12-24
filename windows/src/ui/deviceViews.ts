@@ -361,7 +361,7 @@ function renderPrimaryDrawer(
     }${showSwing ? renderClimateSwingRow(dev.id, k, escapeHtml) : ""}</div>`;
   }
   if (k.kind === "fan") {
-    const modes = k.availablePresetModes.length > 0 ? k.availablePresetModes : k.powerWritable === false ? [] : ["Level 1", "Level 2", "Level 3", "Level 4"];
+    const modes = k.availablePresetModes;
     const telemetryParts: string[] = [];
     if (k.pm25Density != null) {
       const aq = localizeAirQuality(k.airQuality, k.pm25Density);

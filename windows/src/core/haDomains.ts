@@ -385,6 +385,7 @@ export function buildWaterHeaterKind(
   const currentMode =
     typeof a.operation_mode === "string" && a.operation_mode.trim() !== "" ? a.operation_mode : null;
   const target = haNumber(a.temperature);
+  const features = haIntFeatures(a.supported_features);
   const tempSensor = entities.find((item) => {
     const eid = haText(item.entity_id);
     return eid.startsWith("sensor.") && states.get(eid)?.attributes.device_class === "temperature";
@@ -409,7 +410,8 @@ export function buildWaterHeaterKind(
       entityId: whId,
       isOn: online && st.state.toLowerCase() !== "off",
       powerPresent: true,
-      powerWritable: online,
+      // WaterHeaterEntityFeature.ON_OFF = 8: without it Home Assistant refuses turn_on/turn_off.
+      powerWritable: online && (features === null || (features & 8) !== 0),
       currentMode,
       availableModes: modes,
       modeWritable: online && modes.length > 0,

@@ -17,6 +17,7 @@ import {
   cachedExtendedKind,
   claimSafetyBinarySensors,
   haBinarySensorKind,
+  haIntFeatures,
   haLightCapabilityFlags,
   haLockStatusText,
   haNumber as number,
@@ -329,6 +330,7 @@ function cachedKind(value: unknown): DeviceKind {
         streamEntityId,
         snapshotPath: null,
         supportsLiveView: !entityId.startsWith("miot:") && Boolean(streamEntityId && !streamEntityId.startsWith("miot:")),
+        ...(k.powerWritable !== undefined ? { powerWritable: requiredBoolean(k.powerWritable) } : {}),
       };
     }
     case "cover": return { kind: "cover", entityId: requiredText(k.entityId), subtype: requiredCoverSubtype(k.subtype), positionPercent: nullableNumber(k.positionPercent), positionWritable: requiredBoolean(k.positionWritable), openDescription: nullableText(k.openDescription), closeDescription: nullableText(k.closeDescription), pauseDescription: nullableText(k.pauseDescription), batteryPercent: nullableNumber(k.batteryPercent), faultText: nullableText(k.faultText), motion: requiredCoverMotion(k.motion) };
@@ -812,6 +814,9 @@ function buildKind(
     const swingModes = strings(a.swing_modes);
     const rawTarget = number(a.temperature) ?? number(a.target_temp_low);
     const climateOnline = isHAStateAvailable(state);
+    // ClimateEntityFeature.TARGET_TEMPERATURE = 1: range-only thermostats refuse a single target.
+    const climateFeatures = haIntFeatures(a.supported_features);
+    const takesSingleTarget = climateFeatures === null || (climateFeatures & 1) !== 0;
     kind = {
       kind: "climate",
       entityId: state.entityId,
@@ -827,7 +832,7 @@ function buildKind(
       availableFanModes: strings(a.fan_modes),
       ...(swingMode !== undefined ? { swingMode } : {}),
       ...(swingModes.length > 0 ? { availableSwingModes: swingModes } : {}),
-      ...(!climateOnline || rawTarget === null ? { temperatureWritable: false } : {}),
+      ...(!climateOnline || rawTarget === null || !takesSingleTarget ? { temperatureWritable: false } : {}),
     };
   } else if (
     (state = find(
@@ -962,6 +967,8 @@ function buildKind(
         : typeof camera?.attributes.access_token === "string" && camera.entityId
           ? `/api/camera_proxy/${camera.entityId}?token=${camera.attributes.access_token}`
           : null;
+    // CameraEntityFeature.ON_OFF = 1: a stream-only camera entity cannot be put to sleep.
+    const cameraFeatures = power ? null : haIntFeatures(state.attributes.supported_features);
     kind = {
       kind: "camera",
       entityId: night ? `${powerId}|${night.entityId}` : powerId,
@@ -973,6 +980,7 @@ function buildKind(
       streamEntityId,
       snapshotPath,
       supportsLiveView: Boolean(streamEntityId?.trim() || snapshotPath?.trim()),
+      ...(cameraFeatures !== null && (cameraFeatures & 1) === 0 ? { powerWritable: false } : {}),
     };
   } else if (
     (state = find(
