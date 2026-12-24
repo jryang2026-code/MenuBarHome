@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "menubarmijia-windows"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "aes",
  "cbc",
