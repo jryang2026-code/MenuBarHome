@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
@@ -456,9 +457,16 @@ describe("Local Light Groups — Folding, Search, All Off & UI Editor", () => {
     assert.ok(document.querySelector(`[data-settings-anchor="localLightGroups"]`));
     assert.ok(document.querySelector(`[data-edit-local-group="${groupId}"]`));
 
-    // Delete from Settings
+    // Delete from Settings asks first: groups have no undo
     click(`[data-delete-local-group="${groupId}"]`);
+    assert.equal(app.localLightGroups.length, 1, "one tap must not delete the group");
+    click("[data-group-editor-cancel-delete]");
+    click("[data-prompt-cancel]");
+    assert.equal(app.localLightGroups.length, 1);
+    click(`[data-delete-local-group="${groupId}"]`);
+    click(`[data-group-editor-confirm-delete="${groupId}"]`);
     assert.equal(app.localLightGroups.length, 0);
+    assert.equal(app.prompt, null);
     unmarkSwitchAsLight("sw1");
   });
 
@@ -641,6 +649,7 @@ describe("Local Light Groups — Folding, Search, All Off & UI Editor", () => {
     });
     const { app } = await mountHADevices([l1, l2]);
     const root = app.root;
+    app.applyCommand = async () => true;
     const created = app.createLocalLightGroup({ name: "客厅灯组", memberIds: ["l1", "l2"] });
     assert.equal(created.ok, true);
     if (!created.ok) return;
@@ -815,5 +824,68 @@ describe("Local Light Groups — Folding, Search, All Off & UI Editor", () => {
     if (!badRes.ok) {
       assert.equal(badRes.error.kind, "ineligibleMember");
     }
+  });
+
+  it("finds a group in search when its members are only eligible through aliases", async () => {
+    const { app } = await mountHADevices([
+      makeWallSwitch("sw_a", "左键", { isOn: true }),
+      makeWallSwitch("sw_b", "右键"),
+    ]);
+    app.layout.aliases.sw_a = "客厅主灯";
+    app.layout.aliases.sw_b = "客厅筒灯";
+    const created = app.createLocalLightGroup({ name: "氛围组合", memberIds: ["sw_a", "sw_b"] });
+    assert.ok(created.ok);
+
+    app.panelSearch.query = "氛围组合";
+    app.render();
+    const card = app.presentationDevices.find((device) => device.id === created.value.id);
+    assert.ok(card, "search must resolve members with the same aliases as the panel");
+    assert.equal(card.isOnline, true);
+    assert.ok(card.kind.kind === "light" && card.kind.isOn);
+  });
+
+  it("pins the popover while the editor is open and releases it on save, cancel, and delete", async () => {
+    const { app } = await mountHADevices([makeLight("l1", "主灯"), makeLight("l2", "射灯")]);
+    const pins: unknown[] = [];
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {
+        invoke: (cmd: string, args?: Record<string, unknown>) => {
+          if (cmd === "set_pin_popover") pins.push(args?.pin);
+          return Promise.resolve(null);
+        },
+      },
+      configurable: true,
+    });
+    const typeName = (): void => {
+      const input = element<HTMLInputElement>("#group-editor-name");
+      input.value = "组合";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    app.openLocalLightGroupEditor({ kind: "create", preselectedDeviceId: "l1" });
+    assert.equal(pins.at(-1), true, "a focus change while naming the group must not hide the panel");
+    typeName();
+    click('[data-group-editor-member="l2"]');
+    click("[data-group-editor-save]");
+    assert.equal(pins.at(-1), false);
+
+    const groupId = app.localLightGroups[0]!.id;
+    app.openLocalLightGroupEditor({ kind: "edit", groupId });
+    assert.equal(pins.at(-1), true);
+    click("[data-prompt-cancel]");
+    assert.equal(pins.at(-1), false);
+
+    app.openLocalLightGroupEditor({ kind: "edit", groupId }, { confirmingDelete: true });
+    click(`[data-group-editor-confirm-delete="${groupId}"]`);
+    assert.equal(pins.at(-1), false);
+    assert.equal(app.localLightGroups.length, 0);
+  });
+
+  it("styles only with custom properties that exist", () => {
+    const css = readFileSync(new URL("../src/ui/styles.css", import.meta.url), "utf8");
+    const defined = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map((match) => match[1]));
+    const section = css.slice(css.indexOf("Local Light Groups (drawer"));
+    const missing = [...section.matchAll(/var\((--[\w-]+)\)/g)].map((match) => match[1]).filter((name) => !defined.has(name));
+    assert.deepEqual([...new Set(missing)], []);
   });
 });

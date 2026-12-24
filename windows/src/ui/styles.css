@@ -5227,12 +5227,12 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
 }
 
 .cc-group-member-chip:hover:not(:disabled) {
-  background: var(--win-control-bg-hover);
+  background: var(--win-control-hover);
 }
 
 .cc-group-member-chip.is-active {
-  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
-  background: color-mix(in srgb, var(--amber) 14%, var(--win-control-bg));
+  border-color: color-mix(in srgb, #ff9500 45%, transparent);
+  background: color-mix(in srgb, #ff9500 14%, var(--win-control-bg));
 }
 
 .cc-group-member-chip.is-offline {
@@ -5256,7 +5256,7 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
 }
 
 .cc-group-member-chip.is-active .cc-group-member-icon {
-  color: var(--amber);
+  color: #ff9500;
 }
 
 .cc-group-member-name {
@@ -5292,7 +5292,9 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
   cursor: pointer;
 }
 
-.cc-group-editor {
+/* Tall dialog: centred, because the 40% anchor of short prompts clips it in compact panels. */
+.cc-prompt.cc-group-editor {
+  top: 50%;
   width: min(390px, calc(100vw - 24px));
   max-height: min(560px, calc(100vh - 36px));
   display: flex;
@@ -5380,7 +5382,7 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
 }
 
 .cc-group-editor-row:hover {
-  background: var(--win-control-bg-hover);
+  background: var(--win-control-hover);
 }
 
 .cc-group-editor-row.is-selected {
@@ -5434,6 +5436,11 @@ html.is-settings-window[data-native-backdrop="mica"] .cc-popover.scheme-light .c
 
 .cc-group-editor-delete-confirm {
   align-items: center;
+}
+
+.cc-group-editor-delete-confirm .cc-btn-primary.is-danger {
+  background: var(--win-critical);
+  color: var(--win-text-on-accent, #fff);
 }
 
 .cc-group-editor-danger-text {

@@ -467,14 +467,14 @@ export function bindLocalLightGroupEvents(host: MenuMijiaWindowsApp): void {
     });
   });
 
-  // Context menu / Settings quick delete
+  // Context menu / Settings delete: groups have no undo, so ask in the editor first (as on macOS)
   host.root.querySelectorAll<HTMLElement>("[data-delete-local-group]").forEach((btn) => {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       const groupId = btn.dataset.deleteLocalGroup;
       if (!groupId) return;
       host.ctxMenu = null;
-      host.deleteLocalLightGroup(groupId);
+      host.openLocalLightGroupEditor({ kind: "edit", groupId }, { confirmingDelete: true });
     });
   });
 
@@ -552,8 +552,8 @@ export function bindLocalLightGroupEvents(host: MenuMijiaWindowsApp): void {
   host.root.querySelector<HTMLElement>("[data-group-editor-confirm-delete]")?.addEventListener("click", (event) => {
     const groupId = (event.currentTarget as HTMLElement).dataset.groupEditorConfirmDelete;
     if (!groupId) return;
-    host.prompt = null;
     host.deleteLocalLightGroup(groupId);
+    host.closePrompt();
   });
 }
 
@@ -573,9 +573,7 @@ function saveDraft(host: MenuMijiaWindowsApp, draft: LocalLightGroupEditorDraft)
           hideMembers: draft.hideMembers,
         });
   if (result.ok) {
-    draft.validationError = null;
-    host.prompt = null;
-    host.render();
+    host.closePrompt();
   } else {
     draft.validationError = result.error;
     host.render();

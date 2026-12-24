@@ -168,6 +168,7 @@ import {
   type LocalLightGroup,
   type LocalLightGroupResult,
   type LocalLightGroupState,
+  type LocalLightGroupVisibilityContext,
 } from "../core/localLightGroup.js";
 import {
   createLocalLightGroupEditorDraft,
@@ -938,19 +939,7 @@ export class MenuMijiaWindowsApp {
         roomAliases: this.layout.roomAliases,
       });
     }
-    const visibility = {
-      hideOfflineDevices: this.settings.hideOfflineDevices,
-      isDemoMode: this.settings.connectionMode === "demo",
-      homeCount: this.homes.length,
-      hasReceivedSnapshot: this.devices.length > 0 || this.lastCloudRefreshAt !== null,
-    };
-    const searchableStates = filterVisibleLocalLightGroupStates({
-      groups: this.localLightGroups,
-      devices: this.devices,
-      markedLightIds: switchLightMarkIds(),
-      listCut: { kind: "all" },
-      visibility,
-    });
+    const searchableStates = this.localLightGroupStatesFor({ kind: "all" });
     const groupCards = searchableStates.map((state) => makeLocalLightGroupCardDevice(state));
     const groupById = new Map(groupCards.map((card) => [card.id, card]));
     const matchedGroupCards = this.localGroupSearchIndex
@@ -972,34 +961,36 @@ export class MenuMijiaWindowsApp {
 
   public get hasAnyVisibleLocalLightGroup(): boolean {
     if (this.localLightGroups.length === 0) return false;
-    const visibility = {
-      hideOfflineDevices: this.settings.hideOfflineDevices,
-      isDemoMode: this.settings.connectionMode === "demo",
-      homeCount: this.homes.length,
-      hasReceivedSnapshot: this.devices.length > 0 || this.lastCloudRefreshAt !== null,
-    };
     const aliasedDevices = withAliases(this.layout, this.devices);
     const marks = switchLightMarkIds();
     return this.localLightGroups.some((group) =>
       passesLocalLightGroupVisibility(
         resolveLocalLightGroupState(group, aliasedDevices, marks),
-        visibility,
+        this.localLightGroupVisibility,
       ),
     );
   }
 
   public get visibleLocalLightGroupStates(): LocalLightGroupState[] {
+    return this.localLightGroupStatesFor(this.listCut);
+  }
+
+  private get localLightGroupVisibility(): LocalLightGroupVisibilityContext {
+    return {
+      hideOfflineDevices: this.settings.hideOfflineDevices,
+      isDemoMode: this.settings.connectionMode === "demo",
+      homeCount: this.homes.length,
+      hasReceivedSnapshot: this.devices.length > 0 || this.lastCloudRefreshAt !== null,
+    };
+  }
+
+  private localLightGroupStatesFor(listCut: DeviceListCut): LocalLightGroupState[] {
     return filterVisibleLocalLightGroupStates({
       groups: this.localLightGroups,
       devices: withAliases(this.layout, this.devices),
       markedLightIds: switchLightMarkIds(),
-      listCut: this.listCut,
-      visibility: {
-        hideOfflineDevices: this.settings.hideOfflineDevices,
-        isDemoMode: this.settings.connectionMode === "demo",
-        homeCount: this.homes.length,
-        hasReceivedSnapshot: this.devices.length > 0 || this.lastCloudRefreshAt !== null,
-      },
+      listCut,
+      visibility: this.localLightGroupVisibility,
     });
   }
 
@@ -1087,10 +1078,15 @@ export class MenuMijiaWindowsApp {
 
   public openLocalLightGroupEditor(
     target: LocalLightGroupEditorTarget = { kind: "create" },
+    options: { readonly confirmingDelete?: boolean } = {},
   ): void {
-    this.ctxMenu = null;
-    this.prompt = createLocalLightGroupEditorDraft(this, target);
-    this.render();
+    const draft = createLocalLightGroupEditorDraft(this, target);
+    draft.confirmingDelete = options.confirmingDelete === true && target.kind === "edit";
+    this.openPrompt(draft);
+    if (draft.confirmingDelete) {
+      this.root.querySelector<HTMLElement>("[data-group-editor-cancel-delete]")?.focus();
+      return;
+    }
     const input = this.root.querySelector<HTMLInputElement>("#group-editor-name");
     input?.focus();
     input?.select();
