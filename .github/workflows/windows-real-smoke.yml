@@ -1,12 +1,13 @@
 # Installs a built Windows package on a real Windows runner and drives it against a real Home Assistant.
 name: Windows installed-app smoke
 on:
-  push:
-    branches: [chore/windows-real-app-smoke]
   workflow_dispatch:
     inputs:
       run_id:
         description: CI run whose MenuBarHome-Windows-x64 artifact is tested
+        required: true
+      previous:
+        description: Released tag to upgrade from
         required: true
 permissions:
   contents: read
@@ -17,7 +18,8 @@ jobs:
     timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.run_id || '51643295655' }}
+      RUN_ID: ${{ inputs.run_id }}
+      PREVIOUS: ${{ inputs.previous }}
     defaults:
       run:
         shell: pwsh
@@ -40,9 +42,9 @@ jobs:
       - name: Download the packages
         run: |
           gh run download $env:RUN_ID -n MenuBarHome-Windows-x64 -D new
-          gh release download v1.5.4 -p '*windows-x64-setup.exe' -D old
+          gh release download $env:PREVIOUS -p '*windows-x64-setup.exe' -D old
           Get-ChildItem new, old
-      - name: Install 1.5.4, then upgrade with the new setup.exe
+      - name: Install the previous release, then upgrade with the new setup.exe
         run: |
           function Setup($file) { $p = Start-Process $file -ArgumentList '/S' -Wait -PassThru; if ($p.ExitCode) { throw "$file exited $($p.ExitCode)" } }
           function Entry { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'MenuBarHome*' }
