@@ -6,6 +6,10 @@
 
 - **Windows 本地灯组**（[#711](https://github.com/jryang2026-code/MenuBarHome/pull/711)）：Windows 端补齐本地灯组，可把 2–12 盏灯（含已标为灯的墙壁开关）合并为一张仅存本机的灯组卡，支持齐开齐关、只调已开启成员的亮度与色温、单次撤销、折叠成员卡以及抽屉内单灯开关；需要二次确认的成员会跳过并提示。删除灯组前会先确认。
 
+### 修复
+
+- **Home Assistant 加湿器模式按钮**（修复 [#712](https://github.com/jryang2026-code/MenuBarHome/issues/712)）：双端修正 `supported_features` 的判断，支持模式的加湿器重新显示模式切换；只支持调湿度的加湿器不再缺少目标湿度滑块。
+
 ## [1.5.4] - 2026-12-18
 
 ### 修复
