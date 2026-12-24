@@ -60,9 +60,14 @@ jobs:
           node windows/scripts/real-smoke/ha-token.mjs > "$env:RUNNER_TEMP\token.txt"
           if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\ha.log" -Tail 40; exit 1 }
           Start-Sleep 15
+          # WebView2 ignores the environment override in elevated processes, and runners are elevated.
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key -Name (Split-Path $env:EXE -Leaf) -Value '--remote-debugging-port=9222'
           $yes = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-File','windows/scripts/real-smoke/accept-origin.ps1','-Log',"$env:RUNNER_TEMP\dialog.txt"
           node windows/scripts/real-smoke/smoke.mjs "$env:EXE" "$env:RUNNER_TEMP\token.txt" shots
           $code = $LASTEXITCODE
+          if ($code) { Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' or Name like 'menubar%'" | Select-Object -First 6 | ForEach-Object { $_.CommandLine } }
           'Native prompt text:'; if (Test-Path "$env:RUNNER_TEMP\dialog.txt") { Get-Content "$env:RUNNER_TEMP\dialog.txt" }
           Stop-Process $yes, $wsl -Force -ErrorAction SilentlyContinue
           exit $code

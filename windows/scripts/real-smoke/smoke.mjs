@@ -41,7 +41,8 @@ async function launch() {
     }
     await sleep(1000);
   }
-  throw new Error("no WebView2 page after 60 s");
+  try { console.log(execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe' or Name like 'menubar%'\" | Select-Object -First 4 | ForEach-Object { $_.CommandLine }"], { encoding: "utf8" })); console.log(await fetch("http://127.0.0.1:9222/json").then((r) => r.text()).catch((e) => String(e.cause ?? e))); } catch {}
+  console.log("  app exit code:", proc.exitCode); process.exitCode = 1; throw new Error("no WebView2 page after 60 s");
 }
 const reveal = async () => { spawn(exe, [], { detached: true, stdio: "ignore" }); await sleep(1500); };
 const quit = async () => { const n = exe.split("\\").pop(); try { execFileSync("taskkill", ["/IM", n, "/F", "/T"]); } catch {} await sleep(2500); };
@@ -65,6 +66,7 @@ const tile = (id) => `[data-tile-id="${id}"]`;
 const step = async (name, fn) => { try { await fn(); } catch (e) { check(name, false, e.message); await shot("fail-" + name.replace(/\W+/g, "-")).catch(() => {}); } };
 
 await step("launch", async () => { const url = await launch(); check("installed app starts and renders", await until(`document.querySelector("#app")?.childElementCount>0||document.body.innerText.length>20`), url); await reveal(); await shot("01-first-run"); });
+if (!cdp) { await quit(); process.exit(1); }
 await step("connect", async () => {
   await click('[data-onboarding-mode="homeAssistant"]');
   await fill("#onboarding-ha-url", HA); await fill("#onboarding-ha-token", token);
@@ -114,10 +116,11 @@ await step("humidifier modes", async () => {
 });
 await step("humidifier without modes", async () => { const id = await open("Humidifier"); check("humidifier without modes has a slider and no mode buttons", (await ev(`!document.querySelector('[data-humidifiermode^="${id}:"]')&&!!document.querySelector('${tile(id)} input[type=range], .cc-tile-drawer input[type=range]')`))); });
 await step("unsupported controls", async () => {
-  await open("Ecobee"); await shot("08-range-thermostat");
-  const temp = (id) => ev(`!!document.querySelector('[data-temp^="${id}"],[data-inline-temp="${id}"],[data-actemp="${id}"],[data-climate-temp="${id}"]')`);
-  console.log("  ecobee drawer:", await ev(`document.querySelector('${tile(dev("Ecobee"))}')?.outerHTML.match(/data-[a-z-]+(?==)/g)?.filter((x,i,a)=>a.indexOf(x)===i).join(" ")`));
-  console.log("  hvac card:", await ev(`document.querySelector('${tile(dev("Hvac"))}')?.outerHTML.match(/data-[a-z-]+(?==)/g)?.filter((x,i,a)=>a.indexOf(x)===i).join(" ")`)); void temp;
+  const step1 = (n) => `[data-acstep="${dev(n)}:1"]`;
+  await until(`!!document.querySelector('${tile(dev("Ecobee"))}')`); await ev(`document.querySelector('${tile(dev("Ecobee"))}').scrollIntoView()`); await shot("08-range-thermostat");
+  check("range-only thermostat offers no temperature steps", (await has(tile(dev("Ecobee")))) && !(await has(step1("Ecobee"))));
+  const t = (await state("climate.hvac")).attributes.temperature; const c = await during(() => click(step1("Hvac"))); const t2 = (await state("climate.hvac")).attributes.temperature;
+  check("normal thermostat still steps", t2 > t, `${t} -> ${t2} ; ${c.map(fmt).join(" ; ")}`);
   const w = dev("Demo Water Heater Celsius"); check("water heater without ON_OFF has no switch", (await has(tile(w))) && !(await has(`${tile(w)} [data-toggle-device]`)));
   const w2 = dev("Demo Water Heater"); check("water heater with ON_OFF keeps its switch", await has(`${tile(w2)} [data-toggle-device]`));
   const f = await open("Percentage Limited Fan"); check("fan card opens", await has(tile(f))); await shot("09-fan");
