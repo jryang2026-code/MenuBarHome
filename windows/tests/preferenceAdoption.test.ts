@@ -6,6 +6,7 @@ import {
   extractHADeviceIdentities,
   extractMiDeviceIdentities,
 } from "../src/core/dualSourceProvider.js";
+import { adoptLocalLightGroupMemberIds, normalizeLocalLightGroup } from "../src/core/localLightGroup.js";
 import type { SmartDevice, SynthesizedHome } from "../src/core/models.js";
 import { adoptPairedDevicePreferences, emptyLayoutPrefs } from "../src/ui/panelPrefs.js";
 
@@ -116,6 +117,22 @@ describe("cross-source preference adoption (#24)", () => {
     });
     assert.equal(second.home.devices[0]!.id, "11223344");
     assert.deepEqual(second.preferenceAdoptions, { "11223344": "ha-lamp-1" });
+  });
+
+  it("moves a light group member onto the merged card and keeps it across refreshes", () => {
+    const snaps = buildPairableSnapshots();
+    const merge = () =>
+      DeviceDeduplicator.merge({
+        homeAssistant: snaps.ha,
+        xiaomiCloud: snaps.mi,
+        knownPreferenceIds: new Set(["ha-lamp-1", "11223344"]),
+      });
+    let groups = [normalizeLocalLightGroup({ name: "客厅", memberIds: ["11223344", "other"] })];
+    for (let refresh = 0; refresh < 3; refresh += 1) {
+      const merged = merge();
+      groups = adoptLocalLightGroupMemberIds(groups, merged.preferenceAdoptions).groups;
+      assert.deepEqual(groups[0]!.memberIds, [merged.home.devices[0]!.id, "other"]);
+    }
   });
 
   it("merges hidden, pinned, order, alias and tile prefs without overwriting the winner (#24)", () => {

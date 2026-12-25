@@ -16,7 +16,85 @@ import {
 import { type DeviceIntent, type SmartDevice } from "../core/models.js";
 import { switchLightMarkIds } from "../core/switchLightMarks.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
+import { RunningBatch } from "./intentExecution.js";
 import { withAliases } from "./panelPrefs.js";
+
+type GroupSliderKind = "brightness" | "colorTemperature";
+
+interface GroupWriteQueue {
+  readonly active: Set<RunningBatch>;
+  /** Latest unsent value per slider, sent once every active fan-out has settled. */
+  readonly waiting: Map<
+    GroupSliderKind,
+    { readonly send: () => Promise<boolean>; readonly resolve: (sent: boolean | Promise<boolean>) => void }
+  >;
+}
+
+const groupWriteQueues = new WeakMap<MenuMijiaWindowsApp, Map<string, GroupWriteQueue>>();
+
+function groupWriteQueue(host: MenuMijiaWindowsApp, groupId: string): GroupWriteQueue {
+  let queues = groupWriteQueues.get(host);
+  if (!queues) {
+    queues = new Map();
+    groupWriteQueues.set(host, queues);
+  }
+  let queue = queues.get(groupId);
+  if (!queue) {
+    queue = { active: new Set(), waiting: new Map() };
+    queues.set(groupId, queue);
+  }
+  return queue;
+}
+
+/**
+ * A slider targets the members that are lit, so its targets are only right once the previous
+ * fan-out has settled: sending early would preempt a wake and leave the remaining lights off.
+ */
+function sendGroupSlider(
+  host: MenuMijiaWindowsApp,
+  groupId: string,
+  kind: GroupSliderKind,
+  send: () => Promise<boolean>,
+): Promise<boolean> {
+  const { active, waiting } = groupWriteQueue(host, groupId);
+  if (active.size === 0) return send();
+  waiting.get(kind)?.resolve(false);
+  waiting.delete(kind);
+  return new Promise<boolean>((resolve) => waiting.set(kind, { send, resolve }));
+}
+
+function cancelQueuedSliders({ waiting }: GroupWriteQueue): void {
+  for (const { resolve } of waiting.values()) resolve(false);
+  waiting.clear();
+}
+
+async function executeGroupIntents(
+  host: MenuMijiaWindowsApp,
+  group: LocalLightGroup,
+  intents: readonly DeviceIntent[],
+  summary: string,
+  recordHabits: boolean,
+): Promise<boolean> {
+  const queue = groupWriteQueue(host, group.id);
+  const { active, waiting } = queue;
+  const batch = new RunningBatch({ summary, sourceRevision: host.sourceRevision });
+  // Undo or a newer action elsewhere also cancels the slider values queued behind this batch. When a
+  // later batch of this group is pending, the queued values came after it and stay.
+  batch.onStop(() => {
+    if ([...active].at(-1) === batch) cancelQueuedSliders(queue);
+  });
+  active.add(batch);
+  try {
+    return await host.executeIntents(intents, summary, group.name, { recordHabits, batch });
+  } finally {
+    active.delete(batch);
+    while (active.size === 0 && waiting.size > 0) {
+      const [kind, { send, resolve }] = [...waiting][0]!;
+      waiting.delete(kind);
+      resolve(send());
+    }
+  }
+}
 
 function prepareGroup(
   host: MenuMijiaWindowsApp,
@@ -110,12 +188,15 @@ export async function toggleLocalLightGroupPower(
     if (blockedCount > 0) notifyAllMembersRequireConfirmation(host, group, blockedCount);
     return false;
   }
+  // Cancel here, not on preemption: the lock-screen check runs first, and the previous fan-out may
+  // finish during it and never be preempted.
+  cancelQueuedSliders(groupWriteQueue(host, group.id));
   host.poppedDeviceId = group.id;
   const baseSummary = turningOn
     ? t("已开启「{name}」（{count} 盏）", { name: group.name, count: intents.length })
     : t("已关闭「{name}」（{count} 盏）", { name: group.name, count: intents.length });
   const summary = appendSkippedConfirmationNotice(baseSummary, blockedCount);
-  return host.executeIntents(intents, summary, group.name, { recordHabits: recordsHabits });
+  return executeGroupIntents(host, group, intents, summary, recordsHabits);
 }
 
 /**
@@ -125,11 +206,22 @@ export async function toggleLocalLightGroupPower(
  * - When all members are off and `percent > 0`: wakes all online members (sets brightness on
  *   dimmable lights and turns on power-only lights / light-marked switches).
  */
-export async function setLocalLightGroupBrightness(
+export function setLocalLightGroupBrightness(
   host: MenuMijiaWindowsApp,
   groupId: string,
   percent: number,
   recordsHabits = true,
+): Promise<boolean> {
+  return sendGroupSlider(host, groupId, "brightness", () =>
+    sendLocalLightGroupBrightness(host, groupId, percent, recordsHabits),
+  );
+}
+
+async function sendLocalLightGroupBrightness(
+  host: MenuMijiaWindowsApp,
+  groupId: string,
+  percent: number,
+  recordsHabits: boolean,
 ): Promise<boolean> {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
   const prepared = prepareGroup(host, groupId);
@@ -200,7 +292,7 @@ export async function setLocalLightGroupBrightness(
           count: intents.length,
         });
   const summary = appendSkippedConfirmationNotice(baseSummary, blockedCount);
-  return host.executeIntents(intents, summary, group.name, { recordHabits: recordsHabits });
+  return executeGroupIntents(host, group, intents, summary, recordsHabits);
 }
 
 /**
@@ -208,11 +300,22 @@ export async function setLocalLightGroupBrightness(
  * Writes ONLY to currently lit color-temperature-supporting light members,
  * clamped to the online intersection range.
  */
-export async function setLocalLightGroupColorTemp(
+export function setLocalLightGroupColorTemp(
   host: MenuMijiaWindowsApp,
   groupId: string,
   kelvin: number,
   recordsHabits = true,
+): Promise<boolean> {
+  return sendGroupSlider(host, groupId, "colorTemperature", () =>
+    sendLocalLightGroupColorTemp(host, groupId, kelvin, recordsHabits),
+  );
+}
+
+async function sendLocalLightGroupColorTemp(
+  host: MenuMijiaWindowsApp,
+  groupId: string,
+  kelvin: number,
+  recordsHabits: boolean,
 ): Promise<boolean> {
   const prepared = prepareGroup(host, groupId);
   if (!prepared) return false;
@@ -254,5 +357,5 @@ export async function setLocalLightGroupColorTemp(
     count: intents.length,
   });
   const summary = appendSkippedConfirmationNotice(baseSummary, blockedCount);
-  return host.executeIntents(intents, summary, group.name, { recordHabits: recordsHabits });
+  return executeGroupIntents(host, group, intents, summary, recordsHabits);
 }

@@ -1,0 +1,97 @@
+# Installs a built Windows package on a real Windows runner and drives it against a real Home Assistant.
+name: Windows installed-app smoke
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: CI run whose MenuBarHome-Windows-x64 artifact is tested
+        required: true
+      previous:
+        description: Released tag to upgrade from
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      PREVIOUS: ${{ inputs.previous }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Install Home Assistant in WSL
+        run: |
+          wsl --status
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- uname -a
+          if ($LASTEXITCODE -ne 0) { wsl --set-version Ubuntu-24.04 1; wsl -d Ubuntu-24.04 -u root -- uname -a }
+          $script = (wsl -d Ubuntu-24.04 -u root -- wslpath -a ("$PWD/windows/scripts/real-smoke/ha-setup.sh" -replace '\\','/')).Trim()
+          wsl -d Ubuntu-24.04 -u root -- bash -lc "sed 's/\r$//' '$script' > /root/setup.sh && bash /root/setup.sh /root/ha"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Download the packages
+        run: |
+          gh run download $env:RUN_ID -n MenuBarHome-Windows-x64 -D new
+          gh release download $env:PREVIOUS -p '*windows-x64-setup.exe' -D old
+          Get-ChildItem new, old
+      - name: Install the previous release, then upgrade with the new setup.exe
+        run: |
+          function Setup($file) { $p = Start-Process $file -ArgumentList '/S' -Wait -PassThru; if ($p.ExitCode) { throw "$file exited $($p.ExitCode)" } }
+          function Entry { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'MenuBarHome*' }
+          Setup (Get-Item old/*.exe).FullName; Entry | Format-List DisplayName, DisplayVersion, InstallLocation
+          Setup (Get-Item new/*setup.exe).FullName; $e = @(Entry); $e | Format-List DisplayName, DisplayVersion, InstallLocation, UninstallString
+          $version = ((Get-Item new/*setup.exe).Name -split "-")[1]
+          if ($e.Count -ne 1 -or $e[0].DisplayVersion -ne $version) { throw 'upgrade did not leave exactly one entry at the new version' }
+          $exe = Get-ChildItem $e[0].InstallLocation.Trim('"') -Filter *.exe | Where-Object Name -notlike 'unins*' | Select-Object -First 1
+          "EXE=$($exe.FullName)" >> $env:GITHUB_ENV; "UNINSTALL=$($e[0].UninstallString.Trim('"'))" >> $env:GITHUB_ENV
+      - name: Drive the installed app
+        timeout-minutes: 10
+        run: |
+          # Started here because the runner ends background processes between steps.
+          $wsl = Start-Process wsl -PassThru -WindowStyle Hidden -ArgumentList '-d','Ubuntu-24.04','-u','root','--','/root/ha/venv/bin/hass','-c','/root/ha/config' -RedirectStandardOutput "$env:RUNNER_TEMP\ha.out" -RedirectStandardError "$env:RUNNER_TEMP\ha.log"
+          node windows/scripts/real-smoke/ha-token.mjs > "$env:RUNNER_TEMP\token.txt"
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\ha.log" -Tail 40; exit 1 }
+          Start-Sleep 15
+          # WebView2 ignores the environment override in elevated processes, and runners are elevated.
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key -Name (Split-Path $env:EXE -Leaf) -Value '--remote-debugging-port=9222'
+          $yes = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-File','windows/scripts/real-smoke/accept-origin.ps1','-Log',"$env:RUNNER_TEMP\dialog.txt"
+          node windows/scripts/real-smoke/smoke.mjs "$env:EXE" "$env:RUNNER_TEMP\token.txt" shots
+          $code = $LASTEXITCODE
+          if ($code) { Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' or Name like 'menubar%'" | Select-Object -First 6 | ForEach-Object { $_.CommandLine } }
+          'Native prompt text:'; if (Test-Path "$env:RUNNER_TEMP\dialog.txt") { Get-Content "$env:RUNNER_TEMP\dialog.txt" }
+          Stop-Process $yes, $wsl -Force -ErrorAction SilentlyContinue
+          exit $code
+      - name: Uninstall, then check the MSI installs, starts and uninstalls
+        if: always() && env.EXE != ''
+        timeout-minutes: 5
+        run: |
+          Start-Process $env:UNINSTALL -ArgumentList '/S' -Wait; Start-Sleep 8
+          if (Test-Path $env:EXE) { throw 'setup.exe uninstall left the program behind' }
+          $msi = (Get-Item new/*.msi).FullName
+          $p = Start-Process msiexec -ArgumentList '/i',"`"$msi`"",'/qn','/norestart','/l*v',"$env:RUNNER_TEMP\msi.log" -Wait -PassThru; if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\msi.log" -Tail 40; throw "msi install $($p.ExitCode)" }
+          $dirs = "$env:ProgramFiles\MenuBarHome", "${env:ProgramFiles(x86)}\MenuBarHome", "$env:LOCALAPPDATA\MenuBarHome", "$env:LOCALAPPDATA\Programs\MenuBarHome"
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'MenuBarHome*' | Format-List DisplayName, DisplayVersion, InstallLocation, UninstallString
+          $exe = Get-ChildItem ($dirs | Where-Object { Test-Path $_ }) -Filter menubar*.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'msi installed nothing we can find' }; $exe.FullName
+          $run = Start-Process $exe.FullName -PassThru; Start-Sleep 12
+          if ($run.HasExited) { throw "msi build exited with $($run.ExitCode)" } else { "PASS  msi build is running (pid $($run.Id))" }
+          Stop-Process $run -Force; Start-Sleep 2
+          $p = Start-Process msiexec -ArgumentList '/x',"`"$msi`"",'/qn','/norestart' -Wait -PassThru; if ($p.ExitCode) { throw "msi uninstall $($p.ExitCode)" }
+          if (Test-Path $exe.FullName) { throw 'msi uninstall left the program behind' }; 'PASS  msi installs, starts, uninstalls'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-shots
+          path: shots

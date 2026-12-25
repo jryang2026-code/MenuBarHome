@@ -12,6 +12,8 @@
   - 将 [`CHANGELOG.md`](../../CHANGELOG.md) 中「未发布」整理入新版本段（已打 tag 的历史段严禁改写，已由 `check.sh` 拦截）。
   - 执行 `bash scripts/check.sh` 与 `bash scripts/check.sh --lint-only --script-tests`（自动校验六处版本元数据同步、文档链接、能力矩阵、支持设备表与脚本自检），确认无非预期跳过项。
 
+- [ ] **Windows 安装版自测**（没有 Windows 真机时必跑）：先对待发分支跑 `gh workflow run ci.yml --ref <分支>`，再用该次运行编号跑 `gh workflow run windows-real-smoke.yml -f run_id=<编号> -f previous=<上一正式 tag>`；它在 Windows 上升级安装、连真实 Home Assistant 演示设备并核对收到的指令。不覆盖米家云设备和实体灯。
+
 ## 2. 两阶段发布与签名/镜像顺序
 
 1. **阶段一（Draft）**：确认 `main` 远端 CI 全绿后，人工打并推送 `v<VERSION>` tag；`.github/workflows/release.yml` 构建双端安装包（含通用及 arm64/x86_64 单架构 DMG）与 SPDX SBOM 并写入未发布草稿（12 个待签附件）。需本地 Apple 公证 DMG 时见 [`scripts/release.sh`](../../scripts/release.sh) 顶部说明。
