@@ -412,6 +412,41 @@ describe("Local Light Groups — Power Fan-Out, Brightness/CT Control & Single-A
     ]);
   });
 
+  for (const laterValue of [null, 90]) {
+    it(`orders slider values around a power tap still in its lock-screen check (later value: ${laterValue})`, async () => {
+      const { app, groupId, tick, settle, sent } = await mountSlowGroup();
+      const wake = setLocalLightGroupBrightness(app, groupId, 30);
+      await tick();
+      const stale = setLocalLightGroupBrightness(app, groupId, 70);
+      const execute = app.executeIntents.bind(app);
+      let unlock!: () => void;
+      const lockCheck = new Promise<void>((resolve) => (unlock = resolve));
+      app.executeIntents = async (...args) => {
+        app.executeIntents = execute;
+        await lockCheck;
+        return execute(...args);
+      };
+      const tap = toggleLocalLightGroupPower(app, groupId);
+      assert.equal(await stale, false);
+      if (laterValue === null) {
+        // The wake finishes during the check, so the tap has nothing left to preempt.
+        await settle();
+        assert.equal(await wake, true);
+        unlock();
+        await settle();
+        assert.equal(await tap, true);
+        assert.equal(sent().filter((call) => call.endsWith(":70")).length, 0);
+      } else {
+        // A value chosen after the tap survives the tap preempting the wake.
+        const later = setLocalLightGroupBrightness(app, groupId, laterValue);
+        unlock();
+        await settle();
+        assert.deepEqual(await Promise.all([wake, tap, later]), [false, true, true]);
+        assert.deepEqual(sent().slice(-4), ["l1", "l2", "l3", "l4"].map((id) => `turn_on:light.${id}:90`));
+      }
+    });
+  }
+
   it("color-temperature slider clamps to online intersection and only adjusts lit members", async () => {
     const l1 = makeLight("l1", "灯1", {
       isOn: true,

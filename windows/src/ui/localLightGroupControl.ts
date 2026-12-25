@@ -63,6 +63,11 @@ function sendGroupSlider(
   return new Promise<boolean>((resolve) => waiting.set(kind, { send, resolve }));
 }
 
+function cancelQueuedSliders({ waiting }: GroupWriteQueue): void {
+  for (const { resolve } of waiting.values()) resolve(false);
+  waiting.clear();
+}
+
 async function executeGroupIntents(
   host: MenuMijiaWindowsApp,
   group: LocalLightGroup,
@@ -70,12 +75,13 @@ async function executeGroupIntents(
   summary: string,
   recordHabits: boolean,
 ): Promise<boolean> {
-  const { active, waiting } = groupWriteQueue(host, group.id);
+  const queue = groupWriteQueue(host, group.id);
+  const { active, waiting } = queue;
   const batch = new RunningBatch({ summary, sourceRevision: host.sourceRevision });
-  // Undo, a power tap or any newer batch also cancels slider values that were queued before it.
+  // Undo or a newer action elsewhere also cancels the slider values queued behind this batch. When a
+  // later batch of this group is pending, the queued values came after it and stay.
   batch.onStop(() => {
-    for (const { resolve } of waiting.values()) resolve(false);
-    waiting.clear();
+    if ([...active].at(-1) === batch) cancelQueuedSliders(queue);
   });
   active.add(batch);
   try {
@@ -182,6 +188,9 @@ export async function toggleLocalLightGroupPower(
     if (blockedCount > 0) notifyAllMembersRequireConfirmation(host, group, blockedCount);
     return false;
   }
+  // Cancel here, not on preemption: the lock-screen check runs first, and the previous fan-out may
+  // finish during it and never be preempted.
+  cancelQueuedSliders(groupWriteQueue(host, group.id));
   host.poppedDeviceId = group.id;
   const baseSummary = turningOn
     ? t("已开启「{name}」（{count} 盏）", { name: group.name, count: intents.length })
