@@ -576,6 +576,7 @@ export function saveLocalLightGroups(groups: readonly LocalLightGroup[]): void {
 
 /**
  * Rewrites orphaned member device IDs to their adopted canonical IDs after a dual-source merge.
+ * `adoptions` maps canonical ID to orphaned ID, as `DeviceMergeResult.preferenceAdoptions` reports it.
  * Returns updated groups and `changed: true` only when at least one member ID was remapped.
  */
 export function adoptLocalLightGroupMemberIds(
@@ -585,10 +586,14 @@ export function adoptLocalLightGroupMemberIds(
   if (groups.length === 0 || Object.keys(adoptions).length === 0) {
     return { groups: [...groups], changed: false };
   }
+  const canonicalByOrphan = new Map<string, string>();
+  for (const [canonicalId, orphanedId] of Object.entries(adoptions)) {
+    if (!Object.hasOwn(adoptions, orphanedId)) canonicalByOrphan.set(orphanedId, canonicalId);
+  }
   let changed = false;
   const next = groups.map((group) => {
     const mapped = deduplicateLocalLightGroupMemberIds(
-      group.memberIds.map((id) => adoptions[id] ?? id),
+      group.memberIds.map((id) => canonicalByOrphan.get(id) ?? id),
     );
     const same =
       mapped.length === group.memberIds.length &&

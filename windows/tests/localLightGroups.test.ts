@@ -29,6 +29,7 @@ import {
 } from "./uiHarness.js";
 import { ManualControlPolicy } from "../src/core/assistant.js";
 import { kindChips } from "../src/ui/listCut.js";
+import { setLocalLightGroupBrightness, toggleLocalLightGroupPower } from "../src/ui/localLightGroupControl.js";
 import { eligibleLocalLightGroupMembersForHost } from "../src/ui/localLightGroupViews.js";
 import { isDevicePinned, togglePinnedDevice } from "../src/ui/panelPrefs.js";
 import { buildInactiveTabCacheKey, type SettingsViewContext } from "../src/ui/settingsViews.js";
@@ -244,11 +245,16 @@ describe("Local Light Groups — Core Aggregation, Validation & Persistence", ()
     assert.equal(loaded[0]?.hideMembers, false);
     assert.deepEqual(loaded[0]?.memberIds, ["mi_light_1", "mi_light_2"]);
 
-    const adopted = adoptLocalLightGroupMemberIds(loaded, {
-      mi_light_1: "ha_light_1",
-    });
+    // Reported as canonical -> orphaned.
+    const adoptions = { ha_light_1: "mi_light_1" };
+    const adopted = adoptLocalLightGroupMemberIds(loaded, adoptions);
     assert.equal(adopted.changed, true);
     assert.deepEqual(adopted.groups[0]?.memberIds, ["ha_light_1", "mi_light_2"]);
+
+    // Every refresh repeats the report; canonical members must stay as they are.
+    const repeated = adoptLocalLightGroupMemberIds(adopted.groups, adoptions);
+    assert.equal(repeated.changed, false);
+    assert.deepEqual(repeated.groups[0]?.memberIds, ["ha_light_1", "mi_light_2"]);
   });
 });
 
@@ -346,6 +352,64 @@ describe("Local Light Groups — Power Fan-Out, Brightness/CT Control & Single-A
       serviceCalls.map((c) => `${c.domain}.${c.service}:${c.entity_id}`),
       ["light.turn_off:light.l1"],
     );
+  });
+
+  /** Four unlit grouped lights whose service calls stay in flight until `settle()`. */
+  async function mountSlowGroup() {
+    const ids = ["l1", "l2", "l3", "l4"];
+    const { app, serviceCalls } = await mountHADevices(
+      ids.map((id) => makeLight(id, id, { isOn: false, brightnessPercent: 40 })),
+    );
+    const created = app.createLocalLightGroup({ name: "慢灯组", memberIds: ids });
+    assert.ok(created.ok);
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> } })
+      .__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    const inFlight: Array<() => void> = [];
+    internals.invoke = async (command, args) => {
+      const result = await invoke(command, args);
+      if (command === "ha_execute") await new Promise<void>((resolve) => inFlight.push(resolve));
+      return result;
+    };
+    const tick = async () => {
+      for (let i = 0; i < 5; i += 1) await setImmediate();
+    };
+    const settle = async () => {
+      await tick();
+      while (inFlight.length > 0) {
+        inFlight.shift()!();
+        await tick();
+      }
+    };
+    const sent = () => serviceCalls.map((c) => `${c.service}:${c.entity_id}:${c.data.brightness_pct ?? ""}`);
+    return { app, groupId: created.value.id, tick, settle, sent };
+  }
+
+  it("finishes waking every light before a later brightness change, and sends only the latest value", async () => {
+    const { app, groupId, tick, settle, sent } = await mountSlowGroup();
+    const results = [setLocalLightGroupBrightness(app, groupId, 30)];
+    await tick();
+    results.push(setLocalLightGroupBrightness(app, groupId, 50), setLocalLightGroupBrightness(app, groupId, 70));
+    await settle();
+    assert.deepEqual(await Promise.all(results), [true, false, true]);
+    assert.deepEqual(sent(), [30, 70].flatMap((p) => ["l1", "l2", "l3", "l4"].map((id) => `turn_on:light.${id}:${p}`)));
+  });
+
+  it("drops a queued brightness change when a power tap follows it", async () => {
+    const { app, groupId, tick, settle, sent } = await mountSlowGroup();
+    const wake = setLocalLightGroupBrightness(app, groupId, 30);
+    await tick();
+    const queued = setLocalLightGroupBrightness(app, groupId, 70);
+    const tap = toggleLocalLightGroupPower(app, groupId);
+    assert.equal(await queued, false);
+    await settle();
+    assert.deepEqual(await Promise.all([wake, tap]), [false, true]);
+    // Nothing was confirmed lit yet, so the tap turns every member on and the queued 70% never goes out.
+    assert.deepEqual(sent(), [
+      "turn_on:light.l1:30",
+      "turn_on:light.l2:30",
+      ...["l1", "l2", "l3", "l4"].map((id) => `turn_on:light.${id}:`),
+    ]);
   });
 
   it("color-temperature slider clamps to online intersection and only adjusts lit members", async () => {
