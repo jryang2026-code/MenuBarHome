@@ -73,3 +73,15 @@ let package = Package(
         )
     ]
 )
+
+// CI compiles and runs the tests on two machines: `core` is MijiaCoreTests and `app` is every other test
+// target, so a new target always runs somewhere. Unset, as in local builds, keeps all of them.
+switch ProcessInfo.processInfo.environment["TEST_SHARD"] {
+case nil: break
+case "core":
+    // Without the app target, which `swift build` would compile even though no core test uses it.
+    package.targets.removeAll { ($0.type == .test && $0.name != "MijiaCoreTests") || $0.type == .executable }
+    package.products.removeAll { $0.name == "MenuBarMijiaApp" }
+case "app": package.targets.removeAll { $0.type == .test && $0.name == "MijiaCoreTests" }
+case let shard?: fatalError("unknown TEST_SHARD: \(shard)")
+}

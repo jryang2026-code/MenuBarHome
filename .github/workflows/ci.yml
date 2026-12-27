@@ -328,6 +328,12 @@ jobs:
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, app]
+    env:
+      TEST_SHARD: ${{ matrix.shard }} # read by Package.swift
     permissions:
       contents: read
     steps:
@@ -350,9 +356,9 @@ jobs:
         with:
           path: .build
           # v7: no index store or debug info.
-          key: spm-debug-v7-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**', 'scripts/ci_restore_mtimes.sh') }}
+          key: spm-debug-v7-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**', 'scripts/ci_restore_mtimes.sh') }}
           restore-keys: |
-            spm-debug-v7-${{ runner.os }}-${{ runner.arch }}-
+            spm-debug-v7-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Reset incomplete Swift build cache
         if: steps.swift-debug-cache.outcome != 'success'
         run: rm -rf .build
@@ -375,7 +381,7 @@ jobs:
         run: bash scripts/ci_swift_test.sh --skip-build --skip SnapshotTests
       - name: Compare UI snapshots
         id: snapshot-tests
-        if: always() && !cancelled() && steps.swift-build.outcome == 'success'
+        if: always() && !cancelled() && matrix.shard == 'app' && steps.swift-build.outcome == 'success'
         env:
           SWIFT_TEST_STALL_SECONDS: "300"
           SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
