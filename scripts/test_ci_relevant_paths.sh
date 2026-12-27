@@ -68,7 +68,7 @@ expect_true_keys "Tests/* changes do not trigger macos_build" \
     code macos core
 
 expect_true_keys "release and finalize workflow edits run lint and script tests only" \
-    ".github/workflows/release.yml\n.github/workflows/finalize.yml\n" \
+    ".github/workflows/release.yml\n.github/workflows/post-merge.yml\n.github/workflows/finalize.yml\n" \
     code scripts
 
 expect_true_keys "Shared JSON documents run lint, macOS, Windows, and Linux core" \
