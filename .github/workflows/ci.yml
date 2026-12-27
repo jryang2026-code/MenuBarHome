@@ -327,7 +327,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos == 'true'
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    # A cold run takes about 10 minutes. A frozen machine is only given up on when this runs out.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -374,7 +375,7 @@ jobs:
           defaults write -g AppleTemperatureUnit Celsius
       - name: Build Swift tests
         id: swift-build
-        timeout-minutes: 20
+        timeout-minutes: 15
         # Nothing in CI reads the index or debug info; skipping them saves compile time and 40% of the cache.
         run: swift build --build-tests --disable-index-store -Xswiftc -gnone
       - name: Swift unit tests
@@ -416,7 +417,7 @@ jobs:
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos_build == 'true'
     runs-on: macos-26-intel
     # A cold optimized build can exceed 30 minutes (#404).
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -1,0 +1,45 @@
+name: Rerun lost machines
+
+# A GitHub machine sometimes freezes during a build. It then ignores even the step's own time limit, uploads no log,
+# and turns CI red without a cause. The job ends while one of its steps still says "in_progress", which neither a real
+# failure nor a cancelled run leaves behind. Run the failed jobs again, at most twice.
+on:
+  workflow_run:
+    workflows: [CI, Post-merge]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.run_attempt < 3 &&
+      contains(fromJSON('["failure", "cancelled", "timed_out"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Rerun if a machine was lost
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: repos/${{ github.repository }}/actions/workflows/${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          lost="$(gh api --paginate "$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed" and any(.steps[]; .status == "in_progress")) | .name')"
+          if [ -z "$lost" ]; then
+            echo "No machine was lost; the failure is real or the run was cancelled."
+            exit 0
+          fi
+          # Rerunning an older run would cancel the newer one on the same branch.
+          newest="$(gh api -X GET "$WORKFLOW/runs" -f branch="$BRANCH" -F per_page=1 --jq '.workflow_runs[0].id')"
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Lost: $lost. Run $newest is newer, so this one stays as it is."
+            exit 0
+          fi
+          gh api -X POST "$RUN/rerun-failed-jobs"
+          echo "Lost: $lost. Running the failed jobs again." | tee -a "$GITHUB_STEP_SUMMARY"
