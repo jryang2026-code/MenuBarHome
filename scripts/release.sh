@@ -44,7 +44,7 @@ if [ -n "${RELEASE_TESTS_PASSED_TREE:-}" ] \
     echo "✅ 同一份代码（tree ${RELEASE_TESTS_PASSED_TREE}）已在 CI 通过 Release 单元测试，不再重复编译测试。"
 else
     swift build -c release --build-tests -Xswiftc -enable-testing
-    bash scripts/ci_swift_test.sh -c release --no-parallel --skip SnapshotTests --skip-build
+    bash scripts/ci_swift_test.sh -c release --no-parallel --skip '(^|[./])SnapshotTests(/|$)' --skip-build
 fi
 
 if [ "$DEVELOPER_ID" = "-" ]; then

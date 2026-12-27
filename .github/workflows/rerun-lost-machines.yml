@@ -23,10 +23,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          WORKFLOW: repos/${{ github.repository }}/actions/workflows/${{ github.event.workflow_run.workflow_id }}
-          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           lost="$(gh api --paginate "$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
@@ -35,11 +36,15 @@ jobs:
             echo "No machine was lost; the failure is real or the run was cancelled."
             exit 0
           fi
-          # Rerunning an older run would cancel the newer one on the same branch.
-          newest="$(gh api -X GET "$WORKFLOW/runs" -f branch="$BRANCH" -F per_page=1 --jq '.workflow_runs[0].id')"
-          if [ "$newest" != "$RUN_ID" ]; then
-            echo "Lost: $lost. Run $newest is newer, so this one stays as it is."
-            exit 0
+          # A push cancels the older run of its branch, and rerunning that one would cancel the newer run in turn.
+          # Runs on main have a group of their own.
+          if [ "$EVENT" != "push" ]; then
+            ref="$(jq -rn --arg branch "$HEAD_BRANCH" '$branch | split("/") | map(@uri) | join("/")')"
+            head="$(gh api "repos/$HEAD_REPO/git/ref/heads/$ref" --jq .object.sha)" || head="a deleted branch"
+            if [ "$head" != "$HEAD_SHA" ]; then
+              echo "Lost: $lost. The branch has moved on to $head, so this run stays as it is."
+              exit 0
+            fi
           fi
           gh api -X POST "$RUN/rerun-failed-jobs"
           echo "Lost: $lost. Running the failed jobs again." | tee -a "$GITHUB_STEP_SUMMARY"

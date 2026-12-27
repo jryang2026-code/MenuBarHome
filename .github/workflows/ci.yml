@@ -379,10 +379,11 @@ jobs:
         # Nothing in CI reads the index or debug info; skipping them saves compile time and 40% of the cache.
         run: swift build --build-tests --disable-index-store -Xswiftc -gnone
       - name: Swift unit tests
+        # The pattern names the screenshot suite alone; a plain SnapshotTests also skips HAHomeSnapshotTests.
         env:
           SWIFT_TEST_STALL_SECONDS: "300"
           SWIFT_TEST_DIRECT: "1"
-        run: bash scripts/ci_swift_test.sh --skip-build --skip SnapshotTests
+        run: bash scripts/ci_swift_test.sh --skip-build --skip '(^|[./])SnapshotTests(/|$)'
       - name: Compare UI snapshots
         id: snapshot-tests
         if: always() && !cancelled() && matrix.shard == 'app' && steps.swift-build.outcome == 'success'
@@ -390,7 +391,7 @@ jobs:
           SWIFT_TEST_STALL_SECONDS: "300"
           SWIFT_TEST_DIRECT: "1"
           SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
-        run: bash scripts/ci_swift_test.sh --skip-build --filter SnapshotTests
+        run: bash scripts/ci_swift_test.sh --skip-build --filter '(^|[./])SnapshotTests(/|$)'
       - name: Upload snapshot mismatches
         if: always() && !cancelled() && steps.snapshot-tests.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -505,7 +506,7 @@ jobs:
       - name: Run Intel Release tests before tagging
         if: steps.release-tests-pass.outputs.reuse == 'false'
         timeout-minutes: 15
-        run: bash scripts/ci_swift_test.sh --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip SnapshotTests --skip-build
+        run: bash scripts/ci_swift_test.sh --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip '(^|[./])SnapshotTests(/|$)' --skip-build
       - name: Record the Intel Release test pass for this source tree
         id: record-release-tests
         if: steps.release-tests-pass.outputs.reuse == 'false'
