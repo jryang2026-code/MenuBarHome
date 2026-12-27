@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every job, including release builds and Intel Release tests (always on for main)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ jobs:
       core: ${{ steps.filter.outputs.core }}
       scripts: ${{ steps.filter.outputs.scripts }}
       website: ${{ steps.filter.outputs.website }}
+      release_tests: ${{ steps.filter.outputs.release_tests }}
       macos_build: ${{ steps.filter.outputs.macos_build }}
       windows_native: ${{ steps.filter.outputs.windows_native }}
       nas: ${{ steps.filter.outputs.nas }}
@@ -41,15 +47,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
           BEFORE_SHA: ${{ github.event.before }}
+          FULL_INPUT: ${{ inputs.full }}
         run: |
           set -euo pipefail
           full_ci() {
-            printf 'code=true\nmacos=true\nwindows=true\ncore=true\nscripts=true\nwebsite=true\nmacos_build=true\nwindows_native=true\nnas=true\ndocs=true\n' >> "$GITHUB_OUTPUT"
+            printf 'code=true\nmacos=true\nwindows=true\ncore=true\nscripts=true\nwebsite=true\nmacos_build=true\nrelease_tests=true\nwindows_native=true\nnas=true\ndocs=true\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "$REF_NAME" = "refs/heads/main" ]; then
+            if [ "$REF_NAME" = "refs/heads/main" ] || [ "$FULL_INPUT" = "true" ]; then
               full_ci
-              echo "workflow_dispatch on main always runs full CI"
+              echo "workflow_dispatch on main or with full=true runs full CI"
               exit 0
             fi
             git fetch --no-tags --depth=50 origin main 2>/dev/null || true
@@ -84,7 +91,7 @@ jobs:
           fi
           git diff --name-only --no-renames "$base" "$head" > "$RUNNER_TEMP/changed.txt"
           scope="$(bash scripts/ci_relevant_paths.sh < "$RUNNER_TEMP/changed.txt")"
-          for key in code macos windows core scripts website macos_build windows_native nas docs; do
+          for key in code macos windows core scripts website macos_build release_tests windows_native nas docs; do
             if ! printf '%s\n' "$scope" | grep -Eq "^${key}=(true|false)$"; then
               full_ci
               echo "unexpected scope output; running full CI"
@@ -209,12 +216,12 @@ jobs:
       - name: Test Windows frontend
         run: node --import ./tests/tsLoader.mjs --test --test-shard=${{ matrix.shard }}/3 tests/*.test.ts
       - name: Build Windows frontend
-        if: matrix.shard == 1 && needs.changes.outputs.windows_native != 'true' && github.event_name != 'workflow_dispatch'
+        if: matrix.shard == 1 && needs.changes.outputs.windows_native != 'true'
         run: npm run build
 
   windows-rust-test:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.windows_native == 'true' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.windows_native == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -235,7 +242,7 @@ jobs:
 
   windows-installer:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.windows_native == 'true' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.windows_native == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -369,7 +376,7 @@ jobs:
 
   macos-release:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.macos_build == 'true' || github.event_name == 'workflow_dispatch')
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos_build == 'true'
     runs-on: macos-26-intel
     # A cold optimized build can exceed 30 minutes (#404).
     timeout-minutes: 75
@@ -417,18 +424,22 @@ jobs:
           path: .build
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
       - name: Match the release test locale
+        if: needs.changes.outputs.release_tests == 'true'
         run: |
           defaults write -g AppleLocale zh_CN
           defaults write -g AppleMetricUnits -bool true
           defaults write -g AppleMeasurementUnits Centimeters
           defaults write -g AppleTemperatureUnit Celsius
       - name: Build Intel Release tests outside the app cache
+        if: needs.changes.outputs.release_tests == 'true'
         timeout-minutes: 45
         run: swift build --scratch-path "$RUNNER_TEMP/release-tests" -c release --build-tests -Xswiftc -enable-testing
       - name: Check optimized localization table reads
+        if: needs.changes.outputs.release_tests == 'true'
         timeout-minutes: 5
         run: swift test --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip-build --filter LocalizationTests.builtInLanguagesSkipTables
       - name: Run Intel Release tests before tagging
+        if: needs.changes.outputs.release_tests == 'true'
         timeout-minutes: 15
         run: bash scripts/ci_swift_test.sh --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip SnapshotTests --skip-build
 
@@ -455,8 +466,8 @@ jobs:
           WINDOWS_INSTALLER: ${{ needs.windows-installer.result }}
           MACOS_TEST: ${{ needs.macos-test.result }}
           MACOS_RELEASE: ${{ needs.macos-release.result }}
-          WINDOWS_NATIVE_ACTIVE: ${{ (needs.changes.outputs.windows_native == 'true' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
-          MACOS_BUILD_ACTIVE: ${{ (needs.changes.outputs.macos_build == 'true' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
+          WINDOWS_NATIVE_ACTIVE: ${{ needs.changes.outputs.windows_native == 'true' && 'true' || 'false' }}
+          MACOS_BUILD_ACTIVE: ${{ needs.changes.outputs.macos_build == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           if [ "${CHANGES:-}" != "success" ]; then

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ALL_KEYS=(code macos windows core scripts website macos_build windows_native nas docs)
+ALL_KEYS=(code macos windows core scripts website macos_build release_tests windows_native nas docs)
 failures=0
 
 expect_true_keys() {
@@ -74,6 +74,29 @@ expect_true_keys "release and finalize workflow edits run lint and script tests 
 expect_true_keys "Shared JSON documents run lint, macOS, Windows, and Linux core" \
     "Shared/deviceLabels.json\nShared/deviceProfiles.json\nShared/fallbackSpecs.json\n" \
     code macos windows core
+
+expect_true_keys "a version bump runs full CI with Intel Release tests before the tag" \
+    "VERSION\n" \
+    "${ALL_KEYS[@]}"
+
+expect_true_keys "build inputs run Intel Release tests" \
+    "Package.swift\nscripts/build_app.sh\n" \
+    code macos core scripts macos_build release_tests
+
+expect_true_keys "ci.yml edits run every job but not the Intel Release tests" \
+    ".github/workflows/ci.yml\n" \
+    code macos windows core scripts website macos_build windows_native nas docs
+
+expect_true_keys "icon and update-signing scripts build the app without Intel Release tests" \
+    "Resources/AppIcon/AppIcon.icns\nscripts/sign_update.swift\nscripts/update_manifest.py\n" \
+    code macos scripts macos_build
+
+expect_true_keys "smoke and website workflow edits run lint and script tests only" \
+    ".github/workflows/windows-real-smoke.yml\n.github/workflows/deploy-website.yml\n" \
+    code scripts
+
+expect_true_keys "dependabot and ignore rules skip CI jobs" \
+    ".github/dependabot.yml\n.gitignore\n"
 
 expect_true_keys "unknown path falls back to full CI" \
     "unknown.bin\n" \

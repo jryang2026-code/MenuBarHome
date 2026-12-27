@@ -8,6 +8,7 @@ core=false
 scripts=false
 website=false
 macos_build=false
+release_tests=false
 windows_native=false
 nas=false
 docs=false
@@ -24,6 +25,12 @@ mark_all() {
     windows_native=true
     nas=true
     docs=true
+}
+
+# Intel Release tests recompile everything for ~30 min, so only inputs of the shipped build ask for them.
+mark_all_with_release_tests() {
+    mark_all
+    release_tests=true
 }
 
 while IFS= read -r path || [ -n "$path" ]; do
@@ -43,10 +50,12 @@ while IFS= read -r path || [ -n "$path" ]; do
             ;;
         LICENSE|.github/ISSUE_TEMPLATE/*|.cursor/*|.claude/*|.agents/*)
             ;;
+        .gitignore|.github/dependabot.yml)
+            ;;
         .github/workflows/ci.yml)
             mark_all
             ;;
-        packaging/homebrew/*|.github/workflows/homebrew-tap.yml|.github/workflows/release.yml|.github/workflows/finalize.yml)
+        packaging/homebrew/*|.github/workflows/homebrew-tap.yml|.github/workflows/release.yml|.github/workflows/finalize.yml|.github/workflows/deploy-website.yml|.github/workflows/windows-real-smoke.yml)
             code=true
             scripts=true
             ;;
@@ -84,6 +93,7 @@ while IFS= read -r path || [ -n "$path" ]; do
             macos=true
             core=true
             macos_build=true
+            release_tests=true
             ;;
         Sources/MijiaCore/*)
             code=true
@@ -100,7 +110,7 @@ while IFS= read -r path || [ -n "$path" ]; do
             windows=true
             core=true
             ;;
-        Tests/MijiaCoreTests/*|Tests/PreferencesTestSupport/*|Tests/StateTestSupport/*|Tests/KeychainTestSupport/*)
+        Tests/MijiaCoreTests/*|Tests/PreferencesTestSupport/*|Tests/StateTestSupport/*|Tests/KeychainTestSupport/*|Tests/KeychainTestGuard/*)
             code=true
             macos=true
             core=true
@@ -124,7 +134,14 @@ while IFS= read -r path || [ -n "$path" ]; do
             macos=true
             scripts=true
             ;;
-        scripts/build_app.sh|scripts/generate_app_icon.swift|scripts/release.sh|scripts/sign_update.swift|scripts/update_manifest.py)
+        scripts/build_app.sh|scripts/release.sh)
+            code=true
+            scripts=true
+            macos=true
+            macos_build=true
+            release_tests=true
+            ;;
+        scripts/generate_app_icon.swift|scripts/sign_update.swift|scripts/update_manifest.py)
             code=true
             scripts=true
             macos=true
@@ -135,14 +152,14 @@ while IFS= read -r path || [ -n "$path" ]; do
             scripts=true
             ;;
         *)
-            mark_all
+            mark_all_with_release_tests
             ;;
     esac
 done
 
 if [ "$saw" -eq 0 ]; then
-    mark_all
+    mark_all_with_release_tests
 fi
 
-printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nwindows_native=%s\nnas=%s\ndocs=%s\n' \
-    "$code" "$macos" "$windows" "$core" "$scripts" "$website" "$macos_build" "$windows_native" "$nas" "$docs"
+printf 'code=%s\nmacos=%s\nwindows=%s\ncore=%s\nscripts=%s\nwebsite=%s\nmacos_build=%s\nrelease_tests=%s\nwindows_native=%s\nnas=%s\ndocs=%s\n' \
+    "$code" "$macos" "$windows" "$core" "$scripts" "$website" "$macos_build" "$release_tests" "$windows_native" "$nas" "$docs"

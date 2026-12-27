@@ -14,3 +14,4 @@ Paste these lines below the task-specific goal whenever handing a coding task to
 - Keep delegation scoped to one PR per task; long multi-PR threads trigger recurring provider errors.
 - If a worker dies mid-edit, commit and push its WIP worktree state before handing the branch and path to a replacement worker.
 - `pr-ready.sh --wait` automatically dispatches `ci.yml` if GitHub drops the push event for >240 s (`--ci-kick-after`).
+- A manual `gh workflow run ci.yml --ref <branch>` runs only the jobs the branch diff needs, like a PR. Add `-f full=true` for release builds and Intel Release tests (~50 min on macOS). Do not dispatch when the PR run for the same head already started.
