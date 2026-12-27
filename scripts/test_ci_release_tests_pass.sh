@@ -37,5 +37,17 @@ GITHUB_EVENT_NAME=workflow_dispatch expect "a manual run always tests" false \
     '{"artifacts":[{"expired":false,"workflow_run":{"repository_id":1,"head_repository_id":1}}]}'
 expect "an API failure runs the tests" false ''
 
+tree="$(git rev-parse 'HEAD^{tree}')"
+for args in "" "ci-pass"; do
+    # shellcheck disable=SC2086
+    if PATH="$workdir:$PATH" GITHUB_REPOSITORY=owner/repo FAKE_RESPONSE='' bash scripts/ci_release_tests_pass.sh $args \
+        | grep -Fxq "artifact=${args:-intel-release-tests}-${tree}"; then
+        printf 'PASS %s passes are kept apart\n' "${args:-intel-release-tests}"
+    else
+        printf 'FAIL %s passes are kept apart\n' "${args:-intel-release-tests}"
+        failures=$((failures + 1))
+    fi
+done
+
 [ "$failures" -eq 0 ] || exit 1
 echo "✅ ci_release_tests_pass 自测通过"

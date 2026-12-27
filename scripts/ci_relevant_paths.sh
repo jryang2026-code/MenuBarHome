@@ -55,7 +55,7 @@ while IFS= read -r path || [ -n "$path" ]; do
         .github/workflows/ci.yml)
             mark_all
             ;;
-        packaging/homebrew/*|.github/workflows/homebrew-tap.yml|.github/workflows/release.yml|.github/workflows/finalize.yml|.github/workflows/deploy-website.yml|.github/workflows/windows-real-smoke.yml)
+        packaging/homebrew/*|.github/workflows/homebrew-tap.yml|.github/workflows/post-merge.yml|.github/workflows/release.yml|.github/workflows/finalize.yml|.github/workflows/deploy-website.yml|.github/workflows/windows-real-smoke.yml)
             code=true
             scripts=true
             ;;
