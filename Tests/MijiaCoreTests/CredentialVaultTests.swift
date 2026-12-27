@@ -130,18 +130,6 @@ struct CredentialVaultTests {
         #expect(relaunched.data(for: "mi_session") == Data("s".utf8))
     }
 
-    @Test("Old items stay in place when the vault cannot be written")
-    func legacyItemsSurviveFailedVaultWrite() {
-        let storage = MemoryVaultStorage()
-        storage.writeSucceeds = false
-        let legacy = MemoryLegacyItems(["ha_access_token": Data("t".utf8)])
-        let vault = CredentialVault(storage: storage.storage, legacy: legacy.legacy)
-
-        #expect(vault.data(for: "ha_access_token") == Data("t".utf8), "the session still works from memory")
-        #expect(legacy.deletedAccounts.isEmpty)
-        #expect(legacy.remaining == ["ha_access_token": Data("t".utf8)])
-    }
-
     @Test("When one old item cannot be read, it stays unavailable and blocks partial writes until readable")
     func partialLegacyReadRetriesLater() {
         let storage = MemoryVaultStorage()

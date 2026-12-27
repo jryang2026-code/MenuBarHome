@@ -897,16 +897,6 @@ describe("SpeakerSpec optional ttsActionId and directiveActionId fields", () => 
       ttsActionId: "miot:did_sp:5:1",
       directiveActionId: "miot:did_sp:5:4",
     };
-    const nullActionSpeaker: SpeakerSpec = {
-      ...legacySpeaker,
-      ttsActionId: null,
-      directiveActionId: null,
-    };
-
-    assert.equal(legacySpeaker.ttsActionId, undefined);
-    assert.equal(extendedSpeaker.ttsActionId, "miot:did_sp:5:1");
-    assert.equal(extendedSpeaker.directiveActionId, "miot:did_sp:5:4");
-    assert.equal(nullActionSpeaker.ttsActionId, null);
     assert.equal(deviceStatusSummary(makeDevice("sp", extendedSpeaker)), "播放中 · 音量 35%");
   });
 

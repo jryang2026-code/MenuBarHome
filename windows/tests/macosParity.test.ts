@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Window } from "happy-dom";
@@ -11,7 +10,7 @@ import { MenuMijiaWindowsApp } from "../src/ui/app.js";
 import { STORAGE_KEY } from "../src/ui/appConstants.js";
 import { openSettingsSheet, saveSettings } from "../src/ui/appLifecycle.js";
 import { patchCloudPresentation } from "../src/ui/cloudRefresh.js";
-import { DEFAULT_PANEL_THEME, PANEL_THEMES, normalizePanelTheme } from "../src/ui/panelTheme.js";
+import { DEFAULT_PANEL_THEME, normalizePanelTheme } from "../src/ui/panelTheme.js";
 import { syncSlidingTabIndicators } from "../src/ui/reconciler.js";
 import { loadSettings, writeSettingsForStorage } from "../src/ui/settings.js";
 import { getSettingsTabSpec, normalizeSettingsTab, resolveSettingsAnchorTab } from "../src/ui/settingsViews.js";
@@ -92,7 +91,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
   });
 
   it("converges panelTheme to 'classic' and normalizes legacy 'fluent' values", () => {
-    assert.deepEqual(PANEL_THEMES, ["classic"]);
     assert.equal(DEFAULT_PANEL_THEME, "classic");
     assert.equal(normalizePanelTheme(undefined), "classic");
     assert.equal(normalizePanelTheme("invalid"), "classic");
@@ -100,7 +98,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.equal(loadSettings().settings.panelTheme, "classic");
   });
 
-  it("renders macOS Classic main panel header, All-Off stack, spotlight bar without mic, 快捷 capsule + 3 room tools, and 2 footer actions", () => {
+  it("renders macOS Classic main panel header, All-Off stack, spotlight bar, 快捷 capsule + 3 room tools, and 2 footer actions", () => {
     seedSettings();
     app = new MenuMijiaWindowsApp(element("#app"));
 
@@ -114,7 +112,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.equal(homeMenuChildren[1]?.classList.contains("cc-home-title"), true);
 
     assert.ok(element(".cc-header .cc-mode-pill.is-demo"));
-    assertMissing(document.querySelector(".cc-header .cc-env-strip"));
     assert.match(element(".cc-header .cc-subtitle").textContent ?? "", /^\d+ 台开启/);
 
     const allOffBtn = element("#btn-all-off");
@@ -132,11 +129,8 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     app.render();
     assertMissing(document.querySelector(".cc-header .cc-mode-pill"));
 
-    // Spotlight search input lives inside .cc-spotlight-bar; voice mic and Fluent extras are omitted.
+    // Spotlight search input lives inside .cc-spotlight-bar.
     assert.ok(element(".cc-spotlight-bar #command-input"));
-    assertMissing(document.querySelector("#btn-mic"));
-    assertMissing(document.querySelector("#btn-toggle-assistant"));
-    assertMissing(document.querySelector("#btn-hide-panel"));
 
     // Room bar keeps the 3 right tools (reorder, active grid toggle, offline toggle) in macOS
     // order, plus the W2A-9b 快捷 capsule that folds the quick strip and For You cards.
@@ -145,7 +139,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.equal(element("#btn-toggle-grid").classList.contains("is-active"), true);
 
     // Classic footer has 2 icon buttons (refresh, settings); quit lives in the tray menu and Settings.
-    assertMissing(document.querySelector("#btn-toggle-appearance"));
     const footerIcons = [...document.querySelectorAll<HTMLElement>(".cc-footer-actions > .cc-footer-icon-btn")].map(
       (b) => b.id,
     );
@@ -185,7 +178,7 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     assert.equal(document.documentElement.classList.contains("is-settings-window"), true);
     assert.equal(app.activeSheet, "settings");
     assert.equal(app.settingsTab, "safety");
-    assertMissing(document.querySelector('[data-onboarding-sheet]'));
+    assertMissing(document.querySelector(".cc-onboarding-sheet"));
 
     window.dispatchEvent(new window.CustomEvent("menumijia:select-settings-tab", { detail: { tab: "about" } }));
     assert.equal(app.settingsTab, "about");
@@ -223,7 +216,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     seedSettings({ panelTheme: "classic" });
     app = new MenuMijiaWindowsApp(element("#app"));
     assert.equal(app.isStandaloneSettingsWindow, false);
-    assert.equal(element("#app").hasAttribute("data-panel-theme"), false);
 
     // With __TAURI_INTERNALS__.metadata present, openSettingsSheet delegates to open_settings_window.
     openSettingsSheet(app, "safety");
@@ -262,7 +254,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
     window.dispatchEvent(new window.CustomEvent("menumijia:settings-sync"));
     assert.equal(app.settings.panelHeight, "compact");
     assert.equal(app.settings.panelTheme, "classic");
-    assert.equal(element("#app").hasAttribute("data-panel-theme"), false);
 
     // Without __TAURI_INTERNALS__.metadata (pure web / DOM test fallback), openSettingsSheet opens in-DOM.
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
@@ -665,7 +656,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
 
       // Vertical settings nav must never receive the horizontal `.cc-tab-indicator` pill.
       const nav = element<HTMLElement>(".cc-settings-nav");
-      assert.equal(nav.classList.contains("cc-settings-tabs"), false);
       syncSlidingTabIndicators(document.body, { force: true });
       assertMissing(nav.querySelector(".cc-tab-indicator"));
       assert.equal(nav.hasAttribute("data-sliding-indicator"), false);
@@ -701,10 +691,6 @@ describe("macOS v1.4.0 UI parity, 5-tab Settings sidebar & standalone window rou
       syncSlidingTabIndicators(document.body, { force: true });
       assertMissing(element(".cc-settings-nav").querySelector(".cc-tab-indicator"));
       assert.equal(element(".cc-settings-nav").hasAttribute("data-sliding-indicator"), false);
-
-      // CSS invariant: horizontal sliding-indicator rules must not target settings nav/tabs.
-      const css = readFileSync(new URL("../src/ui/styles.css", import.meta.url), "utf8");
-      assert.equal(css.includes(".cc-settings-tabs"), false);
     } finally {
       delete win.__MENUMIJIA_WINDOW_MODE__;
       document.documentElement.classList.remove("is-settings-window");

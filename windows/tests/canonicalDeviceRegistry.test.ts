@@ -53,7 +53,6 @@ describe("CanonicalDeviceRegistry tombstones", () => {
 
   it("returns the original preference key for a matching HA device after a gap", () => {
     const now = 1_000;
-    const preferences = { old: { alias: "Reading lamp", pinned: true, hidden: true } };
     const first = DeviceDeduplicator.merge({ homeAssistant: haSnapshot("old"), registryNowMs: now });
     const absent = DeviceDeduplicator.merge({ canonical: first.canonical, registryNowMs: now });
     const recover = (registryNowMs: number, haScope?: string) => DeviceDeduplicator.merge({
@@ -63,7 +62,6 @@ describe("CanonicalDeviceRegistry tombstones", () => {
     }).home.devices[0]?.id;
     const restoredId = recover(now + DAY);
     assert.equal(restoredId, "old");
-    assert.deepEqual(preferences[restoredId], preferences.old);
     const restored = DeviceDeduplicator.merge({
       homeAssistant: haSnapshot("new"), canonical: absent.canonical, registryNowMs: now + DAY,
     });

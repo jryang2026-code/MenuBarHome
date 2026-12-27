@@ -268,7 +268,6 @@ struct FacetControlsTests {
         #expect(facet(store, "ac1", "3.2")?.value == .number(0))
 
         await waitUntil { facet(store, "ac1", "3.2")?.value == .number(2) }
-        #expect(facet(store, "ac1", "3.2")?.value == .number(2))
     }
 
     @Test("A snapshot during the write lock does not undo the optimistic value")
@@ -290,7 +289,6 @@ struct FacetControlsTests {
             values: [MiotPropKey(did: "ac1", siid: 3, piid: 2): .number(0)]
         ))
         await waitUntil { store.snapshotGeneration > generation }
-        #expect(store.snapshotGeneration > generation)
         #expect(facet(store, "ac1", "3.2")?.value == .number(1))
         await mock.releaseExecute()
     }

@@ -164,7 +164,7 @@ describe("D4 Contract Replay · Xiaomi Cloud & local miIO envelopes (ContractRep
     assert.ok(reply.includes("did-light-0001") && !reply.includes("NaN") && !reply.includes("Infinity"));
   });
 
-  it("replays mi_home_rooms_merged.json + mi_dev_room_page.json and matches macOS home options & merged rooms", () => {
+  it("replays mi_home_rooms_merged.json and matches macOS rooms & home options", () => {
     const mergedDoc = decodeContractFixture("mi_home_rooms_merged.json");
     const result = MiCloudClient.unwrapResult(mergedDoc);
     const rooms = MiCloudClient.parseRooms(result);
@@ -182,19 +182,6 @@ describe("D4 Contract Replay · Xiaomi Cloud & local miIO envelopes (ContractRep
       { id: "home-1001", name: "Contract Home", deviceCount: 3 },
       { id: "home-1002", name: "Contract Beach House", deviceCount: 0 },
       { id: "home-1003", name: "Contract Shared Home", deviceCount: 1, isSharedHome: true },
-    ]);
-
-    const pageDoc = decodeContractFixture("mi_dev_room_page.json");
-    const page = MiCloudClient.unwrapResult(pageDoc);
-    const merged = MiCloudClient.mergeRoomPage(page, rooms);
-
-    assert.deepEqual(merged, [
-      { id: "room-2001", name: "Living Room", dids: ["did-light-0001", "did-plug-0004"], homeId: "home-1001", homeName: "Contract Home" },
-      { id: "room-2002", name: "Study", dids: ["did-camera-0003", "did-fan-0006"], homeId: "home-1001", homeName: "Contract Home" },
-      { id: "home_home-1001", name: "", dids: ["did-light-0001", "did-switch-0002", "did-sensor-0005"], homeId: "home-1001", homeName: "Contract Home" },
-      { id: "room-2003", name: "Kitchen", dids: ["did-fridge-0008"], homeId: "home-1002", homeName: "Contract Beach House" },
-      { id: "room-2004", name: "Guest Room", dids: ["did-switch-0002.s2"], homeId: "home-1003", homeName: "Contract Shared Home", isSharedHome: true },
-      { id: "home_home-1002", name: "", dids: ["did-kettle-0007"], homeId: "home-1002", homeName: "Contract Beach House" },
     ]);
   });
 

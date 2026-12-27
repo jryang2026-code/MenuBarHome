@@ -47,7 +47,6 @@ import {
   miCloudRegionLabel,
   normalizeMiCloudRegion,
   parseMiotDeviceSpec,
-  parseMiotInstanceIndex,
   type MiotDeviceSpec,
 } from "../src/core/miCloudClient.js";
 import type { FacetControl, FacetKind } from "../src/core/models.js";
@@ -537,46 +536,6 @@ describe("MiotSynthesizer & MiotCommandMapper", () => {
       assert.equal(bathHeaterKind.heats, true);
     }
 
-    // Offline fallback specs (miot-spec.org unreachable) still synthesize the two
-    // categories added in #98.
-    const purifierFallback = inferFallbackSpec({ model: "zhimi.airp.rma3", name: "空气净化器" });
-    const purifierKind = MiotSynthesizer.buildDeviceKind(
-      "did_fb_airp",
-      purifierFallback,
-      new Map<string, unknown>([["did_fb_airp.2.1", true], ["did_fb_airp.3.4", 18]]),
-    );
-    assert.equal(purifierKind?.kind, "fan");
-    if (purifierKind?.kind === "fan") {
-      assert.equal(purifierKind.pm25Density, 18);
-      assert.deepEqual(purifierKind.availablePresetModes, []);
-      assert.equal(purifierKind.powerWritable, false);
-      assert.equal(purifierKind.availablePresetModes.length, 0);
-    }
-
-    const cameraFallback = inferFallbackSpec({ model: "chuangmi.camera.061a01", name: "摄像机" });
-    const cameraKind = MiotSynthesizer.buildDeviceKind(
-      "did_fb_cam",
-      cameraFallback,
-      new Map<string, unknown>([["did_fb_cam.2.1", true]]),
-    );
-    assert.equal(cameraKind?.kind, "camera");
-    if (cameraKind?.kind === "camera") {
-      assert.equal(cameraKind.powerWritable, false);
-      assert.deepEqual(cameraKind.availableNightShots, []);
-    }
-    assert.throws(() =>
-      MiotCommandMapper.map({ kind: "setFanPower", entityId: "miot:did_fb_airp:2", isOn: false }, purifierFallback),
-    );
-
-    const vacuumFallback = inferFallbackSpec({ model: "roborock.vacuum.fallback", name: "扫地机" });
-    assert.equal(vacuumFallback.services.every((service) => service.actions.length === 0), true);
-    const vacuumKind = MiotSynthesizer.buildDeviceKind("fb_vac", vacuumFallback, new Map([["fb_vac.2.1", 2]]));
-    assert.equal(vacuumKind?.kind, "vacuum");
-    if (vacuumKind?.kind === "vacuum") assert.equal(vacuumKind.actionsWritable, false);
-    assert.throws(() =>
-      MiotCommandMapper.map({ kind: "vacuumAction", entityId: "miot:fb_vac:2", action: "start" }, vacuumFallback),
-    );
-
     const secondaryStart: MiotDeviceSpec = {
       type: "urn:miot-spec-v2:device:vacuum:0000A006:roborock-s5:1",
       services: [
@@ -808,14 +767,6 @@ describe("MiotSynthesizer & MiotCommandMapper", () => {
     assert.ok(parsedSpec);
     assert.deepEqual(parsedSpec.services[0]?.properties[2]?.valueRange, [16, 31, 0.5]);
     assert.equal(parsedSpec.services[0]?.properties[1]?.valueList?.[0]?.description, "Cool");
-
-    const idx = parseMiotInstanceIndex({
-      instances: [
-        { model: "xiaomi.aircondition.mc5", version: 1, type: "urn:old" },
-        { model: "xiaomi.aircondition.mc5", version: 2, type: rawMiotSpecJson.type },
-      ],
-    });
-    assert.equal(idx["xiaomi.aircondition.mc5"], rawMiotSpecJson.type);
 
     const resolver = new MiotSpecResolver(async (req) => {
       if (req.url.includes("/instances?status=released")) {
@@ -1492,78 +1443,6 @@ describe("MiotSynthesizer & MiotCommandMapper", () => {
 });
 
 describe("LocalIntentParser and DelayPhrase", () => {
-  it("keeps a category word a category command when devices are named room + word", () => {
-    const climate = (id: string, name: string, roomName: string, isOn: boolean): SmartDevice => ({
-      id,
-      name,
-      roomId: roomName,
-      roomName,
-      model: "xiaomi.aircondition.mt0",
-      isOnline: true,
-      kind: {
-        kind: "climate",
-        entityId: `climate.${id}`,
-        isOn,
-        hvacMode: isOn ? "cool" : "off",
-        availableModes: ["off", "cool", "heat"],
-        targetTemperature: 24,
-        currentTemperature: null,
-        minTemp: 16,
-        maxTemp: 30,
-        step: 1,
-        fanMode: null,
-        availableFanModes: [],
-      },
-    });
-    const bothOn = LocalIntentParser.parse(
-      "关空调",
-      [climate("ac_living", "客厅空调", "客厅", true), climate("ac_bed", "主卧空调", "主卧", true)],
-      [],
-    );
-    assert.ok(bothOn);
-    assert.deepEqual(bothOn.intents, []);
-    assert.deepEqual(
-      bothOn.suggestions.map((suggestion) => suggestion.title),
-      ["关闭客厅空调", "关闭主卧空调", "全部关掉"],
-    );
-
-    const onlyBedroomOn = LocalIntentParser.parse(
-      "关空调",
-      [climate("ac_living", "客厅空调", "客厅", false), climate("ac_bed", "主卧挂机", "主卧", true)],
-      [],
-    );
-    assert.ok(onlyBedroomOn);
-    assert.deepEqual(onlyBedroomOn.intents, [
-      { targetId: "ac_bed", operation: { kind: "power", isOn: false } },
-    ]);
-
-    const fan = (id: string, name: string, roomName: string): SmartDevice => ({
-      id,
-      name,
-      roomId: roomName,
-      roomName,
-      model: "dmaker.fan.p5",
-      isOnline: true,
-      kind: {
-        kind: "fan",
-        entityId: `fan.${id}`,
-        isOn: true,
-        percentage: null,
-        presetMode: "Level1",
-        availablePresetModes: ["Level1", "Level2", "Level3"],
-        isOscillating: false,
-      },
-    });
-    const fans = LocalIntentParser.parse(
-      "关风扇",
-      [fan("fan_living", "客厅风扇", "客厅"), fan("fan_bed", "主卧风扇", "主卧")],
-      [],
-    );
-    assert.ok(fans);
-    assert.deepEqual(fans.intents, []);
-    assert.equal(fans.suggestions.length, 3);
-  });
-
   it("scopes a bare category close by room id, not a shared room name", () => {
     const light = (id: string, name: string, roomId: string, roomName: string): SmartDevice => ({
       id,

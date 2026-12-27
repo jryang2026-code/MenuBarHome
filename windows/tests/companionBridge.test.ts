@@ -25,7 +25,6 @@ import {
   AppURLParser,
   BuiltInURLScene,
   URLDirectControl,
-  onOpenURL,
   retiredTokenMessage,
 } from "../src/core/appUrlCommand.js";
 import {
@@ -97,8 +96,7 @@ afterEach(async () => {
 });
 
 describe("AppURLParser, BuiltInURLScene & URLDirectControl", () => {
-  it("parses supported menumijia:// routes, fails closed on retired token=, removes ask, and enforces strict bounds", () => {
-    assert.equal(typeof onOpenURL, "function");
+  it("parses supported menumijia:// routes, fails closed on retired token=, and enforces strict bounds", () => {
     const token = "a".repeat(64);
     assert.deepEqual(AppURLParser.parseResult("menumijia://toggle?device=dev_1"), {
       kind: "command",
@@ -111,7 +109,6 @@ describe("AppURLParser, BuiltInURLScene & URLDirectControl", () => {
       kind: "retiredToken",
     });
     assert.equal(AppURLParser.parse(`menumijia://toggle?device=dev_1&token=${token}`), null);
-    assert.equal(AppURLParser.parse("menumijia://ask?text=24%2B1%20degrees"), null);
     assert.deepEqual(AppURLParser.parse("menumijia://scene?name=quick%3AlightsOff"), {
       kind: "scene",
       name: "quick:lightsOff",

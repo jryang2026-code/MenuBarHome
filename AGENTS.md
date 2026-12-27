@@ -22,7 +22,7 @@ macOS 菜单栏（Swift/AppKit+SwiftUI）与 Windows 托盘（Tauri+TS）智能�
 ## 按需文档
 
 - [`GLOSSARY.md`](GLOSSARY.md) · [`docs/adr/INDEX.md`](docs/adr/INDEX.md) · [`CODING_STANDARDS.md`](CODING_STANDARDS.md) · [`DESIGN.md`](DESIGN.md)（`Classic/` 必读）· [`ACCESSIBILITY.md`](ACCESSIBILITY.md)
-- `docs/agents/`：[`issue-tracker.md`](docs/agents/issue-tracker.md) · [`delegation-brief.md`](docs/agents/delegation-brief.md) · [`windows-camera.md`](docs/agents/windows-camera.md) · [`in-app-update.md`](docs/agents/in-app-update.md) · [`release-checklist.md`](docs/agents/release-checklist.md) · [`release-mirrors.md`](docs/agents/release-mirrors.md) · [`cursor-cloud.md`](docs/agents/cursor-cloud.md)
+- `docs/agents/`：[`issue-tracker.md`](docs/agents/issue-tracker.md) · [`delegation-brief.md`](docs/agents/delegation-brief.md) · [`good-tests.md`](docs/agents/good-tests.md)（删改测试前先看） · [`windows-camera.md`](docs/agents/windows-camera.md) · [`in-app-update.md`](docs/agents/in-app-update.md) · [`release-checklist.md`](docs/agents/release-checklist.md) · [`release-mirrors.md`](docs/agents/release-mirrors.md) · [`cursor-cloud.md`](docs/agents/cursor-cloud.md)
 
 ## 安全红线
 

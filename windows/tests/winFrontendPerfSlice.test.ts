@@ -490,7 +490,6 @@ describe("Slice 5A: Windows sleep/display events, HA real-time push & MiCloud SW
     });
     assert.ok(capturedRaw === rawSnapshot);
     assert.ok(capturedGen >= 1);
-    assert.equal("lastRawSnapshot" in client, false);
 
     const haSnap = new HAHomeSnapshot();
     assert.equal(haSnap.seedFromSnapshot(rawSnapshot), true);

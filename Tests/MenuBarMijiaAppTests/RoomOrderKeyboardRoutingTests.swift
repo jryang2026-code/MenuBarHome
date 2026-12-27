@@ -55,13 +55,6 @@ struct RoomOrderKeyboardRoutingTests {
         #expect(action(kVK_Tab, shift: true) == .moveFocus(-1))
     }
 
-    @Test("Space never toggles a device while the list is open")
-    func spaceIsConsumed() {
-        // Without this, Space reached `toggleFocusedDevice()`, which toggles the first visible device
-        // even when nothing is focused.
-        #expect(action(kVK_Space) == .consume)
-    }
-
     @Test("Left and right arrows are swallowed whatever the modifiers")
     func horizontalArrowsAreConsumed() {
         // `adjustFocusedDevice` does not check modifiers, so ⌘← would still change a stale focused

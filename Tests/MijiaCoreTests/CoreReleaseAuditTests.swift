@@ -437,7 +437,6 @@ struct CoreReleaseAuditTests {
         #expect(CoverSubtype(haDeviceClass: nil, name: "Mystery Cover") == .windowOpener)
         #expect(AppURLParser.parse(URL(string: "menumijia://toggle/extra?device=dev_1")!) == nil)
         #expect(AppURLParser.parse(URL(string: "menumijia://temperature?device=dev_ac&celsius=2e1")!) == nil)
-        #expect(AppURLParser.parse(URL(string: "menumijia://temperature?device=dev_ac&celsius=25.5")!) == .temperature(deviceId: "dev_ac", celsius: 25.5))
 
         let home = DeviceSynthesizer.synthesize(
             areas: [HAAreaEntry(area_id: "bath", name: "浴室")],

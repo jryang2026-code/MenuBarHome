@@ -30,15 +30,12 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     app = new MenuMijiaWindowsApp(element("#app"));
 
     const popover = element("#app > .cc-popover");
-    assert.equal(element("#app").hasAttribute("data-panel-theme"), false);
     assert.equal(popover.classList.contains("cc-rim"), true);
     assert.equal(popover.classList.contains("is-unified-popover"), true);
     assert.equal(document.querySelectorAll(".cc-popover").length, 1);
-    assert.equal(document.querySelectorAll(".win-island, .win-slider-deck").length, 0);
 
     assert.ok(popover.querySelector(":scope > .cc-header #btn-home-menu"));
     assert.ok(popover.querySelector(":scope > .cc-header #btn-all-off"));
-    assert.equal(popover.querySelector(":scope > .cc-header .cc-env-strip"), null);
     assert.ok(popover.querySelector(":scope > .cc-header .cc-subtitle"));
     assert.ok(popover.querySelector(':scope > .cc-classic-upper-stack[data-slot="classic-upper"]'));
     assert.ok(popover.querySelector(":scope > .cc-assistant-section .cc-spotlight-bar #command-input"));
@@ -111,8 +108,6 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
 
     const halfTile = element('[data-tile-id="light.living_ceiling"]');
     assert.equal(halfTile.classList.contains("is-bento-card"), true);
-    assert.equal(halfTile.classList.contains("is-capsule"), false);
-    assert.equal(halfTile.querySelector(".win-split-pill"), null);
     assert.match(halfTile.getAttribute("style") ?? "", /grid-column:\s*span 6/);
     assert.ok(halfTile.querySelector(".cc-tile-fill"));
 
@@ -201,8 +196,6 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
       const expandedTile = element(`[data-tile-id="${targetId}"]`);
       assert.equal(expandedTile.classList.contains("is-expanded"), true);
       assert.equal(expandedTile.classList.contains("is-span-row"), true);
-      assert.equal(expandedTile.classList.contains("is-subpage"), false);
-      assert.equal(expandedTile.querySelector(".win-subpage-back"), null);
       assert.ok(
         expandedTile.querySelector(".cc-expander-grid .cc-expander-clip"),
         `Expected .cc-expander-grid inside expanded ${targetId}`,
@@ -245,7 +238,6 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     const sizeKey = scopedKey(app.pageKey, "light.living_ceiling");
     app.layout.tileSizes[sizeKey] = "half";
     app.render();
-    assert.equal(document.querySelector(".cc-resize-handle"), null);
 
     app.isEditingLayout = false;
     app.ctxMenu = { x: 10, y: 10, deviceId: "light.living_ceiling" };
@@ -261,9 +253,8 @@ describe("Classic Single-Card Glass Shell, 4-Size Bento Grid & Inline Accordion 
     assert.equal(app.layout.tileSizes[sizeKey], "half");
   });
 
-  it("bounds and scrolls .cc-classic-upper-stack, overrides compact sensor span, and omits data-panel-theme rules", () => {
+  it("bounds and scrolls .cc-classic-upper-stack and overrides compact sensor span", () => {
     const css = readFileSync(new URL("../src/ui/styles.css", import.meta.url), "utf8");
-    assert.doesNotMatch(css, /data-panel-theme/);
     assert.match(
       css,
       /\.cc-classic-upper-stack\s*\{[^}]*max-height:\s*min\(220px,\s*35%\);[^}]*overflow-y:\s*auto;/s,

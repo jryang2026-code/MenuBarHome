@@ -591,8 +591,7 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     assert.notEqual(app.replyBanner?.isError, true);
   });
 
-  it("stops Xiaomi camera bridge and restores HA single-source list on signOutXiaomiAccount in HA-primary dual-source mode (#33)", async () => {
-    const bridgeStoppedDids: string[] = [];
+  it("restores the HA single-source list on signOutXiaomiAccount in HA-primary dual-source mode (#33)", async () => {
     const cloudStopActions: Array<{ did: string; siid: number; aiid: number }> = [];
     const CAMERA_SPEC_RAW = {
       type: "urn:miot-spec-v2:device:camera:0000A01C:isa-hlc7:1",
@@ -723,10 +722,6 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     };
 
     const tauriInvoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> => {
-      if (cmd === "stop_xiaomi_camera_bridge") {
-        bridgeStoppedDids.push(String(args["did"] ?? ""));
-        return null;
-      }
       return secure.invoke<T>(cmd, args);
     };
 
@@ -771,7 +766,6 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
   });
 
   it("keeps HA-native live camera open when signing out Xiaomi in HA-primary dual-source mode (#33)", async () => {
-    const bridgeStoppedDids: string[] = [];
     const secure = makeInMemorySecureStore({
       mi_session: JSON.stringify({
         userId: SESSION_CN_PRIMARY.userId,
@@ -838,10 +832,6 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     };
 
     const tauriInvoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> => {
-      if (cmd === "stop_xiaomi_camera_bridge") {
-        bridgeStoppedDids.push(String(args["did"] ?? ""));
-        return null;
-      }
       return secure.invoke<T>(cmd, args);
     };
 
@@ -867,7 +857,6 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
 
     assert.equal(app.cameraLive.activeLiveCameraId, haCam.id, "HA-native camera live view must not be closed by Xiaomi sign-out");
     assert.equal(app.cameraLive.liveCameraToken, tokenBefore, "HA-native camera stream must not be stopped");
-    assert.equal(bridgeStoppedDids.length, 0);
     assert.equal(app.devices.length, 1);
     assert.equal(app.devices[0]?.id, haCam.id);
   });
@@ -1220,7 +1209,6 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
   });
 
   it("keeps HA-native live camera open when removing the last Xiaomi account in multi-account modal (#33)", async () => {
-    const bridgeStoppedDids: string[] = [];
     const secure = makeInMemorySecureStore({
       mi_session: JSON.stringify({
         userId: SESSION_CN_PRIMARY.userId,
@@ -1287,10 +1275,6 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
     };
 
     const tauriInvoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> => {
-      if (cmd === "stop_xiaomi_camera_bridge") {
-        bridgeStoppedDids.push(String(args["did"] ?? ""));
-        return null;
-      }
       return secure.invoke<T>(cmd, args);
     };
 
@@ -1319,7 +1303,6 @@ describe("W4 Multi-Account UI: account cards, token health badges, non-overwriti
 
     assert.equal(app.cameraLive.activeLiveCameraId, haCam.id, "HA-native camera live view must stay open on last account sign-out");
     assert.equal(app.cameraLive.liveCameraToken, tokenBefore);
-    assert.equal(bridgeStoppedDids.length, 0);
     assert.equal(app.devices.length, 1);
     assert.equal(app.devices[0]?.id, haCam.id);
     assert.equal(app.homes.length, 0);
@@ -2496,9 +2479,6 @@ describe("W4 Copy Diagnostics UI & dual-source disable serialization", () => {
 
     app.openSettingsSheet("about");
     assert.equal(app.settingsTab, "about");
-    assertMissing(app.root.querySelector("#btn-scan-unsupported-devices"));
-    assertMissing(app.root.querySelector("#btn-about-report-problem"));
-    assertMissing(app.root.querySelector("#btn-about-jump-scanner"));
     assert.ok(app.root.querySelector('[data-settings-panel="about"] [data-settings-anchor="copyDiagnostics"]'));
 
     const copyBtn = app.root.querySelector<HTMLButtonElement>('[data-settings-panel="about"] #btn-copy-diagnostics');

@@ -724,7 +724,6 @@ struct DualSourceIntegrationTests {
         defer { storeWithMi.logoutMiAccount() }
         defer { storeWithMi.stop() }
         storeWithMi.hasHASource = true
-        #expect(storeWithMi.hasHASource)
         #expect(storeWithMi.hasMiSource)
         storeWithMi.haPlaintextPrompt = .asking("http://example.invalid:8123")
 

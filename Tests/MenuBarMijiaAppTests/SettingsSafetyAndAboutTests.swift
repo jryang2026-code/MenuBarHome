@@ -15,8 +15,6 @@ struct SettingsSafetyAndAboutTests {
         #expect(SettingsTab.allCases == [.general, .connection, .privacy, .about])
         #expect(SettingsTab.privacy.rawValue == "privacy")
         #expect(SettingsTab.about.rawValue == "about")
-        #expect(SettingsTab(rawValue: "privacy") == .privacy)
-        #expect(SettingsTab(rawValue: "about") == .about)
 
         L10n.$overrideLanguage.withValue(.zhHans) {
             #expect(SettingsTab.privacy.title == "安全与提醒")

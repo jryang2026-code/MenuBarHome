@@ -621,8 +621,6 @@ describe("Proactive favorites/aliases, collapsed assistant bar & missed timers (
     assert.ok(barChips.length > 0);
     assert.equal(barChips[0]?.dataset.proactiveId, "recent:l1:power:on");
     assert.match(barChips[0]?.textContent ?? "", /老杨阅读灯/);
-    assertMissing(document.querySelector(".cc-grok-stage"));
-    assertMissing(document.querySelector(".cc-grok-sidebar"));
   });
 });
 

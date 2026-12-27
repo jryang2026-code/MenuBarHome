@@ -60,6 +60,7 @@ struct PanelKeyRouterTests {
     func roomOrder() {
         let ordering = Context(editMode: .roomOrder)
         #expect(route(Key(code: kVK_Return), ordering) == .roomOrder(.commit))
+        // Space must not reach `toggleFocusedDevice()`: it toggles the first device even with no focus.
         #expect(route(Key(code: kVK_Space, characters: " "), ordering) == .roomOrder(.consume))
         #expect(route(Key(code: kVK_ANSI_3, characters: "3"), ordering) == .roomOrder(.consume))
         #expect(route(Key(code: kVK_ANSI_Slash, characters: "/"), ordering) == .presentAssistant)
@@ -88,7 +89,6 @@ struct PanelKeyRouterTests {
         #expect(route(Key(code: kVK_ANSI_Slash, command: true, characters: "/")) == .passThrough)
         #expect(route(Key(code: kVK_ANSI_V, characters: "v")) == .passThrough)
         #expect(route(Key(code: kVK_ANSI_V, characters: "V")) == .passThrough)
-        #expect(route(Key(code: kVK_Space, characters: " ")) == .toggleFocusedDevice)
         #expect(route(Key(code: kVK_DownArrow)) == .moveFocus(1))
     }
 
@@ -108,23 +108,6 @@ struct PanelKeyRouterTests {
         #expect(route(Key(code: kVK_Escape), Context(hasExpandedDevice: true, hasFocusedDevice: true)) == .collapseExpandedDevice)
         #expect(route(Key(code: kVK_Escape), Context(hasFocusedDevice: true)) == .clearFocus)
         #expect(route(Key(code: kVK_Escape)) == .hidePanel)
-    }
-
-    @Test("Connection status and detail popover: Tab reaches status from device focus, Return/Space pass through, Esc dismisses detail")
-    func connectionStatusAndDetailPopover() {
-        #expect(route(Key(code: kVK_Tab), Context(hasFocusedDevice: true)) == .focusConnectionStatus)
-
-        let statusFocused = Context(isConnectionStatusFocused: true)
-        #expect(route(Key(code: kVK_Return), statusFocused) == .passThrough)
-        #expect(route(Key(code: kVK_Space, characters: " "), statusFocused) == .passThrough)
-        #expect(route(Key(code: kVK_Escape), statusFocused) == .clearConnectionStatusFocus)
-        #expect(route(Key(code: kVK_Tab), statusFocused) == .cycleRoom(1))
-
-        let detailOpen = Context(isShowingConnectionDetail: true, hasExpandedDevice: true, hasFocusedDevice: true)
-        #expect(route(Key(code: kVK_Escape), detailOpen) == .dismissConnectionDetail)
-        #expect(route(Key(code: kVK_Return), detailOpen) == .passThrough)
-        #expect(route(Key(code: kVK_Space, characters: " "), detailOpen) == .passThrough)
-        #expect(route(Key(code: kVK_Tab), detailOpen) == .passThrough)
     }
 
     @Test("WP2d Escape priority: confirmation/hold -> expanded surfaces -> search/focus/hide, without hijacking form fields")

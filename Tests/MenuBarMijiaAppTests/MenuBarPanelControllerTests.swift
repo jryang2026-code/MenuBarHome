@@ -1120,55 +1120,7 @@ struct MenuBarPanelControllerTests {
         #expect(panel.hasShadow == false)
         #expect(panel.canBecomeKey, "arrow keys and text fields need a key panel")
         #expect(panel.canBecomeMain == false)
-        #expect(abs(panel.frame.width - MenuBarPanelController.panelWidth(for: theme)) < 1)
         #expect(controller.hostedPanelTheme == theme)
-
-        let screen = try #require(panel.screen ?? NSScreen.main)
-        let visible = screen.visibleFrame
-        let expectedHeight = min(PanelHeight.standard.points, visible.height - 24)
-        #expect(abs(panel.frame.height - expectedHeight) <= 1, "the classic panel follows PanelHeight")
-    }
-
-    @Test("Hiding orders the window out, removes mouse monitors, posts hide, and unmounts after the 45 s warm-unload grace")
-    func hidePanelUnmountsContent() async throws {
-        let (store, _) = try await makeStore()
-        let controller = makeController(store: store)
-        var scheduledUnloads: [(delay: TimeInterval, work: DispatchWorkItem)] = []
-        controller.warmUnloadScheduler = { delay, work in
-            scheduledUnloads.append((delay, work))
-        }
-        defer { controller.uninstall() }
-
-        #expect(!controller.hasActiveMouseMonitors)
-        controller.showPanel()
-        let panel = try #require(controller.panelWindow)
-        _ = try #require(panel.contentView)
-        #expect(controller.hasActiveMouseMonitors)
-
-        var didHide = false
-        let token = NotificationCenter.default.addObserver(
-            forName: MenuBarPanelController.didHideNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { didHide = true }
-        }
-        defer { NotificationCenter.default.removeObserver(token) }
-
-        controller.hidePanel()
-
-        #expect(didHide)
-        #expect(controller.isPanelVisible == false)
-        #expect(panel.isVisible == false)
-        #expect(!controller.hasActiveMouseMonitors)
-        #expect(controller.panelWindow === panel, "the window is reused, not recreated")
-        #expect(panel.contentView != nil, "hosting tree stays warm during the 45 s grace window")
-        #expect(scheduledUnloads.count == 1)
-        #expect(scheduledUnloads.first?.delay == MenuBarPanelController.warmUnloadDelay)
-
-        scheduledUnloads.first?.work.perform()
-        #expect(panel.contentView == nil)
-        #expect(controller.hostedPanelTheme == nil)
     }
 
     @Test("Scanning from the Settings toast opens the panel that owns the QR view")

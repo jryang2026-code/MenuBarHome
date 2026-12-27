@@ -98,7 +98,6 @@ describe("Wave 2 · A16 Multi-Step Onboarding Guide", () => {
     assert.ok(document.querySelector(".cc-sheet"));
     assert.ok(document.querySelector(".cc-sheet-footer"));
     assertMissing(document.querySelector(".cc-settings-sheet"));
-    assertMissing(document.querySelector(".cc-settings-top"));
     assertMissing(document.querySelector(".cc-sheet-body"));
 
     await click('[data-onboarding-mode="homeAssistant"]');

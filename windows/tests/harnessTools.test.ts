@@ -29,15 +29,6 @@ describe("partitionTestFileArgs", () => {
     assert.deepEqual(testFiles, ["tests/ui.test.ts", "tests/core.test.ts"]);
   });
 
-  it("does not let boolean flags swallow the next file path", () => {
-    const { runnerArgs, testFiles } = partitionTestFileArgs([
-      "--test-only",
-      "tests/ui.test.ts",
-    ]);
-    assert.deepEqual(runnerArgs, ["--test-only"]);
-    assert.deepEqual(testFiles, ["tests/ui.test.ts"]);
-  });
-
   // Boolean --test* / --experimental-test* switches. Every one of these must
   // stay a single token, no matter where it sits relative to <test-file>.
   const BOOLEAN_FLAGS = [

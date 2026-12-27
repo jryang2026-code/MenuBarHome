@@ -26,8 +26,6 @@ interface CoverageCorpus {
 /** Mirrors the Swift outcome: snapshot state query → `LocalIntentParser`. */
 type Outcome = "local" | "unmatched" | "none";
 
-const OUTCOMES: readonly Outcome[] = ["local", "unmatched", "none"];
-
 /** Snapshot query → local parser → unmatched. */
 function classify(text: string, devices: readonly SmartDevice[], scenes: readonly HomeScene[]): Outcome {
   const query = parseStateQuery(text);
@@ -74,9 +72,6 @@ describe("intent coverage baseline (shared zh-CN corpus)", () => {
     }));
     const count = (predicate: (outcome: Outcome) => boolean): number =>
       rows.filter((row) => predicate(row.outcome)).length;
-
-    // Totals must add up — the one invariant a recording-only runner can still assert.
-    assert.equal(OUTCOMES.reduce((sum, outcome) => sum + count((o) => o === outcome), 0), rows.length);
 
     const nameWidth = Math.max(...categories.map((c) => c.length), 8);
     const pad = (text: string, width: number, right = false): string =>

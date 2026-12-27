@@ -61,7 +61,6 @@ describe("Wave 2 — Recently Used Suggestions (pure frequency + recency, <= 4)"
     ];
     app.render();
 
-    assertMissing(document.querySelector(".cc-grok-sidebar"));
     assert.ok(document.querySelector('[data-proactive-bar] [data-proactive-id]'));
     const ranked = app.currentProactiveSuggestions();
     assert.equal(ranked.length, 2);

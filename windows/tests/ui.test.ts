@@ -2183,7 +2183,6 @@ describe("Smart camera support and live view (#97)", () => {
     }));
     new MenuMijiaWindowsApp(element("#app"));
     assertMissing(document.querySelector('[data-open-camera="mi_cam_1"]'));
-    assertMissing(document.querySelector("[data-quick-live-camera]"));
     assert.doesNotMatch(tile("mi_cam_1"), /点击看画面/);
     await click('[data-expand-device="mi_cam_1"]');
     assert.ok(document.querySelector('[data-cameranight^="mi_cam_1:"]'));
@@ -2716,15 +2715,13 @@ describe("Air purifier support (#98)", () => {
     assert.equal(saved["appearance"], "dark");
   });
 
-  it("omits arc resize handles in layout edit mode and switches half/full size via context menu", async () => {
+  it("switches half/full size via context menu in layout edit mode", async () => {
     startDemo();
     const lightSelector = '[data-tile-id="light.living_ceiling"]';
     await click("#btn-edit-layout");
 
     assert.equal(element(".cc-popover").classList.contains("is-editing"), true);
     assert.ok(element("[data-layout-edit-toast]"));
-    assert.equal(document.querySelectorAll(".cc-size-badge").length, 0);
-    assert.equal(document.querySelectorAll(".cc-resize-handle").length, 0);
 
     await click("#btn-done-editing");
 
@@ -3336,7 +3333,6 @@ describe("Classic flyout errors & taskbar edge motion", () => {
     }));
     new MenuMijiaWindowsApp(element("#app"));
     await waitFor(() => !!document.querySelector(".cc-classic-upper-stack [data-ha-error]"));
-    assertMissing(document.querySelector(".cc-grok-ball"));
   });
 
   it("slides out from and back into the taskbar edge and cancels hide if reopened mid-dismiss", async () => {

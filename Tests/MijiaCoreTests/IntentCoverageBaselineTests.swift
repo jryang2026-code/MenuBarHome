@@ -44,7 +44,7 @@ struct IntentCoverageBaselineTests {
     }
 
     /// Where a local command ends up: snapshot state query → `LocalIntentParser`.
-    private enum Outcome: String, CaseIterable {
+    private enum Outcome: String {
         /// `LocalIntentParser` answered with a state query reply or device command. Zero network.
         case local
         /// `LocalIntentParser` did not match the utterance.
@@ -94,11 +94,6 @@ struct IntentCoverageBaselineTests {
         let rows = corpus.utterances.map { item in
             Row(category: item.category, text: item.text, outcome: Self.classify(item.text, devices: devices, scenes: scenes))
         }
-
-        // Totals must add up — the one invariant a recording-only test can still assert.
-        let buckets = Outcome.allCases.map { outcome in rows.filter { $0.outcome == outcome }.count }
-        #expect(buckets.reduce(0, +) == rows.count, "every utterance lands in exactly one bucket")
-
         let report = Report(rows: rows, categories: declared, home: devices)
         print(report.consoleTable)
 

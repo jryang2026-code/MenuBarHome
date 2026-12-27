@@ -486,7 +486,6 @@ describe("P2a-W Xiaomi account disable & P1b integration", () => {
     toggle.dispatchEvent(new window.Event("change", { bubbles: true }));
     await new Promise((r) => setTimeout(r, 0));
 
-    assert.equal(connPanel.querySelector<HTMLElement>(`[data-mi-account-pause-preview="${ACC_A}"]`), null);
     assert.equal(connPanel.querySelector<HTMLInputElement>(`[data-mi-account-enabled="${ACC_A}"]`)?.checked, false);
 
     const readBannerText = (): string => app.replyBanner?.text ?? "";

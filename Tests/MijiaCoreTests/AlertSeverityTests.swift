@@ -37,7 +37,6 @@ struct AlertSeverityTests {
         let golden = try golden()
         let fixtureSeverity = try #require(golden.severities[kind.rawValue])
         let severity = try #require(AlertSeverity(rawValue: fixtureSeverity))
-        #expect(severity == kind.severity)
 
         let alert = SafetyAlert(
             id: "sensor:\(kind.rawValue):device:123",

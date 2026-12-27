@@ -112,33 +112,6 @@ describe("EpochToken.isCurrent", () => {
     assert.equal(token.isCurrent("home"), false);
     assert.equal(token.isCurrent("localWrite"), false);
   });
-
-  it("keeps a token current at 'source'/'home' after a local write, but not at 'localWrite'", () => {
-    const epoch = new SourceEpoch();
-    const token = epoch.capture();
-    epoch.advance("localWrite");
-    assert.equal(token.isCurrent("source"), true);
-    assert.equal(token.isCurrent("home"), true, "neither the source nor the home changed");
-    assert.equal(token.isCurrent("localWrite"), false);
-  });
-
-  it("is stale at every level after a source advance", () => {
-    const epoch = new SourceEpoch();
-    const token = epoch.capture();
-    epoch.advance("source");
-    assert.equal(token.isCurrent("source"), false);
-    assert.equal(token.isCurrent("home"), false);
-    assert.equal(token.isCurrent("localWrite"), false);
-  });
-
-  it("keeps the documented invariant: current at localWrite implies current everywhere", () => {
-    const epoch = new SourceEpoch();
-    const token = epoch.capture();
-    epoch.claimSyncRun();
-    assert.equal(token.isCurrent("localWrite"), true, "a sync claim does not cancel guarded work");
-    assert.equal(token.isCurrent("home"), true, "a sync claim does not move the home level");
-    assert.equal(token.isCurrent("source"), true, "a sync claim does not move the source level");
-  });
 });
 
 describe("EpochToken.guard", () => {

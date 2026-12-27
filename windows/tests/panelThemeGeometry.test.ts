@@ -61,7 +61,7 @@ describe("Classic PanelTheme profile, legacy 'fluent' fallback, and 472px geomet
     assert.deepEqual(resolveTilePresentation({ size: "half", isExpanded: true }), { mode: "bentoFull", cssColumnSpan: 12, cssRowSpan: 1, spansFullRow: true });
   });
 
-  it("loads legacy stored panelTheme:'fluent' as 'classic' without errors and omits data-panel-theme in DOM", () => {
+  it("loads legacy stored panelTheme:'fluent' as 'classic' without errors", () => {
     const initial = loadSettings();
     assert.equal(initial.settings.panelTheme, "classic");
     assert.equal(initial.settingsReadError, null);
@@ -74,9 +74,7 @@ describe("Classic PanelTheme profile, legacy 'fluent' fallback, and 472px geomet
     const root = document.querySelector<HTMLElement>("#app")!;
     app = new MenuMijiaWindowsApp(root);
     assert.equal(app.settings.panelTheme, "classic");
-    assert.equal(root.hasAttribute("data-panel-theme"), false);
     assert.ok(root.querySelector(".cc-popover.cc-rim.is-unified-popover"));
-    assert.equal(root.querySelector(".win-island"), null);
 
     writeSettingsForStorage({ ...initial.settings, panelTheme: "fluent" as unknown as "classic" });
     assert.equal(loadSettings().settings.panelTheme, "classic");
@@ -105,7 +103,6 @@ describe("Classic PanelTheme profile, legacy 'fluent' fallback, and 472px geomet
     const root = document.querySelector<HTMLElement>("#app")!;
     app = new MenuMijiaWindowsApp(root);
     await app.panelGeometryUpdates;
-    assert.equal(root.hasAttribute("data-panel-theme"), false);
     assert.deepEqual(heightCalls, [680]);
 
     app.syncPanelGeometry();
@@ -128,13 +125,5 @@ describe("Classic PanelTheme profile, legacy 'fluent' fallback, and 472px geomet
     window.dispatchEvent(new window.CustomEvent("menumijia:panel-present", { detail: { edge: "bottom" } }));
     await app.panelGeometryUpdates;
     assert.equal(heightCalls.length, 4);
-  });
-
-  it("removes the theme picker from Settings UI", () => {
-    const root = document.querySelector<HTMLElement>("#app")!;
-    app = new MenuMijiaWindowsApp(root);
-    app.openSettingsSheet("general");
-    assert.equal(root.querySelector('[data-settings-anchor="panelTheme"]'), null);
-    assert.equal(root.querySelector("[data-panel-theme]"), null);
   });
 });

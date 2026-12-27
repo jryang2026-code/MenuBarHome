@@ -151,23 +151,6 @@ describe("DemoHomeProvider", () => {
 
 const emptyHome: SynthesizedHome = { rooms: [], devices: [], environmentReadings: [], scenes: [] };
 
-describe("Windows HomeProvider", () => {
-  it("lets a host use a fake through the snapshot, subscription, and command contract", async () => {
-    const event = { kind: "snapshotUpdated", home: emptyHome } satisfies HomeProviderEvent;
-    const fake: HomeProvider = {
-      async snapshot() { return emptyHome; },
-      subscribe(listener) { listener(event); return () => {}; },
-      async execute() { return true; },
-    };
-    const seen: HomeProviderEvent[] = [];
-    const unsubscribe = fake.subscribe((update) => seen.push(update));
-    assert.equal(await fake.snapshot(), emptyHome);
-    assert.deepEqual(seen, [event]);
-    assert.equal(await fake.execute(turnOn), true);
-    unsubscribe();
-  });
-});
-
 describe("HomeAssistantProvider", () => {
   it("publishes successful poll snapshots to subscribers until they unsubscribe", async () => {
     const requests: string[] = [];

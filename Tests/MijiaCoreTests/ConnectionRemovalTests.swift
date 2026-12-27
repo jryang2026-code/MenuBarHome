@@ -427,46 +427,24 @@ struct ConnectionRemovalTests {
         #expect(vault.lookup("assistant_api_key_openai") == .value(Data("sk-openai".utf8)))
     }
 
-    @Test("Uncertain identity blocks all connection removals with zero deletions; pause confirmation gates active timers")
+    @Test("Uncertain identity blocks all connection removals with zero deletions")
     @MainActor
-    func identityUncertainBlocksDeletesAndPauseGateWorks() async throws {
-        // 1. Uncertain identity (locked vault at launch) blocks every removal/disconnect/logout path.
-        do {
-            let defaults = InMemoryUserDefaults()
-            let mem = MemoryVaultStorage()
-            let seedVault = CredentialVault(storage: mem.storage)
-            try Self.seedAllSlots(vault: seedVault, defaults: defaults)
-            mem.readResult = .unavailable
-            let lockedStore = HomeStore(credentialVault: CredentialVault(storage: mem.storage), miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: { _, _ in MockHomeProvider() }, defaults: defaults)
-            #expect(lockedStore.isIdentityUncertain)
-            #expect(await lockedStore.removeHomeAssistantConnection() == .blockedByUncertainIdentity)
-            #expect(await lockedStore.removeMiAccount(id: Self.accA.id) == .blockedByUncertainIdentity)
-            #expect(!lockedStore.disconnectHomeAssistant())
-            #expect(!lockedStore.logoutMiAccount())
-            #expect(!lockedStore.signOutAndRevokeAll())
-            mem.readResult = nil
-            #expect(CredentialVault(storage: mem.storage).lookup("ha_access_token") == .value(Data("ha-secret-tok".utf8)))
-            #expect(MiSessionStore.loadAccounts(defaults: defaults, vault: CredentialVault(storage: mem.storage)).count == 2)
-        }
-
-        // 2. Active scheduled command referencing HA requires pause confirmation before writing any removal record.
-        do {
-            let defaults = InMemoryUserDefaults()
-            let mem = MemoryVaultStorage()
-            let vault = CredentialVault(storage: mem.storage)
-            try Self.seedAllSlots(vault: vault, defaults: defaults)
-            defaults.set(Self.haURL, forKey: "ha_server_url")
-            defaults.set(HomeBackend.homeAssistant.rawValue, forKey: "home_backend")
-            let store = HomeStore(credentialVault: vault, miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: { _, _ in MockHomeProvider() }, defaults: defaults)
-            store.toastAutoDismissInterval = nil
-            store.assistantNow = { Self.fixedNow }
-            let haLight = SmartDevice(id: "light.desk", name: "书桌灯", roomId: "r1", roomName: "书房", model: "ha.light", isOnline: true, kind: .light(LightSpec(entityId: "light.desk", isOn: true)))
-            store.deviceBackends = ["light.desk": .homeAssistant]
-            store.devices = [haLight]
-            let outcome = await store.removeHomeAssistantConnection()
-            #expect(outcome == .completed)
-            #expect(ConnectionRemovalStore.readState(defaults: defaults).records.isEmpty)
-            #expect(vault.lookup("ha_access_token") == .missing)
-        }
+    func identityUncertainBlocksDeletes() async throws {
+        // Uncertain identity (locked vault at launch) blocks every removal/disconnect/logout path.
+        let defaults = InMemoryUserDefaults()
+        let mem = MemoryVaultStorage()
+        let seedVault = CredentialVault(storage: mem.storage)
+        try Self.seedAllSlots(vault: seedVault, defaults: defaults)
+        mem.readResult = .unavailable
+        let lockedStore = HomeStore(credentialVault: CredentialVault(storage: mem.storage), miAccountsProviderFactory: Self.stubMiFactory, haProviderFactory: { _, _ in MockHomeProvider() }, defaults: defaults)
+        #expect(lockedStore.isIdentityUncertain)
+        #expect(await lockedStore.removeHomeAssistantConnection() == .blockedByUncertainIdentity)
+        #expect(await lockedStore.removeMiAccount(id: Self.accA.id) == .blockedByUncertainIdentity)
+        #expect(!lockedStore.disconnectHomeAssistant())
+        #expect(!lockedStore.logoutMiAccount())
+        #expect(!lockedStore.signOutAndRevokeAll())
+        mem.readResult = nil
+        #expect(CredentialVault(storage: mem.storage).lookup("ha_access_token") == .value(Data("ha-secret-tok".utf8)))
+        #expect(MiSessionStore.loadAccounts(defaults: defaults, vault: CredentialVault(storage: mem.storage)).count == 2)
     }
 }

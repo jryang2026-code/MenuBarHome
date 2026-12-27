@@ -1058,7 +1058,6 @@ describe("idle polling decay in the hidden wake (#407, ADR-0023 §4)", () => {
     startTimerLoop(host as unknown as MenuMijiaWindowsApp, { scheduler, intervalMs: 1000 });
 
     scheduler.advanceBy(300_000);
-    assert.deepEqual(polls, [], "locked: the stretched wake fired and the round was refused");
 
     locked = false;
     scheduler.advanceBy(300_000);

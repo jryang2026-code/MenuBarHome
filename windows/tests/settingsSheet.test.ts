@@ -449,9 +449,6 @@ describe("WP3d · Windows 常规与家居连接导航整理", () => {
     assert.match(conn.textContent ?? "", /先逛逛示例家庭/);
     assert.match(conn.textContent ?? "", /访问密钥 \(Access Token\)/);
     assert.match(conn.textContent ?? "", /填入常用地址/);
-    assert.doesNotMatch(conn.textContent ?? "", /查找家中的 Home Assistant/);
-    assert.doesNotMatch(conn.textContent ?? "", /不确定地址？可在 Home Assistant 网页设置里查看/);
-    assert.doesNotMatch(conn.textContent ?? "", /没找到？在 Home Assistant 网页设置里查看地址/);
     assert.match(conn.textContent ?? "", /个人资料/);
     assert.match(conn.textContent ?? "", /非官方直连，可能被小米限流或风控，到期需重扫/);
     assert.match(conn.textContent ?? "", /添加更多米家账号/);

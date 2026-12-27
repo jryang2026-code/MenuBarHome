@@ -163,8 +163,6 @@ describe("Wave 4 · Active Safety Guard, Security Sensor Alerts & HA Doorbell Se
     getHostActivityCenter(app, { doorbellScheduler: scheduler });
 
     app.openSettingsSheet("safety");
-    assert.equal(document.querySelector("#settings-doorbell-auto-popup"), null);
-    assert.equal(document.querySelector("#settings-doorbell-seconds"), null);
     toggleCheck("#settings-doorbell-chime", true);
     assert.equal(loadSafetyGuardPrefs().doorbellChime, true);
     assert.ok(localStorage.getItem(SAFETY_GUARD_PREFS_KEY));

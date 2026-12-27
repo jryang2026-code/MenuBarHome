@@ -99,7 +99,6 @@ struct FacetDragConfirmationTests {
         let pending = store.debounceTasks["wh.facet.2.5"]
         await pending?.value
         let sent = await mock.executedCommands
-        #expect(!sent.contains(.setMiotProperty(entityId: "miot:wh:2", piid: 5, value: .number(75))))
         #expect(sent == [.setMiotProperty(entityId: "miot:wh:2", piid: 5, value: .number(39))])
     }
 

@@ -266,7 +266,6 @@ struct CoverMovingStateTests {
         // owns so this test exercises lock expiry rather than echo timing.
         store.coverCommandOrigins[id] = 0
         store.optimisticLockUntil[id] = ContinuousClock.now.advanced(by: .seconds(60))
-        #expect(store.coverCommandOrigins[id] == 0)
         let optimistic = try #require(store.devices.first?.coverSpec)
         #expect(optimistic.positionPercent == 100)
         #expect(optimistic.motion == .opening)

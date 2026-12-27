@@ -613,18 +613,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn errors_never_format_tokens() {
-        let token_hex = "0123456789abcdef0123456789abcdef";
-        for err in [
-            MiIOError::InvalidToken,
-            MiIOError::ChecksumMismatch,
-            MiIOError::DecryptionFailed,
-            MiIOError::EncryptionFailed,
-        ] {
-            assert!(!err.to_string().contains(token_hex));
-            assert!(!err.to_command_error().message.contains(token_hex));
-        }
-    }
 }

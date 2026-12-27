@@ -151,11 +151,10 @@ struct DualSourceRetryLANTests {
         await mi.clearRetries()
         await mi.emit(.snapshotUpdated(SynthesizedHome(devices: [], scenes: [])))
 
-        let thirdMerged = try #require(await Self.nextSnapshot(from: &iterator) { home in
+        _ = try #require(await Self.nextSnapshot(from: &iterator) { home in
             home.devices.map(\.id) == ["ha-lamp"]
                 && home.deviceBackends["ha-lamp"] == .homeAssistant
         })
-        #expect(thirdMerged.devices.count == 1)
 
         await dual.retryLAN(deviceId: "ha-lamp")
 
