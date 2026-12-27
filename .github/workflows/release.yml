@@ -93,6 +93,7 @@ jobs:
     # 来源证明（#170）只需要 OIDC 与 attestations 写权限；构建仍然只读仓库。
     permissions:
       contents: read
+      actions: read # finds the Release test pass that ci.yml recorded
       id-token: write
       attestations: write
     steps:
@@ -217,8 +218,14 @@ jobs:
           defaults write -g AppleMeasurementUnits Centimeters
           defaults write -g AppleTemperatureUnit Celsius
 
+      - name: Look for an Intel Release test pass on this source tree
+        id: release-tests-pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_release_tests_pass.sh | tee -a "$GITHUB_OUTPUT"
       - name: Lint, test, sign, and build DMG
         env:
+          RELEASE_TESTS_PASSED_TREE: ${{ steps.release-tests-pass.outputs.reuse == 'true' && steps.release-tests-pass.outputs.tree || '' }}
           DEVELOPER_ID: ${{ steps.signing.outputs.identity }}
           MACOS_CERT_SHA1: ${{ steps.signing.outputs.sha1 }}
           SKIP_NOTARIZE: "1"

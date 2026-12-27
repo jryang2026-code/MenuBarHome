@@ -37,8 +37,15 @@ ALL_DMGS=("$DMG" "$DMG_ARM64" "$DMG_X86_64")
 
 echo "▶ [0/5] 运行门禁检查与 Release 模式单元测试..."
 bash scripts/check.sh --lint-only
-swift build -c release --build-tests -Xswiftc -enable-testing
-bash scripts/ci_swift_test.sh -c release --no-parallel --skip SnapshotTests --skip-build
+# release.yml sets RELEASE_TESTS_PASSED_TREE when ci.yml already ran these exact tests on this git tree.
+if [ -n "${RELEASE_TESTS_PASSED_TREE:-}" ] \
+    && [ "$RELEASE_TESTS_PASSED_TREE" = "$(git rev-parse 'HEAD^{tree}')" ] \
+    && [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "✅ 同一份代码（tree ${RELEASE_TESTS_PASSED_TREE}）已在 CI 通过 Release 单元测试，不再重复编译测试。"
+else
+    swift build -c release --build-tests -Xswiftc -enable-testing
+    bash scripts/ci_swift_test.sh -c release --no-parallel --skip SnapshotTests --skip-build
+fi
 
 if [ "$DEVELOPER_ID" = "-" ]; then
     echo "❌ 未找到代码签名身份：发布包必须用固定证书签名，并钉住证书 SHA-1（更新校验依赖它）。" >&2
