@@ -73,7 +73,7 @@ direct_test_command() {
 }
 
 # Swift Testing starts every test at once by default. 1,600 tests then queue for one main actor, and on a busy
-# runner waits of 30 s expired although nothing was broken. Capping it costs no time: the queue is the same length.
+# runner waits of 30 s expired although nothing was broken. The cap costs about 1.5 s per CI run.
 export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-16}"
 
 stall_seconds="${SWIFT_TEST_STALL_SECONDS:-300}"
