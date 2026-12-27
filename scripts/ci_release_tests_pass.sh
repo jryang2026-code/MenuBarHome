@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Did the Intel Release tests already pass on exactly this source tree?
+# Did the Intel Release tests (or, with the argument `ci-pass`, a PR's whole CI run) already pass on
+# exactly this source tree?
 # ci.yml uploads an artifact named after the git tree when they pass. A squash merge of an
 # up-to-date PR has the same tree as the PR's merge commit, so main need not repeat them.
 # Prints `tree=<sha>`, `artifact=<name>` and `reuse=true|false` for $GITHUB_OUTPUT. Any doubt means false,
@@ -7,7 +8,7 @@
 set -euo pipefail
 
 tree="$(git rev-parse 'HEAD^{tree}')"
-artifact="intel-release-tests-${tree}"
+artifact="${1:-intel-release-tests}-${tree}"
 reuse=false
 
 # Anyone can open a PR from a fork and upload an artifact with this name; count only runs whose
