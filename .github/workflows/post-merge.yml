@@ -1,0 +1,33 @@
+name: Post-merge
+
+# ci.yml finishes at once on main when the merged PR already passed on the same source tree.
+# This workflow then repeats the jobs without holding up the next merge: only runs on main can
+# refresh the build caches that new PRs start from.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reuse: ${{ steps.pass.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Did ci.yml skip this push?
+        id: pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_release_tests_pass.sh ci-pass | tee -a "$GITHUB_OUTPUT"
+
+  recheck:
+    needs: look
+    if: needs.look.outputs.reuse == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      recheck: true

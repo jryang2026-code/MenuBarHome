@@ -10,6 +10,12 @@ on:
         description: Run every job, including release builds and Intel Release tests (always on for main)
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      recheck:
+        description: Run the jobs even if this source tree already passed (post-merge.yml)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,13 +41,21 @@ jobs:
       windows_native: ${{ steps.filter.outputs.windows_native }}
       nas: ${{ steps.filter.outputs.nas }}
       docs: ${{ steps.filter.outputs.docs }}
+      pass_artifact: ${{ steps.pass.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      - name: Look for a PR that already passed CI on this source tree
+        id: pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci_release_tests_pass.sh ci-pass | tee -a "$GITHUB_OUTPUT"
       - name: Decide which CI surfaces changed
         id: filter
         env:
+          # post-merge.yml still runs every job for these pushes, to refresh the caches PRs start from.
+          ALREADY_PASSED: ${{ github.event_name == 'push' && !inputs.recheck && steps.pass.outputs.reuse == 'true' }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -53,6 +67,11 @@ jobs:
           full_ci() {
             printf 'code=true\nmacos=true\nwindows=true\ncore=true\nscripts=true\nwebsite=true\nmacos_build=true\nrelease_tests=true\nwindows_native=true\nnas=true\ndocs=true\n' >> "$GITHUB_OUTPUT"
           }
+          if [ "$ALREADY_PASSED" = "true" ]; then
+            printf '%s=false\n' code macos windows core scripts website macos_build release_tests windows_native nas docs >> "$GITHUB_OUTPUT"
+            echo "✅ A PR passed CI on this exact source tree; see the Post-merge workflow for the repeat run" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$REF_NAME" = "refs/heads/main" ] || [ "$FULL_INPUT" = "true" ]; then
               full_ci
@@ -533,3 +552,15 @@ jobs:
           check_job "macos-test" "$MACOS_TEST" "$MACOS"
           check_job "macos-release" "$MACOS_RELEASE" "$MACOS_BUILD_ACTIVE"
           exit "$fail"
+      - name: Record that this PR's source tree passed CI
+        id: record-pass
+        if: github.event_name == 'pull_request'
+        run: printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/ci-pass.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.record-pass.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ${{ needs.changes.outputs.pass_artifact }}
+          path: ${{ runner.temp }}/ci-pass.txt
+          retention-days: 30
+          overwrite: true
