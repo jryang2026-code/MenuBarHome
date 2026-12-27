@@ -340,6 +340,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The history only restores file times; without old file contents it is 18 MB, not 200 MB.
+          filter: blob:none
           persist-credentials: false
       - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -378,12 +380,14 @@ jobs:
       - name: Swift unit tests
         env:
           SWIFT_TEST_STALL_SECONDS: "300"
+          SWIFT_TEST_DIRECT: "1"
         run: bash scripts/ci_swift_test.sh --skip-build --skip SnapshotTests
       - name: Compare UI snapshots
         id: snapshot-tests
         if: always() && !cancelled() && matrix.shard == 'app' && steps.swift-build.outcome == 'success'
         env:
           SWIFT_TEST_STALL_SECONDS: "300"
+          SWIFT_TEST_DIRECT: "1"
           SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
         run: bash scripts/ci_swift_test.sh --skip-build --filter SnapshotTests
       - name: Upload snapshot mismatches
@@ -417,6 +421,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The history only restores file times; without old file contents it is 18 MB, not 200 MB.
+          filter: blob:none
       - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:

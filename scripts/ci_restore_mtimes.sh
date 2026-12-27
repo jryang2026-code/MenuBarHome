@@ -8,8 +8,9 @@ python3 - << 'PY'
 import os
 import subprocess
 
+# --no-renames: detecting renames reads file contents, which CI's blob:none checkout would download one by one.
 log = subprocess.check_output(
-    ["git", "log", "-m", "--pretty=format:COMMIT:%ct", "--name-only"],
+    ["git", "log", "-m", "--no-renames", "--pretty=format:COMMIT:%ct", "--name-only"],
     text=True,
 )
 stamp = None

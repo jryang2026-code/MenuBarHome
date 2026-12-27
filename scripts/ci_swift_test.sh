@@ -16,7 +16,8 @@ evaluate_swift_test_log() {
     summary_verdict="$(awk '
         /(^|◇ )Test run started\./ { pending_target = 1; next }
         /Test run with [0-9]+ tests?/ {
-            summaries++
+            match($0, /with [0-9]+/)
+            tests += substr($0, RSTART + 5, RLENGTH - 5)
             pending_target = 0
             if ($0 !~ /Test run with [0-9]+ tests?( in [0-9]+ suites?)? passed/) {
                 failed = 1
@@ -25,7 +26,7 @@ evaluate_swift_test_log() {
         }
         /✘ Test |recorded an issue/ { failed = 1 }
         END {
-            print (summaries > 0 && !failed && !pending_target) ? "pass" : "fail"
+            print (tests > 0 && !failed && !pending_target) ? "pass" : "fail"
         }
     ' "$log_file")"
 
