@@ -44,7 +44,7 @@ evaluate_swift_test_log() {
 }
 
 stall_seconds="${SWIFT_TEST_STALL_SECONDS:-300}"
-tick=10
+tick=1
 log="$(mktemp "${TMPDIR:-/tmp}/swift-test.XXXXXX")"
 echo "swift test log: $log"
 
