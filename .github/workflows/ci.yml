@@ -309,6 +309,12 @@ jobs:
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, app]
+    env:
+      TEST_SHARD: ${{ matrix.shard }} # read by Package.swift
     permissions:
       contents: read
     steps:
@@ -320,6 +326,9 @@ jobs:
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "26.6"
+      - name: Turn off Spotlight indexing
+        # It indexes every build product and takes about half a core during a build.
+        run: sudo mdutil -a -i off || true
       - name: Restore Swift build cache
         id: swift-debug-cache
         continue-on-error: true
@@ -327,10 +336,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: spm-debug-v6-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**', 'scripts/ci_restore_mtimes.sh') }}
+          # v7: no index store or debug info.
+          key: spm-debug-v7-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**', 'scripts/ci_restore_mtimes.sh') }}
           restore-keys: |
-            spm-debug-v6-${{ runner.os }}-${{ runner.arch }}-
-            spm-debug-v5-${{ runner.os }}-${{ runner.arch }}-
+            spm-debug-v7-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Reset incomplete Swift build cache
         if: steps.swift-debug-cache.outcome != 'success'
         run: rm -rf .build
@@ -345,14 +354,15 @@ jobs:
       - name: Build Swift tests
         id: swift-build
         timeout-minutes: 20
-        run: swift build --build-tests
+        # Nothing in CI reads the index or debug info; skipping them saves compile time and 40% of the cache.
+        run: swift build --build-tests --disable-index-store -Xswiftc -gnone
       - name: Swift unit tests
         env:
           SWIFT_TEST_STALL_SECONDS: "300"
         run: bash scripts/ci_swift_test.sh --skip-build --skip SnapshotTests
       - name: Compare UI snapshots
         id: snapshot-tests
-        if: always() && !cancelled() && steps.swift-build.outcome == 'success'
+        if: always() && !cancelled() && matrix.shard == 'app' && steps.swift-build.outcome == 'success'
         env:
           SWIFT_TEST_STALL_SECONDS: "300"
           SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
@@ -392,6 +402,9 @@ jobs:
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "26.6"
+      - name: Turn off Spotlight indexing
+        # It indexes every build product and takes about half a core during a build.
+        run: sudo mdutil -a -i off || true
       - name: Restore Swift build cache
         id: swift-release-cache
         continue-on-error: true
@@ -427,15 +440,30 @@ jobs:
         with:
           path: .build
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
+
+  # Separate from macos-release: the two share no build products, and each can take over 10 minutes.
+  macos-release-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release_tests == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    env:
+      PARALLEL_RELEASE_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode 26.6
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: "26.6"
       - name: Look for an Intel Release test pass on this source tree
         id: release-tests-pass
-        if: needs.changes.outputs.release_tests == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci_release_tests_pass.sh | tee -a "$GITHUB_OUTPUT"
       - name: Match the release test locale
         if: steps.release-tests-pass.outputs.reuse == 'false'
         run: |
+          sudo mdutil -a -i off || true # Spotlight would index every build product
           defaults write -g AppleLocale zh_CN
           defaults write -g AppleMetricUnits -bool true
           defaults write -g AppleMeasurementUnits Centimeters
@@ -466,7 +494,7 @@ jobs:
           overwrite: true
 
   ci:
-    needs: [changes, nas-safety, linux-core, website, windows-core, windows-rust-test, windows-installer, macos-test, macos-release]
+    needs: [changes, nas-safety, linux-core, website, windows-core, windows-rust-test, windows-installer, macos-test, macos-release, macos-release-tests]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -488,8 +516,10 @@ jobs:
           WINDOWS_INSTALLER: ${{ needs.windows-installer.result }}
           MACOS_TEST: ${{ needs.macos-test.result }}
           MACOS_RELEASE: ${{ needs.macos-release.result }}
+          MACOS_RELEASE_TESTS: ${{ needs.macos-release-tests.result }}
           WINDOWS_NATIVE_ACTIVE: ${{ needs.changes.outputs.windows_native == 'true' && 'true' || 'false' }}
           MACOS_BUILD_ACTIVE: ${{ needs.changes.outputs.macos_build == 'true' && 'true' || 'false' }}
+          RELEASE_TESTS_ACTIVE: ${{ needs.changes.outputs.release_tests == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           if [ "${CHANGES:-}" != "success" ]; then
@@ -536,4 +566,5 @@ jobs:
           check_job "windows-installer" "$WINDOWS_INSTALLER" "$WINDOWS_NATIVE_ACTIVE"
           check_job "macos-test" "$MACOS_TEST" "$MACOS"
           check_job "macos-release" "$MACOS_RELEASE" "$MACOS_BUILD_ACTIVE"
+          check_job "macos-release-tests" "$MACOS_RELEASE_TESTS" "$RELEASE_TESTS_ACTIVE"
           exit "$fail"
