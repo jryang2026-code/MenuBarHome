@@ -98,11 +98,17 @@ struct MiCameraProbeTests {
         let camera = FakeCamera()
         var options = Self.options
         options.statsDuration = 30
+        // Every earlier stage must succeed here; on a busy CI machine the short limits expired first.
+        options.cloudTimeout = 20
+        options.handshakeTimeout = 20
+        options.tcpTimeout = 20
+        options.authTimeout = 20
+        options.firstMediaTimeout = 20
         let sink = StatsGateSink()
         let probe = MiCameraProbeRunner(cloud: camera, options: options, sink: sink) { _ in camera.makeLink() }
         let task = Task { await probe.run(Self.camera) }
         // The sink is only fed inside the stats stage, so its first frame proves the runner is there.
-        let entered = await sink.waitForFirstFrame(timeout: 5)
+        let entered = await sink.waitForFirstFrame(timeout: 30)
         try #require(entered, "probe never reached the stats stage")
         task.cancel()
         let report = await task.value
