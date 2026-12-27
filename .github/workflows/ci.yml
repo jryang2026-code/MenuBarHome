@@ -430,15 +430,30 @@ jobs:
         with:
           path: .build
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
+
+  # Separate from macos-release: the two share no build products, and each can take over 10 minutes.
+  macos-release-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release_tests == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    env:
+      PARALLEL_RELEASE_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode 26.6
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: "26.6"
       - name: Look for an Intel Release test pass on this source tree
         id: release-tests-pass
-        if: needs.changes.outputs.release_tests == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci_release_tests_pass.sh | tee -a "$GITHUB_OUTPUT"
       - name: Match the release test locale
         if: steps.release-tests-pass.outputs.reuse == 'false'
         run: |
+          sudo mdutil -a -i off || true # Spotlight would index every build product
           defaults write -g AppleLocale zh_CN
           defaults write -g AppleMetricUnits -bool true
           defaults write -g AppleMeasurementUnits Centimeters
@@ -469,7 +484,7 @@ jobs:
           overwrite: true
 
   ci:
-    needs: [changes, nas-safety, linux-core, website, windows-core, windows-rust-test, windows-installer, macos-test, macos-release]
+    needs: [changes, nas-safety, linux-core, website, windows-core, windows-rust-test, windows-installer, macos-test, macos-release, macos-release-tests]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -491,8 +506,10 @@ jobs:
           WINDOWS_INSTALLER: ${{ needs.windows-installer.result }}
           MACOS_TEST: ${{ needs.macos-test.result }}
           MACOS_RELEASE: ${{ needs.macos-release.result }}
+          MACOS_RELEASE_TESTS: ${{ needs.macos-release-tests.result }}
           WINDOWS_NATIVE_ACTIVE: ${{ needs.changes.outputs.windows_native == 'true' && 'true' || 'false' }}
           MACOS_BUILD_ACTIVE: ${{ needs.changes.outputs.macos_build == 'true' && 'true' || 'false' }}
+          RELEASE_TESTS_ACTIVE: ${{ needs.changes.outputs.release_tests == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           if [ "${CHANGES:-}" != "success" ]; then
@@ -539,4 +556,5 @@ jobs:
           check_job "windows-installer" "$WINDOWS_INSTALLER" "$WINDOWS_NATIVE_ACTIVE"
           check_job "macos-test" "$MACOS_TEST" "$MACOS"
           check_job "macos-release" "$MACOS_RELEASE" "$MACOS_BUILD_ACTIVE"
+          check_job "macos-release-tests" "$MACOS_RELEASE_TESTS" "$RELEASE_TESTS_ACTIVE"
           exit "$fail"
