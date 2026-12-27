@@ -21,6 +21,7 @@ usage() {
     cat <<'USAGE'
 用法: scripts/install_local_app.sh [选项]
 
+  ARCHS=universal     环境变量：打包通用二进制（默认只编译本机架构，约省一半编译量）
   --skip-build        直接使用 ROOT/MenuBarHome.app，不重新打包
   --bundle <path>     安装指定的 .app（仍会校验 CFBundleVersion 与 HEAD 一致）
   --target <path>     安装到指定位置（存在 /Applications/MenuBarHome.app 时默认安装到该处，
@@ -67,7 +68,8 @@ fi
 
 if [ "$SKIP_BUILD" = "0" ]; then
     echo "▶ 打包 MenuBarHome.app..."
-    SKIP_RESTART=1 bash "$ROOT/scripts/build_app.sh"
+    # This bundle only ever runs on this Mac, so compile one architecture instead of two.
+    ARCHS="${ARCHS:-native}" SKIP_RESTART=1 bash "$ROOT/scripts/build_app.sh"
 fi
 BUNDLE="${BUNDLE:-$ROOT/MenuBarHome.app}"
 [ -d "$BUNDLE" ] || fail "找不到 $BUNDLE"

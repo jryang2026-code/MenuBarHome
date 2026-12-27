@@ -115,6 +115,25 @@ function getTypeScriptCompiler() {
   }
 }
 
+/** Loading the compiler costs ~0.1 s CPU and ~70 MB in every test process, so cache hits only read its version. */
+let compilerMode = undefined;
+function getCompilerMode() {
+  if (compilerMode !== undefined) return compilerMode;
+  for (const require of [localRequire, sharedRequire]) {
+    if (!require) continue;
+    try {
+      const { version } = require("typescript/package.json");
+      if (version) {
+        compilerMode = `tsc:${version}`;
+        return compilerMode;
+      }
+    } catch {
+    }
+  }
+  compilerMode = "strip";
+  return compilerMode;
+}
+
 const EXT_REWRITES = [
   [".js", [".ts", ".tsx"]],
   [".jsx", [".tsx"]],
@@ -168,10 +187,8 @@ export function transpileTypeScript(
 }
 
 function loadCachedTypeScript(source, fileName) {
-  const compiler = getTypeScriptCompiler();
-  const compilerMode = compiler ? `tsc:${compiler.version ?? "1"}` : "strip";
   const key = createHash("sha1")
-    .update(compilerMode)
+    .update(getCompilerMode())
     .update("\0")
     .update(fileName)
     .update("\0")
@@ -188,8 +205,10 @@ function loadCachedTypeScript(source, fileName) {
     }
   } catch {
   }
-  const outputText = transpileTypeScript(source, fileName, compiler);
+  const outputText = transpileTypeScript(source, fileName);
   memoryTranspileCache.set(key, outputText);
+  // A broken install falls back to stripping; do not store that under the compiler's key.
+  if (getCompilerMode() !== "strip" && !getTypeScriptCompiler()) return outputText;
   try {
     mkdirSync(cacheDir, { recursive: true });
     const tmpPath = `${diskPath}.${process.pid}.${threadId}.tmp`;
