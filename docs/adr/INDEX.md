@@ -21,7 +21,7 @@
 | [0018](0018-back-to-github.md) | 2026-11-08 | 已接受（已修订） | 仓库、CI 与发布正式迁回 GitHub（`MenuBarHome`），macOS CI 统一走 GitHub 托管 `macos-26-intel`。 |
 | [0020](0020-backend-descriptor-table.md) | 2026-11-13 | 已接受（已修订） | 连接后端保持封闭枚举，散落分支收进穷尽描述表；双端统一 `HomeProvider` 接缝。 |
 | [0021](0021-lan-first-hybrid-miio.md) | 2026-11-15 | 已接受（已修订） | 双端落地 miIO UDP 54321 局域网优先混合读写与云端自动回退（取代 ADR-0007；1.5.0 移除 LG/go2rtc 桥接）。 |
-| [0022](0022-github-hosted-snapshot-baselines.md) | 2026-11-17 | 已接受（已修订） | UI 快照基准固定在 GitHub 托管 `macos-26-intel`（Xcode 26.6）单个 `macos-test` job，基线更新走 `snapshot-failures` artifact。 |
+| [0022](0022-github-hosted-snapshot-baselines.md) | 2026-11-17 | 已接受（已修订） | UI 快照基准固定在 GitHub 托管 `macos-26-intel`（Xcode 26.6）`macos-test` 的 `app` 分片，基线更新走 `snapshot-failures` artifact。 |
 | [0025](0025-mi-lan-push.md) | 2026-11-24 | Proposed | 仅记录 `miIO.sub` 局域网推送的发现与待确认问题，本阶段不实现。 |
 | [0027](0027-mi-camera-live-in-process.md) | 2026-12-03 | Proposed | 调研米家摄像机局域网实况，建议按机型分阶段启用进程内 MISS/CS2 和系统解码。 |
 
