@@ -95,6 +95,14 @@ expect_true_keys "smoke and website workflow edits run lint and script tests onl
     ".github/workflows/windows-real-smoke.yml\n.github/workflows/deploy-website.yml\n" \
     code scripts
 
+# An unlisted workflow counts as an unknown path and adds the 28-minute Intel Release tests to its PR.
+for path in .github/workflows/*.yml; do
+    if printf '%s\n' "$path" | bash scripts/ci_relevant_paths.sh | grep -qx 'release_tests=true'; then
+        printf 'FAIL %s is not listed in ci_relevant_paths.sh\n' "$path"
+        failures=$((failures + 1))
+    fi
+done
+
 expect_true_keys "dependabot and ignore rules skip CI jobs" \
     ".github/dependabot.yml\n.gitignore\n"
 
