@@ -430,6 +430,8 @@ jobs:
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.release_tests == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 75
+    env:
+      PARALLEL_RELEASE_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Select Xcode 26.6
@@ -444,6 +446,7 @@ jobs:
       - name: Match the release test locale
         if: steps.release-tests-pass.outputs.reuse == 'false'
         run: |
+          sudo mdutil -a -i off || true # Spotlight would index every build product
           defaults write -g AppleLocale zh_CN
           defaults write -g AppleMetricUnits -bool true
           defaults write -g AppleMeasurementUnits Centimeters
