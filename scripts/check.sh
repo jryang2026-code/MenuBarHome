@@ -519,6 +519,7 @@ run_script_self_tests() {
         run_clean_env "$PYTHON_BIN" scripts/measure_footprint.py --self-test
         run_clean_env "$PYTHON_BIN" scripts/check_device_rules.py --self-test
         run_clean_env bash scripts/test_ci_relevant_paths.sh
+        run_clean_env bash scripts/test_ci_release_tests_pass.sh
         run_clean_env bash scripts/test_check_release.sh
         run_clean_env bash scripts/test_mirror_release.sh
         run_clean_env bash packaging/homebrew/self_test.sh

@@ -134,7 +134,7 @@ while IFS= read -r path || [ -n "$path" ]; do
             macos=true
             scripts=true
             ;;
-        scripts/build_app.sh|scripts/release.sh)
+        scripts/build_app.sh|scripts/release.sh|scripts/ci_release_tests_pass.sh)
             code=true
             scripts=true
             macos=true
