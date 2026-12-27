@@ -226,9 +226,9 @@ export async function closeTestWindow(dom: Window): Promise<void> {
     dom.document.head.innerHTML = "";
   } catch {
   }
-  await dom.happyDOM.abort();
+  // `dom.close()` is a no-op on a window no script opened; only this releases it from happy-dom's frame map.
+  await dom.happyDOM.close();
   await miCloudRateLimiter.clear();
-  dom.close();
   if (previousGlobalFetch !== undefined) {
     Object.defineProperty(globalThis, "fetch", { value: previousGlobalFetch, configurable: true, writable: true });
     previousGlobalFetch = undefined;
