@@ -310,7 +310,7 @@ struct CameraLiveLifecycleTests {
         defer { controller.closePanel() }
 
         controller.present(device: cam)
-        for _ in 0..<200 where controller.streamSource == nil { await Task.yield() }
+        await waitUntil { controller.streamSource != nil }
         #expect(controller.isMuted == true)
         #expect(controller.currentAudioStatus == .hidden)
 

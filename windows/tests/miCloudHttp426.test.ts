@@ -413,6 +413,8 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
     const accA = makeMiAccount(SESSION_A);
     const accB = makeMiAccount(SESSION_B);
     for (const code of [400, 404, 500]) {
+      // The read budget has its own tests; do not wait for it to refill in real time.
+      await miCloudRateLimiter.clear();
       localStorage.clear();
       const transportErr: HttpTransport = async () => ({ status: code, headers: {}, body: "" });
       const root = document.querySelector<HTMLElement>("#app")!;
@@ -860,6 +862,7 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
     miMode = 426;
     await refreshDevices(app, true);
     awake += 15_000;
+    await miCloudRateLimiter.clear();
     await refreshDevices(app, true);
 
     const pairedAfter = app.devices.find((d) => d.id === pairedBefore!.id);
@@ -889,9 +892,11 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
 
     // Now HA also fails: both within HA grace and after HA grace expires (empty HA + expired Mi), cloudValuesStale MUST stay true
     haFailing = true;
+    await miCloudRateLimiter.clear();
     await refreshDevices(app, true);
     assert.equal(app.cloudValuesStale, true, "dual failure during grace must mark stale");
     awake += 15_000;
+    await miCloudRateLimiter.clear();
     await refreshDevices(app, true);
     assert.equal(app.cloudValuesStale, true, "empty HA + expired Mi must keep cloudValuesStale true");
     assert.equal(app.devices.some((d) => d.id === miOnlyBefore!.id && !d.isOnline && d.telemetryStale), true);
@@ -900,6 +905,7 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
     haFailing = false;
     miMode = 200;
     awake += 1_000;
+    await miCloudRateLimiter.clear();
     await refreshDevices(app, true);
     assert.equal(app.cloudValuesStale, false);
     const miOnlyRecovered = app.devices.find((d) => d.id === miOnlyBefore!.id);
@@ -961,6 +967,7 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
     miMode = 426;
     await refreshDevices(app, true);
     awake += 15_000;
+    await miCloudRateLimiter.clear();
     await refreshDevices(app, true);
     assert.equal(app.devices.length, 2);
     assert.ok(app.devices.every((d) => !d.isOnline && d.telemetryStale));
@@ -977,6 +984,7 @@ describe("MiCloud HTTP 426 non-destructive handling (#625)", () => {
 
     // Another failing 426 poll never resurrects accA
     awake += 5_000;
+    await miCloudRateLimiter.clear();
     await refreshDevices(app, true);
     assert.equal(app.devices.some((d) => d.accountId === accA.id || d.name === "账号A灯"), false);
     assert.equal(app.scenes.some((s) => s.accountId === accA.id || s.name === "A场景"), false);

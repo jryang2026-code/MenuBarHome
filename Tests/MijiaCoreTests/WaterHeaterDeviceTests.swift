@@ -334,9 +334,7 @@ struct WaterHeaterDeviceTests {
         let (on, _, _) = try electric(did: "on-wh", isOn: true, target: 60)
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [off, on]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.waterheater.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.devices.count >= 2 }
         #expect(store.devices.count == 2)
 
         var prompts = 0
@@ -403,9 +401,7 @@ struct WaterHeaterDeviceTests {
         )
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.waterheater.action.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
 
         var prompts = 0
         store.manualControlConfirmationHandler = { _ in
@@ -656,9 +652,7 @@ struct WaterHeaterDeviceTests {
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.waterheater.undo.\(UUID().uuidString)")
         store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
         store.setJoinsAllOff(true, deviceId: device.id)
         #expect(store.allOffTargets.map(\.id) == [device.id])
 
@@ -695,9 +689,7 @@ struct WaterHeaterDeviceTests {
         )
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.waterheater.fahrenheit.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
         store.manualControlConfirmationHandler = { _ in true }
 
         try await L10n.$overrideTemperatureUnit.withValue(.fahrenheit) {
@@ -719,9 +711,7 @@ struct WaterHeaterDeviceTests {
         let (device, _, _) = try electric(target: 40)
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.waterheater.fahrenheit-half.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
         store.manualControlConfirmationHandler = { _ in true }
 
         try await L10n.$overrideTemperatureUnit.withValue(.fahrenheit) {
@@ -762,9 +752,7 @@ struct WaterHeaterDeviceTests {
         )
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.waterheater.decimal.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
         store.manualControlConfirmationHandler = { _ in true }
 
         try await L10n.$overrideTemperatureUnit.withValue(.celsius) {
@@ -786,9 +774,7 @@ struct WaterHeaterDeviceTests {
         let (device, _, _) = try electric(isOn: true)
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.waterheater.assistant.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
 
         _ = await store.executeIntentPlan(
             IntentPlan(

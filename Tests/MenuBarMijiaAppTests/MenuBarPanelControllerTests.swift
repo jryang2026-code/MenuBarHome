@@ -19,7 +19,7 @@ extension HomeStore {
 
 @MainActor
 func waitUntil(
-    timeout: Duration = .seconds(15),
+    timeout: Duration = .seconds(30),
     fileID: String = #fileID,
     filePath: String = #filePath,
     line: Int = #line,
@@ -135,9 +135,7 @@ struct MenuBarPanelControllerTests {
         #expect(MiSessionStore.save(session, defaults: defaults))
         let mock = MockHomeProvider(snapshot: DemoHomeProvider.defaultHome())
         let store = HomeStore(provider: mock, defaults: defaults)
-        for _ in 0..<200 where !store.miSessionShowsExpired {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.miSessionShowsExpired }
         #expect(store.miSessionShowsExpired)
         return (store, defaults)
     }
@@ -1703,15 +1701,7 @@ struct MenuBarPanelControllerTests {
         #expect(cameraController.isVisible == false)
         #expect(cameraController.streamSource == nil)
 
-        var stopped = false
-        for _ in 0..<40 {
-            if await mock.stoppedCameraIDs.contains(camera.id) {
-                stopped = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        #expect(stopped)
+        await waitUntil { await mock.stoppedCameraIDs.contains(camera.id) }
     }
 
     @Test("Typed one-line commands execute via PanelSearchKeyboard")

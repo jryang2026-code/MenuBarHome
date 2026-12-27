@@ -137,10 +137,7 @@ struct LightGroupFoldTests {
         #expect(ids(store.allOffTargets) == ["group.living", "123", "456", "789", "999"])
 
         store.turnAllOff()
-        for _ in 0..<100 {
-            if await mock.executedCommands.count >= 5 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await mock.executedCommands.count >= 5 }
         let sent = await mock.executedCommands
         let written = Set(sent.compactMap { command -> String? in
             if case .setLightPower(let entityId, let isOn) = command, !isOn { return entityId }
@@ -160,10 +157,6 @@ struct LightGroupFoldTests {
         var next = makeHome()
         next.lightGroupOwners = ["123": "group.living"]
         await mock.updateSnapshot(next)
-        for _ in 0..<200 {
-            if ids(store.visibleDevices) == ["group.living", "456", "789", "999"] { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(ids(store.visibleDevices) == ["group.living", "456", "789", "999"])
+        await waitUntil { ids(store.visibleDevices) == ["group.living", "456", "789", "999"] }
     }
 }

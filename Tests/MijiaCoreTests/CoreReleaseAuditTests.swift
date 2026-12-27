@@ -417,7 +417,12 @@ struct CoreReleaseAuditTests {
             let signed = try MiCloudCrypto.signedNonce(ssecurity: ssecurity, nonce: fields["_nonce"] ?? "")
             return (200, [:], try MiCloudCrypto.encrypt(#"{"code":0,"message":"ok","result":[]}"#, signedNonce: signed))
         }
-        let emptyClient = MiCloudClient(session: session, transport: emptyTransport)
+        // The probe makes more reads than one refill of the budget; let the budget's clock run instead of waiting for it.
+        let budgetClock = ScriptedTransport.Counter()
+        let emptyClient = MiCloudClient(
+            session: session, transport: emptyTransport,
+            rateLimiter: MiCloudRateLimiter(uptime: { TimeInterval(budgetClock.increment()) })
+        )
         let now = Date(timeIntervalSince1970: 1_760_005_000)
         #expect(try await emptyClient.sensorHistory(did: "sensor.empty", temperatureKey: "2.1", humidityKey: nil, window: .last24Hours, now: now).isEmpty)
         let firstProbeCalls = totalCalls.increment() - 1

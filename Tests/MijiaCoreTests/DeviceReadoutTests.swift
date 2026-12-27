@@ -231,6 +231,9 @@ struct DeviceReadoutTests {
         ))
         let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
         try await store.waitForTestSnapshot()
+        // The lock lasts 2 s; a frozen clock keeps a slow runner from outliving it.
+        let frozenNow = Date()
+        store.optimisticNow = { frozenNow }
         await provider.holdNextExecute()
         let toggle = store.togglePrimary(store.devices[0])
         for _ in 0..<1500 where await provider.executeStarted == 0 {

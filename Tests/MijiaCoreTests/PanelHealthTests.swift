@@ -309,10 +309,7 @@ struct PanelHealthTests {
 
         await provider.holdNextExecute(forTarget: "light.a")
         let link = Task { await store.executeBuiltInURLScene(.allOff) }
-        for _ in 0..<1_000 {
-            if await provider.executeStarted >= 1 { break }
-            await Task.yield()
-        }
+        await waitUntil { await provider.executeStarted >= 1 }
         #expect(await provider.executeStarted == 1)
 
         // The session expires while the first command is in flight.
@@ -345,10 +342,7 @@ struct PanelHealthTests {
         await provider.holdNextExecute(forTarget: "light.a")
         await provider.setFailingTargets(["light.a"])
         let allOff = try #require(store.turnAllOff())
-        for _ in 0..<1_000 {
-            if await provider.executeStarted >= 1 { break }
-            await Task.yield()
-        }
+        await waitUntil { await provider.executeStarted >= 1 }
         #expect(await provider.executeStarted == 1)
         store.miSessionExpiresAt = expiredAt
         store.miAccounts = [MiAccount(session: expiredSession())]
@@ -393,10 +387,7 @@ struct PanelHealthTests {
 
         await provider.holdNextExecute(forTarget: "light.a")
         let allOff = try #require(store.turnAllOff())
-        for _ in 0..<1_000 {
-            if await provider.executeStarted >= 1 { break }
-            await Task.yield()
-        }
+        await waitUntil { await provider.executeStarted >= 1 }
         #expect(await provider.executeStarted == 1)
 
         // The user moves the second lamp while the batch is still on the first one: this takes the
@@ -450,12 +441,9 @@ struct PanelHealthTests {
         store.miAccounts = [MiAccount(session: expiredSession())]
         #expect(store.miSessionBlocksControl)
 
-        for _ in 0..<1_000 {
-            if case .light(let spec)? = store.devices.first(where: { $0.id == "lamp" })?.kind,
-               spec.brightnessPercent == 80 {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(1))
+        await waitUntil {
+            guard case .light(let spec)? = store.devices.first(where: { $0.id == "lamp" })?.kind else { return false }
+            return spec.brightnessPercent == 80
         }
         if case .light(let spec)? = store.devices.first(where: { $0.id == "lamp" })?.kind {
             #expect(spec.brightnessPercent == 80, "the refused write puts the row back")
@@ -507,10 +495,7 @@ struct PanelHealthTests {
         #expect(store.toastNotice?.message == "已同步")
         #expect(store.isSessionToastSuspended)
 
-        for _ in 0..<1_000 {
-            if store.toastNotice?.persistent == true { break }
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        await waitUntil { store.toastNotice?.persistent == true }
         #expect(store.toastNotice?.message == "米家登录已过期")
         #expect(store.toastNotice?.persistent == true)
         #expect(!store.isSessionToastSuspended)

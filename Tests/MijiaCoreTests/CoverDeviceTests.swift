@@ -279,9 +279,7 @@ struct CoverDeviceTests {
 
         // Drawer Pause on garage door does not ask for confirmation
         garageStore.setCoverMotor("ha_class_garage", description: "Pause")
-        for _ in 0..<50 where await garageMock.executedCommands.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await !garageMock.executedCommands.isEmpty }
         #expect(garagePrompts == 2)
         #expect(await garageMock.executedCommands == [.setSelectOption(entityId: "cover.class_garage", option: "Pause")])
 
@@ -322,17 +320,11 @@ struct CoverDeviceTests {
         #expect(await mock.executedCommands.isEmpty, "Positionless cover ignores slider writes")
 
         store.setCoverMotor(shutter.id, description: "Open")
-        for _ in 0..<50 where await mock.executedCommands.count < 1 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await mock.executedCommands.count >= 1 }
         store.setCoverMotor(shutter.id, description: "Pause")
-        for _ in 0..<50 where await mock.executedCommands.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await mock.executedCommands.count >= 2 }
         store.setCoverMotor(shutter.id, description: "Close")
-        for _ in 0..<50 where await mock.executedCommands.count < 3 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await mock.executedCommands.count >= 3 }
         #expect(await mock.executedCommands == [
             .setSelectOption(entityId: "cover.class_shutter", option: "Open"),
             .setSelectOption(entityId: "cover.class_shutter", option: "Pause"),

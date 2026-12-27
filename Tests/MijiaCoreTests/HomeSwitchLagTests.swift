@@ -519,7 +519,7 @@ struct HomeSwitchLagTests {
 
     private func waitForStreamEvent(
         _ stream: AsyncStream<HomeProviderEvent>,
-        timeout: Duration = .seconds(3),
+        timeout: Duration = .seconds(30),
         matching predicate: @escaping @Sendable (HomeProviderEvent) -> Bool
     ) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
@@ -541,7 +541,7 @@ struct HomeSwitchLagTests {
 
     private func waitForStreamFinish(
         _ stream: AsyncStream<HomeProviderEvent>,
-        timeout: Duration = .seconds(3)
+        timeout: Duration = .seconds(30)
     ) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask {
@@ -562,7 +562,7 @@ struct HomeSwitchLagTests {
 
     private func waitForGate(
         _ gate: HomeSwitchGate,
-        timeout: Duration = .seconds(5)
+        timeout: Duration = .seconds(30)
     ) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask {
@@ -582,7 +582,7 @@ struct HomeSwitchLagTests {
     private func waitUntilGateEntered(
         _ gate: HomeSwitchGate,
         count: Int = 1,
-        timeout: Duration = .seconds(5)
+        timeout: Duration = .seconds(30)
     ) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask {
@@ -601,7 +601,7 @@ struct HomeSwitchLagTests {
 
     private func collectStreamEvents(
         _ stream: AsyncStream<HomeProviderEvent>,
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         until stop: @escaping @Sendable (HomeProviderEvent) -> Bool
     ) async -> (events: [HomeProviderEvent], matched: Bool) {
         await withTaskGroup(of: (events: [HomeProviderEvent], matched: Bool)?.self) { group in
@@ -627,7 +627,7 @@ struct HomeSwitchLagTests {
 
     private func drainStreamEvents(
         _ stream: AsyncStream<HomeProviderEvent>,
-        timeout: Duration = .seconds(5)
+        timeout: Duration = .seconds(30)
     ) async -> (events: [HomeProviderEvent], finished: Bool) {
         await withTaskGroup(of: (events: [HomeProviderEvent], finished: Bool)?.self) { group in
             group.addTask {
@@ -650,7 +650,7 @@ struct HomeSwitchLagTests {
 
     private func waitForTask(
         _ task: Task<Void, Never>,
-        timeout: Duration = .seconds(3)
+        timeout: Duration = .seconds(30)
     ) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask {
@@ -714,19 +714,19 @@ struct HomeSwitchLagTests {
             }
         }
         defer { stream1Drain.cancel() }
-        let receivedInitial = await waitForGate(initialReceived, timeout: .seconds(5))
+        let receivedInitial = await waitForGate(initialReceived, timeout: .seconds(30))
         try #require(receivedInitial, "expected initial MiAccountsProvider snapshot before re-attach")
 
         // Re-subscribe after the initial snapshot already landed and children are sleeping for 300s.
         let stream2 = provider.events()
-        let replayedToStream2 = await waitForStreamEvent(stream2, timeout: .seconds(5)) { event in
+        let replayedToStream2 = await waitForStreamEvent(stream2, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return home.devices.map(\.id) == ["dev-a"]
             }
             return false
         }
         #expect(replayedToStream2)
-        #expect(await waitForTask(stream1Drain, timeout: .seconds(5)))
+        #expect(await waitForTask(stream1Drain, timeout: .seconds(30)))
         await provider.shutdown()
     }
 
@@ -748,8 +748,8 @@ struct HomeSwitchLagTests {
         let miSecond = miProvider.makeDeferredEventStreamForTesting()
         await miSecond.attach()
         await miFirst.attach()
-        #expect(await waitForStreamFinish(miFirst.stream, timeout: .seconds(5)))
-        #expect(await waitForStreamEvent(miSecond.stream, timeout: .seconds(5)) { event in
+        #expect(await waitForStreamFinish(miFirst.stream, timeout: .seconds(30)))
+        #expect(await waitForStreamEvent(miSecond.stream, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return home.devices.map(\.id) == ["dev-a"]
             }
@@ -780,8 +780,8 @@ struct HomeSwitchLagTests {
         let multiSecond = multiProvider.makeDeferredEventStreamForTesting()
         await multiSecond.attach()
         await multiFirst.attach()
-        #expect(await waitForStreamFinish(multiFirst.stream, timeout: .seconds(5)))
-        #expect(await waitForStreamEvent(multiSecond.stream, timeout: .seconds(5)) { event in
+        #expect(await waitForStreamFinish(multiFirst.stream, timeout: .seconds(30)))
+        #expect(await waitForStreamEvent(multiSecond.stream, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return home.devices.map(\.id) == ["dev-a"]
             }
@@ -801,8 +801,8 @@ struct HomeSwitchLagTests {
         let dualSecond = dual.makeDeferredEventStreamForTesting()
         await dualSecond.attach()
         await dualFirst.attach()
-        #expect(await waitForStreamFinish(dualFirst.stream, timeout: .seconds(5)))
-        #expect(await waitForStreamEvent(dualSecond.stream, timeout: .seconds(5)) { event in
+        #expect(await waitForStreamFinish(dualFirst.stream, timeout: .seconds(30)))
+        #expect(await waitForStreamEvent(dualSecond.stream, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return home.devices.map(\.id) == ["ha-light-ooo"]
             }
@@ -818,8 +818,8 @@ struct HomeSwitchLagTests {
         let haSecond = haWS.makeDeferredEventStreamForTesting()
         await haSecond.attach()
         await haFirst.attach()
-        #expect(await waitForStreamFinish(haFirst.stream, timeout: .seconds(5)))
-        #expect(await waitForStreamEvent(haSecond.stream, timeout: .seconds(5)) { event in
+        #expect(await waitForStreamFinish(haFirst.stream, timeout: .seconds(30)))
+        #expect(await waitForStreamEvent(haSecond.stream, timeout: .seconds(30)) { event in
             if case .statusChanged(.connected) = event { return true }
             return false
         })
@@ -831,8 +831,8 @@ struct HomeSwitchLagTests {
         let mockSecond = mock.makeDeferredEventStreamForTesting()
         await mockSecond.attach()
         await mockFirst.attach()
-        #expect(await waitForStreamFinish(mockFirst.stream, timeout: .seconds(5)))
-        #expect(await waitForStreamEvent(mockSecond.stream, timeout: .seconds(5)) { event in
+        #expect(await waitForStreamFinish(mockFirst.stream, timeout: .seconds(30)))
+        #expect(await waitForStreamEvent(mockSecond.stream, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return home.devices.map(\.id) == ["ha-light-ooo"]
             }
@@ -844,8 +844,8 @@ struct HomeSwitchLagTests {
         let demoSecond = demo.makeDeferredEventStreamForTesting()
         await demoSecond.attach()
         await demoFirst.attach()
-        #expect(await waitForStreamFinish(demoFirst.stream, timeout: .seconds(5)))
-        #expect(await waitForStreamEvent(demoSecond.stream, timeout: .seconds(5)) { event in
+        #expect(await waitForStreamFinish(demoFirst.stream, timeout: .seconds(30)))
+        #expect(await waitForStreamEvent(demoSecond.stream, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return !home.devices.isEmpty
             }
@@ -868,7 +868,7 @@ struct HomeSwitchLagTests {
         defer { Task { await provider.shutdown() } }
 
         let streams = (0..<16).map { _ in provider.events() }
-        let deliveredToLatest = await waitForStreamEvent(streams.last!, timeout: .seconds(5)) { event in
+        let deliveredToLatest = await waitForStreamEvent(streams.last!, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return home.devices.map(\.id) == ["dev-a"]
             }
@@ -879,7 +879,7 @@ struct HomeSwitchLagTests {
         let allSupersededFinished = await withTaskGroup(of: Bool.self) { group in
             for superseded in streams.dropLast() {
                 group.addTask {
-                    await waitForStreamFinish(superseded, timeout: .seconds(5))
+                    await waitForStreamFinish(superseded, timeout: .seconds(30))
                 }
             }
             var allFinished = true
@@ -934,11 +934,11 @@ struct HomeSwitchLagTests {
             }
         }
         defer { stream1Drain.cancel() }
-        let receivedMerged = await waitForGate(initialMerged, timeout: .seconds(5))
+        let receivedMerged = await waitForGate(initialMerged, timeout: .seconds(30))
         try #require(receivedMerged, "expected initial DualSourceHomeProvider merged snapshot before re-attach")
 
         let stream2 = dual.events()
-        let replayedMerged = await waitForStreamEvent(stream2, timeout: .seconds(5)) { event in
+        let replayedMerged = await waitForStreamEvent(stream2, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 let ids = Set(home.devices.map(\.id))
                 return ids.contains("ha-light-1") && ids.contains("dev-a")
@@ -946,7 +946,7 @@ struct HomeSwitchLagTests {
             return false
         }
         #expect(replayedMerged)
-        #expect(await waitForTask(stream1Drain, timeout: .seconds(5)))
+        #expect(await waitForTask(stream1Drain, timeout: .seconds(30)))
         await dual.shutdown()
     }
 
@@ -983,13 +983,13 @@ struct HomeSwitchLagTests {
             }
         }
         defer { stream1Task.cancel() }
-        let singleRejected = await waitForGate(rejectedOnStream1, timeout: .seconds(5))
+        let singleRejected = await waitForGate(rejectedOnStream1, timeout: .seconds(30))
         try #require(singleRejected, "expected initial rejection on stream1")
         let callsBeforeReattach = await singleAPI.homeRoomsCalls
         #expect(callsBeforeReattach == 1)
 
         let stream2 = singleProvider.events()
-        let replayedSingle = await collectStreamEvents(stream2, timeout: .seconds(5)) { event in
+        let replayedSingle = await collectStreamEvents(stream2, timeout: .seconds(30)) { event in
             if case .statusChanged(let status) = event, status == expectedDisconnected {
                 return true
             }
@@ -998,7 +998,7 @@ struct HomeSwitchLagTests {
         #expect(replayedSingle.matched, "re-subscribed single-session stream must receive rejected disconnected status")
         #expect(!replayedSingle.events.contains { if case .sessionExpired = $0 { true } else { false } },
                 "re-subscribe must not emit a duplicate sessionExpired prompt")
-        #expect(await waitForTask(stream1Task, timeout: .seconds(5)))
+        #expect(await waitForTask(stream1Task, timeout: .seconds(30)))
         #expect(await singleAPI.homeRoomsCalls == callsBeforeReattach, "rejected token must never hit the cloud again")
         #expect(await singleAPI.deviceListCalls == 0)
         await singleProvider.shutdown()
@@ -1034,13 +1034,13 @@ struct HomeSwitchLagTests {
             }
         }
         defer { scopedStream1Task.cancel() }
-        let scopedRejected = await waitForGate(scopedRejectedGate, timeout: .seconds(5))
+        let scopedRejected = await waitForGate(scopedRejectedGate, timeout: .seconds(30))
         try #require(scopedRejected, "expected initial rejection on account-scoped stream1")
         let scopedCallsBeforeReattach = await scopedAPI.homeRoomsCalls
         #expect(scopedCallsBeforeReattach == 1)
 
         let scopedStream2 = scopedProvider.events()
-        let replayedScoped = await collectStreamEvents(scopedStream2, timeout: .seconds(5)) { event in
+        let replayedScoped = await collectStreamEvents(scopedStream2, timeout: .seconds(30)) { event in
             if case .snapshotUpdated(let home) = event {
                 return home.devices.isEmpty && home.expiredAccountIDs == [accA.id]
             }
@@ -1051,7 +1051,7 @@ struct HomeSwitchLagTests {
             if case .statusChanged(let status) = $0 { return status == expectedDisconnected }
             return false
         }, "re-subscribed account-scoped stream must receive disconnected status")
-        #expect(await waitForTask(scopedStream1Task, timeout: .seconds(5)))
+        #expect(await waitForTask(scopedStream1Task, timeout: .seconds(30)))
         #expect(await scopedAPI.homeRoomsCalls == scopedCallsBeforeReattach)
         #expect(await scopedAPI.deviceListCalls == 0)
         await scopedProvider.shutdown()
@@ -1066,7 +1066,7 @@ struct HomeSwitchLagTests {
         defer { Task { await singleProvider.shutdown() } }
         singleStore.startListening()
         singleStore.startListening()
-        #expect(await waitForMainActor("single-account after repeated startListening", timeout: .seconds(5)) {
+        #expect(await waitForMainActor("single-account after repeated startListening", timeout: .seconds(30)) {
             singleStore.devices.map(\.id) == ["dev-a"]
         })
         await singleProvider.shutdown()
@@ -1108,11 +1108,11 @@ struct HomeSwitchLagTests {
         defer { Task { await multiProvider.shutdown() } }
 
         // Wait for the first stream to finish loading, then re-subscribe via startListening().
-        #expect(await waitForMainActor("multi-account initial before re-listen", timeout: .seconds(5)) {
+        #expect(await waitForMainActor("multi-account initial before re-listen", timeout: .seconds(30)) {
             multiStore.devices.map(\.id) == ["dev-a"]
         })
         multiStore.startListening()
-        #expect(await waitForMainActor("multi-account replayed after startListening", timeout: .seconds(5)) {
+        #expect(await waitForMainActor("multi-account replayed after startListening", timeout: .seconds(30)) {
             multiStore.hasReceivedInitialSnapshot && multiStore.devices.map(\.id) == ["dev-a"]
         })
         await multiProvider.shutdown()

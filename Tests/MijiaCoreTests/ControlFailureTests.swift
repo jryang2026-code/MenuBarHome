@@ -48,9 +48,7 @@ struct ControlFailureTests {
         } else {
             store.setLightEffect("lamp", effect: "Night")
         }
-        for _ in 0..<300 where store.toastNotice == nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.toastNotice != nil }
         return (try #require(store.toastNotice?.message), store)
     }
 

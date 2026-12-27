@@ -200,9 +200,7 @@ struct MiotCompatibilityTests {
         let openMock = MockHomeProvider(snapshot: SynthesizedHome(devices: [coverDevice(position: 40)]))
         let openStore = HomeStore(provider: openMock, defaultsSuiteName: openSuite)
         defer { UserDefaults.standard.removePersistentDomain(forName: openSuite) }
-        for _ in 0..<50 where openStore.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !openStore.devices.isEmpty }
         prompts = 0
         openStore.manualControlConfirmationHandler = { _ in
             prompts += 1

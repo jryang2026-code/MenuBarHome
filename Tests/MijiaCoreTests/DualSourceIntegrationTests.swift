@@ -453,9 +453,7 @@ struct DualSourceIntegrationTests {
 
         store.turnAllOff()
         await waitUntil { store.undoBanner != nil }
-        for _ in 0..<100 where (await haMock.executedCommands.isEmpty) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await !haMock.executedCommands.isEmpty }
 
         // HA disconnects before the user taps Undo; the card falls back to Mi Cloud (`miot:...`).
         await haMock.sendStatus(.disconnected("HA down"))
@@ -1347,8 +1345,8 @@ struct DualSourceIntegrationTests {
         #expect(api1CallsAfterRejection == 1)
 
         // Both paired cards on `account1` must immediately route to HA without waiting for grace,
-        // even `haID` whose HA copy is offline and pinned to `.xiaomiCloud`.
-        await waitUntil(timeout: .seconds(2)) {
+        // even `haID` whose HA copy is offline and pinned to `.xiaomiCloud`. Stay below the 15 s grace.
+        await waitUntil(timeout: .seconds(10)) {
             store.deviceBackend(for: haID) == .homeAssistant
                 && store.deviceBackend(for: hallHAID) == .homeAssistant
         }

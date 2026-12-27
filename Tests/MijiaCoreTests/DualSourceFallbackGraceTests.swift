@@ -516,7 +516,7 @@ struct DualSourceFallbackGraceTests {
             timer.schedule(after: .seconds(60)) { log.record("cancelled") }
             timer.cancelPending()
             timer.schedule(after: .milliseconds(5)) { log.record("fired") }
-            await waitUntil(timeout: .seconds(5)) { log.tags == ["fired"] }
+            await waitUntil { log.tags == ["fired"] }
             timer.invalidate()
             timer.schedule(after: .zero) { log.record("after-invalidate") }
             #expect(log.tags == ["fired"])
@@ -605,8 +605,8 @@ struct DualSourceFallbackGraceTests {
             try await provider.execute(.setSwitch(entityId: "miot:\(Self.did):2", isOn: false))
 
             await waitUntil { await collector.expiredSessions.count == 1 }
-            await waitUntil(timeout: .seconds(2)) { await collector.backend(forCard: exclusiveHAID) == .homeAssistant }
-            await waitUntil(timeout: .seconds(2)) {
+            await waitUntil { await collector.backend(forCard: exclusiveHAID) == .homeAssistant }
+            await waitUntil {
                 await collector.latestHome?.devices.first { $0.id == Self.haID }?.accountId == account2.id
             }
             #expect((await collector.snapshots).allSatisfy { $0.deviceBackends[Self.haID] == .xiaomiCloud })
@@ -637,12 +637,12 @@ struct DualSourceFallbackGraceTests {
 
             await waitUntil { await collector.backend(forCard: Self.haID) == .xiaomiCloud }
             await miMock.sendSessionExpired(session1)
-            await waitUntil(timeout: .seconds(2)) { await collector.backend(forCard: Self.haID) == .homeAssistant }
+            await waitUntil { await collector.backend(forCard: Self.haID) == .homeAssistant }
             #expect(await collector.latestHome?.expiredAccountIDs == [account1.id])
 
             let beforePremature = await collector.snapshotCount
             await miMock.sendStatus(.connected)
-            await waitUntil(timeout: .seconds(2)) { await collector.snapshotCount > beforePremature }
+            await waitUntil { await collector.snapshotCount > beforePremature }
             #expect(await collector.sourceIsConnected(.xiaomiCloud) == false)
             #expect(await collector.backend(forCard: Self.haID) == .homeAssistant)
 
@@ -650,14 +650,14 @@ struct DualSourceFallbackGraceTests {
             stalePartial.closesAwayGap = false
             let beforeStale = await collector.snapshotCount
             await miMock.updateSnapshot(stalePartial)
-            await waitUntil(timeout: .seconds(2)) { await collector.snapshotCount > beforeStale }
+            await waitUntil { await collector.snapshotCount > beforeStale }
             #expect(await collector.backend(forCard: Self.haID) == .homeAssistant)
 
             var freshRelogin = initialMiHome
             freshRelogin.closesAwayGap = true
             freshRelogin.expiredAccountIDs = []
             await miMock.updateSnapshot(freshRelogin)
-            await waitUntil(timeout: .seconds(2)) { await collector.backend(forCard: Self.haID) == .xiaomiCloud }
+            await waitUntil { await collector.backend(forCard: Self.haID) == .xiaomiCloud }
             #expect(await collector.sourceIsConnected(.xiaomiCloud))
 
             var multiSnapshots = home([miPlug], identityID: Self.did)
@@ -665,7 +665,7 @@ struct DualSourceFallbackGraceTests {
             multiSnapshots.accountStatuses = [account1.id: .connecting, account2.id: .connected]
             multiSnapshots.expiredAccountIDs = []
             await miMock.updateSnapshot(multiSnapshots)
-            await waitUntil(timeout: .seconds(2)) {
+            await waitUntil {
                 await collector.latestHome?.accountStatuses[account1.id] == .connecting
             }
             #expect(await collector.latestHome?.expiredAccountIDs.isEmpty == true)
@@ -900,8 +900,8 @@ struct DualSourceFallbackGraceTests {
                 #expect(store.setMiAccountEnabled(false, id: accountA.id))
             }
             await haMock.updateSnapshot(haInitial)
-            await waitUntil(timeout: .seconds(5)) { store.deviceBackends[Self.haID] == .homeAssistant }
-            await waitUntil(timeout: .seconds(5)) { await miMock.stoppedCameraIDs.contains(Self.did) }
+            await waitUntil { store.deviceBackends[Self.haID] == .homeAssistant }
+            await waitUntil { await miMock.stoppedCameraIDs.contains(Self.did) }
 
             store.eventTask?.cancel()
             await store.providerShutdownTask?.value

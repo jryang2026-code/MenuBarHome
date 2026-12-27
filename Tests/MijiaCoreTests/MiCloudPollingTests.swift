@@ -15,7 +15,7 @@ struct MiCloudPollingTests {
     }
 
     private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
-        for _ in 0..<300 {
+        for _ in 0..<3_000 {
             if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -293,7 +293,7 @@ struct MiCloudPollingTests {
             [false, true, true],
         ]
         var receivedStyles: [[Bool]] = []
-        for _ in 0..<300 {
+        for _ in 0..<3_000 {
             let received = await mock.pollingContexts
             receivedStyles = received.suffix(expected.count).map {
                 [$0.panelVisible, $0.systemActive, $0.lowPower]

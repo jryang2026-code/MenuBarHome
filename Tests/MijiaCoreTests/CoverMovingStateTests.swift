@@ -223,9 +223,7 @@ struct CoverMovingStateTests {
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: devices))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.cover.moving.\(UUID().uuidString)")
         store.controlDebounceInterval = .zero
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
         #expect(store.devices.count == devices.count)
         return (store, mock)
     }

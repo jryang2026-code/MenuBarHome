@@ -56,9 +56,7 @@ struct ManualHabitRecordingTests {
         store.setLightBrightness("dev_ceiling", percent: 42)
         store.setLightBrightness("dev_ceiling", percent: 45)
         // Wait for the debounced dispatch to actually record instead of a fixed sleep (#113).
-        for _ in 0..<100 where store.userHabitMemory.entries.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.userHabitMemory.entries.isEmpty }
 
         let memory = store.userHabitMemory
         #expect(memory.entries.map { "\($0.targetId)|\($0.operationKey)|\($0.count)" } == ["dev_ceiling|brightness:45|1"])
@@ -71,9 +69,7 @@ struct ManualHabitRecordingTests {
 
         store.setClimateMode("dev_ac", mode: "heat")
         store.stepClimateTemperature("dev_ac", delta: 1)
-        for _ in 0..<100 where store.userHabitMemory.entries.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.userHabitMemory.entries.count >= 2 }
 
         let memory = store.userHabitMemory
         #expect(memory.entries.contains { $0.targetId == "dev_ac" && $0.operationKey == "hvac:heat" && $0.count == 1 })
@@ -88,9 +84,7 @@ struct ManualHabitRecordingTests {
         // Freeze the banner so a loaded CI cannot expire it mid-test.
         store.pauseUndoBannerCountdown()
         // Habits train only after the dispatched commands confirm (#113 review fix).
-        for _ in 0..<100 where store.userHabitMemory.entries.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.userHabitMemory.entries.isEmpty }
 
         var memory = store.userHabitMemory
         #expect(memory.entries.map { "\($0.targetId)|\($0.operationKey)" } == ["dev_ceiling|power:off"])

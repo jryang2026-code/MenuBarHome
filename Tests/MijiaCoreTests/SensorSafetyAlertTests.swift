@@ -67,9 +67,7 @@ struct SensorSafetyAlertTests {
         }
 
         store.setSensorAlertEnabled(.contact, true)
-        for _ in 0..<100 where !flag.raised {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil { flag.raised }
         #expect(flag.raised)
         #expect(store.isSensorAlertEnabled(.contact))
         #expect(store.userDefaults.object(forKey: SensorAlertKind.contact.defaultsKey) as? Bool == true)
@@ -311,17 +309,13 @@ struct SensorSafetyAlertTests {
         ])
         cached.closesAwayGap = false
         await mock.updateSnapshot(cached)
-        for _ in 0..<100 where store.devices.first?.name != "门磁缓存" {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.devices.first?.name == "门磁缓存" }
         #expect(store.devices.first?.name == "门磁缓存")
         #expect(store.awayGap.includesAway)
         #expect(received.isEmpty)
 
         await mock.updateSnapshot(SynthesizedHome(devices: [door(true)]))
-        for _ in 0..<100 where received.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !received.isEmpty }
         #expect(received.count == 1)
         #expect(store.awayGap.includesAway == false)
     }

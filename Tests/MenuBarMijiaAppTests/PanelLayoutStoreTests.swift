@@ -50,9 +50,7 @@ struct PanelLayoutStoreTests {
         let layout = PanelLayoutStore(defaults: defaults)
         defaults.set(DeviceLayoutPrefs.encodeOrder(["x", "y"]), forKey: DeviceLayoutPrefs.orderKey)
         // The change notification may be delivered on the next main-queue turn.
-        for _ in 0..<200 where layout.order != ["x", "y"] {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil { layout.order == ["x", "y"] }
         #expect(layout.order == ["x", "y"])
         #expect(layout.externalDecodeCount == 1)
     }

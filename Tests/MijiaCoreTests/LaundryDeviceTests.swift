@@ -507,9 +507,7 @@ struct LaundryDeviceTests {
         let pause = try #require(washer.pauseAction)
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.laundry.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
 
         var prompts = 0
         store.manualControlConfirmationHandler = { _ in

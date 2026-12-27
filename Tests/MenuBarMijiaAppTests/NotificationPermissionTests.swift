@@ -21,9 +21,7 @@ struct NotificationPermissionTests {
         state.update(.denied, canRequest: false)
 
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApplication.shared)
-        for _ in 0..<100 where state.status == .denied {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { state.status != .denied }
 
         // Refresh uses the existing non-app guard, which clears stale status without a prompt.
         #expect(state.status == .notDetermined)

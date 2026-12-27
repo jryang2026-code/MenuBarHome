@@ -33,9 +33,7 @@ struct MenuBarMetricOptionsTests {
             provider: MockHomeProvider(snapshot: home),
             defaultsSuiteName: "test.issue331.\(UUID().uuidString)"
         )
-        for _ in 0..<100 where store.devices.count < devices.count {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.devices.count >= devices.count }
         #expect(store.devices.count == devices.count)
         return store
     }

@@ -114,10 +114,7 @@ struct MijiaCoreTests {
         #expect(store.waitingDeviceIds.isEmpty)
         #expect(store.activeDeviceCount == 1)
 
-        for _ in 0..<200 {
-            if !(await mock.executedCommands).isEmpty { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { await !mock.executedCommands.isEmpty }
         let cmds = await mock.executedCommands
         #expect(cmds.last == .setLightPower(entityId: "light.bed", isOn: true))
 
@@ -239,13 +236,9 @@ struct MijiaCoreTests {
 
         store.selectQuickIndex(.min)
         store.selectQuickIndex(1)
-        for _ in 0..<50 where store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn != false {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn == false }
         // A tap during the older read-back sends nothing; wait for the owner to clear first.
-        for _ in 0..<50 where !store.waitingDeviceIds.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.waitingDeviceIds.isEmpty }
         #expect(store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn == false)
 
         // 2. Focus movement & Space/Enter toggle
@@ -256,9 +249,7 @@ struct MijiaCoreTests {
         store.moveFocus(delta: .max)
         #expect(store.focusedDeviceId == "dev_1")
         store.toggleFocusedDevice() // turns dev_1 back on
-        for _ in 0..<50 where store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn != true {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn == true }
         #expect(store.devices.first(where: { $0.id == "dev_1" })?.isActiveOn == true)
 
         // 3. Right arrow on unexpanded focused device expands its drawer; second right arrow steps brightness +10%
@@ -503,16 +494,8 @@ struct MijiaCoreTests {
 
         store.setCameraNightShot("dev_cam_1", mode: "On")
         store.setCameraMotionDetection("dev_cam_1", enabled: false)
-        var cmds: [DeviceCommand] = []
-        for _ in 0..<50 {
-            cmds = await mock.executedCommands
-            if cmds.contains(.setSelectOption(entityId: spec.entityId, option: "On"))
-                && cmds.contains(.setSwitch(entityId: "switch.living_cam_motion_detection", isOn: false))
-            {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        await waitUntil { await mock.executedCommands.count >= 2 }
+        let cmds = await mock.executedCommands
         #expect(cmds.contains(.setSelectOption(entityId: spec.entityId, option: "On")))
         #expect(cmds.contains(.setSwitch(entityId: "switch.living_cam_motion_detection", isOn: false)))
 

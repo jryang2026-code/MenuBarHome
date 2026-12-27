@@ -179,7 +179,7 @@ count_test_task_sleeps() {
 
 check_test_task_sleep_ratchet() {
     local target="${1:-Tests}"
-    local budget="${2:-124}"
+    local budget="${2:-79}"
     local actual
     actual="$(count_test_task_sleeps "$target")"
     if [ "$actual" -gt "$budget" ]; then
@@ -400,7 +400,7 @@ if check_settings_secondary_text; then
     exit 1
 fi
 
-check_test_task_sleep_ratchet Tests 124
+check_test_task_sleep_ratchet Tests 79
 check_snapshot_png_cap Tests/MenuBarMijiaAppTests/__Snapshots__ 20
 check_classic_off_grid_spacing_ratchet Sources/MenuBarMijiaApp/Classic 77
 check_classic_divider_ratchet Sources/MenuBarMijiaApp/Classic 9
@@ -681,6 +681,8 @@ website_npm() {
 run_swift_gate() {
     local status=0
     local ui_snapshot_pattern='(^|[./])SnapshotTests(/|$)'
+    # Same cap as CI; see ci_swift_test.sh.
+    export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-16}"
     if [ "$(uname -s)" = "Linux" ]; then
         echo "运行 Linux 上的 MijiaCore 测试（scripts/linux-check）与双端黄金语料校验..."
         run_logged "Linux MijiaCore" bash "$ROOT_DIR/scripts/linux-check/run.sh" || status=$?

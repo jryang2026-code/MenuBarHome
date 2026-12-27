@@ -283,6 +283,8 @@ describe("A2: PollingPolicy cadence, 20-round topology split, 429 backoff, lock 
 
     currentBrightness = 82;
     for (let round = 1; round <= 19; round += 1) {
+      // The real budget is 12 reads per 6 s and has its own tests; 19 rounds back to back would wait it out.
+      await miCloudRateLimiter.clear();
       await app.refreshDevices(true);
       assert.equal(deviceListCalls, 1, `round ${round} skips deviceList`);
       assert.equal(homeRoomCalls, 1, `round ${round} skips homeRooms`);
@@ -292,6 +294,7 @@ describe("A2: PollingPolicy cadence, 20-round topology split, 429 backoff, lock 
     const lamp = app.devices.find((d) => d.id === "lamp-a")!;
     assert.equal(lamp.kind.kind === "light" ? lamp.kind.brightnessPercent : null, 82);
 
+    await miCloudRateLimiter.clear();
     await app.refreshDevices(true);
     assert.equal(deviceListCalls, 2, "20th silent poll refreshes deviceList");
     assert.equal(homeRoomCalls, 2, "20th silent poll refreshes homeRooms");
@@ -302,6 +305,7 @@ describe("A2: PollingPolicy cadence, 20-round topology split, 429 backoff, lock 
     assert.equal(deviceListCalls, 2, "21st silent poll reuses refreshed topology");
     assert.equal(propGetCalls, 22);
 
+    await miCloudRateLimiter.clear();
     await app.refreshDevices(false);
     assert.equal(deviceListCalls, 3, "manual refresh forces full topology fetch");
 

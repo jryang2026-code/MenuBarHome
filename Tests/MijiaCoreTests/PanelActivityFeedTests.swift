@@ -176,9 +176,7 @@ struct PanelActivityStoreTests {
         }
 
         await mock.updateSnapshot(SynthesizedHome(devices: [leak(alarming: true)]))
-        for _ in 0..<100 where store.recentSafetyAlerts.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.recentSafetyAlerts.isEmpty }
 
         let recorded = try #require(store.recentSafetyAlerts.first)
         #expect(recorded.alert.id.hasPrefix("sensor:leak:sink#miot:2:"))

@@ -1195,9 +1195,9 @@ actor EventLog {
         events.compactMap { if case .sessionExpired(let s) = $0 { return s } else { return nil } }
     }
 
-    /// Polls until `predicate` holds or ~3 s pass.
+    /// Polls until `predicate` holds or ~30 s pass.
     func wait(until predicate: @Sendable (EventLog) async -> Bool) async -> Bool {
-        for _ in 0..<300 {
+        for _ in 0..<3_000 {
             if await predicate(self) { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }

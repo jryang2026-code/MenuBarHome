@@ -217,9 +217,7 @@ struct BathHeaterHoodDeviceTests {
         )
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.bathheater.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
 
         store.setApplianceLightPower(did, isOn: false)
         await waitUntil { await mock.executedCommands.count == 1 }
@@ -253,9 +251,7 @@ struct BathHeaterHoodDeviceTests {
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [device]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.appliance.undo.\(UUID().uuidString)")
         store.undoBannerSecondsOverride = HomeStore.testUndoBannerSeconds
-        for _ in 0..<50 where store.devices.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { !store.devices.isEmpty }
         store.setJoinsAllOff(true, deviceId: device.id)
         store.turnAllOff()
         await waitUntil { await mock.executedCommands.count == 1 }
@@ -378,9 +374,7 @@ struct BathHeaterHoodDeviceTests {
         )
         let mock = MockHomeProvider(snapshot: SynthesizedHome(devices: [bathDevice, hoodDevice]))
         let store = HomeStore(provider: mock, defaultsSuiteName: "test.appliance.hazard.\(UUID().uuidString)")
-        for _ in 0..<50 where store.devices.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { store.devices.count >= 2 }
 
         var prompts = 0
         store.manualControlConfirmationHandler = { _ in
