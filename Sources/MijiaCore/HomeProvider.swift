@@ -814,6 +814,9 @@ public actor HAWebSocketProvider: HomeProvider {
                     if case HomeProviderError.unauthorized = error {
                         let networkSatisfied = await isNetworkSatisfied()
                         guard !Task.isCancelled else { break }
+                        if candidate.kind == .primary, isLocalNetworkDenied, Self.provesPacketCrossedPermissionBoundary(error) {
+                            updateLocalNetworkDenied(false)
+                        }
                         activeWebSocket = nil
                         let msg = Self.describeConnectionError(error, baseURLString: candidate.url, isGeneralNetworkSatisfied: networkSatisfied)
                         logger.error("WebSocket unauthorized: \(msg, privacy: .public)")

@@ -14,8 +14,12 @@ struct HADualURLFailoverTests {
         #expect(HAWebSocketProvider.normalizeOptionalBaseURL("   ") == "")
         #expect(HAWebSocketProvider.normalizeOptionalBaseURL("https://home.example.com/") == "https://home.example.com")
         #expect(
-            HAWebSocketProvider.normalizeOptionalBaseURL("https://home.example.com/api/websocket")
+            HAWebSocketProvider.normalizeOptionalBaseURL("HTTPS://home.example.com///")
                 == "https://home.example.com"
+        )
+        #expect(
+            HAWebSocketProvider.normalizeOptionalBaseURL("home.example.com:8123/")
+                == "http://home.example.com:8123"
         )
         #expect(
             HAWebSocketProvider.effectiveRemoteBaseURL(

@@ -22,7 +22,7 @@ struct ContinuousControlMailboxTests {
         let now = ContinuousClock.now
         store.controlSliderNow = { now }
         if lan {
-            store.activeHAConfig = (url: "http://homeassistant.local", token: "")
+            store.activeHAConfig = (url: "http://homeassistant.local", remoteURL: "", token: "")
         }
         store.controlDebounceSleep = { _ in await sleepGate.sleep() }
 
@@ -81,7 +81,7 @@ struct ContinuousControlMailboxTests {
         let provider = MockHomeProvider(snapshot: SynthesizedHome(devices: [cover]))
         let store = HomeStore(provider: provider, defaults: InMemoryUserDefaults())
         try await store.waitForTestSnapshot()
-        store.activeHAConfig = (url: "http://homeassistant.local", token: "")
+        store.activeHAConfig = (url: "http://homeassistant.local", remoteURL: "", token: "")
         let sleepGate = SleepGate()
         store.controlDebounceSleep = { _ in await sleepGate.sleep() }
         var confirmations = 0
