@@ -1,13 +1,12 @@
 import { miSceneAccount } from "./miCloud/scenes.js";
 import {
+  HaBlockedRequestError,
+  acquireHaTransportLease,
+  invokeHaWithLease,
+  haConnectionScope,
   isHaBlockedRequestError,
 } from "./haTransportGate.js";
-import {
-  HomeAssistantClient,
-  type HAInvoke,
-  type HomeAssistantClientOptions,
-  type HomeAssistantEndpointKind,
-} from "./homeAssistant.js";
+import { HomeAssistantSynthesizer, type HAInvoke } from "./homeAssistant.js";
 import type { ExecuteOptions, HomeCommandProvider } from "./homeProvider.js";
 import { tr3, type LanguagePreference } from "./i18n.js";
 import { MiAccountScope, type AccountScopedHomeOption, type AccountScopedSmartDevice,
@@ -1167,26 +1166,33 @@ export async function fetchHASnapshotWithIdentities(baseURL: string, token: stri
     }
     return window.__TAURI_INTERNALS__.invoke(command, args); },
   userInitiated = false,
-  options?: HomeAssistantClientOptions,
 ): Promise<{ readonly rawSnapshot: unknown;
   readonly home: SynthesizedHome;
   readonly identities: Record<string, DeviceSourceIdentity>;
-  readonly activeBaseURL?: string;
-  readonly activeEndpointKind?: HomeAssistantEndpointKind;
 }> {
-  const client = new HomeAssistantClient(baseURL, token, invoke, options);
-  let rawSnapshot: unknown = null;
-  const home = await client.snapshot(userInitiated, (raw) => {
-    rawSnapshot = raw;
-  });
-  const identities = extractHADeviceIdentities(rawSnapshot, home);
-  return {
-    rawSnapshot,
-    home,
-    identities,
-    activeBaseURL: client.currentBaseURL,
-    activeEndpointKind: client.currentEndpointKind,
-  };
+  const lease = acquireHaTransportLease(baseURL, { token: token });
+  if (!lease) {
+    throw new HaBlockedRequestError(haConnectionScope(baseURL) ?? "ha:");
+  }
+  try {
+    const rawSnapshot = await invokeHaWithLease<unknown>(lease, invoke, "ha_snapshot", {
+      baseUrl: baseURL,
+      token,
+      ...(userInitiated ? { userInitiated } : {}),
+    });
+    if (!lease.isCurrent()) {
+      throw new HaBlockedRequestError(lease.scope ?? "ha:");
+    }
+    const home = HomeAssistantSynthesizer.synthesize(rawSnapshot);
+    const identities = extractHADeviceIdentities(rawSnapshot, home);
+    return {
+      rawSnapshot,
+      home,
+      identities,
+    };
+  } finally {
+    lease.release();
+  }
 }
 export interface DualSourceRefreshOutcome { readonly merged: DeviceMergeResult;
   readonly sourceStatuses: Readonly<Record<HomeBackend, ConnectionStatus>>;

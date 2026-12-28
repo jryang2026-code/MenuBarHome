@@ -519,13 +519,7 @@ function awaitHaScopeEnableAfterDrain(haScope: string): Promise<{ readonly ready
 function submitHostHaEndpoints(host: ConnectionsAndDiagHost, fallbackHaUrl: string): void {
   const maybeApp = host as unknown as Partial<MenuMijiaWindowsApp>;
   if (typeof maybeApp.submitServiceEndpoints === "function") maybeApp.submitServiceEndpoints(false);
-  else {
-    const haRemoteUrl = (host.settings.haRemoteURL ?? "").trim();
-    invokeTauriVoid("set_service_endpoints", {
-      haUrl: fallbackHaUrl,
-      ...(haRemoteUrl ? { haRemoteUrl } : {}),
-    });
-  }
+  else invokeTauriVoid("set_service_endpoints", { haUrl: fallbackHaUrl });
 }
 
 function clearHaTokenInput(host: ConnectionsAndDiagHost): void {
@@ -1815,7 +1809,6 @@ function collectForbiddenLiterals(
 ): string[] {
   const literals: string[] = [
     host.settings.haBaseURL,
-    host.settings.haRemoteURL ?? "",
     host.settings.haToken,
     readCustomHomeTitle(host.settings),
   ];
@@ -1889,13 +1882,6 @@ export function buildDiagnosticsSummaryForHost(host: ConnectionsAndDiagHost): st
     if (dualActive || mode === "homeAssistant") {
       const haEnabled = isHostHaEnabled(host);
       if (haEnabled && host.haConnectionError) addError(host.haConnectionError);
-      const hasRemoteUrl = (host.settings.haRemoteURL ?? "").trim().length > 0;
-      const endpointKind = (host as Partial<MenuMijiaWindowsApp>).activeHaEndpointKind ?? "primary";
-      const connectedLabel = hasRemoteUrl
-        ? endpointKind === "remote"
-          ? tr3("已连接（远程）", "已連線（遠端）", "connected (remote)", lang)
-          : tr3("已连接（本地）", "已連線（本地）", "connected (local)", lang)
-        : tr3("已连接", "已連線", "connected", lang);
       const state = isUnrecognizedHaBaseUrl(host.settings.haBaseURL)
         ? tr3("地址无法识别", "位址無法辨識", "address unrecognized", lang)
         : !hasHAConfigured
@@ -1904,7 +1890,7 @@ export function buildDiagnosticsSummaryForHost(host: ConnectionsAndDiagHost): st
             ? tr3("已停用", "已停用", "disabled", lang)
             : host.haConnectionError
               ? tr3("异常", "異常", "error", lang)
-              : connectedLabel;
+              : tr3("已连接", "已連線", "connected", lang);
       connections.push({ type: "Home Assistant", state });
     }
   }
@@ -2542,11 +2528,6 @@ export function bindConnectionsAndDiagEvents(host: ConnectionsAndDiagHost): void
   };
   bindElementListener(haUrlInput, "input", (input) => {
     syncHaUrlControls(input.value);
-  });
-  const haRemoteUrlInput = host.root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
-  bindElementListener(haRemoteUrlInput, "input", (input) => {
-    const warnEl = host.root.querySelector<HTMLElement>("[data-ha-remote-plaintext-warning]");
-    if (warnEl) warnEl.hidden = !isPlainHttpRemoteEndpoint(input.value);
   });
   onClick("#btn-fill-default-ha", () => {
     const input = host.root.querySelector<HTMLInputElement>("#settings-ha-url");

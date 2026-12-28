@@ -1701,13 +1701,6 @@ function buildHomeAssistantProvider(host: MenuMijiaWindowsApp): HomeAssistantPro
       host.settings.haBaseURL,
       host.settings.haToken,
       host.haInvokeOverride ?? undefined,
-      {
-        remoteBaseURL: host.settings.haRemoteURL,
-        onActiveEndpointChange: (activeURL, kind) => {
-          host.activeHaBaseURL = activeURL;
-          host.activeHaEndpointKind = kind;
-        },
-      },
     ),
     host.endpointSubmission,
   );

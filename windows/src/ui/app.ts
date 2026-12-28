@@ -5,7 +5,7 @@ import {
   type EmptyPanelSyncOutcome,
   type MiAccountSessionState,
 } from "../core/emptyPanelDiagnosis.js";
-import { type HAInvoke, type HomeAssistantEndpointKind } from "../core/homeAssistant.js";
+import { type HAInvoke } from "../core/homeAssistant.js";
 import { DualSourceCoordinator } from "../core/dualSourceProvider.js";
 import {
   MiAccountsStore,
@@ -235,9 +235,6 @@ export class MenuMijiaWindowsApp {
   public dualSourceEnabledOverride: boolean | null = null;
   public dualSourceCoordinator: DualSourceCoordinator | null = null;
   public haInvokeOverride: HAInvoke | null = null;
-  /** Currently active Home Assistant endpoint URL resolved by primary/remote failover. */
-  public activeHaBaseURL = "";
-  public activeHaEndpointKind: HomeAssistantEndpointKind = "primary";
   public lastGoodXiaomiRooms: {
     readonly sourceRevision: number;
     readonly userId: string;
@@ -769,7 +766,6 @@ export class MenuMijiaWindowsApp {
     const prevMode = this.settings.connectionMode;
     const prevHeight = this.settings.panelHeight;
     const prevHaBaseURL = this.settings.haBaseURL;
-    const prevHaRemoteURL = this.settings.haRemoteURL ?? "";
     const prevMiSession = this.settings.miSession;
     const prevMiUserId = prevMiSession?.userId ?? null;
     const prevMiRegion = this.settings.miCloudRegion;
@@ -801,13 +797,6 @@ export class MenuMijiaWindowsApp {
     }
     if (this.settings.haBaseURL.trim() !== "" && this.settings.haBaseURL === prevHaBaseURL && prevHaToken !== "") {
       this.settings.haToken = prevHaToken;
-    }
-    if (
-      prevHaBaseURL.trim() !== this.settings.haBaseURL.trim() ||
-      prevHaRemoteURL.trim() !== (this.settings.haRemoteURL ?? "").trim()
-    ) {
-      this.activeHaBaseURL = "";
-      this.activeHaEndpointKind = "primary";
     }
     if (prevHaBaseURL.trim() !== this.settings.haBaseURL.trim()) {
       const prevErr = this.connDiagSession.haDisableError;

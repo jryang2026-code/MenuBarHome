@@ -732,6 +732,7 @@ public actor HAWebSocketProvider: HomeProvider {
     private func runConnectionLoop() async {
         var backoff = HAReconnectBackoff()
         var consecutiveFailures = 0
+        var lastPromptedPlaintextURL: String?
         while !Task.isCancelled, !pollingContext.haTransportSuspended {
             if token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 updateLocalNetworkDenied(false)
@@ -740,20 +741,30 @@ public actor HAWebSocketProvider: HomeProvider {
             }
             let candidates = endpointCandidates()
             let hasRemoteFallback = candidates.count > 1
+            var primaryError: (any Error)?
             var lastError: (any Error)?
             var lastAttemptedURL = baseURLString
+            var blockedRemoteConsentURL: String?
             var connectedAndEndedCleanly = false
 
             for (index, candidate) in candidates.enumerated() {
                 if Task.isCancelled || pollingContext.haTransportSuspended { break }
-                setActiveEndpoint(url: candidate.url, kind: candidate.kind)
-                lastAttemptedURL = candidate.url
                 guard allowsToken(candidate.url) else {
-                    updateLocalNetworkDenied(false)
-                    onPlaintextConsentNeeded?(candidate.url)
-                    emitEvent?(.statusChanged(.disconnected(HAPlaintextConsent.waitingMessage(candidate.url))))
-                    return
+                    if lastPromptedPlaintextURL != candidate.url {
+                        lastPromptedPlaintextURL = candidate.url
+                        onPlaintextConsentNeeded?(candidate.url)
+                    }
+                    if candidate.kind == .primary {
+                        updateLocalNetworkDenied(false)
+                        emitEvent?(.statusChanged(.disconnected(HAPlaintextConsent.waitingMessage(candidate.url))))
+                        return
+                    }
+                    // Remote fallback needs plaintext consent; skip it for this round without
+                    // terminating the loop so returning to the primary LAN recovers automatically.
+                    blockedRemoteConsentURL = candidate.url
+                    break
                 }
+                lastAttemptedURL = candidate.url
                 if index == 0 {
                     emitEvent?(.statusChanged(.connecting))
                 }
@@ -765,12 +776,16 @@ public actor HAWebSocketProvider: HomeProvider {
                         case .failedBeforeAuth(let error):
                             throw error
                         case .authenticatedThenDisconnected(let error):
+                            primaryError = nil
+                            setActiveEndpoint(url: candidate.url, kind: candidate.kind)
                             backoff.reset()
                             consecutiveFailures = 0
                             updateLocalNetworkDenied(false)
                             emitEvent?(.statusChanged(.connected))
                             throw error
                         case .authenticatedStayConnected:
+                            primaryError = nil
+                            setActiveEndpoint(url: candidate.url, kind: candidate.kind)
                             backoff.reset()
                             consecutiveFailures = 0
                             updateLocalNetworkDenied(false)
@@ -784,12 +799,16 @@ public actor HAWebSocketProvider: HomeProvider {
                         case .failedBeforeAuth(let error):
                             throw error
                         case .authenticatedThenDisconnected(let error):
+                            primaryError = nil
+                            setActiveEndpoint(url: candidate.url, kind: candidate.kind)
                             backoff.reset()
                             consecutiveFailures = 0
                             updateLocalNetworkDenied(false)
                             emitEvent?(.statusChanged(.connected))
                             throw error
                         case .authenticatedStayConnected:
+                            primaryError = nil
+                            setActiveEndpoint(url: candidate.url, kind: candidate.kind)
                             backoff.reset()
                             consecutiveFailures = 0
                             updateLocalNetworkDenied(false)
@@ -801,6 +820,8 @@ public actor HAWebSocketProvider: HomeProvider {
                             ? primaryFailoverHandshakeTimeout
                             : .seconds(10)
                         try await connectAndListen(url: candidate.url, handshakeTimeout: timeout) {
+                            primaryError = nil
+                            setActiveEndpoint(url: candidate.url, kind: candidate.kind)
                             backoff.reset()
                             consecutiveFailures = 0
                         }
@@ -823,6 +844,9 @@ public actor HAWebSocketProvider: HomeProvider {
                         emitEvent?(.statusChanged(.disconnected(msg)))
                         return
                     }
+                    if candidate.kind == .primary {
+                        primaryError = error
+                    }
                     lastError = error
                     if index + 1 < candidates.count {
                         logger.info("Primary Home Assistant endpoint unreachable (\(candidate.url, privacy: .public)); falling back to remote endpoint")
@@ -837,21 +861,31 @@ public actor HAWebSocketProvider: HomeProvider {
 
             let networkSatisfied = await isNetworkSatisfied()
             guard !Task.isCancelled else { break }
-            let host = URL(string: Self.normalizeBaseURL(lastAttemptedURL))?.host?.lowercased()
-            if LocalNetworkPermissionClassifier.isDeniedConnectionError(
-                error, targetHost: host, isGeneralNetworkSatisfied: networkSatisfied
-            ) {
+            let primaryHost = URL(string: Self.normalizeBaseURL(baseURLString))?.host?.lowercased()
+            let primaryDenied = primaryError.map {
+                LocalNetworkPermissionClassifier.isDeniedConnectionError(
+                    $0, targetHost: primaryHost, isGeneralNetworkSatisfied: networkSatisfied
+                )
+            } ?? false
+            if primaryDenied {
                 updateLocalNetworkDenied(true)
-            } else if isLocalNetworkDenied, Self.provesPacketCrossedPermissionBoundary(error) {
+            } else if isLocalNetworkDenied, let primaryError, Self.provesPacketCrossedPermissionBoundary(primaryError) {
                 updateLocalNetworkDenied(false)
             }
             consecutiveFailures += 1
             await suggestOtherAddressIfDue(consecutiveFailures: consecutiveFailures)
             guard !Task.isCancelled else { break }
-            let msg = Self.describeConnectionError(error, baseURLString: lastAttemptedURL, isGeneralNetworkSatisfied: networkSatisfied)
+            let msg: String
+            if let blockedRemoteConsentURL {
+                msg = HAPlaintextConsent.waitingMessage(blockedRemoteConsentURL)
+            } else if primaryDenied, let primaryError {
+                msg = Self.describeConnectionError(primaryError, baseURLString: baseURLString, isGeneralNetworkSatisfied: networkSatisfied)
+            } else {
+                msg = Self.describeConnectionError(error, baseURLString: lastAttemptedURL, isGeneralNetworkSatisfied: networkSatisfied)
+            }
             logger.error("WebSocket disconnected: \(msg, privacy: .public)")
             emitEvent?(.statusChanged(.disconnected(msg)))
-            let localEndpoint = AssistantEndpoint(lastAttemptedURL)?.isLocalNetwork == true
+            let localEndpoint = AssistantEndpoint(baseURLString)?.isLocalNetwork == true
             try? await reconnectSleep(backoff.next(localEndpoint: localEndpoint))
         }
     }

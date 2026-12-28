@@ -1,5 +1,4 @@
 import type { MiSession } from "../core/miCloud/session.js";
-import { resolveActiveHaBaseURL } from "./haEndpoint.js";
 import { inferFallbackSpec } from "../core/miCloud/spec.js";
 import { hasDetailDrawer, type FacetControl, type SmartDevice } from "../core/models.js";
 import {
@@ -345,16 +344,11 @@ async function discoverHASensorEntitiesViaSnapshot(
     host.haInvokeOverride ??
     (typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined);
   if (!invoke) return direct;
-  const activeBaseUrl = resolveActiveHaBaseURL(
-    host.settings.haBaseURL,
-    host.settings.haRemoteURL,
-    host.activeHaBaseURL,
-  );
   const lease = acquireHaTransportLease(host.settings.haBaseURL, { token: host.settings.haToken });
   if (!lease) return direct;
   try {
     const raw = await invokeHaWithLease<Record<string, unknown>>(lease, invoke, "ha_snapshot", {
-      baseUrl: activeBaseUrl,
+      baseUrl: host.settings.haBaseURL,
       token: host.settings.haToken,
     });
     if (!lease.isCurrent()) return direct;
@@ -522,11 +516,7 @@ function triggerRemoteHistoryFetchIfNeeded(
     host.settings.haBaseURL.trim() !== "" &&
     host.settings.haToken.trim() !== ""
   ) {
-    const baseURL = resolveActiveHaBaseURL(
-      host.settings.haBaseURL,
-      host.settings.haRemoteURL,
-      host.activeHaBaseURL,
-    );
+    const baseURL = host.settings.haBaseURL;
     const token = host.settings.haToken;
     void store
       .fetchAndMerge(dev.id, window, async () => {

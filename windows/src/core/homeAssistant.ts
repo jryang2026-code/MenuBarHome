@@ -1,12 +1,8 @@
 import {
   HaBlockedRequestError,
   acquireHaTransportLease,
-  getHaScopeLifecyclePhase,
   haConnectionScope,
   invokeHaWithLease,
-  isHaBlockedRequestError,
-  normalizeHomeAssistantScopeUrl,
-  syncHaNativeConnection,
 } from "./haTransportGate.js";
 import {
   auxiliaryEntitiesForCover,
@@ -2347,106 +2343,7 @@ export class HAHomeSnapshot {
   }
 }
 
-export type HomeAssistantEndpointKind = "primary" | "remote";
-
-export interface HomeAssistantEndpointCandidate {
-  readonly kind: HomeAssistantEndpointKind;
-  readonly url: string;
-}
-
-export interface HomeAssistantClientOptions {
-  readonly remoteBaseURL?: string | null;
-  /** Fast failover timeout for the primary (local) URL when a remote fallback is configured. */
-  readonly primaryTimeoutMs?: number;
-  readonly onActiveEndpointChange?: (url: string, kind: HomeAssistantEndpointKind) => void;
-}
-
-const DEFAULT_PRIMARY_FAILOVER_TIMEOUT_MS = 4_000;
-
-function normalizeCandidateURL(raw?: string | null): string {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return "";
-  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`;
-  return withScheme.replace(/\/api\/websocket\/?$/i, "").replace(/\/+$/, "");
-}
-
-/**
- * Returns the ordered list of HA endpoint candidates: always primary (local) first,
- * followed by the optional remote fallback when non-empty and distinct from primary.
- */
-export function resolveHaEndpointCandidates(
-  primaryURL: string,
-  remoteURL?: string | null,
-): readonly HomeAssistantEndpointCandidate[] {
-  const primary = normalizeCandidateURL(primaryURL);
-  if (!primary) return [];
-  const candidates: HomeAssistantEndpointCandidate[] = [{ kind: "primary", url: primary }];
-  const remote = normalizeCandidateURL(remoteURL);
-  if (remote) {
-    const primaryScope = normalizeHomeAssistantScopeUrl(primary) ?? primary.toLowerCase();
-    const remoteScope = normalizeHomeAssistantScopeUrl(remote) ?? remote.toLowerCase();
-    if (remoteScope !== primaryScope) {
-      candidates.push({ kind: "remote", url: remote });
-    }
-  }
-  return candidates;
-}
-
-/**
- * True when an error on the primary (local) endpoint indicates reachability/network failure
- * and should automatically fail over to the configured remote URL.
- * Auth rejections, disabled scopes, and unapproved plaintext-HTTP errors never fail over.
- */
-export function shouldFailoverHaError(error: unknown): boolean {
-  if (isHaBlockedRequestError(error)) return false;
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string"
-          ? String((error as { message: string }).message)
-          : "";
-  const lower = message.toLowerCase();
-  if (
-    lower.includes("authentication rejected") ||
-    lower.includes("unauthorized") ||
-    lower.includes("invalid access token") ||
-    lower.includes("401") ||
-    lower.includes("403") ||
-    lower.includes("not been approved") ||
-    message.includes("未授权的网络来源")
-  ) {
-    return false;
-  }
-  return true;
-}
-
-async function runWithOptionalTimeout<T>(work: () => Promise<T>, timeoutMs: number | null): Promise<T> {
-  if (timeoutMs === null || timeoutMs <= 0) return work();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      work(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error("Home Assistant primary endpoint timed out"));
-        }, timeoutMs);
-        (timer as unknown as { unref?: () => void }).unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
-}
-
 export class HomeAssistantClient {
-  public readonly remoteBaseURL: string;
-  private activeBaseURL: string;
-  private activeEndpointKind: HomeAssistantEndpointKind = "primary";
-  private readonly primaryTimeoutMs: number;
-  private readonly onActiveEndpointChange?: (url: string, kind: HomeAssistantEndpointKind) => void;
-
   constructor(
     public readonly baseURL: string,
     private readonly token: string,
@@ -2455,158 +2352,47 @@ export class HomeAssistantClient {
         throw new Error("Home Assistant requires the Windows app");
       return window.__TAURI_INTERNALS__.invoke(command, args);
     },
-    options?: HomeAssistantClientOptions,
-  ) {
-    this.activeBaseURL = baseURL;
-    const candidates = resolveHaEndpointCandidates(baseURL, options?.remoteBaseURL);
-    this.remoteBaseURL = candidates.find((c) => c.kind === "remote")?.url ?? "";
-    this.primaryTimeoutMs = options?.primaryTimeoutMs ?? DEFAULT_PRIMARY_FAILOVER_TIMEOUT_MS;
-    this.onActiveEndpointChange = options?.onActiveEndpointChange;
-  }
-
-  public get currentBaseURL(): string {
-    return this.activeBaseURL;
-  }
-
-  public get currentEndpointKind(): HomeAssistantEndpointKind {
-    return this.activeEndpointKind;
-  }
-
-  private assertPrimaryEnabled(): void {
-    const primaryScope = haConnectionScope(this.baseURL);
-    if (primaryScope && getHaScopeLifecyclePhase(this.baseURL) !== "enabled") {
-      throw new HaBlockedRequestError(primaryScope);
-    }
-  }
-
-  private async invokeWithFailover<T>(
-    runForCandidate: (candidate: HomeAssistantEndpointCandidate) => Promise<T>,
-  ): Promise<T> {
-    this.assertPrimaryEnabled();
-    const candidates = resolveHaEndpointCandidates(this.baseURL, this.remoteBaseURL);
-    if (candidates.length === 0) {
-      return runForCandidate({ kind: "primary", url: this.baseURL });
-    }
-    const hasRemoteFallback = candidates.length > 1;
-    let lastError: unknown;
-    for (let i = 0; i < candidates.length; i += 1) {
-      const candidate = candidates[i]!;
-      const isPrimaryWithFallback = candidate.kind === "primary" && hasRemoteFallback;
-      if (i > 0) {
-        this.assertPrimaryEnabled();
-        syncHaNativeConnection(candidate.url, this.token);
-      }
-      try {
-        const result = await runWithOptionalTimeout(
-          () => runForCandidate(candidate),
-          isPrimaryWithFallback ? this.primaryTimeoutMs : null,
-        );
-        this.activeBaseURL = candidate.url;
-        this.activeEndpointKind = candidate.kind;
-        this.onActiveEndpointChange?.(candidate.url, candidate.kind);
-        return result;
-      } catch (error) {
-        lastError = error;
-        if (i + 1 < candidates.length && shouldFailoverHaError(error)) {
-          continue;
-        }
-        throw error;
-      }
-    }
-    throw lastError;
-  }
-
+  ) {}
   async snapshot(
     userInitiated = false,
     onRawSnapshot?: (raw: unknown, generation: number) => void,
   ): Promise<SynthesizedHome> {
-    if (!this.remoteBaseURL) {
-      const lease = acquireHaTransportLease(this.baseURL, { token: this.token });
-      if (!lease) {
-        throw new HaBlockedRequestError(haConnectionScope(this.baseURL) ?? "ha:");
-      }
-      try {
-        const raw = await invokeHaWithLease<unknown>(lease, this.invoke, "ha_snapshot", {
-          baseUrl: this.baseURL,
-          token: this.token,
-          ...(userInitiated ? { userInitiated } : {}),
-        });
-        if (!lease.isCurrent()) {
-          throw new HaBlockedRequestError(lease.scope ?? "ha:");
-        }
-        this.activeBaseURL = this.baseURL;
-        this.activeEndpointKind = "primary";
-        this.onActiveEndpointChange?.(this.baseURL, "primary");
-        onRawSnapshot?.(raw, lease.generation);
-        return HomeAssistantSynthesizer.synthesize(raw);
-      } finally {
-        lease.release();
-      }
+    const lease = acquireHaTransportLease(this.baseURL, { token: this.token });
+    if (!lease) {
+      throw new HaBlockedRequestError(haConnectionScope(this.baseURL) ?? "ha:");
     }
-    return this.invokeWithFailover(async (candidate) => {
-      const lease = acquireHaTransportLease(candidate.url, { token: this.token });
-      if (!lease) {
-        throw new HaBlockedRequestError(haConnectionScope(candidate.url) ?? "ha:");
+    try {
+      const raw = await invokeHaWithLease<unknown>(lease, this.invoke, "ha_snapshot", {
+        baseUrl: this.baseURL,
+        token: this.token,
+        ...(userInitiated ? { userInitiated } : {}),
+      });
+      if (!lease.isCurrent()) {
+        throw new HaBlockedRequestError(lease.scope ?? "ha:");
       }
-      try {
-        const raw = await invokeHaWithLease<unknown>(lease, this.invoke, "ha_snapshot", {
-          baseUrl: candidate.url,
-          token: this.token,
-          ...(userInitiated ? { userInitiated } : {}),
-        });
-        if (!lease.isCurrent()) {
-          throw new HaBlockedRequestError(lease.scope ?? "ha:");
-        }
-        onRawSnapshot?.(raw, lease.generation);
-        return HomeAssistantSynthesizer.synthesize(raw);
-      } finally {
-        lease.release();
-      }
-    });
+      onRawSnapshot?.(raw, lease.generation);
+      return HomeAssistantSynthesizer.synthesize(raw);
+    } finally {
+      lease.release();
+    }
   }
-
   async execute(command: DeviceCommand, userInitiated = false): Promise<void> {
-    if (!this.remoteBaseURL) {
-      const lease = acquireHaTransportLease(this.baseURL, { token: this.token });
-      if (!lease) {
-        throw new HaBlockedRequestError(haConnectionScope(this.baseURL) ?? "ha:");
-      }
-      try {
-        await invokeHaWithLease(lease, this.invoke, "ha_execute", {
-          baseUrl: this.baseURL,
-          token: this.token,
-          command: haServiceCall(command),
-          ...(userInitiated ? { userInitiated } : {}),
-        });
-        if (!lease.isCurrent()) {
-          throw new HaBlockedRequestError(lease.scope ?? "ha:");
-        }
-        this.activeBaseURL = this.baseURL;
-        this.activeEndpointKind = "primary";
-        this.onActiveEndpointChange?.(this.baseURL, "primary");
-      } finally {
-        lease.release();
-      }
-      return;
+    const lease = acquireHaTransportLease(this.baseURL, { token: this.token });
+    if (!lease) {
+      throw new HaBlockedRequestError(haConnectionScope(this.baseURL) ?? "ha:");
     }
-    return this.invokeWithFailover(async (candidate) => {
-      const lease = acquireHaTransportLease(candidate.url, { token: this.token });
-      if (!lease) {
-        throw new HaBlockedRequestError(haConnectionScope(candidate.url) ?? "ha:");
+    try {
+      await invokeHaWithLease(lease, this.invoke, "ha_execute", {
+        baseUrl: this.baseURL,
+        token: this.token,
+        command: haServiceCall(command),
+        ...(userInitiated ? { userInitiated } : {}),
+      });
+      if (!lease.isCurrent()) {
+        throw new HaBlockedRequestError(lease.scope ?? "ha:");
       }
-      try {
-        await invokeHaWithLease(lease, this.invoke, "ha_execute", {
-          baseUrl: candidate.url,
-          token: this.token,
-          command: haServiceCall(command),
-          ...(userInitiated ? { userInitiated } : {}),
-        });
-        if (!lease.isCurrent()) {
-          throw new HaBlockedRequestError(lease.scope ?? "ha:");
-        }
-      } finally {
-        lease.release();
-      }
-    });
+    } finally {
+      lease.release();
+    }
   }
 }

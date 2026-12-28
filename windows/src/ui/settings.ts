@@ -286,7 +286,6 @@ export function loadSettings(): LoadedSettings {
         miCloudRegion: normalizeMiCloudRegion(parsed.miCloudRegion ?? miSession?.region),
         autoCheckUpdates: parsed.autoCheckUpdates ?? true,
         haBaseURL: parsed.haBaseURL ?? "",
-        haRemoteURL: typeof parsed.haRemoteURL === "string" ? parsed.haRemoteURL : "",
         haToken: rawHaToken,
         allOffOverrides:
           parsed.allOffOverrides && typeof parsed.allOffOverrides === "object"
@@ -396,7 +395,6 @@ function buildDefaultSettings(): PersistedSettings {
     miCloudRegion: "cn",
     autoCheckUpdates: true,
     haBaseURL: "",
-    haRemoteURL: "",
     haToken: "",
     allOffOverrides: {},
     habitLearningEnabled: true,

@@ -266,7 +266,6 @@ export function getSettingsTabSpec(tab: SettingsTab): SettingsTabSpec {
 const DRAFT_VALUE_IDS: readonly string[] = [
   "settings-custom-home-title",
   "settings-ha-url",
-  "settings-ha-remote-url",
   "settings-ha-token",
 ];
 
@@ -337,13 +336,6 @@ export function restoreSettingsDraft(
     const fillBtn = root.querySelector<HTMLButtonElement>("#btn-fill-default-ha");
     if (fillBtn) {
       fillBtn.disabled = haUrlEl.value.trim().length > 0;
-    }
-  }
-  const haRemoteUrlEl = root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
-  if (haRemoteUrlEl) {
-    const remoteWarnEl = root.querySelector<HTMLElement>("[data-ha-remote-plaintext-warning]");
-    if (remoteWarnEl) {
-      remoteWarnEl.hidden = !isPlainHttpRemoteEndpoint(haRemoteUrlEl.value);
     }
   }
 }
@@ -637,8 +629,6 @@ function renderGeneralPanel(ctx: SettingsViewContext): string {
 
 function renderHomeAssistantCredentialsBlock(ctx: SettingsViewContext): string {
   const warnPlainHttp = isPlainHttpRemoteEndpoint(ctx.settings.haBaseURL);
-  const remoteUrl = ctx.settings.haRemoteURL ?? "";
-  const warnRemotePlainHttp = isPlainHttpRemoteEndpoint(remoteUrl);
   const hasHaUrl = ctx.settings.haBaseURL.trim().length > 0;
   return `
     <div class="cc-field">
@@ -663,35 +653,6 @@ function renderHomeAssistantCredentialsBlock(ctx: SettingsViewContext): string {
           class="cc-field-hint"
           data-ha-plaintext-warning
           ${warnPlainHttp ? "" : "hidden"}
-          style="margin: 4px 0 0; font-size: 12px; color: #e67e22;"
-        >${ctx.escapeHtml(
-          tr3(
-            "当前为明文 HTTP，建议改用 HTTPS",
-            "目前為明文 HTTP，建議改用 HTTPS",
-            "This is plain HTTP; switch to HTTPS",
-          ),
-        )}</p>
-      </div>
-      <div data-settings-anchor="haRemoteAddress" style="margin-top: 6px;">
-        <label for="settings-ha-remote-url">${ctx.escapeHtml(
-          tr3(
-            "远程 / 备用地址（可选）",
-            "遠端 / 備用位址（選填）",
-            "Remote / Fallback URL (Optional)",
-          ),
-        )}</label>
-        <input id="settings-ha-remote-url" class="cc-input" type="url" value="${ctx.escapeHtml(remoteUrl)}" placeholder="https://home.example.com" />
-        <p class="cc-field-hint" style="margin: 4px 0 0;">${ctx.escapeHtml(
-          tr3(
-            "本地地址不可达时自动切换至该地址，共用下方访问密钥",
-            "本地位址無法連線時自動切換至此位址，共用下方存取金鑰",
-            "Automatically used when the primary URL is unreachable; shares the same Access Token",
-          ),
-        )}</p>
-        <p
-          class="cc-field-hint"
-          data-ha-remote-plaintext-warning
-          ${warnRemotePlainHttp ? "" : "hidden"}
           style="margin: 4px 0 0; font-size: 12px; color: #e67e22;"
         >${ctx.escapeHtml(
           tr3(

@@ -17,7 +17,6 @@ import {
   type DualSourceInspectableHost,
 } from "./cloudRefresh.js";
 import { writeSettingsForStorage } from "./settings.js";
-import { resolveActiveHaBaseURL } from "./haEndpoint.js";
 import { hasPendingUrlConfirmation, rejectIfControlBlockedWhileLocked } from "./speechGuard.js";
 import { invokeTauriVoid } from "./transport.js";
 import { tr3 } from "../core/i18n.js";
@@ -140,7 +139,6 @@ export interface CameraLiveHost extends DualSourceInspectableHost {
   escapeHtml(value: string): string;
   saveSettings(): void;
   shouldKeepPopoverPinned(): boolean;
-  readonly activeHaBaseURL?: string;
   readonly pipeline?: {
     readonly cameraStandby: {
       resumeFromStandby(root: HTMLElement): void;
@@ -339,11 +337,7 @@ export class CameraLiveController {
     if (!rawPath) return null;
     const streamPath = rawPath.replace(/^\/api\/camera_proxy\//i, "/api/camera_proxy_stream/");
     if (/^https?:\/\//i.test(streamPath)) return streamPath;
-    const rawBase = resolveActiveHaBaseURL(
-      this.host.settings.haBaseURL,
-      this.host.settings.haRemoteURL,
-      this.host.activeHaBaseURL,
-    ).replace(/\/+$/, "");
+    const rawBase = this.host.settings.haBaseURL.trim().replace(/\/+$/, "");
     const base = /^\/api(?:\/|$)/i.test(streamPath) ? rawBase.replace(/\/api$/i, "") : rawBase;
     if (!base) return null;
     return `${base}${streamPath.startsWith("/") ? "" : "/"}${streamPath}`;
@@ -363,7 +357,7 @@ export class CameraLiveController {
     const proxyPath = this.resolveHaCameraProxyPath(dev);
     if (!proxyPath) return false;
     if (window.__TAURI_INTERNALS__?.invoke) {
-      if (!parseHaBase(resolveActiveHaBaseURL(this.host.settings.haBaseURL, this.host.settings.haRemoteURL, this.host.activeHaBaseURL))) return false;
+      if (!parseHaBase(this.host.settings.haBaseURL)) return false;
       void this.startHaCameraProxy(dev.id, proxyPath);
       return true;
     }
@@ -378,11 +372,7 @@ export class CameraLiveController {
     this.liveCameraLoading = false;
     const customUrl = (this.cameraStreamURLs[dev.id] ?? streamUrlOverride ?? "").trim();
     if (customUrl) {
-      const haBaseURL = resolveActiveHaBaseURL(
-        this.host.settings.haBaseURL,
-        this.host.settings.haRemoteURL,
-        this.host.activeHaBaseURL,
-      );
+      const haBaseURL = this.host.settings.haBaseURL;
       const verdict = evaluateCustomCameraStreamUrl(customUrl, { haBaseURL, haEnabled: isHostHaEnabled(this.host) });
       if (verdict.playable) {
         if (verdict.route === "haProxy" && window.__TAURI_INTERNALS__?.invoke) {
@@ -424,11 +414,7 @@ export class CameraLiveController {
       this.proxyActive = true;
       this.activeProxyGeneration = generation;
       const session = await invoke<HaCameraProxySession>("start_ha_camera_proxy", {
-        baseUrl: resolveActiveHaBaseURL(
-          this.host.settings.haBaseURL,
-          this.host.settings.haRemoteURL,
-          this.host.activeHaBaseURL,
-        ),
+        baseUrl: this.host.settings.haBaseURL,
         path: pathOrUrl,
         token: this.host.settings.haToken || null,
         generation,

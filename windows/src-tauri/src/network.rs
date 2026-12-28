@@ -627,21 +627,12 @@ fn origin_is_local_network(origin: &str) -> bool {
         .is_some_and(|host| is_local_network_host(&host))
 }
 
-/// Configured Home Assistant origin(s) paired with whether their dialog needs a plaintext warning.
+/// Configured Home Assistant origin paired with whether its dialog needs a plaintext warning.
 pub(crate) fn requested_service_origins(ha_url: &str) -> Result<ServiceOrigins, String> {
-    requested_service_origins_with_remote(ha_url, None)
-}
-
-pub(crate) fn requested_service_origins_with_remote(
-    ha_url: &str,
-    ha_remote_url: Option<&str>,
-) -> Result<ServiceOrigins, String> {
     let mut requested = ServiceOrigins::default();
-    for raw in std::iter::once(ha_url).chain(ha_remote_url.into_iter()) {
-        if let Some(origin) = service_origin(raw)? {
-            let plaintext_warning = origin.starts_with("http://") && !origin_is_local_network(&origin);
-            requested.origins.insert(origin, plaintext_warning);
-        }
+    if let Some(origin) = service_origin(ha_url)? {
+        let plaintext_warning = origin.starts_with("http://") && !origin_is_local_network(&origin);
+        requested.origins.insert(origin, plaintext_warning);
     }
     Ok(requested)
 }
@@ -730,16 +721,8 @@ pub(crate) fn authorize_service_endpoints(
     ha_url: &str,
     confirm: impl FnMut(&str, bool) -> bool,
 ) -> Result<(), String> {
-    authorize_service_endpoints_with_remote(ha_url, None, confirm)
-}
-
-pub(crate) fn authorize_service_endpoints_with_remote(
-    ha_url: &str,
-    ha_remote_url: Option<&str>,
-    confirm: impl FnMut(&str, bool) -> bool,
-) -> Result<(), String> {
     let current = allowed_origins_snapshot()?;
-    let requested = requested_service_origins_with_remote(ha_url, ha_remote_url)?;
+    let requested = requested_service_origins(ha_url)?;
     let next = confirm_novel_origins(&current, &requested, confirm)?;
     store_authorized(&next)
 }
@@ -827,10 +810,7 @@ pub(crate) fn remember_verified_onboarding_origin(origin: String, proof: String)
 
 #[tauri::command]
 pub(crate) fn set_service_endpoints<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>,
-    ha_url: String,
-    ha_remote_url: Option<String>,
-    onboarding_proof: Option<String>,
+    window: tauri::WebviewWindow<R>, ha_url: String, onboarding_proof: Option<String>,
 ) -> Result<(), String> {
     let verified = onboarding_proof.and_then(|proof| {
         let mut pending = VERIFIED_ONBOARDING_ORIGIN.lock().ok()?;
@@ -839,7 +819,7 @@ pub(crate) fn set_service_endpoints<R: tauri::Runtime>(
         }
         pending.take().filter(|(_, _, time)| time.elapsed() < Duration::from_secs(15))
     });
-    authorize_service_endpoints_with_remote(&ha_url, ha_remote_url.as_deref(), |origin, warning| {
+    authorize_service_endpoints(&ha_url, |origin, warning| {
         verified.as_ref().is_some_and(|(approved, _, _)| approved == origin)
             || confirm_origin_for_window(&window, origin, warning)
     })

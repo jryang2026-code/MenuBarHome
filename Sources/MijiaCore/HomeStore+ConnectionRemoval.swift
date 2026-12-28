@@ -343,6 +343,7 @@ extension HomeStore {
             HAPlaintextConsent.revoke(removedURL, defaults: userDefaults)
             if !remoteServerURLString.isEmpty {
                 HAPlaintextConsent.revoke(remoteServerURLString, defaults: userDefaults)
+                remoteServerURLString = ""
             }
             activeHAEndpointKind = .primary
             activeHAServerURLString = HAWebSocketProvider.normalizeBaseURL(serverURLString)
