@@ -1004,6 +1004,7 @@ enum HAConnectionSaveGuard {
     @discardableResult
     static func save(
         serverURL: String,
+        remoteServerURL: String? = nil,
         tokenDraft: inout String,
         initialLookupWasUnavailable: inout Bool,
         in store: HomeStore
@@ -1025,7 +1026,7 @@ enum HAConnectionSaveGuard {
             if tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !resolvedToken.isEmpty {
                 tokenDraft = resolvedToken
             }
-            return store.updateConnection(serverURL: serverURL, token: resolvedToken)
+            return store.updateConnection(serverURL: serverURL, remoteServerURL: remoteServerURL, token: resolvedToken)
         case .blockedKeychainUnavailable:
             store.showToast(
                 L10n.tr(
@@ -1143,6 +1144,7 @@ private struct ConnectionSettingsTab: View {
     let store: HomeStore
     @Binding var advancedConnections: ConnectionSettingsDisclosure.State
     @State private var urlDraft: String = ""
+    @State private var remoteURLDraft: String = ""
     @State private var tokenDraft: String = ""
     @State private var tokenLookupWasUnavailable = false
     /// #143: Home Assistant is the second path, so its form stays folded until it is needed.
@@ -1156,9 +1158,12 @@ private struct ConnectionSettingsTab: View {
     @Environment(\.effectiveReduceMotion) private var reduceMotion
     /// The address and token as loaded or last saved; edits that differ are unsaved (#148).
     @State private var haBaselineURL = ""
+    @State private var haBaselineRemoteURL = ""
     @State private var haBaselineToken = ""
 
-    private var haIsDirty: Bool { urlDraft != haBaselineURL || tokenDraft != haBaselineToken }
+    private var haIsDirty: Bool {
+        urlDraft != haBaselineURL || remoteURLDraft != haBaselineRemoteURL || tokenDraft != haBaselineToken
+    }
 
     private func registerUnsavedForm() {
         unsaved?.register("home-assistant", .init(
@@ -1167,6 +1172,7 @@ private struct ConnectionSettingsTab: View {
             save: { saveHomeAssistant() },
             discard: {
                 urlDraft = haBaselineURL
+                remoteURLDraft = haBaselineRemoteURL
                 tokenDraft = haBaselineToken
             }
         ))
@@ -1176,8 +1182,11 @@ private struct ConnectionSettingsTab: View {
     /// refused Keychain write leaves the edits flagged as unsaved.
     @discardableResult
     private func saveHomeAssistant() -> Bool {
+        let effectivePrimary = HAConnectionSaveGuard.effectiveURL(urlDraft)
+        let normalizedRemote = HAWebSocketProvider.effectiveRemoteBaseURL(primary: effectivePrimary, remote: remoteURLDraft)
         guard HAConnectionSaveGuard.save(
-            serverURL: HAConnectionSaveGuard.effectiveURL(urlDraft),
+            serverURL: effectivePrimary,
+            remoteServerURL: normalizedRemote,
             tokenDraft: &tokenDraft,
             initialLookupWasUnavailable: &tokenLookupWasUnavailable,
             in: store
@@ -1185,11 +1194,15 @@ private struct ConnectionSettingsTab: View {
             return false
         }
         let urlSaved = HAWebSocketProvider.normalizeBaseURL(store.serverURLString)
-            == HAWebSocketProvider.normalizeBaseURL(HAConnectionSaveGuard.effectiveURL(urlDraft))
+            == HAWebSocketProvider.normalizeBaseURL(effectivePrimary)
+        let remoteSaved = HAWebSocketProvider.normalizeOptionalBaseURL(store.remoteServerURLString)
+            == normalizedRemote
         let tokenSaved = store.loadHAToken().trimmingCharacters(in: .whitespacesAndNewlines)
             == tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard urlSaved, tokenSaved else { return false }
+        guard urlSaved, remoteSaved, tokenSaved else { return false }
+        remoteURLDraft = normalizedRemote
         haBaselineURL = urlDraft
+        haBaselineRemoteURL = remoteURLDraft
         haBaselineToken = tokenDraft
         return true
     }
@@ -1323,10 +1336,12 @@ private struct ConnectionSettingsTab: View {
                 isDualSourceActive: store.hasMiSource && store.hasHASource
             )
             urlDraft = HAConnectionSaveGuard.initialURLDraft(storedURL: store.serverURLString, hasHASource: store.hasHASource)
+            remoteURLDraft = store.remoteServerURLString
             let initialHAToken = HAConnectionSaveGuard.loadInitialToken(from: store)
             tokenDraft = initialHAToken.token
             tokenLookupWasUnavailable = initialHAToken.lookupWasUnavailable
             haBaselineURL = urlDraft
+            haBaselineRemoteURL = remoteURLDraft
             haBaselineToken = tokenDraft
             registerUnsavedForm()
         }
@@ -1602,7 +1617,11 @@ private struct ConnectionSettingsTab: View {
                      ? L10n.tr("Home Assistant 连接停止中…", "Turning off Home Assistant connection…")
                      : (!isEnabled
                         ? L10n.tr("Home Assistant 连接已停用", "Home Assistant connection turned off")
-                        : L10n.tr("已配置 Home Assistant 连接", "Home Assistant connection configured")))
+                        : (store.hasConfiguredRemoteHAURL && disconnectReason == nil
+                           ? (store.activeHAEndpointKind == .remote
+                              ? L10n.tr("已配置 Home Assistant 连接 · 当前使用远程地址", "Home Assistant configured · Using Remote URL")
+                              : L10n.tr("已配置 Home Assistant 连接 · 当前使用本地地址", "Home Assistant configured · Using Local URL"))
+                           : L10n.tr("已配置 Home Assistant 连接", "Home Assistant connection configured"))))
                     .font(.system(size: DesignTokens.TypeSize.caption, weight: .medium))
                 Spacer()
                 Button(isDisabling
@@ -1663,6 +1682,30 @@ private struct ConnectionSettingsTab: View {
                     .controlSize(.regular)
                     .font(.system(size: DesignTokens.TypeSize.body, design: .monospaced))
                 if HAConnectionSaveGuard.showsPlaintextWarning(forDraft: urlDraft) {
+                    Label(L10n.tr("当前为明文 HTTP，建议改用 HTTPS", "This is plain HTTP; use HTTPS instead"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: DesignTokens.TypeSize.caption))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L10n.tr("远程 / 备用地址（可选）", "Remote / Fallback URL (Optional)"))
+                    .font(.system(size: DesignTokens.TypeSize.caption))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                TextField("https://home.example.com", text: $remoteURLDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.regular)
+                    .font(.system(size: DesignTokens.TypeSize.body, design: .monospaced))
+                Text(L10n.tr(
+                    "离开家中局域网时自动切换，回到家后优先恢复本地连接",
+                    "Automatically used when away from your home LAN; retries local URL first on reconnect"
+                ))
+                .font(.system(size: DesignTokens.TypeSize.caption))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                if !remoteURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   HAConnectionSaveGuard.showsPlaintextWarning(forDraft: remoteURLDraft) {
                     Label(L10n.tr("当前为明文 HTTP，建议改用 HTTPS", "This is plain HTTP; use HTTPS instead"), systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: DesignTokens.TypeSize.caption))
                         .foregroundStyle(.orange)

@@ -20,6 +20,42 @@ export function normalizeHaEndpoint(raw: string): string {
 }
 
 /**
+ * Normalizes an optional Home Assistant URL field (such as the remote/fallback URL).
+ * Blank input stays empty instead of becoming `"http://"`.
+ */
+export function normalizeOptionalHaEndpoint(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  return trimmed === "" ? "" : normalizeHaEndpoint(trimmed);
+}
+
+/**
+ * Returns the active resolved Home Assistant base URL when it still matches the currently
+ * configured primary or remote URL; otherwise falls back to the configured primary URL
+ * (or `""` when the primary URL has been cleared).
+ */
+export function resolveActiveHaBaseURL(
+  primaryBaseURL: string | null | undefined,
+  remoteBaseURL?: string | null,
+  activeBaseURL?: string | null,
+): string {
+  const primaryTrimmed = (primaryBaseURL ?? "").trim();
+  if (!primaryTrimmed) return "";
+  const activeTrimmed = (activeBaseURL ?? "").trim();
+  if (!activeTrimmed) return primaryTrimmed;
+  const normalizedActive = normalizeOptionalHaEndpoint(activeTrimmed).toLowerCase();
+  const normalizedPrimary = normalizeOptionalHaEndpoint(primaryTrimmed).toLowerCase();
+  const normalizedRemote = normalizeOptionalHaEndpoint(remoteBaseURL).toLowerCase();
+  if (
+    normalizedActive !== "" &&
+    (normalizedActive === normalizedPrimary ||
+      (normalizedRemote !== "" && normalizedActive === normalizedRemote))
+  ) {
+    return activeTrimmed;
+  }
+  return primaryTrimmed;
+}
+
+/**
  * True when a typed address would send the long-lived token in cleartext beyond the local network.
  *
  * Delegates the host judgement (IPv4 private ranges, IPv6 ULA/link-local, `.local`/`.lan` names,

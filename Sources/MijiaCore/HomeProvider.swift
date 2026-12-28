@@ -25,6 +25,12 @@ public enum ConnectionStatus: Equatable, Sendable {
     }
 }
 
+/// Which configured Home Assistant URL is currently active for transport.
+public enum HAActiveEndpointKind: String, Equatable, Sendable {
+    case primary
+    case remote
+}
+
 /// Retry delays used while Home Assistant is away. The final segment is deliberately long so a
 /// laptop that is off-site does not spend its battery reconnecting every few seconds.
 struct HAReconnectBackoff: Sendable {
@@ -265,6 +271,9 @@ public actor HAWebSocketProvider: HomeProvider {
 
     private let logger = Logger(subsystem: "com.jryang1997.MenuBarMijia", category: "HAWebSocket")
     private var baseURLString: String
+    private var remoteBaseURLString: String
+    private var activeBaseURLString: String
+    private var activeEndpointKind: HAActiveEndpointKind = .primary
     private var token: String
     private var session: URLSession?
     private var isShutDown = false
@@ -323,6 +332,8 @@ public actor HAWebSocketProvider: HomeProvider {
     private let allowsToken: @Sendable (String) -> Bool
     /// Told when the address needs plaintext consent; nothing carrying the token is sent until then.
     private let onPlaintextConsentNeeded: (@Sendable (String) -> Void)?
+    /// Told whenever the provider switches which configured URL (primary or remote) is active.
+    private let onActiveEndpointChanged: (@Sendable (String, HAActiveEndpointKind) -> Void)?
     private let isNetworkSatisfied: @Sendable () async -> Bool
     private var isLocalNetworkDenied = false
     private var pendingPingID: Int?
@@ -336,7 +347,9 @@ public actor HAWebSocketProvider: HomeProvider {
 
     /// Test seams for retry, backoff, and the camera-stream timeout. Tests gate these instead of sleeping.
     private var connectOverride: (@Sendable () async throws -> ConnectTestOutcome)?
+    private var connectAttemptOverride: (@Sendable (String, HAActiveEndpointKind) async throws -> ConnectTestOutcome)?
     private var webSocketFactoryOverride: (@Sendable (URL) -> any HAWebSocketConnection)?
+    private var primaryFailoverHandshakeTimeout: Duration = .seconds(4)
     private var reconnectSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     private var transportSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     private var streamRequestTimeout: @Sendable () async -> Void = {
@@ -349,6 +362,7 @@ public actor HAWebSocketProvider: HomeProvider {
 
     func setTestSeams(
         connectOverride: (@Sendable () async throws -> ConnectTestOutcome)?,
+        connectAttemptOverride: (@Sendable (String, HAActiveEndpointKind) async throws -> ConnectTestOutcome)? = nil,
         reconnectSleep: (@Sendable (Duration) async throws -> Void)? = nil,
         webSocketFactory: (@Sendable (URL) -> any HAWebSocketConnection)? = nil,
         streamRequestTimeout: (@Sendable () async -> Void)? = nil,
@@ -357,6 +371,7 @@ public actor HAWebSocketProvider: HomeProvider {
         restRequestOverride: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil
     ) {
         self.connectOverride = connectOverride
+        self.connectAttemptOverride = connectAttemptOverride
         if let reconnectSleep {
             self.reconnectSleep = reconnectSleep
         }
@@ -373,19 +388,25 @@ public actor HAWebSocketProvider: HomeProvider {
 
     public init(
         baseURLString: String,
+        remoteBaseURLString: String = "",
         token: String,
         onAddressSuggestion: (@Sendable (HADiscoveredInstance) -> Void)? = nil,
         rediscover: @escaping @Sendable (String) async -> [HADiscoveredInstance] = { await HADiscovery.discoverOnLAN(currentURLHint: $0) },
         allowsToken: @escaping @Sendable (String) -> Bool = { HAPlaintextConsent.allowsToken(to: $0, defaults: .standard) },
         onPlaintextConsentNeeded: (@Sendable (String) -> Void)? = nil,
+        onActiveEndpointChanged: (@Sendable (String, HAActiveEndpointKind) -> Void)? = nil,
         isNetworkSatisfied: @escaping @Sendable () async -> Bool = { false }
     ) {
-        self.baseURLString = Self.normalizeBaseURL(baseURLString)
+        let normalizedPrimary = Self.normalizeBaseURL(baseURLString)
+        self.baseURLString = normalizedPrimary
+        self.remoteBaseURLString = Self.effectiveRemoteBaseURL(primary: normalizedPrimary, remote: remoteBaseURLString)
+        self.activeBaseURLString = normalizedPrimary
         self.token = token
         self.onAddressSuggestion = onAddressSuggestion
         self.rediscover = rediscover
         self.allowsToken = allowsToken
         self.onPlaintextConsentNeeded = onPlaintextConsentNeeded
+        self.onActiveEndpointChanged = onActiveEndpointChanged
         self.isNetworkSatisfied = isNetworkSatisfied
     }
 
@@ -436,15 +457,26 @@ public actor HAWebSocketProvider: HomeProvider {
         }
     }
 
-    /// The address the provider is using; it only changes through `updateCredentials`.
-    public var currentBaseURLString: String { baseURLString }
+    /// The currently active resolved address (primary or remote fallback).
+    public var currentBaseURLString: String { activeBaseURLString }
+
+    /// Which configured endpoint (primary or remote) is currently active.
+    public var currentEndpointKind: HAActiveEndpointKind { activeEndpointKind }
+
+    private func setActiveEndpoint(url: String, kind: HAActiveEndpointKind) {
+        guard activeBaseURLString != url || activeEndpointKind != kind else { return }
+        activeBaseURLString = url
+        activeEndpointKind = kind
+        onActiveEndpointChanged?(url, kind)
+    }
 
     var latestSnapshot: SynthesizedHome? {
         isShutDown ? nil : lastEmittedHome
     }
 
-    public func updateCredentials(baseURLString: String, token: String) {
+    public func updateCredentials(baseURLString: String, remoteBaseURLString: String = "", token: String) {
         let normalizedURL = Self.normalizeBaseURL(baseURLString)
+        let normalizedRemote = Self.effectiveRemoteBaseURL(primary: normalizedURL, remote: remoteBaseURLString)
         lastEmittedHome = nil
         if self.baseURLString == normalizedURL {
             snapshot.resetForReconnect()
@@ -452,7 +484,9 @@ public actor HAWebSocketProvider: HomeProvider {
             snapshot = HAHomeSnapshot()
         }
         self.baseURLString = normalizedURL
+        self.remoteBaseURLString = normalizedRemote
         self.token = token
+        setActiveEndpoint(url: normalizedURL, kind: .primary)
         updateLocalNetworkDenied(false)
         guard !isShutDown else { return }
         restartLoop()
@@ -640,6 +674,12 @@ public actor HAWebSocketProvider: HomeProvider {
 
     public func refreshNow() async {
         guard !isShutDown, !pollingContext.haTransportSuspended else { return }
+        // When currently on the remote fallback URL, manual refresh re-probes the primary
+        // local LAN URL first so laptop users return to fast LAN access when back home.
+        if activeEndpointKind == .remote, !remoteBaseURLString.isEmpty {
+            restartLoop()
+            return
+        }
         if let ws = activeWebSocket {
             let id = allocateWebSocketMessageId()
             pendingRefreshStateIds[id] = .now
@@ -681,6 +721,14 @@ public actor HAWebSocketProvider: HomeProvider {
         }
     }
 
+    private func endpointCandidates() -> [(kind: HAActiveEndpointKind, url: String)] {
+        var candidates: [(kind: HAActiveEndpointKind, url: String)] = [(.primary, baseURLString)]
+        if !remoteBaseURLString.isEmpty {
+            candidates.append((.remote, remoteBaseURLString))
+        }
+        return candidates
+    }
+
     private func runConnectionLoop() async {
         var backoff = HAReconnectBackoff()
         var consecutiveFailures = 0
@@ -690,70 +738,118 @@ public actor HAWebSocketProvider: HomeProvider {
                 emitEvent?(.statusChanged(.disconnected(L10n.tr("请在设置中配置访问令牌", "Configure your access token in Settings"))))
                 return
             }
-            guard allowsToken(baseURLString) else {
-                updateLocalNetworkDenied(false)
-                onPlaintextConsentNeeded?(baseURLString)
-                emitEvent?(.statusChanged(.disconnected(HAPlaintextConsent.waitingMessage(baseURLString))))
-                return
-            }
-            emitEvent?(.statusChanged(.connecting))
-            do {
-                if let connectOverride {
-                    let outcome = try await connectOverride()
-                    try Task.checkCancellation()
-                    switch outcome {
-                    case .failedBeforeAuth(let error):
-                        throw error
-                    case .authenticatedThenDisconnected(let error):
-                        backoff.reset()
-                        consecutiveFailures = 0
-                        updateLocalNetworkDenied(false)
-                        emitEvent?(.statusChanged(.connected))
-                        throw error
-                    case .authenticatedStayConnected:
-                        backoff.reset()
-                        consecutiveFailures = 0
-                        updateLocalNetworkDenied(false)
-                        emitEvent?(.statusChanged(.connected))
-                        return
+            let candidates = endpointCandidates()
+            let hasRemoteFallback = candidates.count > 1
+            var lastError: (any Error)?
+            var lastAttemptedURL = baseURLString
+            var connectedAndEndedCleanly = false
+
+            for (index, candidate) in candidates.enumerated() {
+                if Task.isCancelled || pollingContext.haTransportSuspended { break }
+                setActiveEndpoint(url: candidate.url, kind: candidate.kind)
+                lastAttemptedURL = candidate.url
+                guard allowsToken(candidate.url) else {
+                    updateLocalNetworkDenied(false)
+                    onPlaintextConsentNeeded?(candidate.url)
+                    emitEvent?(.statusChanged(.disconnected(HAPlaintextConsent.waitingMessage(candidate.url))))
+                    return
+                }
+                if index == 0 {
+                    emitEvent?(.statusChanged(.connecting))
+                }
+                do {
+                    if let connectAttemptOverride {
+                        let outcome = try await connectAttemptOverride(candidate.url, candidate.kind)
+                        try Task.checkCancellation()
+                        switch outcome {
+                        case .failedBeforeAuth(let error):
+                            throw error
+                        case .authenticatedThenDisconnected(let error):
+                            backoff.reset()
+                            consecutiveFailures = 0
+                            updateLocalNetworkDenied(false)
+                            emitEvent?(.statusChanged(.connected))
+                            throw error
+                        case .authenticatedStayConnected:
+                            backoff.reset()
+                            consecutiveFailures = 0
+                            updateLocalNetworkDenied(false)
+                            emitEvent?(.statusChanged(.connected))
+                            return
+                        }
+                    } else if let connectOverride {
+                        let outcome = try await connectOverride()
+                        try Task.checkCancellation()
+                        switch outcome {
+                        case .failedBeforeAuth(let error):
+                            throw error
+                        case .authenticatedThenDisconnected(let error):
+                            backoff.reset()
+                            consecutiveFailures = 0
+                            updateLocalNetworkDenied(false)
+                            emitEvent?(.statusChanged(.connected))
+                            throw error
+                        case .authenticatedStayConnected:
+                            backoff.reset()
+                            consecutiveFailures = 0
+                            updateLocalNetworkDenied(false)
+                            emitEvent?(.statusChanged(.connected))
+                            return
+                        }
+                    } else {
+                        let timeout: Duration = (candidate.kind == .primary && hasRemoteFallback)
+                            ? primaryFailoverHandshakeTimeout
+                            : .seconds(10)
+                        try await connectAndListen(url: candidate.url, handshakeTimeout: timeout) {
+                            backoff.reset()
+                            consecutiveFailures = 0
+                        }
                     }
-                } else {
-                    try await connectAndListen {
                     backoff.reset()
                     consecutiveFailures = 0
+                    connectedAndEndedCleanly = true
+                    break
+                } catch {
+                    if Task.isCancelled { break }
+                    if case HomeProviderError.unauthorized = error {
+                        let networkSatisfied = await isNetworkSatisfied()
+                        guard !Task.isCancelled else { break }
+                        activeWebSocket = nil
+                        let msg = Self.describeConnectionError(error, baseURLString: candidate.url, isGeneralNetworkSatisfied: networkSatisfied)
+                        logger.error("WebSocket unauthorized: \(msg, privacy: .public)")
+                        emitEvent?(.statusChanged(.disconnected(msg)))
+                        return
+                    }
+                    lastError = error
+                    if index + 1 < candidates.count {
+                        logger.info("Primary Home Assistant endpoint unreachable (\(candidate.url, privacy: .public)); falling back to remote endpoint")
+                        continue
                     }
                 }
-                backoff.reset()
-                consecutiveFailures = 0
-            } catch {
-                if Task.isCancelled { break }
-                let networkSatisfied = await isNetworkSatisfied()
-                guard !Task.isCancelled else { break }
-                let host = URL(string: Self.normalizeBaseURL(baseURLString))?.host?.lowercased()
-                if LocalNetworkPermissionClassifier.isDeniedConnectionError(
-                    error, targetHost: host, isGeneralNetworkSatisfied: networkSatisfied
-                ) {
-                    updateLocalNetworkDenied(true)
-                } else if isLocalNetworkDenied, Self.provesPacketCrossedPermissionBoundary(error) {
-                    updateLocalNetworkDenied(false)
-                }
-                if case HomeProviderError.unauthorized = error {
-                    activeWebSocket = nil
-                    let msg = Self.describeConnectionError(error, baseURLString: baseURLString, isGeneralNetworkSatisfied: networkSatisfied)
-                    logger.error("WebSocket unauthorized: \(msg, privacy: .public)")
-                    emitEvent?(.statusChanged(.disconnected(msg)))
-                    return
-                } else {
-                    consecutiveFailures += 1
-                    await suggestOtherAddressIfDue(consecutiveFailures: consecutiveFailures)
-                    guard !Task.isCancelled else { break }
-                    let msg = Self.describeConnectionError(error, baseURLString: baseURLString, isGeneralNetworkSatisfied: networkSatisfied)
-                    logger.error("WebSocket disconnected: \(msg, privacy: .public)")
-                    emitEvent?(.statusChanged(.disconnected(msg)))
-                }
-                let localEndpoint = AssistantEndpoint(baseURLString)?.isLocalNetwork == true
-                try? await reconnectSleep(backoff.next(localEndpoint: localEndpoint))
             }
+
+            if Task.isCancelled || pollingContext.haTransportSuspended { break }
+            if connectedAndEndedCleanly { continue }
+            guard let error = lastError else { continue }
+
+            let networkSatisfied = await isNetworkSatisfied()
+            guard !Task.isCancelled else { break }
+            let host = URL(string: Self.normalizeBaseURL(lastAttemptedURL))?.host?.lowercased()
+            if LocalNetworkPermissionClassifier.isDeniedConnectionError(
+                error, targetHost: host, isGeneralNetworkSatisfied: networkSatisfied
+            ) {
+                updateLocalNetworkDenied(true)
+            } else if isLocalNetworkDenied, Self.provesPacketCrossedPermissionBoundary(error) {
+                updateLocalNetworkDenied(false)
+            }
+            consecutiveFailures += 1
+            await suggestOtherAddressIfDue(consecutiveFailures: consecutiveFailures)
+            guard !Task.isCancelled else { break }
+            let msg = Self.describeConnectionError(error, baseURLString: lastAttemptedURL, isGeneralNetworkSatisfied: networkSatisfied)
+            logger.error("WebSocket disconnected: \(msg, privacy: .public)")
+            emitEvent?(.statusChanged(.disconnected(msg)))
+            let localEndpoint = AssistantEndpoint(lastAttemptedURL)?.isLocalNetwork == true
+            try? await reconnectSleep(backoff.next(localEndpoint: localEndpoint))
         }
     }
 
@@ -805,10 +901,14 @@ public actor HAWebSocketProvider: HomeProvider {
         onAddressSuggestion(candidate)
     }
 
-    private func connectAndListen(onAuthenticated: () -> Void = {}) async throws {
+    private func connectAndListen(
+        url targetBaseURL: String,
+        handshakeTimeout: Duration = .seconds(10),
+        onAuthenticated: () -> Void = {}
+    ) async throws {
         guard !isShutDown else { return }
-        guard let wsURL = Self.makeWebSocketURL(from: baseURLString) else {
-            throw HomeProviderError.invalidURL(baseURLString)
+        guard let wsURL = Self.makeWebSocketURL(from: targetBaseURL) else {
+            throw HomeProviderError.invalidURL(targetBaseURL)
         }
         let currentSession: URLSession?
         let ws: any HAWebSocketConnection
@@ -847,7 +947,7 @@ public actor HAWebSocketProvider: HomeProvider {
             }
         }
 
-        try await authenticate(ws: ws)
+        try await authenticate(ws: ws, timeout: handshakeTimeout)
         try Task.checkCancellation()
         handshakingWebSocket = nil
         activeWebSocket = ws
@@ -861,7 +961,7 @@ public actor HAWebSocketProvider: HomeProvider {
         nextWebSocketMessageId = 5
         pendingRefreshStateIds.removeAll()
         resetStartupReplyState()
-        logger.info("Connected to Home Assistant WebSocket: \(self.baseURLString, privacy: .public)")
+        logger.info("Connected to Home Assistant WebSocket: \(targetBaseURL, privacy: .public)")
 
         updateLocalNetworkDenied(false)
         emitEvent?(.statusChanged(.connected))
@@ -881,10 +981,10 @@ public actor HAWebSocketProvider: HomeProvider {
         try await startedReceiveTask.value
     }
 
-    private func authenticate(ws: any HAWebSocketConnection) async throws {
+    private func authenticate(ws: any HAWebSocketConnection, timeout: Duration = .seconds(10)) async throws {
         let watchdog = Task { [transportSleep] in
             do {
-                try await transportSleep(.seconds(10))
+                try await transportSleep(timeout)
                 try Task.checkCancellation()
                 guard handshakingWebSocket === ws else { return false }
                 ws.cancel()
@@ -1210,10 +1310,10 @@ public actor HAWebSocketProvider: HomeProvider {
         default:
             break
         }
-        guard allowsToken(baseURLString) else {
-            throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(baseURLString))
+        let requestBaseURL = activeBaseURLString
+        guard allowsToken(requestBaseURL) else {
+            throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(requestBaseURL))
         }
-        let requestBaseURL = baseURLString
         let requestToken = token
         let remoteProfile: HARemoteProfile? = if case .remoteSendKey(let eid, _) = command { snapshot.remoteProfile(for: eid) } else { nil }
         let climateCapabilities: HAClimateCapabilities? = if case .setClimatePower(let eid, false, _) = command, eid.hasPrefix("climate.") {
@@ -1230,9 +1330,9 @@ public actor HAWebSocketProvider: HomeProvider {
             throw HomeProviderError.invalidURL(requestBaseURL)
         }
         try await HAPlaintextConsent.validateConnectionAddress(url)
-        guard requestBaseURL == baseURLString, requestToken == token else { throw CancellationError() }
-        guard allowsToken(baseURLString) else {
-            throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(baseURLString))
+        guard requestBaseURL == activeBaseURLString, requestToken == token else { throw CancellationError() }
+        guard allowsToken(activeBaseURLString) else {
+            throw HomeProviderError.networkError(HAPlaintextConsent.waitingMessage(activeBaseURLString))
         }
 
         if let ws = activeWebSocket, !isShutDown, !pollingContext.haTransportSuspended {
@@ -1312,7 +1412,7 @@ public actor HAWebSocketProvider: HomeProvider {
             }
             timeoutTask.cancel()
             if let urlPath, !urlPath.isEmpty,
-               let hlsURL = Self.resolveStreamURL(pathOrURL: urlPath, baseURLString: baseURLString) {
+               let hlsURL = Self.resolveStreamURL(pathOrURL: urlPath, baseURLString: activeBaseURLString) {
                 try await HAPlaintextConsent.validateConnectionAddress(hlsURL)
                 return .hls(hlsURL)
             }
@@ -1321,11 +1421,11 @@ public actor HAWebSocketProvider: HomeProvider {
             // HA serves every camera entity as MJPEG, including ones without the `stream`
             // integration or HLS support, so prefer real motion over ~1 fps snapshot polling.
             if let mjpegPath = Self.mjpegProxyPath(fromSnapshotPath: snapshotPath),
-               let mjpegURL = Self.resolveStreamURL(pathOrURL: mjpegPath, baseURLString: baseURLString) {
+               let mjpegURL = Self.resolveStreamURL(pathOrURL: mjpegPath, baseURLString: activeBaseURLString) {
                 try await HAPlaintextConsent.validateConnectionAddress(mjpegURL)
                 return .mjpeg(mjpegURL)
             }
-            if let snapURL = Self.resolveStreamURL(pathOrURL: snapshotPath, baseURLString: baseURLString) {
+            if let snapURL = Self.resolveStreamURL(pathOrURL: snapshotPath, baseURLString: activeBaseURLString) {
                 try await HAPlaintextConsent.validateConnectionAddress(snapURL)
                 return .snapshot(snapURL)
             }
@@ -1638,6 +1738,24 @@ public actor HAWebSocketProvider: HomeProvider {
             s = "http://\(s)"
         }
         return s
+    }
+
+    /// Normalizes an optional URL field (such as the remote/fallback Home Assistant URL),
+    /// returning an empty string when blank so an unset fallback is never turned into `http://`.
+    public static func normalizeOptionalBaseURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return normalizeBaseURL(trimmed)
+    }
+
+    /// Returns the normalized remote URL when it is non-empty and distinct from `primary`.
+    public static func effectiveRemoteBaseURL(primary: String, remote: String) -> String {
+        let normalizedRemote = normalizeOptionalBaseURL(remote)
+        guard !normalizedRemote.isEmpty else { return "" }
+        guard canonicalHistoryScopeURL(normalizedRemote) != canonicalHistoryScopeURL(primary) else {
+            return ""
+        }
+        return normalizedRemote
     }
 
     /// Normalizes scheme and host case-insensitively while preserving case-sensitive reverse-proxy URL paths.

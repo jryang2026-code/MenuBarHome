@@ -513,7 +513,8 @@ export function applyTemperatureSetting(host: MenuMijiaWindowsApp): void {
 
 export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false, onboardingProof?: string): void {
     const haUrl = isHostHaEnabled(host) ? host.settings.haBaseURL.trim() : "";
-    const serialized = haUrl;
+    const haRemoteUrl = isHostHaEnabled(host) ? (host.settings.haRemoteURL ?? "").trim() : "";
+    const serialized = `${haUrl}\u0000${haRemoteUrl}`;
     const invoke = window.__TAURI_INTERNALS__?.invoke;
     if (!invoke) return;
     const haToken = haUrl && getHaScopeLifecyclePhase(haUrl) === "enabled" ? host.settings.haToken.trim() : "";
@@ -522,7 +523,11 @@ export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false,
     if (sameEndpoints && !native) return;
     const authorization = sameEndpoints
       ? host.endpointSubmission
-      : invoke("set_service_endpoints", { haUrl, ...(onboardingProof ? { onboardingProof } : {}) });
+      : invoke("set_service_endpoints", {
+          haUrl,
+          ...(haRemoteUrl ? { haRemoteUrl } : {}),
+          ...(onboardingProof ? { onboardingProof } : {}),
+        });
     host.lastSubmittedEndpoints = serialized;
     host.endpointSubmission = (native ? Promise.all([authorization, native]) : authorization).catch((error: unknown) => {
       host.noteServiceEndpointFailure(error);

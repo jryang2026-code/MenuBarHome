@@ -135,7 +135,9 @@ extension HomeStore {
 
     public func previewHomeAssistantRemoval() -> ConnectionRemovalPreview {
         let normalizedURL = HAWebSocketProvider.normalizeBaseURL(serverURLString)
+        let normalizedRemoteURL = HAWebSocketProvider.effectiveRemoteBaseURL(primary: normalizedURL, remote: remoteServerURLString)
         let clearsConsent = HAPlaintextConsent.isApproved(normalizedURL, defaults: userDefaults)
+            || (!normalizedRemoteURL.isEmpty && HAPlaintextConsent.isApproved(normalizedRemoteURL, defaults: userDefaults))
         let clearsBinding = userDefaults.string(forKey: HAAddressPolicy.rememberedUUIDKey) != nil
         var details: [String] = [
             L10n.format("凭据槽：Home Assistant 连接钥匙（%@）", "Credential slot: Home Assistant token (%@)", KeychainHelper.tokenAccount),
@@ -339,6 +341,11 @@ extension HomeStore {
         case .ha:
             let removedURL = record.serverURL ?? serverURLString
             HAPlaintextConsent.revoke(removedURL, defaults: userDefaults)
+            if !remoteServerURLString.isEmpty {
+                HAPlaintextConsent.revoke(remoteServerURLString, defaults: userDefaults)
+            }
+            activeHAEndpointKind = .primary
+            activeHAServerURLString = HAWebSocketProvider.normalizeBaseURL(serverURLString)
             if HAWebSocketProvider.normalizeBaseURL(serverURLString) == HAWebSocketProvider.normalizeBaseURL(removedURL) {
                 userDefaults.removeObject(forKey: HAAddressPolicy.rememberedUUIDKey)
             }

@@ -334,6 +334,22 @@ function haSourcePresentation(host: MenuMijiaWindowsApp, dual: boolean, statuses
     }
   }
   if (host.isSyncingCloud) return { badge: "connecting", text: tr(host, "正在连接…", "正在連線…", "Connecting…") };
+  const usingRemote =
+    host.activeHaEndpointKind === "remote" && (host.settings.haRemoteURL ?? "").trim().length > 0;
+  if (usingRemote) {
+    return dual
+      ? { badge: "online", text: tr(host, "已连接 · 远程", "已連線 · 遠端", "Connected · Remote") }
+      : {
+          badge: "online",
+          text: tr(
+            host,
+            "已连接（远程）· {count} 台设备",
+            "已連線（遠端）· {count} 台裝置",
+            "Connected (Remote) · {count} devices",
+            { count: host.devices.length },
+          ),
+        };
+  }
   return dual
     ? { badge: "online", text: tr(host, "已连接", "已連線", "Connected") }
     : { badge: "online", text: tr(host, "已连接 · {count} 台设备", "已連線 · {count} 台裝置", "Connected · {count} devices", { count: host.devices.length }) };

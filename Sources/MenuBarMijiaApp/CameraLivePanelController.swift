@@ -968,7 +968,8 @@ public final class CameraLivePanelController: NSObject, NSWindowDelegate {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let isHADevice = store?.deviceBackend(for: deviceId) == .homeAssistant
         let matchesHAOrigin = store.map {
-            HAPlaintextConsent.matchesServerOrigin(targetURL, serverBaseURL: $0.serverURLString)
+            HAPlaintextConsent.matchesServerOrigin(targetURL, serverBaseURL: $0.activeHAServerURLString)
+                || HAPlaintextConsent.matchesServerOrigin(targetURL, serverBaseURL: $0.serverURLString)
         } ?? false
         let hasCustomURL = !(store?.cameraCustomStreamURL(for: deviceId) ?? "").isEmpty
         if isHADevice, !hasCustomURL, !matchesHAOrigin {

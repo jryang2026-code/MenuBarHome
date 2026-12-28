@@ -395,7 +395,10 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
             ?? (store.connectedBackends.contains(.homeAssistant) || !store.hasEnabledMiSource ? store.connectionStatus : .connecting)
         switch status {
         case .connected:
-            return PanelConnectionSourceItem(id: "ha", name: name, statusText: L10n.tr("在线", "Online"), isOnline: true, badge: .online)
+            let onlineText = (store.hasConfiguredRemoteHAURL && store.activeHAEndpointKind == .remote)
+                ? L10n.tr("在线 · 远程", "Online · Remote")
+                : L10n.tr("在线", "Online")
+            return PanelConnectionSourceItem(id: "ha", name: name, statusText: onlineText, isOnline: true, badge: .online)
         case .connecting:
             return PanelConnectionSourceItem(id: "ha", name: name, statusText: L10n.tr("正在连接…", "Connecting…"), isOnline: false, badge: .connecting)
         case .disconnected(let reason):

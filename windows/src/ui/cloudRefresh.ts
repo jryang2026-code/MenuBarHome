@@ -1003,7 +1003,13 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
       ) {
         return;
       }
-      const haClient = new HomeAssistantClient(endpoint, token, host.haInvokeOverride ?? undefined);
+      const haClient = new HomeAssistantClient(endpoint, token, host.haInvokeOverride ?? undefined, {
+        remoteBaseURL: host.settings.haRemoteURL,
+        onActiveEndpointChange: (activeURL, kind) => {
+          host.activeHaBaseURL = activeURL;
+          host.activeHaEndpointKind = kind;
+        },
+      });
       const { pollCapturedEpoch } = host.sourceEpoch.capture();
       let rawSnapshot: unknown = null;
       let snapshotGeneration: number | null = null;
@@ -1787,7 +1793,13 @@ async function refreshDualSourceDevices(
       fetchHA: haEnabledAtStart
         ? async (): Promise<DualSourceInputSnapshot> => {
             const { pollCapturedEpoch } = host.sourceEpoch.capture();
-            const res = await fetchHASnapshotWithIdentities(endpoint, token, haInvoke, userInitiated);
+            const res = await fetchHASnapshotWithIdentities(endpoint, token, haInvoke, userInitiated, {
+              remoteBaseURL: host.settings.haRemoteURL,
+              onActiveEndpointChange: (activeURL, kind) => {
+                host.activeHaBaseURL = activeURL;
+                host.activeHaEndpointKind = kind;
+              },
+            });
             haRawSnapshot = res.rawSnapshot;
             return {
               home: res.home,

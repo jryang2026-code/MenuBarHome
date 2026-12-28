@@ -12,6 +12,7 @@ import { sha256 } from "../core/miCloudCrypto.js";
 import type { DeviceCommand, MediaPlaybackState, SmartDevice, SpeakerSpec, TvRemoteKey, TvSpec } from "../core/models.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import { SF_ICONS } from "./appConstants.js";
+import { resolveActiveHaBaseURL } from "./haEndpoint.js";
 
 const ICON = {
   play: `<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.5 3.9a.9.9 0 011.36-.77l8.4 5.1a.9.9 0 010 1.54l-8.4 5.1a.9.9 0 01-1.36-.77V3.9z"/></svg>`,
@@ -185,7 +186,11 @@ function hydrateMediaArtwork(host: MenuMijiaWindowsApp, el: HTMLElement): void {
   const deviceId = el.dataset.mediaArtwork ?? "";
   const live = deviceId ? liveMedia(host, deviceId) : null;
   const artworkPath = live?.playback?.artworkURL?.trim() ?? "";
-  const baseUrl = host.settings?.haBaseURL?.trim() ?? "";
+  const baseUrl = resolveActiveHaBaseURL(
+    host.settings?.haBaseURL,
+    host.settings?.haRemoteURL,
+    host.activeHaBaseURL,
+  );
   const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
   if (!live || !artworkPath || !live.mediaEntityId.startsWith("media_player.") || !baseUrl || !invoke) return;
   const key = mediaArtworkCacheKey(baseUrl, artworkPath);

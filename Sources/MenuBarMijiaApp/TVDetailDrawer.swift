@@ -116,7 +116,7 @@ struct MediaNowPlayingView: View {
             artwork = nil
             return
         }
-        let base = store.serverURLString
+        let base = store.activeHAServerURLString
         let needsBearer = !path.contains("token=")
         let data = await MediaArtworkLoader.shared.load(
             artworkPath: path,

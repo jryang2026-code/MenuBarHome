@@ -511,9 +511,42 @@ public final class HomeStore {
         didSet {
             migrateHomeAssistantScope(from: oldValue)
             userDefaults.set(serverURLString, forKey: "ha_server_url")
+            if activeHAEndpointKind == .primary {
+                activeHAServerURLString = HAWebSocketProvider.normalizeBaseURL(serverURLString)
+            }
             syncHistoryConnectionScopes()
         }
     }
+
+    /// Optional secondary / remote Home Assistant URL used automatically when the primary LAN URL is unreachable.
+    public var remoteServerURLString: String {
+        didSet {
+            let normalized = HAWebSocketProvider.normalizeOptionalBaseURL(remoteServerURLString)
+            if normalized.isEmpty {
+                userDefaults.removeObject(forKey: "ha_remote_server_url")
+            } else {
+                userDefaults.set(normalized, forKey: "ha_remote_server_url")
+            }
+            if activeHAEndpointKind == .remote {
+                if HAWebSocketProvider.effectiveRemoteBaseURL(primary: serverURLString, remote: normalized).isEmpty {
+                    activeHAEndpointKind = .primary
+                    activeHAServerURLString = HAWebSocketProvider.normalizeBaseURL(serverURLString)
+                } else {
+                    activeHAServerURLString = normalized
+                }
+            }
+        }
+    }
+
+    public var hasConfiguredRemoteHAURL: Bool {
+        !HAWebSocketProvider.effectiveRemoteBaseURL(primary: serverURLString, remote: remoteServerURLString).isEmpty
+    }
+
+    /// The currently active resolved Home Assistant base URL (primary LAN or remote fallback).
+    public internal(set) var activeHAServerURLString: String = ""
+
+    /// Whether Home Assistant is currently using the primary or remote fallback endpoint.
+    public internal(set) var activeHAEndpointKind: HAActiveEndpointKind = .primary
 
     public internal(set) var homeBackend: HomeBackend {
         didSet {
@@ -829,7 +862,7 @@ public final class HomeStore {
     @ObservationIgnored var haTeardownToken: UInt64 = 0
     var activeDualProvider: DualSourceHomeProvider?
     var activeHAProvider: (any HomeProvider)?
-    var activeHAConfig: (url: String, token: String)?
+    var activeHAConfig: (url: String, remoteURL: String, token: String)?
     var activeMiAccountsProvider: MiAccountsProvider? {
         didSet {
             if activeMiAccountsProvider == nil { activeMiProviderAccounts = [] }
@@ -1077,6 +1110,9 @@ public final class HomeStore {
 
         let savedURL = ud.string(forKey: "ha_server_url") ?? KeychainHelper.defaultNASURL
         self.serverURLString = savedURL
+        let savedRemoteURL = HAWebSocketProvider.normalizeOptionalBaseURL(ud.string(forKey: "ha_remote_server_url") ?? "")
+        self.remoteServerURLString = savedRemoteURL
+        self.activeHAServerURLString = HAWebSocketProvider.normalizeBaseURL(savedURL)
         let initialBackend = ud.string(forKey: "home_backend").flatMap(HomeBackend.init(rawValue:)) ?? .homeAssistant
         self.homeBackend = initialBackend
         // Demo mode and injected providers without a dedicated test vault must not touch the system Keychain.
