@@ -126,7 +126,7 @@ import { activeRoomOptions } from "./roomOrderEditor.js";
 import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveEnabledMiAccountsForHost, setHostDualSourceEnabled } from "./cloudRefresh.js";
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
 import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin } from "../core/miAccountControl.js";
-import { isUnrecognizedHaBaseUrl, subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
+import { clearActiveHaEndpoint, isUnrecognizedHaBaseUrl, subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
 import { executeIntents, executeSingleCommand, getRunningBatch, getUndoActionBatch, unrecordHabits, type ExecuteIntentsOptions } from "./intentExecution.js";
 import { registerUndoActionBatch } from "../core/optimisticLock.js";
 import { tr3 } from "../core/safetyAndHealth.js";
@@ -766,6 +766,7 @@ export class MenuMijiaWindowsApp {
     const prevMode = this.settings.connectionMode;
     const prevHeight = this.settings.panelHeight;
     const prevHaBaseURL = this.settings.haBaseURL;
+    const prevHaRemoteURL = (this.settings.haRemoteURL ?? "").trim();
     const prevMiSession = this.settings.miSession;
     const prevMiUserId = prevMiSession?.userId ?? null;
     const prevMiRegion = this.settings.miCloudRegion;
@@ -799,9 +800,13 @@ export class MenuMijiaWindowsApp {
       this.settings.haToken = prevHaToken;
     }
     if (prevHaBaseURL.trim() !== this.settings.haBaseURL.trim()) {
+      clearActiveHaEndpoint(prevHaBaseURL);
+      clearActiveHaEndpoint(this.settings.haBaseURL);
       const prevErr = this.connDiagSession.haDisableError;
       this.connDiagSession.haDisableError = null;
       if (prevErr && this.replyBanner?.text === prevErr) this.replyBanner = null;
+    } else if (prevHaRemoteURL !== (this.settings.haRemoteURL ?? "").trim()) {
+      clearActiveHaEndpoint(this.settings.haBaseURL);
     }
     this.applyInterfaceLanguage();
     this.applyTemperatureSetting();

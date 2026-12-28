@@ -62,9 +62,12 @@ import type { MiSession } from "../core/miCloudClient.js";
 import { removeDisconnectedHaFromSelection, removeSignedOutMiAccountFromSelection } from "../core/miAccountControl.js";
 import {
   clearHaScopeLifecycle,
+  effectiveHaRemoteURL,
+  getActiveHaEndpointUrl,
   getDisabledConnectionsStorageFailure,
   getHaScopeLifecyclePhase,
   haConnectionScope,
+  normalizeHomeAssistantScopeUrl,
   syncHaNativeConnection,
 } from "../core/haTransportGate.js";
 import {
@@ -513,16 +516,27 @@ export function applyTemperatureSetting(host: MenuMijiaWindowsApp): void {
 
 export function submitServiceEndpoints(host: MenuMijiaWindowsApp, force = false, onboardingProof?: string): void {
     const haUrl = isHostHaEnabled(host) ? host.settings.haBaseURL.trim() : "";
-    const serialized = haUrl;
+    const haRemoteUrl = haUrl ? (effectiveHaRemoteURL(haUrl, host.settings.haRemoteURL) ?? "") : "";
+    const serialized = haRemoteUrl ? `${haUrl}\n${haRemoteUrl}` : haUrl;
     const invoke = window.__TAURI_INTERNALS__?.invoke;
     if (!invoke) return;
     const haToken = haUrl && getHaScopeLifecyclePhase(haUrl) === "enabled" ? host.settings.haToken.trim() : "";
-    const native = syncHaNativeConnection(haUrl, haToken);
+    const activeUrl = haUrl ? getActiveHaEndpointUrl(haUrl) : null;
+    const normalizedActive = activeUrl ? normalizeHomeAssistantScopeUrl(activeUrl) : null;
+    const activeMatchesConfigured =
+      normalizedActive !== null &&
+      (normalizedActive === normalizeHomeAssistantScopeUrl(haUrl) ||
+        (haRemoteUrl !== "" && normalizedActive === normalizeHomeAssistantScopeUrl(haRemoteUrl)));
+    const native = syncHaNativeConnection(haUrl, haToken, activeMatchesConfigured ? activeUrl : haUrl);
     const sameEndpoints = !force && serialized === host.lastSubmittedEndpoints;
     if (sameEndpoints && !native) return;
     const authorization = sameEndpoints
       ? host.endpointSubmission
-      : invoke("set_service_endpoints", { haUrl, ...(onboardingProof ? { onboardingProof } : {}) });
+      : invoke("set_service_endpoints", {
+          haUrl,
+          ...(haRemoteUrl ? { haRemoteUrl } : {}),
+          ...(onboardingProof ? { onboardingProof } : {}),
+        });
     host.lastSubmittedEndpoints = serialized;
     host.endpointSubmission = (native ? Promise.all([authorization, native]) : authorization).catch((error: unknown) => {
       host.noteServiceEndpointFailure(error);

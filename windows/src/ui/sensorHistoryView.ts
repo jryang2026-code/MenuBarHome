@@ -348,7 +348,7 @@ async function discoverHASensorEntitiesViaSnapshot(
   if (!lease) return direct;
   try {
     const raw = await invokeHaWithLease<Record<string, unknown>>(lease, invoke, "ha_snapshot", {
-      baseUrl: host.settings.haBaseURL,
+      baseUrl: lease.endpointURL,
       token: host.settings.haToken,
     });
     if (!lease.isCurrent()) return direct;

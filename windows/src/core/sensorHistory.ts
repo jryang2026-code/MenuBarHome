@@ -1509,11 +1509,12 @@ export async function fetchHomeAssistantSensorHistory(options: {
   const lease = acquireHaTransportLease(base, { token: options.token });
   if (!lease) return [];
 
+  const activeBase = normalizeHomeAssistantScopeUrl(lease.endpointURL) ?? base;
   const nowMs = toTimestampMs(options.now ?? Date.now()) ?? Date.now();
   const spanMs = options.window === "24h" ? 25 * 3600 * 1000 : 8 * 86400 * 1000;
   const startIso = new Date(Math.max(0, nowMs - spanMs)).toISOString();
   const endIso = new Date(nowMs).toISOString();
-  const url = `${base}/api/history/period/${encodeURIComponent(startIso)}?filter_entity_id=${encodeURIComponent(entityIds.join(","))}&end_time=${encodeURIComponent(endIso)}&minimal_response`;
+  const url = `${activeBase}/api/history/period/${encodeURIComponent(startIso)}?filter_entity_id=${encodeURIComponent(entityIds.join(","))}&end_time=${encodeURIComponent(endIso)}&minimal_response`;
 
   try {
     if (lease.nativeReady) await lease.nativeReady;
@@ -1521,7 +1522,7 @@ export async function fetchHomeAssistantSensorHistory(options: {
     const resp = await options.transport({
       url,
       method: "GET",
-      haConnection: { baseUrl: options.baseURL, generation: lease.generation, signal: lease.signal },
+      haConnection: { baseUrl: lease.endpointURL, generation: lease.generation, signal: lease.signal },
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       timeoutMs: 15_000,
     });

@@ -20,6 +20,8 @@ import {
   abandonHungHaScopeInFlight,
   beginHaScopeDisable,
   clearHaScopeLifecycle,
+  effectiveHaRemoteURL,
+  getActiveHaEndpointKind,
   getDisabledConnectionsStorageFailure,
   getHaScopeLifecyclePhase,
   isHaNativeCancelReady,
@@ -519,12 +521,22 @@ function awaitHaScopeEnableAfterDrain(haScope: string): Promise<{ readonly ready
 function submitHostHaEndpoints(host: ConnectionsAndDiagHost, fallbackHaUrl: string): void {
   const maybeApp = host as unknown as Partial<MenuMijiaWindowsApp>;
   if (typeof maybeApp.submitServiceEndpoints === "function") maybeApp.submitServiceEndpoints(false);
-  else invokeTauriVoid("set_service_endpoints", { haUrl: fallbackHaUrl });
+  else {
+    const haRemoteUrl = fallbackHaUrl
+      ? (effectiveHaRemoteURL(fallbackHaUrl, host.settings.haRemoteURL) ?? "")
+      : "";
+    invokeTauriVoid("set_service_endpoints", {
+      haUrl: fallbackHaUrl,
+      ...(haRemoteUrl ? { haRemoteUrl } : {}),
+    });
+  }
 }
 
 function clearHaTokenInput(host: ConnectionsAndDiagHost): void {
-  const tokenField = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
-  if (tokenField) { tokenField.value = ""; tokenField.defaultValue = ""; }
+  for (const selector of ["#settings-ha-token", "#settings-ha-remote-url"]) {
+    const field = host.root.querySelector<HTMLInputElement>(selector);
+    if (field) { field.value = ""; field.defaultValue = ""; }
+  }
 }
 
 function renderStatusPill(attr: string, status: string, text: string, color: string, bg: string, border: string): string {
@@ -1588,8 +1600,10 @@ export async function disconnectHomeAssistantOnHost(host: ConnectionsAndDiagHost
   (host as { pendingHighRiskUndoAction?: unknown }).pendingHighRiskUndoAction = null;
 
   host.settings.haToken = "";
+  host.settings.haRemoteURL = "";
   host.settings.cachedHAHome = null;
   host.haConnectionError = null;
+  submitHostHaEndpoints(host, "");
   setHostDualSourceEnabled(host, false, { persist: true });
   clearDiagnosticsCopiedState(host);
 
@@ -1809,6 +1823,7 @@ function collectForbiddenLiterals(
 ): string[] {
   const literals: string[] = [
     host.settings.haBaseURL,
+    host.settings.haRemoteURL ?? "",
     host.settings.haToken,
     readCustomHomeTitle(host.settings),
   ];
@@ -1882,6 +1897,14 @@ export function buildDiagnosticsSummaryForHost(host: ConnectionsAndDiagHost): st
     if (dualActive || mode === "homeAssistant") {
       const haEnabled = isHostHaEnabled(host);
       if (haEnabled && host.haConnectionError) addError(host.haConnectionError);
+      const hasDualUrl = effectiveHaRemoteURL(host.settings.haBaseURL, host.settings.haRemoteURL) !== null;
+      const activeKind = hasDualUrl ? getActiveHaEndpointKind(host.settings.haBaseURL) : null;
+      const connectedState =
+        activeKind === "remote"
+          ? tr3("已连接（远程）", "已連線（遠端）", "connected (remote)", lang)
+          : activeKind === "primary"
+            ? tr3("已连接（本地）", "已連線（本機）", "connected (local)", lang)
+            : tr3("已连接", "已連線", "connected", lang);
       const state = isUnrecognizedHaBaseUrl(host.settings.haBaseURL)
         ? tr3("地址无法识别", "位址無法辨識", "address unrecognized", lang)
         : !hasHAConfigured
@@ -1890,7 +1913,7 @@ export function buildDiagnosticsSummaryForHost(host: ConnectionsAndDiagHost): st
             ? tr3("已停用", "已停用", "disabled", lang)
             : host.haConnectionError
               ? tr3("异常", "異常", "error", lang)
-              : tr3("已连接", "已連線", "connected", lang);
+              : connectedState;
       connections.push({ type: "Home Assistant", state });
     }
   }
@@ -2528,6 +2551,11 @@ export function bindConnectionsAndDiagEvents(host: ConnectionsAndDiagHost): void
   };
   bindElementListener(haUrlInput, "input", (input) => {
     syncHaUrlControls(input.value);
+  });
+  const haRemoteUrlInput = host.root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
+  bindElementListener(haRemoteUrlInput, "input", (input) => {
+    const warnEl = host.root.querySelector<HTMLElement>("[data-ha-remote-plaintext-warning]");
+    if (warnEl) warnEl.hidden = !isPlainHttpRemoteEndpoint(input.value);
   });
   onClick("#btn-fill-default-ha", () => {
     const input = host.root.querySelector<HTMLInputElement>("#settings-ha-url");

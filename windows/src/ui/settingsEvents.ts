@@ -24,7 +24,7 @@ import { clearHostSessionAndDualSourceState, submitServiceEndpoints } from "./ap
 import { haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled } from "./cloudRefresh.js";
 import { haConnectionScope, removeDisconnectedHaFromSelection } from "../core/miAccountControl.js";
 import { clearConnectionRemovals, pendingConnectionRemovalScopes } from "../core/connectionRemoval.js";
-import { clearHaScopeLifecycle } from "../core/haTransportGate.js";
+import { clearActiveHaEndpoint, clearHaScopeLifecycle } from "../core/haTransportGate.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import {
   mountOnboardingGuide,
@@ -207,6 +207,11 @@ export function hasUnsavedSettingsChanges(host: SettingsEventsHost): boolean {
     return true;
   }
 
+  const haRemoteUrl = root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
+  if (haRemoteUrl && normalizeHaEndpoint(haRemoteUrl.value) !== normalizeHaEndpoint(host.settings.haRemoteURL ?? "")) {
+    return true;
+  }
+
   const haToken = root.querySelector<HTMLInputElement>("#settings-ha-token");
   if (haToken && haToken.value.trim() !== host.settings.haToken.trim()) {
     return true;
@@ -216,7 +221,7 @@ export function hasUnsavedSettingsChanges(host: SettingsEventsHost): boolean {
 }
 
 function clearRevokedCredentialInputs(root: HTMLElement): void {
-  for (const selector of ["#settings-ha-url", "#settings-ha-token"]) {
+  for (const selector of ["#settings-ha-url", "#settings-ha-remote-url", "#settings-ha-token"]) {
     const field = root.querySelector<HTMLInputElement>(selector);
     if (field) {
       field.value = "";
@@ -258,6 +263,7 @@ export async function signOutAndRevokeAll(host: SettingsEventsHost): Promise<voi
   removeDisconnectedHaFromSelection(null);
 
   host.settings.haBaseURL = "";
+  host.settings.haRemoteURL = "";
   host.settings.haToken = "";
   host.settings.cachedHAHome = null;
 
@@ -440,9 +446,11 @@ export function applyLaunchAtLoginToggle(
 
 function commitSettingsSave(host: SettingsEventsHost): void {
   const haUrl = host.root.querySelector<HTMLInputElement>("#settings-ha-url");
+  const haRemoteUrl = host.root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
   const haToken = host.root.querySelector<HTMLInputElement>("#settings-ha-token");
 
   const prevHaBaseURL = host.settings.haBaseURL;
+  const prevHaRemoteURL = host.settings.haRemoteURL ?? "";
   const prevHaScope = haConnectionScope(host.settings.haBaseURL, host.settings.haToken);
 
   if (haToken && haToken.value.trim() !== "" && pendingConnectionRemovalScopes("ha").length > 0) {
@@ -470,6 +478,10 @@ function commitSettingsSave(host: SettingsEventsHost): void {
     if (endpoint !== host.settings.haBaseURL) resetHaView("settings-ha-endpoint-changed");
     host.settings.haBaseURL = endpoint;
   }
+  if (haRemoteUrl) {
+    const remoteEndpoint = normalizeHaEndpoint(haRemoteUrl.value);
+    host.settings.haRemoteURL = remoteEndpoint;
+  }
   if (haToken) {
     const token = haToken.value.trim();
     if (token !== host.settings.haToken) resetHaView("settings-ha-token-changed");
@@ -478,10 +490,13 @@ function commitSettingsSave(host: SettingsEventsHost): void {
 
   const nextHaScope = haConnectionScope(host.settings.haBaseURL, host.settings.haToken);
   const nextHaToken = host.settings.haToken.trim();
+  const haRemoteChanged = prevHaRemoteURL.trim() !== (host.settings.haRemoteURL ?? "").trim();
   const appHost = host as unknown as MenuMijiaWindowsApp;
   if (prevHaScope && (prevHaScope !== nextHaScope || nextHaToken === "")) {
     clearHaScopeLifecycle(prevHaScope);
     removeDisconnectedHaFromSelection(prevHaScope);
+  } else if (haRemoteChanged) {
+    clearActiveHaEndpoint(host.settings.haBaseURL);
   }
   if (prevHaBaseURL.trim() !== host.settings.haBaseURL.trim() || prevHaScope !== nextHaScope || nextHaToken === "") {
     const maybeConnSession = (host as { connDiagSession?: { haDisableError: string | null } }).connDiagSession;
@@ -493,7 +508,7 @@ function commitSettingsSave(host: SettingsEventsHost): void {
   }
 
   host.saveSettings(true);
-  if (isDualSourceEnabled(appHost) && prevHaBaseURL.trim() !== host.settings.haBaseURL.trim() && isHostHaEnabled(appHost)) {
+  if (isDualSourceEnabled(appHost) && (prevHaBaseURL.trim() !== host.settings.haBaseURL.trim() || haRemoteChanged) && isHostHaEnabled(appHost)) {
     void host.refreshDevices(false);
   } else if (host.settings.connectionMode === "homeAssistant" && isHostHaEnabled(appHost)) {
     void host.refreshHADevices();
@@ -507,6 +522,8 @@ export function hasUnsavedSettingsDraft(host: SettingsEventsHost): boolean {
   const root = host.root;
   const haUrl = root.querySelector<HTMLInputElement>("#settings-ha-url");
   if (haUrl && haUrl.value !== host.settings.haBaseURL) return true;
+  const haRemoteUrl = root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
+  if (haRemoteUrl && haRemoteUrl.value !== (host.settings.haRemoteURL ?? "")) return true;
   const haToken = root.querySelector<HTMLInputElement>("#settings-ha-token");
   if (haToken && haToken.value !== host.settings.haToken) return true;
   return false;
@@ -682,7 +699,7 @@ export function bindSettingsEvents(host: SettingsEventsHost): void {
     });
   });
 
-  for (const selector of ["#settings-ha-url", "#settings-ha-token"]) {
+  for (const selector of ["#settings-ha-url", "#settings-ha-remote-url", "#settings-ha-token"]) {
     host.root.querySelector<HTMLInputElement>(selector)?.addEventListener("input", () => syncSettingsSaveHint(host, "draft"));
   }
 

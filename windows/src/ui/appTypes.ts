@@ -38,6 +38,8 @@ export interface PersistedSettings {
   /** Daily GitHub release check (#39); off means no request at all. */
   autoCheckUpdates: boolean;
   haBaseURL: string;
+  /** Optional remote / fallback Home Assistant URL used automatically when the primary LAN URL is unreachable. */
+  haRemoteURL?: string;
   haToken: string;
   /** Per-device choice for 全关; missing means the default (plugs and vacuums stay out) (#23). */
   allOffOverrides: Record<string, boolean>;

@@ -721,10 +721,37 @@ pub(crate) fn authorize_service_endpoints(
     ha_url: &str,
     confirm: impl FnMut(&str, bool) -> bool,
 ) -> Result<(), String> {
+    authorize_service_endpoints_with_remote(ha_url, None, confirm)
+}
+
+pub(crate) fn authorize_service_endpoints_with_remote(
+    ha_url: &str,
+    ha_remote_url: Option<&str>,
+    mut confirm: impl FnMut(&str, bool) -> bool,
+) -> Result<(), String> {
     let current = allowed_origins_snapshot()?;
-    let requested = requested_service_origins(ha_url)?;
-    let next = confirm_novel_origins(&current, &requested, confirm)?;
-    store_authorized(&next)
+    let primary_requested = requested_service_origins(ha_url)?;
+    let mut authorized = confirm_novel_origins(&current, &primary_requested, &mut confirm)?;
+    // Persist primary authorization first so a malformed or user-declined optional
+    // remote URL never reverts or blocks primary connectivity.
+    store_authorized(&authorized)?;
+
+    let remote_trimmed = ha_remote_url.unwrap_or("").trim();
+    if ha_url.trim().is_empty() || remote_trimmed.is_empty() {
+        return Ok(());
+    }
+    let Ok(remote_requested) = requested_service_origins(remote_trimmed) else {
+        return Ok(());
+    };
+    let mut already_allowed = (*current).clone();
+    already_allowed.extend(authorized.iter().cloned());
+    if let Ok(remote_origins) =
+        confirm_novel_origins(&already_allowed, &remote_requested, &mut confirm)
+    {
+        authorized.extend(remote_origins);
+        store_authorized(&authorized)?;
+    }
+    Ok(())
 }
 
 /// Shown when a plain-http origin outside the local network would carry a token (#277).
@@ -810,7 +837,10 @@ pub(crate) fn remember_verified_onboarding_origin(origin: String, proof: String)
 
 #[tauri::command]
 pub(crate) fn set_service_endpoints<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>, ha_url: String, onboarding_proof: Option<String>,
+    window: tauri::WebviewWindow<R>,
+    ha_url: String,
+    ha_remote_url: Option<String>,
+    onboarding_proof: Option<String>,
 ) -> Result<(), String> {
     let verified = onboarding_proof.and_then(|proof| {
         let mut pending = VERIFIED_ONBOARDING_ORIGIN.lock().ok()?;
@@ -819,7 +849,7 @@ pub(crate) fn set_service_endpoints<R: tauri::Runtime>(
         }
         pending.take().filter(|(_, _, time)| time.elapsed() < Duration::from_secs(15))
     });
-    authorize_service_endpoints(&ha_url, |origin, warning| {
+    authorize_service_endpoints_with_remote(&ha_url, ha_remote_url.as_deref(), |origin, warning| {
         verified.as_ref().is_some_and(|(approved, _, _)| approved == origin)
             || confirm_origin_for_window(&window, origin, warning)
     })
@@ -1184,5 +1214,63 @@ mod subpath_tests {
         assert!(append_bounded_response_chunk(&mut buf, b"hello ", 10).is_ok());
         assert!(append_bounded_response_chunk(&mut buf, b"world", 10).is_err());
         assert_eq!(&buf, b"hello ");
+    }
+
+    #[test]
+    fn dual_url_authorization_is_non_atomic_and_revokes_on_clear() {
+        let _guard = crate::ORIGIN_TEST_LOCK.lock().unwrap();
+        store_authorized(&HashSet::new()).unwrap();
+
+        // Both primary and remote approved -> both origins stored.
+        let mut prompted = Vec::new();
+        authorize_service_endpoints_with_remote(
+            "http://192.168.1.10:8123",
+            Some("https://home.example.com"),
+            |origin, warning| {
+                prompted.push((origin.to_string(), warning));
+                true
+            },
+        )
+        .unwrap();
+        let allowed = allowed_origins_snapshot().unwrap();
+        assert!(allowed.contains("http://192.168.1.10:8123"));
+        assert!(allowed.contains("https://home.example.com:443"));
+        assert_eq!(prompted.len(), 2);
+
+        // Malformed remote URL does not break or revert primary.
+        store_authorized(&HashSet::new()).unwrap();
+        authorize_service_endpoints_with_remote(
+            "http://192.168.1.10:8123",
+            Some("not-a-valid-url"),
+            |_, _| true,
+        )
+        .unwrap();
+        let allowed = allowed_origins_snapshot().unwrap();
+        assert!(allowed.contains("http://192.168.1.10:8123"));
+        assert_eq!(allowed.len(), 1);
+
+        // User-declined remote URL does not break or revert primary.
+        store_authorized(&HashSet::new()).unwrap();
+        authorize_service_endpoints_with_remote(
+            "http://192.168.1.10:8123",
+            Some("http://remote.example.com:8123"),
+            |origin, warning| {
+                if origin == "http://remote.example.com:8123" {
+                    assert!(warning, "non-local plaintext HTTP remote should warn");
+                    false
+                } else {
+                    true
+                }
+            },
+        )
+        .unwrap();
+        let allowed = allowed_origins_snapshot().unwrap();
+        assert!(allowed.contains("http://192.168.1.10:8123"));
+        assert!(!allowed.contains("http://remote.example.com:8123"));
+
+        // Clearing primary revokes all origins even if remote string is non-empty.
+        authorize_service_endpoints_with_remote("", Some("https://home.example.com"), |_, _| true)
+            .unwrap();
+        assert!(allowed_origins_snapshot().unwrap().is_empty());
     }
 }

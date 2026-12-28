@@ -20,6 +20,7 @@ import {
   isCancellationError,
 } from "../core/controlFailure.js";
 import { HomeAssistantClient, homeAssistantCommand } from "../core/homeAssistant.js";
+import { getActiveHaEndpointUrl } from "../core/haTransportGate.js";
 import {
   DemoHomeProvider,
   HomeAssistantProvider,
@@ -256,7 +257,10 @@ export function sliderIsHighRisk(host: MenuMijiaWindowsApp, device: SmartDevice)
 export function sliderUsesLAN(host: MenuMijiaWindowsApp, command: DeviceCommand, device?: SmartDevice): boolean {
   const mode = effectiveCommandBackend(host, command);
   if (mode === "demo") return false;
-  if (mode === "homeAssistant") return isLocalNetworkURL(host.settings.haBaseURL ?? "");
+  if (mode === "homeAssistant") {
+    const activeUrl = getActiveHaEndpointUrl(host.settings.haBaseURL ?? "") ?? (host.settings.haBaseURL ?? "");
+    return isLocalNetworkURL(activeUrl);
+  }
   const parsed = parseMiotAddress(command.entityId);
   if (!parsed) return false;
   const multiState = getHostMiAccountsState(host);
@@ -1701,6 +1705,7 @@ function buildHomeAssistantProvider(host: MenuMijiaWindowsApp): HomeAssistantPro
       host.settings.haBaseURL,
       host.settings.haToken,
       host.haInvokeOverride ?? undefined,
+      host.settings.haRemoteURL ?? "",
     ),
     host.endpointSubmission,
   );
