@@ -717,13 +717,6 @@ pub(crate) fn decide_service_origins(
     confirm_novel_origins(current, &requested, confirm)
 }
 
-pub(crate) fn authorize_service_endpoints(
-    ha_url: &str,
-    confirm: impl FnMut(&str, bool) -> bool,
-) -> Result<(), String> {
-    authorize_service_endpoints_with_remote(ha_url, None, confirm)
-}
-
 pub(crate) fn authorize_service_endpoints_with_remote(
     ha_url: &str,
     ha_remote_url: Option<&str>,
@@ -1241,7 +1234,7 @@ mod subpath_tests {
         store_authorized(&HashSet::new()).unwrap();
         authorize_service_endpoints_with_remote(
             "http://192.168.1.10:8123",
-            Some("not-a-valid-url"),
+            Some("http://[::1"),
             |_, _| true,
         )
         .unwrap();
