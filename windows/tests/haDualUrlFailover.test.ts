@@ -12,6 +12,7 @@ import {
   getActiveHaEndpoint,
   getActiveHaEndpointKind,
   isHaBlockedRequestError,
+  requestHaPrimaryReprobe,
   resetHaTransportGateForTests,
   setActiveHaEndpoint,
   shouldReprobeHaPrimary,
@@ -64,8 +65,11 @@ interface MockNativeHaHarness {
   readonly calls: Array<{ command: string; args: Record<string, unknown> }>;
   setConnectionCalls: Array<{ baseUrl: string | null; token: string | null; generation: number | null }>;
   serviceEndpointCalls: Array<Record<string, unknown>>;
+  probeCalls: Array<{ baseUrl: string; generation: number | null }>;
   onSnapshot: (baseUrl: string, args: Record<string, unknown>) => Promise<unknown>;
   onExecute: (baseUrl: string, args: Record<string, unknown>) => Promise<unknown>;
+  onProbe: (baseUrl: string, args: Record<string, unknown>) => Promise<void>;
+  onSetServiceEndpoints: (args: Record<string, unknown>) => Promise<unknown>;
   install(): void;
 }
 
@@ -77,8 +81,11 @@ function createMockNativeHaHarness(): MockNativeHaHarness {
     calls: [],
     setConnectionCalls: [],
     serviceEndpointCalls: [],
+    probeCalls: [],
     onSnapshot: async () => makeRawHaSnapshot(),
     onExecute: async () => ({}),
+    onProbe: async () => undefined,
+    onSetServiceEndpoints: async () => null,
     install() {
       (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
@@ -98,9 +105,19 @@ function createMockNativeHaHarness(): MockNativeHaHarness {
             harness.setConnectionCalls.push({ baseUrl: null, token: null, generation: null });
             return null;
           }
+          if (command === "ha_probe_endpoint") {
+            const baseUrl = String(args.baseUrl ?? "");
+            const generation = typeof args.generation === "number" ? args.generation : null;
+            if (harness.activeBaseUrl === null || harness.activeGeneration !== generation) {
+              throw new Error("Home Assistant connection is disabled or has changed");
+            }
+            harness.probeCalls.push({ baseUrl, generation });
+            await harness.onProbe(baseUrl, args);
+            return null;
+          }
           if (command === "set_service_endpoints") {
             harness.serviceEndpointCalls.push(args);
-            return null;
+            return harness.onSetServiceEndpoints(args);
           }
           if (command === "ha_snapshot") {
             const baseUrl = String(args.baseUrl ?? "");
@@ -466,5 +483,160 @@ describe("Windows HA Dual-URL Failover & Lifecycle", () => {
     assert.equal(diag.includes("ha-secret-home.example.com"), false, "remote hostname must not leak into diagnostics");
 
     app.dispose();
+  });
+
+  it("probes primary out-of-band without tearing down remote or racing with concurrent execute() / history, and switches back promptly after network-change re-probe", async () => {
+    const native = createMockNativeHaHarness();
+    let primaryReachable = false;
+    let releaseProbe: (() => void) | null = null;
+    const probeStarted = new Promise<void>((resolve) => {
+      native.onProbe = async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseProbe = done;
+        });
+        if (!primaryReachable) {
+          throw new Error("Home Assistant connection timed out");
+        }
+      };
+    });
+    native.onSnapshot = async (baseUrl) => {
+      if (baseUrl === PRIMARY_URL && !primaryReachable) {
+        throw new Error("Home Assistant connection timed out");
+      }
+      return makeRawHaSnapshot(baseUrl === PRIMARY_URL ? "Local Lamp" : "Remote Lamp");
+    };
+    const executedOn: string[] = [];
+    native.onExecute = async (baseUrl) => {
+      executedOn.push(baseUrl);
+      return {};
+    };
+    native.install();
+
+    const client = new HomeAssistantClient(PRIMARY_URL, HA_TOKEN, undefined, REMOTE_URL);
+    await client.snapshot(false);
+    assert.equal(getActiveHaEndpointKind(PRIMARY_URL), "remote");
+    assert.equal(native.activeBaseUrl, REMOTE_URL);
+    const remoteGeneration = native.activeGeneration;
+    const setConnectionCountBeforeProbe = native.setConnectionCalls.length;
+
+    // Schedule an immediate primary re-probe (simulating 5-min timer or menumijia:network-changed).
+    requestHaPrimaryReprobe(PRIMARY_URL);
+    assert.equal(shouldReprobeHaPrimary(PRIMARY_URL, false), true);
+
+    // Start background snapshot while primary is still unreachable.
+    const snapshotPromise = client.snapshot(false);
+    await probeStarted;
+
+    // While the out-of-band primary probe is in flight:
+    // 1. ha_set_connection MUST NOT have been called (no camera proxy shutdown, no remote WS teardown).
+    assert.equal(native.setConnectionCalls.length, setConnectionCountBeforeProbe);
+    assert.equal(native.activeBaseUrl, REMOTE_URL);
+    assert.equal(native.activeGeneration, remoteGeneration);
+
+    // 2. Concurrent execute() on remote succeeds without bumping generation or aborting snapshot().
+    await client.execute({ kind: "setLightPower", entityId: "light.living_lamp", isOn: true }, true);
+    assert.deepEqual(executedOn, [REMOTE_URL]);
+
+    // 3. Concurrent sensor history (which does not pass endpointURL) routes to remote, NOT primary.
+    const historyRequests: HttpRequest[] = [];
+    const samples = await fetchHomeAssistantSensorHistory({
+      baseURL: PRIMARY_URL,
+      token: HA_TOKEN,
+      transport: async (req) => {
+        historyRequests.push(req);
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify([
+            [{ entity_id: "sensor.temp", state: "22.0", last_changed: new Date().toISOString(), attributes: { device_class: "temperature", unit_of_measurement: "°C" } }],
+          ]),
+        };
+      },
+      entityIds: ["sensor.temp"],
+      window: "24h",
+    });
+    assert.equal(samples.length, 1);
+    assert.equal(historyRequests[0]?.haConnection?.baseUrl, REMOTE_URL);
+
+    // Let the unreachable primary probe finish; snapshot() falls straight through to remote without ha_set_connection.
+    releaseProbe!();
+    const remoteHome = await snapshotPromise;
+    assert.equal(remoteHome.devices[0]?.name, "Remote Lamp");
+    assert.equal(native.setConnectionCalls.length, setConnectionCountBeforeProbe);
+    assert.equal(native.activeGeneration, remoteGeneration);
+    assert.equal(native.probeCalls.length, 1);
+    assert.equal(native.probeCalls[0]?.baseUrl, PRIMARY_URL);
+
+    // Now primary LAN becomes reachable and network-changed schedules a re-probe.
+    primaryReachable = true;
+    native.onProbe = async () => undefined;
+    requestHaPrimaryReprobe(PRIMARY_URL);
+    const localHome = await client.snapshot(false);
+    assert.equal(localHome.devices[0]?.name, "Local Lamp");
+    assert.equal(getActiveHaEndpointKind(PRIMARY_URL), "primary");
+    assert.equal(native.activeBaseUrl, PRIMARY_URL);
+  });
+
+  it("rejects malformed haRemoteURL before persisting in Settings and clears declined remote URL without breaking primary or re-prompting on restart", async () => {
+    const native = createMockNativeHaHarness();
+    native.onSetServiceEndpoints = async (args) => {
+      if (args.haRemoteUrl === "http://remote-declined.example.com:8123") {
+        throw new Error("远程备用地址未授权：http://remote-declined.example.com:8123");
+      }
+      return null;
+    };
+    native.install();
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new MenuMijiaWindowsApp(root);
+    app.settings.connectionMode = "homeAssistant";
+    app.settings.haBaseURL = PRIMARY_URL;
+    app.settings.haRemoteURL = "";
+    app.settings.haToken = HA_TOKEN;
+    app.activeSheet = "settings";
+    app.settingsTab = "connection";
+    app.render();
+
+    // 1. Malformed remote URL is rejected before persisting; Settings stays open and primary is untouched.
+    const remoteInput = root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
+    const saveBtn = root.querySelector<HTMLButtonElement>("#btn-save-settings");
+    assert.ok(remoteInput && saveBtn);
+    remoteInput.value = "http://[::1";
+    saveBtn.click();
+    assert.equal(app.settings.haRemoteURL, "", "malformed remote URL must not be persisted");
+    assert.equal(app.activeSheet, "settings", "Settings sheet should stay open so user can fix invalid URL");
+    assert.equal(app.replyBanner?.isError, true);
+    assert.equal(app.haConnectionError, null, "malformed optional remote URL must not set haConnectionError");
+
+    // 2. User-declined remote URL shows non-blocking error, keeps primary healthy, clears persisted haRemoteURL,
+    //    and never re-prompts set_service_endpoints with the declined remote on subsequent launch.
+    native.serviceEndpointCalls.length = 0;
+    const remoteInputAfterRender = root.querySelector<HTMLInputElement>("#settings-ha-remote-url");
+    const saveBtnAfterRender = root.querySelector<HTMLButtonElement>("#btn-save-settings");
+    assert.ok(remoteInputAfterRender && saveBtnAfterRender);
+    remoteInputAfterRender.value = "http://remote-declined.example.com:8123";
+    saveBtnAfterRender.click();
+    await app.endpointSubmission;
+    assert.equal(app.replyBanner?.isError, true);
+    assert.ok(app.replyBanner?.text.includes("远程备用地址未授权：http://remote-declined.example.com:8123"));
+    assert.equal(app.haConnectionError, null, "declined optional remote URL must not break primary connectivity");
+    assert.equal(app.settings.haRemoteURL, "", "declined remote URL must be cleared so it does not re-prompt on launch");
+    assert.equal(loadSettings().settings.haRemoteURL, "", "cleared remote URL must be persisted to storage");
+
+    // Simulate next app launch: persisted settings no longer contain the declined remote URL.
+    app.dispose();
+    native.serviceEndpointCalls.length = 0;
+    const root2 = document.createElement("div");
+    document.body.appendChild(root2);
+    const app2 = new MenuMijiaWindowsApp(root2);
+    assert.equal(app2.settings.haRemoteURL, "");
+    assert.equal(
+      native.serviceEndpointCalls.some((args) => Boolean(args.haRemoteUrl)),
+      false,
+      "subsequent app launch must not re-prompt MessageBoxW for a declined remote URL",
+    );
+    app2.dispose();
   });
 });

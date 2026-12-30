@@ -24,7 +24,7 @@ import { clearHostSessionAndDualSourceState, submitServiceEndpoints } from "./ap
 import { haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled } from "./cloudRefresh.js";
 import { haConnectionScope, removeDisconnectedHaFromSelection } from "../core/miAccountControl.js";
 import { clearConnectionRemovals, pendingConnectionRemovalScopes } from "../core/connectionRemoval.js";
-import { clearActiveHaEndpoint, clearHaScopeLifecycle } from "../core/haTransportGate.js";
+import { clearActiveHaEndpoint, clearHaScopeLifecycle, normalizeHomeAssistantScopeUrl } from "../core/haTransportGate.js";
 import type { MenuMijiaWindowsApp } from "./app.js";
 import {
   mountOnboardingGuide,
@@ -463,6 +463,25 @@ function commitSettingsSave(host: SettingsEventsHost): void {
     return;
   }
 
+  const normalizedRemoteEndpoint = haRemoteUrl ? normalizeHaEndpoint(haRemoteUrl.value) : null;
+  if (
+    normalizedRemoteEndpoint !== null &&
+    normalizedRemoteEndpoint !== "" &&
+    normalizeHomeAssistantScopeUrl(normalizedRemoteEndpoint) === null
+  ) {
+    host.replyBanner = {
+      text: tr3(
+        "远程备用地址格式无效，请输入有效的 http:// 或 https:// 地址",
+        "遠端備用位址格式無效，請輸入有效的 http:// 或 https:// 位址",
+        "Invalid remote fallback URL. Enter a valid http:// or https:// address.",
+      ),
+      source: t("服务地址未生效"),
+      isError: true,
+    };
+    host.render();
+    return;
+  }
+
   const resetHaView = (reason: string): void => {
     switchSource(host, reason);
     host.settings.cachedHAHome = null;
@@ -478,9 +497,8 @@ function commitSettingsSave(host: SettingsEventsHost): void {
     if (endpoint !== host.settings.haBaseURL) resetHaView("settings-ha-endpoint-changed");
     host.settings.haBaseURL = endpoint;
   }
-  if (haRemoteUrl) {
-    const remoteEndpoint = normalizeHaEndpoint(haRemoteUrl.value);
-    host.settings.haRemoteURL = remoteEndpoint;
+  if (normalizedRemoteEndpoint !== null) {
+    host.settings.haRemoteURL = normalizedRemoteEndpoint;
   }
   if (haToken) {
     const token = haToken.value.trim();

@@ -2470,15 +2470,20 @@ export class HomeAssistantClient {
     this.remoteURL = effectiveHaRemoteURL(baseURL, remoteURL) ?? "";
   }
 
+  private isStickyOnRemote(): boolean {
+    if (!this.remoteURL) return false;
+    const active = getActiveHaEndpoint(this.baseURL);
+    return (
+      active?.kind === "remote" &&
+      normalizeHomeAssistantScopeUrl(active.url) === normalizeHomeAssistantScopeUrl(this.remoteURL)
+    );
+  }
+
   private resolveCandidates(allowPrimaryReprobe: boolean, userInitiated: boolean): Array<{ readonly url: string; readonly kind: HaEndpointKind }> {
     if (!this.remoteURL) {
       return [{ url: this.baseURL, kind: "primary" }];
     }
-    const active = getActiveHaEndpoint(this.baseURL);
-    const stickyRemote =
-      active?.kind === "remote" &&
-      normalizeHomeAssistantScopeUrl(active.url) === normalizeHomeAssistantScopeUrl(this.remoteURL);
-    if (stickyRemote && (!allowPrimaryReprobe || !shouldReprobeHaPrimary(this.baseURL, userInitiated))) {
+    if (this.isStickyOnRemote() && (!allowPrimaryReprobe || !shouldReprobeHaPrimary(this.baseURL, userInitiated))) {
       return [
         { url: this.remoteURL, kind: "remote" },
         { url: this.baseURL, kind: "primary" },
@@ -2490,11 +2495,58 @@ export class HomeAssistantClient {
     ];
   }
 
+  /**
+   * Probes primary LAN reachability out-of-band via `ha_probe_endpoint` while keeping
+   * the live `remote` native connection, WebSocket, caches, and camera proxy untouched.
+   * Returns `true` only when primary is confirmed reachable and authenticated.
+   */
+  private async probePrimaryOutOfBand(): Promise<boolean> {
+    markHaPrimaryProbed(this.baseURL);
+    const probeLease = acquireHaTransportLease(this.baseURL, {
+      token: this.token,
+      endpointURL: this.remoteURL,
+    });
+    if (!probeLease) {
+      throw new HaBlockedRequestError(haConnectionScope(this.baseURL) ?? "ha:");
+    }
+    try {
+      await invokeHaWithLease(probeLease, this.invoke, "ha_probe_endpoint", {
+        baseUrl: this.baseURL,
+        token: this.token,
+      });
+      if (!probeLease.isCurrent()) {
+        throw new HaBlockedRequestError(probeLease.scope ?? "ha:");
+      }
+      return true;
+    } catch (err) {
+      if (isHaBlockedRequestError(err) || !probeLease.isCurrent()) {
+        throw err;
+      }
+      if (isHaFailoverEligibleError(err)) {
+        return false;
+      }
+      throw err;
+    } finally {
+      probeLease.release();
+    }
+  }
+
   async snapshot(
     userInitiated = false,
     onRawSnapshot?: (raw: unknown, generation: number) => void,
   ): Promise<SynthesizedHome> {
-    const candidates = this.resolveCandidates(true, userInitiated);
+    let candidates: Array<{ readonly url: string; readonly kind: HaEndpointKind }>;
+    if (this.isStickyOnRemote() && shouldReprobeHaPrimary(this.baseURL, userInitiated)) {
+      const primaryReachable = await this.probePrimaryOutOfBand();
+      candidates = primaryReachable
+        ? [
+            { url: this.baseURL, kind: "primary" },
+            { url: this.remoteURL, kind: "remote" },
+          ]
+        : [{ url: this.remoteURL, kind: "remote" }];
+    } else {
+      candidates = this.resolveCandidates(false, false);
+    }
     let lastError: unknown;
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i]!;

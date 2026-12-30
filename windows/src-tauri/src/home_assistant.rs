@@ -44,6 +44,10 @@ const SUSPENDED: &str = "Home Assistant connection suspended during sleep";
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
 const CONNECT_TOTAL_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_PER_ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_PER_ADDRESS_TIMEOUT: Duration = Duration::from_secs(2);
+const PROBE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_TOTAL_TIMEOUT: Duration = Duration::from_secs(4);
 const REGISTRY_CACHE_TTL: Duration = Duration::from_secs(300);
 const MAX_QUEUED_STATE_EVENTS: usize = 128;
 const STATE_EVENT_BATCH_WINDOW: Duration = Duration::from_millis(50);
@@ -577,6 +581,48 @@ impl HaConnections {
             _running: current.tasks.clone().try_read_owned().map_err(|_| STALE)?,
         })
     }
+
+    /// Acquires a shared read guard on the active connection's generation without
+    /// requiring `base_url` to match `current.scope` and without tearing down the
+    /// live WebSocket, caches, or camera proxy. Used for out-of-band primary
+    /// reachability probes while actively connected on the remote endpoint.
+    fn acquire_generation(&self, generation: u64) -> Result<HaTask, String> {
+        let state = self.registration.lock().map_err(|_| STALE)?;
+        let current = state.current.as_ref().filter(|current| {
+            state.generation == generation && current.generation == generation
+        }).ok_or(STALE)?;
+        Ok(HaTask {
+            cancel: current.cancel.clone(),
+            connection: current.clone(),
+            _running: current.tasks.clone().try_read_owned().map_err(|_| STALE)?,
+        })
+    }
+
+    async fn probe_endpoint_for_generation(
+        &self,
+        base_url: &str,
+        token: &str,
+        generation: u64,
+    ) -> Result<(), String> {
+        let task = self.acquire_generation(generation)?;
+        let url = endpoint(base_url, token)?;
+        let probe = async {
+            tokio::time::timeout(
+                PROBE_TOTAL_TIMEOUT,
+                authenticated_with_timeouts(
+                    &url,
+                    token,
+                    PROBE_CONNECT_TIMEOUT,
+                    PROBE_PER_ADDRESS_TIMEOUT,
+                    PROBE_HANDSHAKE_TIMEOUT,
+                ),
+            )
+            .await
+            .map_err(|_| "Home Assistant connection timed out".to_string())??;
+            Ok(())
+        };
+        task.cancel.run_until_cancelled(probe).await.ok_or(CANCELLED)?
+    }
 }
 
 fn connection_scope(base_url: &str) -> Result<String, String> {
@@ -594,6 +640,18 @@ pub(crate) async fn ha_set_connection(
     crate::ha_camera_proxy::shutdown_ha_camera_proxy();
     let scope = base_url.as_deref().map(connection_scope).transpose()?;
     connections.configure(scope).await
+}
+
+#[tauri::command]
+pub(crate) async fn ha_probe_endpoint(
+    connections: tauri::State<'_, HaConnections>,
+    base_url: String,
+    token: String,
+    generation: u64,
+) -> Result<(), String> {
+    connections
+        .probe_endpoint_for_generation(&base_url, &token, generation)
+        .await
 }
 
 fn describe_connect_io_error(error: &std::io::Error) -> String {
@@ -908,11 +966,28 @@ struct InFlight {
 }
 
 async fn authenticated(url: &str, token: &str) -> Result<Socket, String> {
+    authenticated_with_timeouts(
+        url,
+        token,
+        CONNECT_TOTAL_TIMEOUT,
+        CONNECT_PER_ADDRESS_TIMEOUT,
+        REQUEST_TIMEOUT,
+    )
+    .await
+}
+
+async fn authenticated_with_timeouts(
+    url: &str,
+    token: &str,
+    connect_total: Duration,
+    connect_per_address: Duration,
+    handshake_timeout: Duration,
+) -> Result<Socket, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid Home Assistant URL")?;
     let host = parsed.host_str().ok_or("Invalid Home Assistant host")?
         .trim_start_matches('[').trim_end_matches(']');
     let port = parsed.port_or_known_default().ok_or("Invalid Home Assistant port")?;
-    let deadline = Instant::now() + CONNECT_TOTAL_TIMEOUT;
+    let deadline = Instant::now() + connect_total;
     let addresses = tokio::time::timeout_at(deadline, tokio::net::lookup_host((host, port)))
         .await
         .map_err(|_| "Home Assistant address lookup timed out")?
@@ -923,11 +998,11 @@ async fn authenticated(url: &str, token: &str) -> Result<Socket, String> {
     let tcp = connect_addresses_with_budget(
         addresses,
         deadline.saturating_duration_since(Instant::now()),
-        CONNECT_PER_ADDRESS_TIMEOUT,
+        connect_per_address,
         tokio::net::TcpStream::connect,
     ).await?;
     let tls_host = (parsed.scheme() == "wss").then_some(host);
-    tokio::time::timeout(REQUEST_TIMEOUT, async {
+    tokio::time::timeout(handshake_timeout, async {
         let mut socket = Socket::upgrade(url, tls_host, tcp).await?;
         if auth_packet(&mut socket).await?["type"] != "auth_required" {
             return Err("Home Assistant authentication handshake failed".into());
@@ -2880,5 +2955,58 @@ mod tests {
             worker.await.unwrap();
         });
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn probe_endpoint_does_not_disrupt_active_connection_and_cancels_on_disable() {
+        let _origin_guard = crate::ORIGIN_TEST_LOCK.lock().unwrap();
+        const TOKEN: &str = "fixture-probe-token";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let primary_url = format!("http://{address}");
+        let remote_url = "https://remote-probe-test.example.com";
+
+        let mut allowed = std::collections::HashSet::new();
+        allowed.insert(format!("http://127.0.0.1:{}", address.port()));
+        allowed.insert("https://remote-probe-test.example.com:443".to_string());
+        crate::network::store_authorized(&allowed).unwrap();
+
+        let peer = std::thread::spawn(move || {
+            let mut socket = fixture_socket(&listener, TOKEN);
+            send_fixture(&mut socket, "auth_ok");
+            assert_socket_closes(&mut socket);
+        });
+
+        tauri::async_runtime::block_on(async {
+            let connections = HaConnections::default();
+            let remote_scope = connection_scope(remote_url).unwrap();
+            let gen = connections.configure(Some(remote_scope)).await.unwrap();
+
+            // Holding an active remote task concurrently with an out-of-band primary probe must succeed.
+            let active_remote_task = connections.acquire(remote_url, gen).unwrap();
+            connections
+                .probe_endpoint_for_generation(&primary_url, TOKEN, gen)
+                .await
+                .unwrap();
+
+            // Active remote connection generation and cancellation token must remain untouched.
+            assert!(!active_remote_task.cancel.is_cancelled());
+            let still_active = connections.acquire(remote_url, gen).unwrap();
+            drop(still_active);
+            drop(active_remote_task);
+
+            // Disabling HA (`configure(None)`) cancels any in-flight `acquire_generation` task cleanly.
+            let probe_task = connections.acquire_generation(gen).unwrap();
+            let cancel_token = probe_task.cancel.clone();
+            drop(probe_task);
+            connections.configure(None).await.unwrap();
+            assert!(cancel_token.is_cancelled());
+            assert_eq!(
+                connections.acquire_generation(gen).err().as_deref(),
+                Some(STALE)
+            );
+        });
+        peer.join().unwrap();
+        crate::network::store_authorized(&std::collections::HashSet::new()).unwrap();
     }
 }

@@ -331,6 +331,21 @@ export function markHaPrimaryProbed(primaryBaseURL: string, nowMs: number = Date
   }
 }
 
+/**
+ * Schedules an immediate out-of-band primary reachability re-probe on the next refresh
+ * (e.g. after `menumijia:network-changed` or system wake) while keeping the active
+ * remote endpoint intact so live WebSockets and cameras are not torn down unless primary responds.
+ */
+export function requestHaPrimaryReprobe(primaryBaseURL?: string | null): void {
+  const scope = haConnectionScope(primaryBaseURL);
+  if (!scope) return;
+  const map = getActiveEndpointMap();
+  const prev = map.get(scope);
+  if (prev && prev.kind === "remote") {
+    map.set(scope, { ...prev, lastPrimaryProbeAtMs: 0 });
+  }
+}
+
 export function shouldReprobeHaPrimary(
   primaryBaseURL: string,
   userInitiated: boolean,

@@ -733,17 +733,17 @@ pub(crate) fn authorize_service_endpoints_with_remote(
     if ha_url.trim().is_empty() || remote_trimmed.is_empty() {
         return Ok(());
     }
-    let Ok(remote_requested) = requested_service_origins(remote_trimmed) else {
-        return Ok(());
-    };
+    let remote_requested = requested_service_origins(remote_trimmed)
+        .map_err(|err| format!("远程备用地址无效：{err}"))?;
     let mut already_allowed = (*current).clone();
     already_allowed.extend(authorized.iter().cloned());
-    if let Ok(remote_origins) =
-        confirm_novel_origins(&already_allowed, &remote_requested, &mut confirm)
-    {
-        authorized.extend(remote_origins);
-        store_authorized(&authorized)?;
-    }
+    let remote_origins = confirm_novel_origins(&already_allowed, &remote_requested, &mut confirm)
+        .map_err(|err| {
+            let suffix = err.strip_prefix("未授权的网络来源：").unwrap_or(&err);
+            format!("远程备用地址未授权：{suffix}")
+        })?;
+    authorized.extend(remote_origins);
+    store_authorized(&authorized)?;
     Ok(())
 }
 
@@ -1230,21 +1230,22 @@ mod subpath_tests {
         assert!(allowed.contains("https://home.example.com:443"));
         assert_eq!(prompted.len(), 2);
 
-        // Malformed remote URL does not break or revert primary.
+        // Malformed remote URL returns a distinct error but does not break or revert primary.
         store_authorized(&HashSet::new()).unwrap();
-        authorize_service_endpoints_with_remote(
+        let malformed_err = authorize_service_endpoints_with_remote(
             "http://192.168.1.10:8123",
             Some("http://[::1"),
             |_, _| true,
         )
-        .unwrap();
+        .unwrap_err();
+        assert!(malformed_err.starts_with("远程备用地址无效："), "{malformed_err}");
         let allowed = allowed_origins_snapshot().unwrap();
         assert!(allowed.contains("http://192.168.1.10:8123"));
         assert_eq!(allowed.len(), 1);
 
-        // User-declined remote URL does not break or revert primary.
+        // User-declined remote URL returns a distinct error but does not break or revert primary.
         store_authorized(&HashSet::new()).unwrap();
-        authorize_service_endpoints_with_remote(
+        let declined_err = authorize_service_endpoints_with_remote(
             "http://192.168.1.10:8123",
             Some("http://remote.example.com:8123"),
             |origin, warning| {
@@ -1256,7 +1257,8 @@ mod subpath_tests {
                 }
             },
         )
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(declined_err, "远程备用地址未授权：http://remote.example.com:8123");
         let allowed = allowed_origins_snapshot().unwrap();
         assert!(allowed.contains("http://192.168.1.10:8123"));
         assert!(!allowed.contains("http://remote.example.com:8123"));

@@ -68,6 +68,7 @@ import {
   getHaScopeLifecyclePhase,
   haConnectionScope,
   normalizeHomeAssistantScopeUrl,
+  requestHaPrimaryReprobe,
   syncHaNativeConnection,
 } from "../core/haTransportGate.js";
 import {
@@ -813,6 +814,7 @@ export interface ResumeRecoveryHost {
   readonly settings: {
     readonly connectionMode: string;
     readonly miSession: unknown;
+    readonly haBaseURL?: string;
   };
   readonly activeSheet: string;
   readonly isSyncingCloud: boolean;
@@ -1267,6 +1269,7 @@ export function bindLifecycleRecovery(
     state.systemAsleep = false;
     state.displayAsleep = false;
     controller.setSystemActive(true);
+    requestHaPrimaryReprobe(host.settings.haBaseURL);
     resetLocalMiIOHealth();
     state.syncTimerSchedule?.();
     controller.trigger("resume");
@@ -1301,6 +1304,7 @@ export function bindLifecycleRecovery(
       return;
     }
     resetHostHaLivePush(host);
+    requestHaPrimaryReprobe(host.settings.haBaseURL);
     resetLocalMiIOHealth();
     state.syncTimerSchedule?.();
     controller.trigger("network");
