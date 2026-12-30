@@ -14,6 +14,7 @@ struct PanelHealthTests {
         let expiredOnly = try await makeStore(backend: .xiaomiCloud, session: expiredSession())
         let expiredWithHA = try await makeStore(backend: .xiaomiCloud, session: expiredSession(), haSource: true)
         let declined = try await makeStore()
+        declined.sourceStatuses[.homeAssistant] = .disconnected("")
         declined.haPlaintextPrompt = .declined("http://203.0.113.5:8123")
         let demo = try await makeStore(backend: .demo)
         let noSource = try await makeStore()

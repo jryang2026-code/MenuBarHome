@@ -245,7 +245,12 @@ extension HomeStore {
                         connectedBackends = [.xiaomiCloud]
                     }
                 }
-                if !hasMiSource { localNetworkBlocks.remove(.homeAssistant) }
+                if !hasMiSource {
+                    localNetworkBlocks.remove(.homeAssistant)
+                    if isHAConnectionEnabled, case .asking = haPlaintextPrompt {
+                        haPlaintextPrompt = nil
+                    }
+                }
             }
 
         case .sourceStatusesChanged(let statuses):
@@ -266,9 +271,13 @@ extension HomeStore {
                 default: break
                 }
             }
-            if case .connected = effective[.homeAssistant],
-               connectedBackends.contains(.homeAssistant) || (!hasMiSource && connectionStatus.isConnected) {
-                localNetworkBlocks.remove(.homeAssistant)
+            if case .connected = effective[.homeAssistant] {
+                if case .asking = haPlaintextPrompt {
+                    haPlaintextPrompt = nil
+                }
+                if connectedBackends.contains(.homeAssistant) || (!hasMiSource && connectionStatus.isConnected) {
+                    localNetworkBlocks.remove(.homeAssistant)
+                }
             }
 
         case .localNetworkPermissionChanged(let blocked):
@@ -432,6 +441,10 @@ extension HomeStore {
             if pairedChanged { pairedDeviceIDs = snapshot.pairedDeviceIDs }
             if lightGroupOwners != snapshot.lightGroupOwners { lightGroupOwners = snapshot.lightGroupOwners }
             if sourceStatuses != snapshot.sourceStatuses { sourceStatuses = snapshot.sourceStatuses }
+            if case .connected = snapshot.sourceStatuses[.homeAssistant],
+               case .asking = haPlaintextPrompt {
+                haPlaintextPrompt = nil
+            }
             if deviceTransportDiagnostics != snapshot.deviceTransportDiagnostics {
                 deviceTransportDiagnostics = snapshot.deviceTransportDiagnostics
             }
@@ -918,6 +931,9 @@ extension HomeStore {
         guard matchesPrimary || matchesRemote else { return }
         activeHAServerURLString = normalized
         activeHAEndpointKind = kind
+        if case .asking = haPlaintextPrompt {
+            haPlaintextPrompt = nil
+        }
     }
 
     private func makeConfiguredHAProvider(baseURLString: String, remoteBaseURLString: String = "", token: String) -> any HomeProvider {
@@ -2104,6 +2120,9 @@ extension HomeStore {
             return connectedBackends.contains(.xiaomiCloud) ? .connected : .connecting
         }()
         let refusedIDs = miLoginRefusedAccountIDs
+        let haStatus = sourceStatuses[.homeAssistant]
+            ?? (connectedBackends.contains(.homeAssistant) ? .connected : .connecting)
+        let haConnected = haStatus.isConnected && connectionStatus.isConnected
         return PanelHealthResolver.resolve(PanelHealthInput(
             isDemo: homeBackend == .demo,
             hasHASource: hasEnabledHASource,
@@ -2111,12 +2130,11 @@ extension HomeStore {
             miSessionBlocksControl: miSessionBlocksControl,
             miSessionShowsExpired: miSessionShowsExpired,
             haPlaintextDeclined: {
-                guard isHAConnectionEnabled else { return false }
+                guard isHAConnectionEnabled, !haConnected else { return false }
                 if case .declined = haPlaintextPrompt { return true }
                 return false
             }(),
-            haStatus: sourceStatuses[.homeAssistant]
-                ?? (connectedBackends.contains(.homeAssistant) ? .connected : .connecting),
+            haStatus: haStatus,
             miStatus: miStatus,
             anotherMiAccountSignedIn: enabledMiAccounts.contains { account in
                 account.session.expiryState(at: now) != .expired

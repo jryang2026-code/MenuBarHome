@@ -1354,11 +1354,23 @@ extension HomeStore {
         }
     }
 
-    private func sliderUsesLAN(_ command: DeviceCommand, device: SmartDevice) -> Bool {
+    func sliderUsesLAN(_ command: DeviceCommand, device: SmartDevice) -> Bool {
         if MiotAddress.parse(command.targetEntityId) != nil {
             return deviceTransportDiagnostics[device.id]?.route == .lan
         }
-        guard let url = activeHAConfig?.url, let host = URL(string: url)?.host else { return false }
+        guard let config = activeHAConfig else { return false }
+        let candidateURL: String = {
+            let active = HAWebSocketProvider.normalizeOptionalBaseURL(activeHAServerURLString)
+            if !active.isEmpty {
+                let primary = HAWebSocketProvider.normalizeOptionalBaseURL(config.url)
+                let remote = HAWebSocketProvider.normalizeOptionalBaseURL(config.remoteURL)
+                if active == primary || (!remote.isEmpty && active == remote) {
+                    return active
+                }
+            }
+            return config.url
+        }()
+        guard let host = URL(string: candidateURL)?.host else { return false }
         return HADiscovery.isAllowedLANDiscoveryHost(host)
     }
 

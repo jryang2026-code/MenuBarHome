@@ -330,6 +330,101 @@ struct HADualURLFailoverTests {
         #expect(summary.contains("Home Assistant (connected (remote))"))
         #expect(!summary.contains("home.example.com"))
     }
+
+    @Test("HomeStore clears stale asking prompt and recovers panelHealth on LAN reconnect after declining plaintext remote")
+    @MainActor
+    func plaintextRemoteDeclineRecoveryRestoresPanelHealth() async throws {
+        let defaults = Self.freshDefaults()
+        defaults.set(HomeBackend.homeAssistant.rawValue, forKey: "home_backend")
+        let store = HomeStore(provider: MockHomeProvider(snapshot: SynthesizedHome()), defaults: defaults)
+        try await store.waitForTestSnapshot()
+
+        let primaryLAN = "http://192.168.1.20:8123"
+        let publicHTTPRemote = "http://203.0.113.5:8123"
+        store.hasHASource = true
+        store.serverURLString = primaryLAN
+        store.remoteServerURLString = publicHTTPRemote
+
+        // 1. Off LAN: remote plaintext prompt is asking; returning home clears `.asking`.
+        store.handleProviderEvent(.statusChanged(.disconnected("Off LAN")))
+        store.askHAPlaintext(publicHTTPRemote)
+        #expect(store.haPlaintextPrompt == .asking(publicHTTPRemote))
+        #expect(store.panelNoticeKinds.contains(.haPlaintext(.asking(publicHTTPRemote))))
+
+        store.updateActiveHAEndpoint(url: primaryLAN, kind: .primary)
+        store.handleProviderEvent(.statusChanged(.connected))
+        #expect(store.haPlaintextPrompt == nil)
+        #expect(store.panelHealth == .ok)
+
+        // 2. Leave home again and decline plaintext HTTP on the remote URL.
+        store.handleProviderEvent(.statusChanged(.disconnected("Off LAN")))
+        store.askHAPlaintext(publicHTTPRemote)
+        store.declineHAPlaintext()
+        #expect(store.haPlaintextPrompt == .declined(publicHTTPRemote))
+        L10n.$overrideLanguage.withValue(.zhHans) {
+            #expect(store.panelHealth == .blocked(
+                reason: "Home Assistant 未连接（已拒绝明文）",
+                action: .openConnectionSettings
+            ))
+        }
+        #expect(store.panelNoticeKinds.contains(.haPlaintext(.declined(publicHTTPRemote))))
+
+        // 3. Return home: HA reconnects on primary LAN -> panelHealth recovers to `.ok` and
+        //    the "not connected" notice disappears, while `.declined(remote)` is retained so
+        //    subsequent off-LAN probes do not re-prompt.
+        store.updateActiveHAEndpoint(url: primaryLAN, kind: .primary)
+        store.handleProviderEvent(.statusChanged(.connected))
+        #expect(store.haPlaintextPrompt == .declined(publicHTTPRemote))
+        #expect(store.effectiveHAPlaintextPrompt == nil)
+        #expect(store.panelHealth == .ok)
+        #expect(!store.panelNoticeKinds.contains(.haPlaintext(.declined(publicHTTPRemote))))
+
+        // 4. Leave home again: askHAPlaintext does not re-prompt and declined status returns.
+        store.handleProviderEvent(.statusChanged(.disconnected("Off LAN")))
+        store.askHAPlaintext(publicHTTPRemote)
+        #expect(store.haPlaintextPrompt == .declined(publicHTTPRemote))
+        L10n.$overrideLanguage.withValue(.zhHans) {
+            #expect(store.panelHealth == .blocked(
+                reason: "Home Assistant 未连接（已拒绝明文）",
+                action: .openConnectionSettings
+            ))
+        }
+    }
+
+    @Test("Slider LAN cadence switches to WAN debounce when failed over to remote HA URL")
+    @MainActor
+    func sliderUsesLANFollowsActiveHAEndpoint() {
+        let defaults = Self.freshDefaults()
+        let store = HomeStore(provider: MockHomeProvider(snapshot: SynthesizedHome()), defaults: defaults)
+        let primaryLAN = "http://192.168.1.20:8123"
+        let remoteWAN = "https://home.example.com"
+        store.serverURLString = primaryLAN
+        store.remoteServerURLString = remoteWAN
+        store.activeHAConfig = (url: primaryLAN, remoteURL: remoteWAN, token: "tok")
+
+        let lamp = SmartDevice(
+            id: "lamp",
+            name: "Lamp",
+            roomId: "room",
+            roomName: "Room",
+            model: "light",
+            isOnline: true,
+            kind: .light(LightSpec(entityId: "light.lamp", isOn: true, brightnessPercent: 50))
+        )
+        let command = DeviceCommand.setLightBrightness(entityId: "light.lamp", percent: 75)
+
+        // Primary LAN active -> uses LAN cadence.
+        store.updateActiveHAEndpoint(url: primaryLAN, kind: .primary)
+        #expect(store.sliderUsesLAN(command, device: lamp))
+
+        // Failed over to remote WAN -> uses WAN debounce cadence.
+        store.updateActiveHAEndpoint(url: remoteWAN, kind: .remote)
+        #expect(!store.sliderUsesLAN(command, device: lamp))
+
+        // Recovered back to primary LAN -> uses LAN cadence again.
+        store.updateActiveHAEndpoint(url: primaryLAN, kind: .primary)
+        #expect(store.sliderUsesLAN(command, device: lamp))
+    }
 }
 
 private final class AttemptRecorder: @unchecked Sendable {

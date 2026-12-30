@@ -377,7 +377,9 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
                 isOnline: false, badge: .turnedOff
             )
         }
-        if case .declined = store.haPlaintextPrompt {
+        let status = store.sourceStatuses[.homeAssistant]
+            ?? (store.connectedBackends.contains(.homeAssistant) || !store.hasEnabledMiSource ? store.connectionStatus : .connecting)
+        if !status.isConnected, case .declined = store.haPlaintextPrompt {
             return PanelConnectionSourceItem(
                 id: "ha", name: name,
                 statusText: L10n.tr("未连接（已拒绝明文 http）", "Not connected (plaintext http declined)"),
@@ -391,8 +393,6 @@ struct PanelConnectionStatusPresentation: Equatable, Sendable {
                 isOnline: false, badge: .disconnected
             )
         }
-        let status = store.sourceStatuses[.homeAssistant]
-            ?? (store.connectedBackends.contains(.homeAssistant) || !store.hasEnabledMiSource ? store.connectionStatus : .connecting)
         switch status {
         case .connected:
             let onlineText = (store.hasConfiguredRemoteHAURL && store.activeHAEndpointKind == .remote)
