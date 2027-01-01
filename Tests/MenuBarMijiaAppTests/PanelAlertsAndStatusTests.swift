@@ -486,6 +486,43 @@ struct PanelAlertsAndStatusTests {
                 #expect(status.inlineActionTitle == "Use https…")
             }
         }
+
+        // 9. HA plaintext http declined on remote URL, then reconnected on primary LAN -> online, not stuck on declined
+        do {
+            let (store, _) = makeIsolatedStore(backend: .homeAssistant, hasMi: false, hasHA: true)
+            let primaryLAN = "http://192.168.1.20:8123"
+            let publicHTTPRemote = "http://203.0.113.5:8123"
+            store.serverURLString = primaryLAN
+            store.remoteServerURLString = publicHTTPRemote
+            store.connectionStatus = .disconnected("Off LAN")
+            store.sourceStatuses = [.homeAssistant: .disconnected("Off LAN")]
+            store.haPlaintextPrompt = .declined(publicHTTPRemote)
+
+            L10n.$overrideLanguage.withValue(.zhHans) {
+                let offlineStatus = PanelConnectionStatusPresentation.resolve(store: store)
+                #expect(offlineStatus.badge == .reauthRequired)
+                #expect(offlineStatus.text == "未连接 Home Assistant（已拒绝明文 http）")
+            }
+
+            // Return home: HA reconnects on primary LAN while `.declined(remote)` stays remembered.
+            store.updateActiveHAEndpoint(url: primaryLAN, kind: .primary)
+            store.connectionStatus = .connected
+            store.sourceStatuses = [.homeAssistant: .connected]
+            #expect(store.haPlaintextPrompt == .declined(publicHTTPRemote))
+
+            L10n.$overrideLanguage.withValue(.zhHans) {
+                let onlineStatus = PanelConnectionStatusPresentation.resolve(store: store)
+                #expect(onlineStatus.badge == .online)
+                #expect(onlineStatus.text == "设备同步正常")
+                #expect(onlineStatus.sources.first(where: { $0.id == "ha" })?.isOnline == true)
+                #expect(onlineStatus.sources.first(where: { $0.id == "ha" })?.statusText == "在线")
+            }
+            L10n.$overrideLanguage.withValue(.en) {
+                let onlineStatus = PanelConnectionStatusPresentation.resolve(store: store)
+                #expect(onlineStatus.badge == .online)
+                #expect(onlineStatus.sources.first(where: { $0.id == "ha" })?.statusText == "Online")
+            }
+        }
     }
 
     @Test("Ordinary reminder capsule's xmark is announced as clearing all reminders, not collapsing, in all three languages")

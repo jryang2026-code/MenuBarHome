@@ -50,7 +50,7 @@ extension HomeBackend {
                 isConfigured: { $0.hasHASource && $0.isHAConnectionEnabled },
                 primaryScopeIdentifier: { $0.isHAConnectionEnabled ? $0.homeAssistantScopeIdentifier : nil },
                 activeScopeIdentifiers: { ($0.hasHASource && $0.isHAConnectionEnabled) ? [$0.homeAssistantScopeIdentifier] : [] },
-                makeProvider: { $0.makeHAProvider(baseURLString: $0.serverURLString, token: $0.loadHAToken()) }
+                makeProvider: { $0.makeHAProvider(baseURLString: $0.serverURLString, remoteBaseURLString: $0.remoteServerURLString, token: $0.loadHAToken()) }
             )
         case .xiaomiCloud:
             return HomeBackendDescriptor(

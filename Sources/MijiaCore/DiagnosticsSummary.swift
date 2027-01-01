@@ -112,9 +112,17 @@ extension HomeStore {
                 counts.append(.init(source: HomeBackend.xiaomiCloud.title, total: list.count, online: list.filter(\.isOnline).count))
             }
             if hasHA {
-                let state = isHAConnectionEnabled
-                    ? stateLabel(sourceStatuses[.homeAssistant] ?? connectionStatus)
-                    : L10n.tr("已停用", "disabled")
+                let haStatus = sourceStatuses[.homeAssistant] ?? connectionStatus
+                let state: String
+                if !isHAConnectionEnabled {
+                    state = L10n.tr("已停用", "disabled")
+                } else if haStatus == .connected, hasConfiguredRemoteHAURL {
+                    state = activeHAEndpointKind == .remote
+                        ? L10n.tr("已连接（远程）", "connected (remote)")
+                        : L10n.tr("已连接（本地）", "connected (local)")
+                } else {
+                    state = stateLabel(haStatus)
+                }
                 if let err = lastSyncErrorsBySource[.homeAssistant] { addError(err) }
                 connections.append(.init(type: HomeBackend.homeAssistant.title, state: state))
                 let list = devices.filter { (deviceBackends[$0.id] ?? preferredLiveBackend) == .homeAssistant }

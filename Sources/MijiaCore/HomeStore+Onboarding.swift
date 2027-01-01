@@ -491,6 +491,21 @@ extension HomeStore {
         hasAppliedLaunchAtLoginOnboardingChoice = true
     }
 
+    /// The plaintext-HTTP prompt currently blocking Home Assistant, or `nil` while HA is connected
+    /// to an approved endpoint (for example, after declining a plaintext remote fallback URL and
+    /// returning to the primary local LAN).
+    public var effectiveHAPlaintextPrompt: HAPlaintextPrompt? {
+        guard isHAConnectionEnabled else { return nil }
+        if case .declined = haPlaintextPrompt {
+            let haStatus = sourceStatuses[.homeAssistant]
+                ?? (connectedBackends.contains(.homeAssistant) ? .connected : .connecting)
+            if haStatus.isConnected && connectionStatus.isConnected {
+                return nil
+            }
+        }
+        return haPlaintextPrompt
+    }
+
     /// Every pending notice in priority order: a blocked session, then the plaintext-token
     /// decision, then a local-network permission block, then an address suggestion, then a session
     /// that is only expiring. Each one is its own row in the panel's activity stack.
@@ -498,7 +513,7 @@ extension HomeStore {
         PanelNotice.kinds(
             miExpired: miSessionShowsExpired,
             expiringSoon: miSessionExpiringSoonDate,
-            plaintext: haPlaintextPrompt,
+            plaintext: effectiveHAPlaintextPrompt,
             localNetworkBlocks: effectiveLocalNetworkBlocks,
             address: pendingHAAddressSuggestion
         )

@@ -55,7 +55,7 @@ enum DoorbellNotificationThumbnail {
               !path.isEmpty else {
             return nil
         }
-        return HAWebSocketProvider.resolveStreamURL(pathOrURL: path, baseURLString: store.serverURLString)
+        return HAWebSocketProvider.resolveStreamURL(pathOrURL: path, baseURLString: store.activeHAServerURLString)
     }
 
     private static func snapshotProxyRequest(for url: URL, store: HomeStore) -> URLRequest {
@@ -70,7 +70,7 @@ enum DoorbellNotificationThumbnail {
         // The snapshot proxy normally carries its own `token=`; for a plain URL this adds the same
         // bearer header the live window uses, under the plaintext-consent rules.
         if url.query?.contains("token=") != true,
-           HAPlaintextConsent.matchesServerOrigin(url, serverBaseURL: store.serverURLString),
+           HAPlaintextConsent.matchesServerOrigin(url, serverBaseURL: store.activeHAServerURLString),
            HAPlaintextConsent.allowsToken(to: url.absoluteString, defaults: store.userDefaults) {
             let token = store.loadHAToken().trimmingCharacters(in: .whitespacesAndNewlines)
             if !token.isEmpty {

@@ -245,7 +245,12 @@ extension HomeStore {
                         connectedBackends = [.xiaomiCloud]
                     }
                 }
-                if !hasMiSource { localNetworkBlocks.remove(.homeAssistant) }
+                if !hasMiSource {
+                    localNetworkBlocks.remove(.homeAssistant)
+                    if isHAConnectionEnabled, case .asking = haPlaintextPrompt {
+                        haPlaintextPrompt = nil
+                    }
+                }
             }
 
         case .sourceStatusesChanged(let statuses):
@@ -266,9 +271,13 @@ extension HomeStore {
                 default: break
                 }
             }
-            if case .connected = effective[.homeAssistant],
-               connectedBackends.contains(.homeAssistant) || (!hasMiSource && connectionStatus.isConnected) {
-                localNetworkBlocks.remove(.homeAssistant)
+            if case .connected = effective[.homeAssistant] {
+                if case .asking = haPlaintextPrompt {
+                    haPlaintextPrompt = nil
+                }
+                if connectedBackends.contains(.homeAssistant) || (!hasMiSource && connectionStatus.isConnected) {
+                    localNetworkBlocks.remove(.homeAssistant)
+                }
             }
 
         case .localNetworkPermissionChanged(let blocked):
@@ -432,6 +441,10 @@ extension HomeStore {
             if pairedChanged { pairedDeviceIDs = snapshot.pairedDeviceIDs }
             if lightGroupOwners != snapshot.lightGroupOwners { lightGroupOwners = snapshot.lightGroupOwners }
             if sourceStatuses != snapshot.sourceStatuses { sourceStatuses = snapshot.sourceStatuses }
+            if case .connected = snapshot.sourceStatuses[.homeAssistant],
+               case .asking = haPlaintextPrompt {
+                haPlaintextPrompt = nil
+            }
             if deviceTransportDiagnostics != snapshot.deviceTransportDiagnostics {
                 deviceTransportDiagnostics = snapshot.deviceTransportDiagnostics
             }
@@ -877,7 +890,7 @@ extension HomeStore {
 
     // MARK: - Connection & Settings Management
 
-    func makeHAProvider(baseURLString: String, token: String) -> HAHomeAdapter {
+    func makeHAProvider(baseURLString: String, remoteBaseURLString: String = "", token: String) -> HAHomeAdapter {
         let callback: (@Sendable (HADiscoveredInstance) -> Void)?
         if isTestEnvironment {
             callback = nil
@@ -891,6 +904,7 @@ extension HomeStore {
         let defaults = UncheckedUserDefaults(userDefaults)
         let provider = HAWebSocketProvider(
             baseURLString: baseURLString,
+            remoteBaseURLString: remoteBaseURLString,
             token: token,
             onAddressSuggestion: callback,
             allowsToken: { HAPlaintextConsent.allowsToken(to: $0, defaults: defaults.defaults) },
@@ -899,24 +913,46 @@ extension HomeStore {
                     self?.askHAPlaintext(url)
                 }
             },
+            onActiveEndpointChanged: { @Sendable [weak self] url, kind in
+                Task { @MainActor [weak self] in
+                    self?.updateActiveHAEndpoint(url: url, kind: kind)
+                }
+            },
             isNetworkSatisfied: { @MainActor [weak self] in self?.knownNetworkSatisfied == true }
         )
         return HAHomeAdapter(provider: provider)
     }
 
-    private func makeConfiguredHAProvider(baseURLString: String, token: String) -> any HomeProvider {
+    func updateActiveHAEndpoint(url: String, kind: HAActiveEndpointKind) {
+        let normalized = HAWebSocketProvider.normalizeBaseURL(url)
+        let matchesPrimary = normalized == HAWebSocketProvider.normalizeBaseURL(serverURLString)
+        let effectiveRemote = HAWebSocketProvider.effectiveRemoteBaseURL(primary: serverURLString, remote: remoteServerURLString)
+        let matchesRemote = !effectiveRemote.isEmpty && normalized == effectiveRemote
+        guard matchesPrimary || matchesRemote else { return }
+        activeHAServerURLString = normalized
+        activeHAEndpointKind = kind
+        if case .asking = haPlaintextPrompt {
+            haPlaintextPrompt = nil
+        }
+    }
+
+    private func makeConfiguredHAProvider(baseURLString: String, remoteBaseURLString: String = "", token: String) -> any HomeProvider {
         if let factory = haProviderFactory {
             return factory(baseURLString, token)
         }
-        return makeHAProvider(baseURLString: baseURLString, token: token)
+        return makeHAProvider(baseURLString: baseURLString, remoteBaseURLString: remoteBaseURLString, token: token)
     }
 
     /// Ignores a late callback from a provider that was already replaced, and keeps a declined
     /// answer so a refresh does not ask again until the address or the provider changes.
     func askHAPlaintext(_ url: String) {
+        let normalized = HAWebSocketProvider.normalizeBaseURL(url)
+        let matchesPrimary = normalized == HAWebSocketProvider.normalizeBaseURL(serverURLString)
+        let effectiveRemote = HAWebSocketProvider.effectiveRemoteBaseURL(primary: serverURLString, remote: remoteServerURLString)
+        let matchesRemote = !effectiveRemote.isEmpty && normalized == effectiveRemote
         guard homeBackend != .demo,
               isHAConnectionEnabled,
-              HAWebSocketProvider.normalizeBaseURL(url) == HAWebSocketProvider.normalizeBaseURL(serverURLString),
+              matchesPrimary || matchesRemote,
               haPlaintextPrompt != .declined(url) else { return }
         haPlaintextPrompt = .asking(url)
     }
@@ -952,13 +988,16 @@ extension HomeStore {
         let active = activeBackends
         let wantsHA = active.contains(.homeAssistant)
         let wantsMi = active.contains(.xiaomiCloud)
+        let normalizedRemote = HAWebSocketProvider.effectiveRemoteBaseURL(primary: serverURLString, remote: remoteServerURLString)
         let ha: (any HomeProvider)? = if wantsHA {
-            makeConfiguredHAProvider(baseURLString: serverURLString, token: token)
+            makeConfiguredHAProvider(baseURLString: serverURLString, remoteBaseURLString: normalizedRemote, token: token)
         } else {
             nil
         }
         activeHAProvider = ha
-        activeHAConfig = wantsHA ? (url: HAWebSocketProvider.normalizeBaseURL(serverURLString), token: token) : nil
+        activeHAConfig = wantsHA ? (url: HAWebSocketProvider.normalizeBaseURL(serverURLString), remoteURL: normalizedRemote, token: token) : nil
+        activeHAServerURLString = HAWebSocketProvider.normalizeBaseURL(serverURLString)
+        activeHAEndpointKind = .primary
         let mi: MiAccountsProvider? = wantsMi ? makeMiAccountsProvider(migrateLegacyMiEnvelope: migrateLegacyMiEnvelope) : nil
         activeMiAccountsProvider = mi
         let composite = Self.makeComposite(
@@ -1062,29 +1101,35 @@ extension HomeStore {
         let haEnableGeneration = wantsHA ? dual.disableGeneration(for: .homeAssistant) : nil
         let miEnableGeneration = wantsMi ? dual.disableGeneration(for: .xiaomiCloud) : nil
         var nextHAReplacement: (shouldReplace: Bool, provider: (any HomeProvider)?) = (false, nil)
-        var haCredentialUpdate: (provider: HAWebSocketProvider, url: String, token: String)?
+        var haCredentialUpdate: (provider: HAWebSocketProvider, url: String, remoteURL: String, token: String)?
         if wantsHA {
             let normalizedURL = HAWebSocketProvider.normalizeBaseURL(serverURLString)
+            let normalizedRemote = HAWebSocketProvider.effectiveRemoteBaseURL(primary: normalizedURL, remote: remoteServerURLString)
             if let existingHA = activeHAProvider {
-                if forceHAReconnect || activeHAConfig?.url != normalizedURL || activeHAConfig?.token != token {
-                    activeHAConfig = (url: normalizedURL, token: token)
+                if forceHAReconnect || activeHAConfig?.url != normalizedURL || activeHAConfig?.remoteURL != normalizedRemote || activeHAConfig?.token != token {
+                    activeHAConfig = (url: normalizedURL, remoteURL: normalizedRemote, token: token)
+                    activeHAServerURLString = normalizedURL
+                    activeHAEndpointKind = .primary
                     if let wsProvider = existingHA.haWebSocketProvider {
-                        haCredentialUpdate = (wsProvider, serverURLString, token)
+                        haCredentialUpdate = (wsProvider, serverURLString, normalizedRemote, token)
                     } else {
-                        let createdHA = makeConfiguredHAProvider(baseURLString: serverURLString, token: token)
+                        let createdHA = makeConfiguredHAProvider(baseURLString: serverURLString, remoteBaseURLString: normalizedRemote, token: token)
                         activeHAProvider = createdHA
                         nextHAReplacement = (true, createdHA)
                     }
                 }
             } else {
-                let createdHA = makeConfiguredHAProvider(baseURLString: serverURLString, token: token)
+                let createdHA = makeConfiguredHAProvider(baseURLString: serverURLString, remoteBaseURLString: normalizedRemote, token: token)
                 activeHAProvider = createdHA
-                activeHAConfig = (url: normalizedURL, token: token)
+                activeHAConfig = (url: normalizedURL, remoteURL: normalizedRemote, token: token)
+                activeHAServerURLString = normalizedURL
+                activeHAEndpointKind = .primary
                 nextHAReplacement = (true, createdHA)
             }
         } else if activeHAProvider != nil {
             activeHAProvider = nil
             activeHAConfig = nil
+            activeHAEndpointKind = .primary
             nextHAReplacement = (true, nil)
         }
         var nextMiReplacement: (shouldReplace: Bool, provider: MiAccountsProvider?) = (false, nil)
@@ -1144,7 +1189,7 @@ extension HomeStore {
             await previousShutdown?.value
             if let u = haCredentialUpdate {
                 await dual.invalidateSnapshot(for: .homeAssistant)
-                await u.provider.updateCredentials(baseURLString: u.url, token: u.token)
+                await u.provider.updateCredentials(baseURLString: u.url, remoteBaseURLString: u.remoteURL, token: u.token)
             }
             if nextHAReplacement.shouldReplace, let ha = nextHAReplacement.provider {
                 await dual.setSourceProvider(ha, for: .homeAssistant, expectedDisableGeneration: haEnableGeneration)
@@ -1580,7 +1625,7 @@ extension HomeStore {
     }
 
     @discardableResult
-    public func updateConnection(serverURL: String, token: String) -> Bool {
+    public func updateConnection(serverURL: String, remoteServerURL: String? = nil, token: String) -> Bool {
         if identityMigrationDiagnostic != nil, !retryIdentityMigration() {
             return false
         }
@@ -1624,6 +1669,9 @@ extension HomeStore {
         }
         pendingHAAddressSuggestion = nil
         self.serverURLString = normalized
+        if let remoteServerURL {
+            self.remoteServerURLString = HAWebSocketProvider.effectiveRemoteBaseURL(primary: normalized, remote: remoteServerURL)
+        }
         self.hasHASource = !trimmedToken.isEmpty
         // Re-read after the write above: migrating the scope can restore enablement on its own, so
         // only the connection that is still turned off skips the reconnect.
@@ -1688,8 +1736,9 @@ extension HomeStore {
         if reconnectProvider, isHAConnectionEnabled {
             if let haProvider = provider.haWebSocketProvider {
                 let token = loadHAToken()
+                let remoteURL = remoteServerURLString
                 Task {
-                    await haProvider.updateCredentials(baseURLString: instance.baseURL, token: token)
+                    await haProvider.updateCredentials(baseURLString: instance.baseURL, remoteBaseURLString: remoteURL, token: token)
                 }
             } else if provider is DualSourceHomeProvider {
                 rebuildLiveProvider()
@@ -2071,6 +2120,9 @@ extension HomeStore {
             return connectedBackends.contains(.xiaomiCloud) ? .connected : .connecting
         }()
         let refusedIDs = miLoginRefusedAccountIDs
+        let haStatus = sourceStatuses[.homeAssistant]
+            ?? (connectedBackends.contains(.homeAssistant) ? .connected : .connecting)
+        let haConnected = haStatus.isConnected && connectionStatus.isConnected
         return PanelHealthResolver.resolve(PanelHealthInput(
             isDemo: homeBackend == .demo,
             hasHASource: hasEnabledHASource,
@@ -2078,12 +2130,11 @@ extension HomeStore {
             miSessionBlocksControl: miSessionBlocksControl,
             miSessionShowsExpired: miSessionShowsExpired,
             haPlaintextDeclined: {
-                guard isHAConnectionEnabled else { return false }
+                guard isHAConnectionEnabled, !haConnected else { return false }
                 if case .declined = haPlaintextPrompt { return true }
                 return false
             }(),
-            haStatus: sourceStatuses[.homeAssistant]
-                ?? (connectedBackends.contains(.homeAssistant) ? .connected : .connecting),
+            haStatus: haStatus,
             miStatus: miStatus,
             anotherMiAccountSignedIn: enabledMiAccounts.contains { account in
                 account.session.expiryState(at: now) != .expired
