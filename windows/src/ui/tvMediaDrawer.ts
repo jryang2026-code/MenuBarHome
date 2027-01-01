@@ -205,7 +205,7 @@ function hydrateMediaArtwork(host: MenuMijiaWindowsApp, el: HTMLElement): void {
   const hasEntityToken = /[?&]token=[^&]+/.test(artworkPath);
   void (async () => {
     try {
-      const res = await invokeHaWithLease<{ mimeType?: unknown; dataBase64?: unknown }>(lease, invoke, "ha_media_artwork", { baseUrl, token: hasEntityToken ? null : (token || null), artworkPath });
+      const res = await invokeHaWithLease<{ mimeType?: unknown; dataBase64?: unknown }>(lease, invoke, "ha_media_artwork", { baseUrl: lease.endpointURL, token: hasEntityToken ? null : (token || null), artworkPath });
       const mime = typeof res?.mimeType === "string" ? res.mimeType.trim().toLowerCase() : "";
       const b64 = typeof res?.dataBase64 === "string" ? res.dataBase64.trim() : "";
       const dataUrl = SAFE_ARTWORK_MIMES.has(mime) && b64.length > 0 ? `data:${mime};base64,${b64}` : null;

@@ -1,4 +1,5 @@
 import { t } from "../core/i18n.js";
+import { getActiveHaEndpointUrl } from "../core/haTransportGate.js";
 import {
   controlTargetRejectionMessage,
   haConnectionScope,
@@ -47,7 +48,7 @@ export type CustomCameraStreamRejectionReason =
 export type CustomCameraStreamVerdict =
   | { readonly playable: true; readonly route: "haProxy" | "direct"; readonly normalizedUrl: string }
   | { readonly playable: false; readonly reason: CustomCameraStreamRejectionReason };
-export interface CustomCameraStreamContext { readonly haBaseURL?: string | null; readonly haEnabled?: boolean; }
+export interface CustomCameraStreamContext { readonly haBaseURL?: string | null; readonly haRemoteURL?: string | null; readonly haEnabled?: boolean; }
 
 const HA_CAMERA_PROXY_PATH_RE = /\/api\/camera_proxy(?:_stream)?\//i;
 const VALID_HA_CAMERA_ENTITY_RE = /^[A-Za-z0-9_.-]{1,256}$/;
@@ -83,10 +84,16 @@ export function evaluateCustomCameraStreamUrl(rawUrl: string, context: CustomCam
   const trimmed = rawUrl.trim();
   if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return { playable: false, reason: "invalidUrl" };
   const haBase = context.haEnabled === false ? null : parseHaBase(context.haBaseURL);
-  const checkHaProxy = (pathname: string, rawPath: string, originMatch: boolean): CustomCameraStreamVerdict => {
+  const haRemoteBase = context.haEnabled === false ? null : parseHaBase(context.haRemoteURL);
+  const haBases = [haBase, haRemoteBase].filter((b): b is NonNullable<typeof b> => b !== null);
+  const checkHaProxy = (
+    pathname: string,
+    rawPath: string,
+    matchedBase: NonNullable<typeof haBase> | null,
+  ): CustomCameraStreamVerdict => {
     if (trimmed.includes("\\") || trimmed.includes("#") || hasBadHaPath(rawPath)) return { playable: false, reason: "invalidUrl" };
-    if (!haBase || !originMatch) return { playable: false, reason: "cspBlocked" };
-    const prefixes = [`${haBase.basePrefix}/api/camera_proxy_stream/`, `${haBase.basePrefix}/api/camera_proxy/`];
+    if (!matchedBase) return { playable: false, reason: "cspBlocked" };
+    const prefixes = [`${matchedBase.basePrefix}/api/camera_proxy_stream/`, `${matchedBase.basePrefix}/api/camera_proxy/`];
     return prefixes.some((p) => pathname.startsWith(p) && VALID_HA_CAMERA_ENTITY_RE.test(pathname.slice(p.length)))
       ? { playable: true, route: "haProxy", normalizedUrl: trimmed } : { playable: false, reason: "invalidUrl" };
   };
@@ -94,8 +101,9 @@ export function evaluateCustomCameraStreamUrl(rawUrl: string, context: CustomCam
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     const rawPath = trimmed.split("?")[0] ?? "";
     if (!HA_CAMERA_PROXY_PATH_RE.test(rawPath)) return { playable: false, reason: "invalidUrl" };
-    const fullPath = haBase?.basePrefix && !rawPath.startsWith(`${haBase.basePrefix}/api/camera_proxy`) ? `${haBase.basePrefix}${rawPath}` : rawPath;
-    return checkHaProxy(fullPath, rawPath, true);
+    const relativeBase = haBase ?? haRemoteBase;
+    const fullPath = relativeBase?.basePrefix && !rawPath.startsWith(`${relativeBase.basePrefix}/api/camera_proxy`) ? `${relativeBase.basePrefix}${rawPath}` : rawPath;
+    return checkHaProxy(fullPath, rawPath, relativeBase);
   }
 
   let parsed: URL;
@@ -104,7 +112,8 @@ export function evaluateCustomCameraStreamUrl(rawUrl: string, context: CustomCam
   if (parsed.username || parsed.password) return { playable: false, reason: "invalidUrl" };
   if (HA_CAMERA_PROXY_PATH_RE.test(parsed.pathname)) {
     const rawTail = trimmed.split("://")[1]?.split("/").slice(1).join("/") ?? "";
-    return checkHaProxy(parsed.pathname, `/${rawTail.split(/[?#]/)[0] ?? ""}`, haBase !== null && canonicalOrigin(parsed) === haBase.origin);
+    const matched = haBases.find((base) => canonicalOrigin(parsed) === base.origin) ?? null;
+    return checkHaProxy(parsed.pathname, `/${rawTail.split(/[?#]/)[0] ?? ""}`, matched);
   }
   if (UNPLAYABLE_STREAM_PATH_RE.test(parsed.pathname)) return { playable: false, reason: "unsupportedFormat" };
   const host = parsed.hostname.toLowerCase();
@@ -332,12 +341,16 @@ export class CameraLiveController {
     return entity ? `/api/camera_proxy_stream/${entity}` : null;
   }
 
+  private activeHaBaseURL(): string {
+    return getActiveHaEndpointUrl(this.host.settings.haBaseURL) ?? this.host.settings.haBaseURL;
+  }
+
   public resolveHaCameraStreamUrl(dev: SmartDevice): string | null {
     const rawPath = this.resolveHaCameraProxyPath(dev);
     if (!rawPath) return null;
     const streamPath = rawPath.replace(/^\/api\/camera_proxy\//i, "/api/camera_proxy_stream/");
     if (/^https?:\/\//i.test(streamPath)) return streamPath;
-    const rawBase = this.host.settings.haBaseURL.trim().replace(/\/+$/, "");
+    const rawBase = this.activeHaBaseURL().trim().replace(/\/+$/, "");
     const base = /^\/api(?:\/|$)/i.test(streamPath) ? rawBase.replace(/\/api$/i, "") : rawBase;
     if (!base) return null;
     return `${base}${streamPath.startsWith("/") ? "" : "/"}${streamPath}`;
@@ -349,7 +362,7 @@ export class CameraLiveController {
 
   public needsHaCameraProxy(url: string): boolean {
     if (!window.__TAURI_INTERNALS__?.invoke) return false;
-    const verdict = evaluateCustomCameraStreamUrl(url, { haBaseURL: this.host.settings.haBaseURL, haEnabled: isHostHaEnabled(this.host) });
+    const verdict = evaluateCustomCameraStreamUrl(url, { haBaseURL: this.host.settings.haBaseURL, haRemoteURL: this.host.settings.haRemoteURL, haEnabled: isHostHaEnabled(this.host) });
     return verdict.playable && verdict.route === "haProxy";
   }
 
@@ -357,7 +370,7 @@ export class CameraLiveController {
     const proxyPath = this.resolveHaCameraProxyPath(dev);
     if (!proxyPath) return false;
     if (window.__TAURI_INTERNALS__?.invoke) {
-      if (!parseHaBase(this.host.settings.haBaseURL)) return false;
+      if (!parseHaBase(this.activeHaBaseURL())) return false;
       void this.startHaCameraProxy(dev.id, proxyPath);
       return true;
     }
@@ -372,8 +385,8 @@ export class CameraLiveController {
     this.liveCameraLoading = false;
     const customUrl = (this.cameraStreamURLs[dev.id] ?? streamUrlOverride ?? "").trim();
     if (customUrl) {
-      const haBaseURL = this.host.settings.haBaseURL;
-      const verdict = evaluateCustomCameraStreamUrl(customUrl, { haBaseURL, haEnabled: isHostHaEnabled(this.host) });
+      const haBaseURL = this.activeHaBaseURL();
+      const verdict = evaluateCustomCameraStreamUrl(customUrl, { haBaseURL: this.host.settings.haBaseURL, haRemoteURL: this.host.settings.haRemoteURL, haEnabled: isHostHaEnabled(this.host) });
       if (verdict.playable) {
         if (verdict.route === "haProxy" && window.__TAURI_INTERNALS__?.invoke) {
           void this.startHaCameraProxy(dev.id, verdict.normalizedUrl);
@@ -414,7 +427,7 @@ export class CameraLiveController {
       this.proxyActive = true;
       this.activeProxyGeneration = generation;
       const session = await invoke<HaCameraProxySession>("start_ha_camera_proxy", {
-        baseUrl: this.host.settings.haBaseURL,
+        baseUrl: this.activeHaBaseURL(),
         path: pathOrUrl,
         token: this.host.settings.haToken || null,
         generation,
@@ -704,7 +717,7 @@ export class CameraLiveController {
     const dev = this.host.devices.find((d) => d.id === id) ??
       (this.activeLiveCameraSnapshot?.id === id ? this.activeLiveCameraSnapshot : undefined);
     if (val) {
-      const verdict = evaluateCustomCameraStreamUrl(val, { haBaseURL: this.host.settings.haBaseURL, haEnabled: isHostHaEnabled(this.host) });
+      const verdict = evaluateCustomCameraStreamUrl(val, { haBaseURL: this.host.settings.haBaseURL, haRemoteURL: this.host.settings.haRemoteURL, haEnabled: isHostHaEnabled(this.host) });
       if (!verdict.playable) {
         this.liveCameraUrlDraft = val;
         this.liveCameraUrlInputError = customCameraStreamRejectionMessage(verdict.reason);

@@ -1,5 +1,5 @@
 import { homeAssistantIdentity } from "../core/homeAssistant.js";
-import { isUnrecognizedHaBaseUrl } from "../core/haTransportGate.js";
+import { effectiveHaRemoteURL, getActiveHaEndpointKind, isUnrecognizedHaBaseUrl } from "../core/haTransportGate.js";
 import type { LanguagePreference } from "../core/i18n.js";
 import { getAccountTokenStatus, hasSecondaryMiAccountsInIndex, makeMiAccount } from "../core/miAccountsStore.js";
 import type { ConnectionStatus } from "../core/models.js";
@@ -334,9 +334,28 @@ function haSourcePresentation(host: MenuMijiaWindowsApp, dual: boolean, statuses
     }
   }
   if (host.isSyncingCloud) return { badge: "connecting", text: tr(host, "正在连接…", "正在連線…", "Connecting…") };
-  return dual
-    ? { badge: "online", text: tr(host, "已连接", "已連線", "Connected") }
-    : { badge: "online", text: tr(host, "已连接 · {count} 台设备", "已連線 · {count} 台裝置", "Connected · {count} devices", { count: host.devices.length }) };
+  const hasRemote = effectiveHaRemoteURL(host.settings.haBaseURL, host.settings.haRemoteURL) !== null;
+  const activeKind = hasRemote ? getActiveHaEndpointKind(host.settings.haBaseURL) : null;
+  const endpointTag =
+    activeKind === "remote"
+      ? tr(host, "远程", "遠端", "Remote")
+      : activeKind === "primary"
+        ? tr(host, "本地", "本機", "Local")
+        : null;
+  if (dual) {
+    return {
+      badge: "online",
+      text: endpointTag
+        ? tr(host, "已连接（{endpoint}）", "已連線（{endpoint}）", "Connected ({endpoint})", { endpoint: endpointTag })
+        : tr(host, "已连接", "已連線", "Connected"),
+    };
+  }
+  return {
+    badge: "online",
+    text: endpointTag
+      ? tr(host, "已连接（{endpoint}） · {count} 台设备", "已連線（{endpoint}） · {count} 台裝置", "Connected ({endpoint}) · {count} devices", { endpoint: endpointTag, count: host.devices.length })
+      : tr(host, "已连接 · {count} 台设备", "已連線 · {count} 台裝置", "Connected · {count} devices", { count: host.devices.length }),
+  };
 }
 export function resolveConnectionStatus(host: MenuMijiaWindowsApp): ConnectionStatusPresentation {
   // Nit-1 (#293 comment): a read failure outranks demo mode. A demo home whose settings or vault

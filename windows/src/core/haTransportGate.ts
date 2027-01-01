@@ -1,6 +1,16 @@
 import { defaultStorage } from "./pollingPolicy.js";
 
 export type HaConnectionLifecyclePhase = "enabled" | "stopping" | "stop_timeout" | "disabled";
+export type HaEndpointKind = "primary" | "remote";
+
+export interface HaActiveEndpointState {
+  readonly url: string;
+  readonly kind: HaEndpointKind;
+  readonly switchedAtMs: number;
+  readonly lastPrimaryProbeAtMs: number;
+}
+
+export const HA_PRIMARY_REPROBE_INTERVAL_MS = 5 * 60 * 1000;
 
 export interface HaGateStorageLike {
   getItem(key: string): string | null;
@@ -8,6 +18,7 @@ export interface HaGateStorageLike {
 
 export interface HaTransportLease {
   readonly scope: string | null;
+  readonly endpointURL: string;
   readonly generation: number;
   readonly signal: AbortSignal;
   readonly nativeReady?: Promise<void>;
@@ -106,6 +117,21 @@ export function haConnectionScope(haBaseURL?: string | null, _haToken?: string |
 export function isUnrecognizedHaBaseUrl(baseURL?: string | null): boolean {
   const trimmed = (baseURL ?? "").trim();
   return trimmed !== "" && haConnectionScope(baseURL) === null;
+}
+
+/**
+ * Normalizes an optional remote/fallback Home Assistant URL and deduplicates it against the primary URL.
+ * Returns `null` when empty, invalid, or pointing to the same normalized scope as `primaryBaseURL`.
+ */
+export function effectiveHaRemoteURL(
+  primaryBaseURL?: string | null,
+  remoteBaseURL?: string | null,
+): string | null {
+  const normalizedRemote = normalizeHomeAssistantScopeUrl(remoteBaseURL);
+  if (!normalizedRemote) return null;
+  const normalizedPrimary = normalizeHomeAssistantScopeUrl(primaryBaseURL);
+  if (normalizedPrimary && normalizedPrimary === normalizedRemote) return null;
+  return normalizedRemote;
 }
 
 export interface DisabledConnectionsStorageEnvelope {
@@ -229,7 +255,12 @@ function currentEnvKey(): object {
 }
 
 interface NativeRegistration {
+  /** Primary HA scope (`ha:<primary>`), anchoring disable/removal gating across failover. */
   readonly scope: string | null;
+  /** Active transport endpoint URL registered with Rust `ha_set_connection` (primary or remote). */
+  readonly endpointUrl: string | null;
+  /** Normalized scope of `endpointUrl` (`ha:<active>`), matching Rust `HaConnection.scope`. */
+  readonly endpointScope: string | null;
   readonly token: string;
   generation: number | null;
   ready: Promise<void>;
@@ -237,28 +268,146 @@ interface NativeRegistration {
 }
 
 const nativeRegistrations = new WeakMap<object, NativeRegistration>();
+const activeEndpointsByEnv = new WeakMap<object, Map<string, HaActiveEndpointState>>();
 
-export function syncHaNativeConnection(baseURL: string, token: string): Promise<void> | undefined {
+function getActiveEndpointMap(): Map<string, HaActiveEndpointState> {
+  const key = currentEnvKey();
+  let map = activeEndpointsByEnv.get(key);
+  if (!map) {
+    map = new Map<string, HaActiveEndpointState>();
+    activeEndpointsByEnv.set(key, map);
+  }
+  return map;
+}
+
+export function getActiveHaEndpoint(primaryBaseURL?: string | null): HaActiveEndpointState | null {
+  const scope = haConnectionScope(primaryBaseURL);
+  if (!scope) return null;
+  return getActiveEndpointMap().get(scope) ?? null;
+}
+
+export function getActiveHaEndpointUrl(primaryBaseURL?: string | null): string | null {
+  const scope = haConnectionScope(primaryBaseURL);
+  if (!scope) return null;
+  const sticky = getActiveEndpointMap().get(scope);
+  if (sticky) return sticky.url;
+  const reg = nativeRegistrations.get(currentEnvKey());
+  if (reg && reg.scope === scope && reg.status !== "failed" && reg.endpointUrl) {
+    return reg.endpointUrl;
+  }
+  return null;
+}
+
+export function getActiveHaEndpointKind(primaryBaseURL?: string | null): HaEndpointKind {
+  return getActiveHaEndpoint(primaryBaseURL)?.kind ?? "primary";
+}
+
+export function setActiveHaEndpoint(
+  primaryBaseURL: string,
+  activeURL: string,
+  kind: HaEndpointKind,
+  nowMs: number = Date.now(),
+): void {
+  const scope = haConnectionScope(primaryBaseURL);
+  const normalizedActive = normalizeHomeAssistantScopeUrl(activeURL);
+  if (!scope || !normalizedActive) return;
+  const map = getActiveEndpointMap();
+  const prev = map.get(scope);
+  map.set(scope, {
+    url: normalizedActive,
+    kind,
+    switchedAtMs: prev && prev.url === normalizedActive ? prev.switchedAtMs : nowMs,
+    lastPrimaryProbeAtMs: kind === "primary" ? nowMs : (prev?.lastPrimaryProbeAtMs ?? nowMs),
+  });
+}
+
+export function markHaPrimaryProbed(primaryBaseURL: string, nowMs: number = Date.now()): void {
+  const scope = haConnectionScope(primaryBaseURL);
+  if (!scope) return;
+  const map = getActiveEndpointMap();
+  const prev = map.get(scope);
+  if (prev) {
+    map.set(scope, { ...prev, lastPrimaryProbeAtMs: nowMs });
+  }
+}
+
+/**
+ * Schedules an immediate out-of-band primary reachability re-probe on the next refresh
+ * (e.g. after `menumijia:network-changed` or system wake) while keeping the active
+ * remote endpoint intact so live WebSockets and cameras are not torn down unless primary responds.
+ */
+export function requestHaPrimaryReprobe(primaryBaseURL?: string | null): void {
+  const scope = haConnectionScope(primaryBaseURL);
+  if (!scope) return;
+  const map = getActiveEndpointMap();
+  const prev = map.get(scope);
+  if (prev && prev.kind === "remote") {
+    map.set(scope, { ...prev, lastPrimaryProbeAtMs: 0 });
+  }
+}
+
+export function shouldReprobeHaPrimary(
+  primaryBaseURL: string,
+  userInitiated: boolean,
+  nowMs: number = Date.now(),
+  reprobeIntervalMs: number = HA_PRIMARY_REPROBE_INTERVAL_MS,
+): boolean {
+  const active = getActiveHaEndpoint(primaryBaseURL);
+  if (!active || active.kind !== "remote") return true;
+  if (userInitiated) return true;
+  return nowMs - active.lastPrimaryProbeAtMs >= reprobeIntervalMs;
+}
+
+export function clearActiveHaEndpoint(primaryBaseURL?: string | null): void {
+  const map = getActiveEndpointMap();
+  if (!primaryBaseURL) {
+    map.clear();
+    return;
+  }
+  const scope = haConnectionScope(primaryBaseURL);
+  if (scope) map.delete(scope);
+}
+
+export function syncHaNativeConnection(
+  baseURL: string,
+  token: string,
+  activeEndpointURL?: string | null,
+): Promise<void> | undefined {
   const env = currentEnvKey();
   const invoke = typeof window !== "undefined" ? window.__TAURI_INTERNALS__?.invoke : undefined;
   if (!invoke) return undefined;
   const trimmedToken = token.trim();
   const scope = trimmedToken ? haConnectionScope(baseURL) : null;
+  const normalizedActive =
+    scope && activeEndpointURL && haConnectionScope(activeEndpointURL)
+      ? activeEndpointURL.trim()
+      : scope
+        ? baseURL.trim()
+        : null;
+  const endpointScope = normalizedActive ? haConnectionScope(normalizedActive) : null;
   const previous = nativeRegistrations.get(env);
   const activeToken = scope ? trimmedToken : "";
   if (!scope && !previous) return undefined;
-  if (previous && previous.scope === scope && previous.token === activeToken && previous.status !== "failed") {
+  if (
+    previous &&
+    previous.scope === scope &&
+    previous.endpointScope === endpointScope &&
+    previous.token === activeToken &&
+    previous.status !== "failed"
+  ) {
     return previous.status === "pending" ? previous.ready : undefined;
   }
 
   const registration: NativeRegistration = {
     scope,
+    endpointUrl: normalizedActive,
+    endpointScope,
     token: activeToken,
     generation: null,
     ready: Promise.resolve(),
     status: "pending",
   };
-  const ready = invoke<number | void>("ha_set_connection", { baseUrl: scope ? baseURL : null }).then(
+  const ready = invoke<number | void>("ha_set_connection", { baseUrl: normalizedActive }).then(
     (assigned) => {
       if (typeof assigned === "number") {
         if (!Number.isSafeInteger(assigned) || assigned <= 0) {
@@ -524,6 +673,7 @@ export function beginHaScopeDisable(
   entry.generation += 1;
   entry.controller.abort();
   entry.controller = new AbortController();
+  clearActiveHaEndpoint(normalized);
   const nativeDrain = retireNativeHaScope(normalized);
   if (nativeDrain) {
     entry.nativeDrain = nativeDrain;
@@ -634,6 +784,7 @@ export function requestHaScopeEnableAfterDrain(
 export function clearHaScopeLifecycle(scope?: string | null): void {
   const entries = getScopeEntries();
   const normalized = haConnectionScope(scope);
+  clearActiveHaEndpoint(normalized);
   if (!scope || normalized) void retireNativeHaScope(normalized);
   if (!scope) {
     for (const [key, entry] of entries.entries()) {
@@ -675,7 +826,11 @@ function finishDrain(scope: string, entry: ScopeLifecycleEntry, storage?: HaGate
 
 export function acquireHaTransportLease(
   baseURL: string,
-  options?: { readonly storage?: HaGateStorageLike | null; readonly token?: string },
+  options?: {
+    readonly storage?: HaGateStorageLike | null;
+    readonly token?: string;
+    readonly endpointURL?: string | null;
+  },
 ): HaTransportLease | null {
   const scope = haConnectionScope(baseURL);
   if (!scope) {
@@ -684,6 +839,7 @@ export function acquireHaTransportLease(
     let released = false;
     return {
       scope: null,
+      endpointURL: baseURL,
       generation: 0,
       signal: fallbackController.signal,
       isCurrent: () => !released && !fallbackController.signal.aborted,
@@ -697,18 +853,32 @@ export function acquireHaTransportLease(
   }
   const env = currentEnvKey();
   const hasNativeHost = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__?.invoke);
+  const requestedEndpointURL = options?.endpointURL?.trim() || null;
+  const requestedEndpointScope = requestedEndpointURL ? haConnectionScope(requestedEndpointURL) : null;
+  if (requestedEndpointURL && !requestedEndpointScope) {
+    return null;
+  }
   let registration = nativeRegistrations.get(env);
   if (hasNativeHost) {
-    if (!registration) {
-      const token = options?.token?.trim() ?? "";
+    const token = options?.token?.trim() ?? "";
+    const needsEndpointSwitch =
+      registration !== undefined &&
+      registration.status !== "failed" &&
+      registration.scope === scope &&
+      requestedEndpointScope !== null &&
+      registration.endpointScope !== requestedEndpointScope &&
+      token !== "" &&
+      registration.token === token;
+    if (!registration || needsEndpointSwitch) {
       if (!token) return null;
-      syncHaNativeConnection(baseURL, token);
+      syncHaNativeConnection(baseURL, token, requestedEndpointURL ?? getActiveHaEndpointUrl(baseURL));
       registration = nativeRegistrations.get(env);
       if (!registration) return null;
     }
     if (
       registration.status === "failed" ||
       registration.scope !== scope ||
+      (requestedEndpointScope !== null && registration.endpointScope !== requestedEndpointScope) ||
       (options?.token !== undefined && registration.token !== options.token.trim())
     ) {
       return null;
@@ -717,10 +887,13 @@ export function acquireHaTransportLease(
     registration &&
     (registration.status === "failed" ||
       registration.scope !== scope ||
+      (requestedEndpointScope !== null && registration.endpointScope !== requestedEndpointScope) ||
       (options?.token !== undefined && registration.token !== options.token.trim()))
   ) {
     return null;
   }
+  const activeEndpointURL =
+    requestedEndpointURL ?? registration?.endpointUrl ?? getActiveHaEndpointUrl(baseURL) ?? baseURL;
   const entry = ensureEntry(scope);
   const leaseGeneration = entry.generation;
   const leaseSignal = entry.controller.signal;
@@ -729,6 +902,7 @@ export function acquireHaTransportLease(
 
   return {
     scope,
+    endpointURL: activeEndpointURL,
     get generation(): number {
       return registration ? (registration.generation ?? 0) : leaseGeneration;
     },
@@ -834,6 +1008,7 @@ export function resetHaTransportGateForTests(): void {
   getPhaseListeners().clear();
   const envKey = currentEnvKey();
   nativeRegistrations.delete(envKey);
+  activeEndpointsByEnv.delete(envKey);
   nativeCancelReadyOverrideByEnv.delete(envKey);
   stopDrainTimeoutMsOverrideByEnv.delete(envKey);
 }

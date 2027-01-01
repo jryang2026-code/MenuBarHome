@@ -126,7 +126,7 @@ import { activeRoomOptions } from "./roomOrderEditor.js";
 import { buildHostCapabilityContext, foldGrouped, getHostHaLifecyclePhase, haCacheIfEnabled, isDualSourceEnabled, isHostHaEnabled, isHostMiSessionEnabled, refreshDevices, refreshHADevices, resolveEnabledMiAccountsForHost, setHostDualSourceEnabled } from "./cloudRefresh.js";
 import { hasSecondaryMiAccountsInIndex, miAccountId } from "../core/miAccountsStore.js";
 import { evaluateDeviceEntityWriteGate, evaluateIntentsWriteGate, evaluateQuickActionSourceWriteGate, getCapabilityGeneration, planWritableAllOff, queueMiAccountReenableFromLogin } from "../core/miAccountControl.js";
-import { isUnrecognizedHaBaseUrl, subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
+import { clearActiveHaEndpoint, isUnrecognizedHaBaseUrl, subscribeHaScopeLifecycle } from "../core/haTransportGate.js";
 import { executeIntents, executeSingleCommand, getRunningBatch, getUndoActionBatch, unrecordHabits, type ExecuteIntentsOptions } from "./intentExecution.js";
 import { registerUndoActionBatch } from "../core/optimisticLock.js";
 import { tr3 } from "../core/safetyAndHealth.js";
@@ -766,6 +766,7 @@ export class MenuMijiaWindowsApp {
     const prevMode = this.settings.connectionMode;
     const prevHeight = this.settings.panelHeight;
     const prevHaBaseURL = this.settings.haBaseURL;
+    const prevHaRemoteURL = (this.settings.haRemoteURL ?? "").trim();
     const prevMiSession = this.settings.miSession;
     const prevMiUserId = prevMiSession?.userId ?? null;
     const prevMiRegion = this.settings.miCloudRegion;
@@ -799,9 +800,13 @@ export class MenuMijiaWindowsApp {
       this.settings.haToken = prevHaToken;
     }
     if (prevHaBaseURL.trim() !== this.settings.haBaseURL.trim()) {
+      clearActiveHaEndpoint(prevHaBaseURL);
+      clearActiveHaEndpoint(this.settings.haBaseURL);
       const prevErr = this.connDiagSession.haDisableError;
       this.connDiagSession.haDisableError = null;
       if (prevErr && this.replyBanner?.text === prevErr) this.replyBanner = null;
+    } else if (prevHaRemoteURL !== (this.settings.haRemoteURL ?? "").trim()) {
+      clearActiveHaEndpoint(this.settings.haBaseURL);
     }
     this.applyInterfaceLanguage();
     this.applyTemperatureSetting();
@@ -1876,6 +1881,26 @@ export class MenuMijiaWindowsApp {
   /** The native endpoint dialog rejected a public Home Assistant address. Keep it on the connection, not only the banner. */
   public noteServiceEndpointFailure(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
+    const isRemoteEndpointFailure =
+      message.startsWith("远程备用地址未授权：") || message.startsWith("远程备用地址无效：");
+    if (isRemoteEndpointFailure) {
+      if ((this.settings.haRemoteURL ?? "").trim() !== "") {
+        this.settings.haRemoteURL = "";
+        clearActiveHaEndpoint(this.settings.haBaseURL);
+        // Primary was already authorized before the optional remote failed; keep
+        // `lastSubmittedEndpoints` synced to primary so persisting the cleared remote
+        // does not re-trigger `MessageBoxW` now or on subsequent app launches.
+        this.lastSubmittedEndpoints = this.settings.haBaseURL.trim();
+        this.saveSettings(false);
+      }
+      this.replyBanner = {
+        text: message,
+        source: t("服务地址未生效"),
+        isError: true,
+      };
+      this.render();
+      return;
+    }
     this.replyBanner = {
       text: message,
       source: t("服务地址未生效"),

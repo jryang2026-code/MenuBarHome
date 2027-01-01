@@ -979,6 +979,7 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
       return;
     }
     const endpoint = host.settings.haBaseURL;
+    const remoteEndpoint = host.settings.haRemoteURL ?? "";
     const token = host.settings.haToken;
     const stateToken = host.sourceEpoch.capture();
     const syncRun = host.sourceEpoch.claimSyncRun();
@@ -1003,7 +1004,7 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
       ) {
         return;
       }
-      const haClient = new HomeAssistantClient(endpoint, token, host.haInvokeOverride ?? undefined);
+      const haClient = new HomeAssistantClient(endpoint, token, host.haInvokeOverride ?? undefined, remoteEndpoint);
       const { pollCapturedEpoch } = host.sourceEpoch.capture();
       let rawSnapshot: unknown = null;
       let snapshotGeneration: number | null = null;
@@ -1092,7 +1093,7 @@ export async function refreshHADevices(host: MenuMijiaWindowsApp, silent = false
       appDiagnosticsLog.record({
         error,
         category: "homeAssistant",
-        forbiddenLiterals: [endpoint, token],
+        forbiddenLiterals: [endpoint, remoteEndpoint, token],
       });
       host.haConnectionError = error instanceof Error ? error.message : String(error);
     } finally {
@@ -1705,6 +1706,7 @@ async function refreshDualSourceDevices(
   }
 
   const endpoint = host.settings.haBaseURL;
+  const remoteEndpoint = host.settings.haRemoteURL ?? "";
   const token = host.settings.haToken;
   const overrideAccounts = host.miAccountsOverride;
   const store = getHostMiAccountsStore(host);
@@ -1787,7 +1789,7 @@ async function refreshDualSourceDevices(
       fetchHA: haEnabledAtStart
         ? async (): Promise<DualSourceInputSnapshot> => {
             const { pollCapturedEpoch } = host.sourceEpoch.capture();
-            const res = await fetchHASnapshotWithIdentities(endpoint, token, haInvoke, userInitiated);
+            const res = await fetchHASnapshotWithIdentities(endpoint, token, haInvoke, userInitiated, remoteEndpoint);
             haRawSnapshot = res.rawSnapshot;
             return {
               home: res.home,
@@ -1907,7 +1909,7 @@ async function refreshDualSourceDevices(
       appDiagnosticsLog.record({
         summary: outcome.haError,
         category: "homeAssistant",
-        forbiddenLiterals: [endpoint, token],
+        forbiddenLiterals: [endpoint, remoteEndpoint, token],
       });
     }
     if (outcome.miError) {
@@ -1985,7 +1987,7 @@ async function refreshDualSourceDevices(
     appDiagnosticsLog.record({
       error,
       category: "network",
-      forbiddenLiterals: [endpoint, token],
+      forbiddenLiterals: [endpoint, remoteEndpoint, token],
     });
   } finally {
     if (syncRun.isCurrent()) {
