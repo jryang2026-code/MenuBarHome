@@ -24,6 +24,8 @@
 | Online ordering asks for each device's active state once… | `Tests/MenuBarMijiaAppTests/PanelSplitTilesTests.swift` | 设备排序重复计算 |
 | Rapid open and close keeps one live unload… | `Tests/MenuBarMijiaAppTests/PanelLayersAndWarmUnloadTests.swift` | 面板快速开合时卸载错乱 |
 | Sharing preference updates each registered window… | `Tests/MenuBarMijiaAppTests/MacOSPrivacyAndHUDTests.swift` | 防截屏设置没有应用到所有窗口 |
+| A stream of state changes leaves the home that building it again from nothing gives | `Tests/MijiaCoreTests/HAIncrementalSynthesisTests.swift` | HA 注册表里没有登记的门磁、烟感，状态变了卡片不刷新 |
+| A door sensor the entity registry does not list still updates its card | `Tests/MijiaCoreTests/HAHomeSnapshotTests.swift` | 同上 |
 | matches ha_domain_cards.json for humidifiers, water heaters… | `windows/tests/haDomainsAndLocks.test.ts` | HA 设备映射与 macOS 不一致（#712） |
 | does not invent fan levels Home Assistant never reported | 同上 | 凭空多出风扇档位 |
 | offers power and single-target controls only when Home Assistant supports it | 同上 | 给不支持的设备显示开关 |

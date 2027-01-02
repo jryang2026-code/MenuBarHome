@@ -32,7 +32,13 @@ struct HAHomeSnapshot {
     /// coming back with a press already seen is not a new press.
     private var doorbellTimestamps: [String: String] = [:]
     private var hasSynthesized = false
-    private var consumedEntityIds: Set<String> = []
+    /// What the last synthesis built, so a state change rebuilds only the cards it feeds.
+    private var synthesis: Synthesis?
+    /// Set when a registry or a full state list arrives: the next synthesis starts from nothing.
+    private var needsFullSynthesis = true
+    /// Entities whose state changed since the last synthesis, and those captured again since then.
+    private var changedEntityIds: Set<String> = []
+    private var recapturedEntityIds: Set<String> = []
 
     static let supportedSmartHomeDomains: Set<String> = [
         "light", "switch", "climate", "cover", "fan", "humidifier",
@@ -81,6 +87,7 @@ struct HAHomeSnapshot {
             guard (1...4).contains(id) || isInitialStatesResult || isRefreshStatesResult else { return nil }
             guard message["success"]?.boolValue == true else { throw ReadError.rejected }
             guard let result = message["result"] else { throw ReadError.invalidResponse }
+            needsFullSynthesis = true
             switch id {
             case 1:
                 areas = try Self.parseAreas(from: result)
@@ -220,8 +227,12 @@ struct HAHomeSnapshot {
         capturedEpoch: ContinuousClock.Instant? = nil
     ) -> Bool {
         let entityId = state.entityId
-        if let capturedEpoch { stateCaptureEpochs[entityId] = capturedEpoch }
+        if let capturedEpoch {
+            stateCaptureEpochs[entityId] = capturedEpoch
+            recapturedEntityIds.insert(entityId)
+        }
         let previous = states.updateValue(state, forKey: entityId)
+        if previous != state { changedEntityIds.insert(entityId) }
         guard Self.isSupportedSmartHomeDomain(entityId) else { return false }
         if let timestamp = DoorbellRing.timestamp(state), timestamp != doorbellTimestamps[entityId] {
             doorbellTimestamps[entityId] = timestamp
@@ -239,7 +250,7 @@ struct HAHomeSnapshot {
             if previous.state == state.state && previous.attributes == state.attributes {
                 return false
             }
-            if !consumedEntityIds.contains(entityId),
+            if synthesis?.reads(entityId) != true,
                previous.isAvailable == state.isAvailable,
                previous.attributes["device_class"] == state.attributes["device_class"],
                previous.attributes["unit_of_measurement"] == state.attributes["unit_of_measurement"] {
@@ -254,69 +265,184 @@ struct HAHomeSnapshot {
         capturedEpoch: ContinuousClock.Instant? = nil
     ) -> Bool {
         let removed = states.removeValue(forKey: entityId)
+        if removed != nil { changedEntityIds.insert(entityId) }
         if let capturedEpoch, removed != nil {
             stateCaptureEpochs[entityId] = capturedEpoch
+            recapturedEntityIds.insert(entityId)
         }
         guard removed != nil, Self.isSupportedSmartHomeDomain(entityId) else {
             return false
         }
         doorbellTimestamps.removeValue(forKey: entityId)
         guard pendingInitialResults.isEmpty else { return false }
-        return !hasSynthesized || consumedEntityIds.contains(entityId)
+        return !hasSynthesized || synthesis?.reads(entityId) == true
     }
 
     mutating func synthesizeCurrent() -> SynthesizedHome? {
         guard pendingInitialResults.isEmpty else { return nil }
         hasSynthesized = true
-        var home = DeviceSynthesizer.synthesize(areas: areas, devices: devices, entities: entities, states: states)
-        let cardEntities = DeviceSynthesizer.haCardEntities(cardIds: Set(home.devices.map(\.id)), entities: entities)
-        consumedEntityIds = Self.collectConsumedEntityIds(
-            home: home,
-            cardEntities: cardEntities,
-            entities: entities,
-            states: states
-        )
-        for device in home.devices {
-            let keys = DeviceSynthesizer.haCardReadKeys(
-                for: device,
-                entities: cardEntities[device.id] ?? [],
-                facets: home.deviceFacets[device.id] ?? []
-            )
-            home.devicePollCapturedEpochs[device.id] = keys.compactMap { stateCaptureEpochs[$0] }.max()
+        defer {
+            changedEntityIds.removeAll(keepingCapacity: true)
+            recapturedEntityIds.removeAll(keepingCapacity: true)
         }
-        return home
+        // Card text such as a lock's status is written in the language current when it was built.
+        let language = L10n.currentLanguage
+        if needsFullSynthesis || synthesis?.language != language {
+            synthesis = Synthesis(
+                index: DeviceSynthesizer.RegistryIndex(areas: areas, devices: devices, entities: entities),
+                language: language, entities: entities, states: states, captureEpochs: stateCaptureEpochs
+            )
+            needsFullSynthesis = false
+        } else {
+            synthesis?.update(
+                changed: changedEntityIds, recaptured: recapturedEntityIds,
+                entities: entities, states: states, captureEpochs: stateCaptureEpochs
+            )
+        }
+        return synthesis?.home
     }
 
-    private static func collectConsumedEntityIds(
-        home: SynthesizedHome,
-        cardEntities: [String: [HAEntityEntry]],
-        entities: [HAEntityEntry],
-        states: [String: HAEntityState]
-    ) -> Set<String> {
-        var consumed: Set<String> = []
-        for device in home.devices {
-            consumed.formUnion(device.referencedEntityIds)
-            if let rows = cardEntities[device.id] {
-                for row in rows {
-                    consumed.insert(row.entity_id)
+    /// Everything one synthesis built. The next one rebuilds only the cards whose entities changed,
+    /// and sorts the home again only when a card moved, appeared or went away.
+    private struct Synthesis {
+        typealias Card = DeviceSynthesizer.HACard
+
+        let index: DeviceSynthesizer.RegistryIndex
+        let language: AppLanguage
+        /// Cards per registry device, in registry order, and the cards of entities outside them.
+        private var deviceCards: [[Card]]
+        private var orphanCards: [String: Card]
+        private(set) var home = SynthesizedHome()
+        /// The registry rows each card is built from.
+        private var cardEntities: [String: [HAEntityEntry]] = [:]
+        /// The state keys each card reads, and the cards that read each key.
+        private var readKeys: [String: Set<String>] = [:]
+        private var readers: [String: Set<String>] = [:]
+        /// Where each card sits in `home.devices`; nil when two cards share an id, so the home is
+        /// assembled again on every update.
+        private var devicePositions: [String: Int]?
+        private var readingPositions: [String: Int] = [:]
+
+        init(
+            index: DeviceSynthesizer.RegistryIndex,
+            language: AppLanguage,
+            entities: [HAEntityEntry],
+            states: [String: HAEntityState],
+            captureEpochs: [String: ContinuousClock.Instant]
+        ) {
+            self.index = index
+            self.language = language
+            deviceCards = index.devices.indices.map { index.deviceCards(at: $0, states: states) }
+            orphanCards = index.orphanCards(states: states)
+            assemble(entities: entities, states: states, captureEpochs: captureEpochs)
+        }
+
+        /// Whether a card or the scene list read `entityId` the last time they were built. The
+        /// scene list reads every scene and script that has a state.
+        func reads(_ entityId: String) -> Bool {
+            readers[entityId] != nil || DeviceSynthesizer.RegistryIndex.isSceneOrScript(entityId)
+        }
+
+        /// Sorts the cards into a home and derives everything that depends on which cards exist.
+        private mutating func assemble(
+            entities: [HAEntityEntry],
+            states: [String: HAEntityState],
+            captureEpochs: [String: ContinuousClock.Instant]
+        ) {
+            let cards = deviceCards.flatMap { $0 } + orphanCards.sorted { $0.key < $1.key }.map(\.value)
+            home = DeviceSynthesizer.assembleHome(
+                cards: cards, scenes: index.scenes(states: states), roomNameOrder: index.roomNameOrder
+            )
+            cardEntities = DeviceSynthesizer.haCardEntities(cardIds: Set(home.devices.map(\.id)), entities: entities)
+            var positions: [String: Int] = [:]
+            for (position, device) in home.devices.enumerated() { positions[device.id] = position }
+            devicePositions = positions.count == home.devices.count ? positions : nil
+            readingPositions = [:]
+            for (position, reading) in home.environmentReadings.enumerated() { readingPositions[reading.id] = position }
+            readKeys = [:]
+            readers = [:]
+            for device in home.devices {
+                let keys = DeviceSynthesizer.haCardReadKeys(
+                    for: device, entities: cardEntities[device.id] ?? [], facets: home.deviceFacets[device.id] ?? []
+                )
+                readKeys[device.id] = keys
+                for key in keys { readers[key, default: []].insert(device.id) }
+                home.devicePollCapturedEpochs[device.id] = keys.compactMap { captureEpochs[$0] }.max()
+            }
+        }
+
+        /// Rebuilds the cards fed by `changed` and restamps the ones fed by `recaptured`.
+        mutating func update(
+            changed: Set<String>,
+            recaptured: Set<String>,
+            entities: [HAEntityEntry],
+            states: [String: HAEntityState],
+            captureEpochs: [String: ContinuousClock.Instant]
+        ) {
+            var sources: Set<DeviceSynthesizer.RegistryIndex.Source> = []
+            var scenesChanged = false
+            for entityId in changed {
+                if DeviceSynthesizer.RegistryIndex.isSceneOrScript(entityId) { scenesChanged = true }
+                if let source = index.source(of: entityId) { sources.insert(source) }
+            }
+            var inPlace = true
+            for source in sources {
+                let old: [Card]
+                let new: [Card]
+                switch source {
+                case .device(let position):
+                    old = deviceCards[position]
+                    new = index.deviceCards(at: position, states: states)
+                    guard new != old else { continue }
+                    deviceCards[position] = new
+                case .orphan(let entityId):
+                    let card = index.orphanCard(for: entityId, states: states)
+                    guard card != orphanCards[entityId] else { continue }
+                    old = orphanCards[entityId].map { [$0] } ?? []
+                    new = card.map { [$0] } ?? []
+                    orphanCards[entityId] = card
+                }
+                inPlace = inPlace && replace(old, with: new)
+            }
+            guard inPlace else {
+                assemble(entities: entities, states: states, captureEpochs: captureEpochs)
+                return
+            }
+            if scenesChanged {
+                let scenes = index.scenes(states: states)
+                if scenes != home.scenes { home.scenes = scenes }
+            }
+            for entityId in recaptured {
+                for cardId in readers[entityId] ?? [] {
+                    let epoch = readKeys[cardId]?.compactMap { captureEpochs[$0] }.max()
+                    if home.devicePollCapturedEpochs[cardId] != epoch { home.devicePollCapturedEpochs[cardId] = epoch }
                 }
             }
-            if let facets = home.deviceFacets[device.id] {
-                for facet in facets {
-                    consumed.formUnion(facet.referencedEntityIds)
+        }
+
+        /// Puts `new` where `old` sat in the home. False when a card appeared, went away, moved in
+        /// the order or between rooms, or reads other states than before, so the home has to be
+        /// assembled again.
+        private mutating func replace(_ old: [Card], with new: [Card]) -> Bool {
+            guard let devicePositions, old.count == new.count,
+                  zip(old, new).allSatisfy({ $0.hasSamePlacement(as: $1) }) else { return false }
+            for card in new {
+                let id = card.device.id
+                let keys = DeviceSynthesizer.haCardReadKeys(
+                    for: card.device, entities: cardEntities[id] ?? [], facets: card.facets
+                )
+                guard let position = devicePositions[id], keys == readKeys[id] else { return false }
+                home.devices[position] = card.device
+                if let reading = card.device.environmentReading {
+                    guard let readingPosition = readingPositions[id] else { return false }
+                    home.environmentReadings[readingPosition] = reading
                 }
+                if home.deviceIdentities[id] != card.identity { home.deviceIdentities[id] = card.identity }
+                let facets = card.facets.isEmpty ? nil : card.facets
+                if home.deviceFacets[id] != facets { home.deviceFacets[id] = facets }
             }
+            return true
         }
-        for scene in home.scenes {
-            consumed.insert(scene.entityId)
-        }
-        for entity in entities where entity.entity_id.hasPrefix("scene.") || entity.entity_id.hasPrefix("script.") {
-            consumed.insert(entity.entity_id)
-        }
-        for entityId in states.keys where entityId.hasPrefix("scene.") || entityId.hasPrefix("script.") {
-            consumed.insert(entityId)
-        }
-        return consumed
     }
 
     private func isActiveEntity(_ entityId: String) -> Bool {

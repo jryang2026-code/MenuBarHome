@@ -312,71 +312,138 @@ public enum DeviceSynthesizer {
         entities: [HAEntityEntry],
         states: [String: HAEntityState]
     ) -> SynthesizedHome {
-        let areaNameById = Dictionary(areas.map { ($0.area_id, $0.name) }, uniquingKeysWith: { _, latest in latest })
-        var entityIndexById: [String: Int] = [:]
-        entityIndexById.reserveCapacity(entities.count)
-        var deduplicatedEntities: [HAEntityEntry] = []
-        deduplicatedEntities.reserveCapacity(entities.count)
-        var entityById: [String: HAEntityEntry] = [:]
-        entityById.reserveCapacity(entities.count)
-        for entry in entities {
-            if let existingIndex = entityIndexById[entry.entity_id] {
-                deduplicatedEntities[existingIndex] = entry
-            } else {
-                entityIndexById[entry.entity_id] = deduplicatedEntities.count
-                deduplicatedEntities.append(entry)
-            }
-            entityById[entry.entity_id] = entry
+        let index = RegistryIndex(areas: areas, devices: devices, entities: entities)
+        var cards: [HACard] = []
+        for position in index.devices.indices {
+            cards.append(contentsOf: index.deviceCards(at: position, states: states))
+        }
+        cards.append(contentsOf: index.orphanCards(states: states).sorted { $0.key < $1.key }.map(\.value))
+        return assembleHome(cards: cards, scenes: index.scenes(states: states), roomNameOrder: index.roomNameOrder)
+    }
+
+    /// A card with the pairing evidence and drawer rows that travel with it.
+    struct HACard: Equatable {
+        var device: SmartDevice
+        var identity: DeviceSourceIdentity
+        var facets: [FacetControl]
+
+        /// Whether `other` sorts to the same place in the same room, so it can take this card's place
+        /// without the home being sorted again.
+        func hasSamePlacement(as other: HACard) -> Bool {
+            device.id == other.device.id
+                && device.isOnline == other.device.isOnline
+                && device.kind.tag == other.device.kind.tag
+                && device.kind.environmentReadingPriority == other.device.kind.environmentReadingPriority
+                && device.name == other.device.name
+                && device.roomId == other.device.roomId
+                && device.roomName == other.device.roomName
+                && (device.environmentReading == nil) == (other.device.environmentReading == nil)
+        }
+    }
+
+    /// What the three registries decide on their own: which cards can exist and which entities feed
+    /// each. A state change reuses it and rebuilds only the cards of the source it belongs to.
+    struct RegistryIndex {
+        enum Source: Hashable {
+            /// Position in `devices`.
+            case device(Int)
+            /// An entity outside every registered device, which is a card of its own.
+            case orphan(String)
         }
 
-        var deviceIndexById: [String: Int] = [:]
-        deviceIndexById.reserveCapacity(devices.count)
-        var deduplicatedDevices: [HADeviceEntry] = []
-        deduplicatedDevices.reserveCapacity(devices.count)
-        for entry in devices {
-            if let existingIndex = deviceIndexById[entry.id] {
-                deduplicatedDevices[existingIndex] = entry
-            } else {
-                deviceIndexById[entry.id] = deduplicatedDevices.count
-                deduplicatedDevices.append(entry)
+        private let areaNameById: [String: String]
+        let roomNameOrder: [String: Int]
+        /// Registry devices; a later row with the same id replaced the earlier one.
+        let devices: [HADeviceEntry]
+        private let devicePositionById: [String: Int]
+        private let entityById: [String: HAEntityEntry]
+        private let activeEntitiesByDevice: [String: [HAEntityEntry]]
+        private let sceneEntities: [HAEntityEntry]
+
+        init(areas: [HAAreaEntry], devices: [HADeviceEntry], entities: [HAEntityEntry]) {
+            areaNameById = Dictionary(areas.map { ($0.area_id, $0.name) }, uniquingKeysWith: { _, latest in latest })
+            roomNameOrder = DeviceSynthesizer.roomNameOrder(from: areas.map(\.name))
+
+            var entityIndexById: [String: Int] = [:]
+            entityIndexById.reserveCapacity(entities.count)
+            var deduplicatedEntities: [HAEntityEntry] = []
+            deduplicatedEntities.reserveCapacity(entities.count)
+            var entityById: [String: HAEntityEntry] = [:]
+            entityById.reserveCapacity(entities.count)
+            for entry in entities {
+                if let existingIndex = entityIndexById[entry.entity_id] {
+                    deduplicatedEntities[existingIndex] = entry
+                } else {
+                    entityIndexById[entry.entity_id] = deduplicatedEntities.count
+                    deduplicatedEntities.append(entry)
+                }
+                entityById[entry.entity_id] = entry
             }
+            self.entityById = entityById
+
+            var devicePositionById: [String: Int] = [:]
+            devicePositionById.reserveCapacity(devices.count)
+            var deduplicatedDevices: [HADeviceEntry] = []
+            deduplicatedDevices.reserveCapacity(devices.count)
+            for entry in devices {
+                if let existingIndex = devicePositionById[entry.id] {
+                    deduplicatedDevices[existingIndex] = entry
+                } else {
+                    devicePositionById[entry.id] = deduplicatedDevices.count
+                    deduplicatedDevices.append(entry)
+                }
+            }
+            self.devices = deduplicatedDevices
+            self.devicePositionById = devicePositionById
+
+            // Group active entities by device_id
+            var entitiesByDevice: [String: [HAEntityEntry]] = [:]
+            for entity in deduplicatedEntities {
+                guard entity.disabled_by == nil, entity.hidden_by == nil else { continue }
+                if let devId = entity.device_id {
+                    entitiesByDevice[devId, default: []].append(entity)
+                }
+            }
+            activeEntitiesByDevice = entitiesByDevice
+            sceneEntities = entities.filter { Self.isSceneOrScript($0.entity_id) }
         }
 
-        // Group active entities by device_id
-        var entitiesByDevice: [String: [HAEntityEntry]] = [:]
-
-        for entity in deduplicatedEntities {
-            guard entity.disabled_by == nil, entity.hidden_by == nil else { continue }
-            if let devId = entity.device_id {
-                entitiesByDevice[devId, default: []].append(entity)
-            }
+        static func isSceneOrScript(_ entityId: String) -> Bool {
+            entityId.hasPrefix("scene.") || entityId.hasPrefix("script.")
         }
 
-        var smartDevices: [SmartDevice] = []
-        var envReadings: [EnvironmentReading] = []
-        var identities: [String: DeviceSourceIdentity] = [:]
-        var deviceFacets: [String: [FacetControl]] = [:]
+        /// The source whose cards read `entityId`, if any does.
+        func source(of entityId: String) -> Source? {
+            if let deviceId = entityById[entityId]?.device_id, let position = devicePositionById[deviceId] {
+                return .device(position)
+            }
+            return isOrphanCandidate(entityId) ? .orphan(entityId) : nil
+        }
 
-        func recordBuilt(
+        private func card(
             _ built: SmartDevice,
             registry: HADeviceEntry?,
             entities: [HAEntityEntry],
-            claimed: Set<String>
-        ) {
-            smartDevices.append(built)
-            identities[built.id] = sourceIdentity(device: built, registry: registry, entities: entities)
-            let facets = HAFacetEngine.controls(entities: entities, states: states, excluding: claimed, device: built)
-            if !facets.isEmpty { deviceFacets[built.id] = facets }
+            claimed: Set<String>,
+            states: [String: HAEntityState]
+        ) -> HACard {
+            HACard(
+                device: built,
+                identity: DeviceSynthesizer.sourceIdentity(device: built, registry: registry, entities: entities),
+                facets: HAFacetEngine.controls(entities: entities, states: states, excluding: claimed, device: built)
+            )
         }
 
-        for dev in deduplicatedDevices {
-            guard dev.disabled_by == nil else { continue }
-            guard let devEntities = entitiesByDevice[dev.id], !devEntities.isEmpty else { continue }
+        /// The cards of one registry device: none, one, or one per track of a multi-track cover.
+        func deviceCards(at position: Int, states: [String: HAEntityState]) -> [HACard] {
+            let dev = devices[position]
+            guard dev.disabled_by == nil else { return [] }
+            guard let devEntities = activeEntitiesByDevice[dev.id], !devEntities.isEmpty else { return [] }
 
             let model = dev.model ?? ""
             // Skip duplicate DLNA/AppleTV discovery or pure gateway indicator devices
             if model == "hyperDLNA" || model.hasPrefix("Apple TV") || model.hasPrefix("lumi.gateway") {
-                continue
+                return []
             }
 
             let rawAreaId = dev.area_id ?? devEntities.compactMap(\.area_id).first ?? "other"
@@ -394,62 +461,68 @@ public enum DeviceSynthesizer {
                 manufacturer: dev.manufacturer, identifiers: dev.identifiers,
                 entities: devEntities, states: states, claimed: &claimed
             )
-            if let built = applyingSafetyObservations(
+            guard let built = applyingSafetyObservations(
                 builtDevice, deviceId: dev.id, name: cleanName, roomId: roomId, roomName: roomName,
                 model: model, entities: devEntities, states: states
-            ) {
-                if case .sensor = built.kind {
-                    claimed.formUnion(devEntities.filter { safetyKind(of: $0, states: states) != nil }.map(\.entity_id))
-                }
-                let activeCovers = devEntities.filter {
-                    $0.entity_id.hasPrefix("cover.")
-                        && $0.entity_category != "config"
-                        && $0.entity_category != "diagnostic"
-                        && states[$0.entity_id] != nil
-                }
-                if case .cover = built.kind, activeCovers.count > 1 {
-                    let nonCoverEntities = devEntities.filter { !$0.entity_id.hasPrefix("cover.") }
-                    for coverEnt in activeCovers {
-                        let trackId = "\(dev.id)#\(coverEnt.entity_id)"
-                        let rawTrackName = coverEnt.name
-                            ?? states[coverEnt.entity_id]?.attributes["friendly_name"]?.stringValue
-                            ?? coverEnt.original_name
-                            ?? rawDeviceName
-                        let trackName = cleanDeviceName(rawTrackName, roomName: roomName, model: model)
-                        let trackEntities = [coverEnt] + auxiliaryEntities(
-                            for: coverEnt, allCovers: activeCovers, nonCoverEntities: nonCoverEntities, states: states
-                        )
-                        var trackClaimed: Set<String> = []
-                        if let trackBuilt = applyingSafetyObservations(
-                            buildSmartDevice(
-                                deviceId: trackId, name: trackName, roomId: roomId, roomName: roomName,
-                                model: model, entities: trackEntities, states: states, claimed: &trackClaimed
-                            ),
-                            deviceId: trackId, name: trackName, roomId: roomId, roomName: roomName,
-                            model: model, entities: trackEntities, states: states
-                        ) {
-                            recordBuilt(trackBuilt, registry: dev, entities: trackEntities, claimed: trackClaimed)
-                        }
-                    }
-                } else {
-                    recordBuilt(built, registry: dev, entities: devEntities, claimed: claimed)
+            ) else { return [] }
+            if case .sensor = built.kind {
+                claimed.formUnion(devEntities.filter { safetyKind(of: $0, states: states) != nil }.map(\.entity_id))
+            }
+            let activeCovers = devEntities.filter {
+                $0.entity_id.hasPrefix("cover.")
+                    && $0.entity_category != "config"
+                    && $0.entity_category != "diagnostic"
+                    && states[$0.entity_id] != nil
+            }
+            guard case .cover = built.kind, activeCovers.count > 1 else {
+                return [card(built, registry: dev, entities: devEntities, claimed: claimed, states: states)]
+            }
+            var cards: [HACard] = []
+            let nonCoverEntities = devEntities.filter { !$0.entity_id.hasPrefix("cover.") }
+            for coverEnt in activeCovers {
+                let trackId = "\(dev.id)#\(coverEnt.entity_id)"
+                let rawTrackName = coverEnt.name
+                    ?? states[coverEnt.entity_id]?.attributes["friendly_name"]?.stringValue
+                    ?? coverEnt.original_name
+                    ?? rawDeviceName
+                let trackName = cleanDeviceName(rawTrackName, roomName: roomName, model: model)
+                let trackEntities = [coverEnt] + auxiliaryEntities(
+                    for: coverEnt, allCovers: activeCovers, nonCoverEntities: nonCoverEntities, states: states
+                )
+                var trackClaimed: Set<String> = []
+                if let trackBuilt = applyingSafetyObservations(
+                    buildSmartDevice(
+                        deviceId: trackId, name: trackName, roomId: roomId, roomName: roomName,
+                        model: model, entities: trackEntities, states: states, claimed: &trackClaimed
+                    ),
+                    deviceId: trackId, name: trackName, roomId: roomId, roomName: roomName,
+                    model: model, entities: trackEntities, states: states
+                ) {
+                    cards.append(card(trackBuilt, registry: dev, entities: trackEntities, claimed: trackClaimed, states: states))
                 }
             }
+            return cards
         }
 
-        let registeredDeviceIds = Set(deduplicatedDevices.map(\.id))
-        for (eid, state) in states {
+        /// Whether `eid` gets a card of its own when it has a state: a domain that can stand alone,
+        /// not switched off in the registry, and not part of a registered device.
+        func isOrphanCandidate(_ eid: String) -> Bool {
             guard eid.hasPrefix("light.") || eid.hasPrefix("climate.")
                     || eid.hasPrefix("fan.") || eid.hasPrefix("vacuum.")
                     || eid.hasPrefix("camera.") || eid.hasPrefix("cover.")
                     || eid.hasPrefix("switch.") || eid.hasPrefix("media_player.")
                     || eid.hasPrefix("sensor.") || eid.hasPrefix("binary_sensor.")
                     || eid.hasPrefix("button.") || eid.hasPrefix("humidifier.")
-                    || eid.hasPrefix("water_heater.") || eid.hasPrefix("valve.") else { continue }
+                    || eid.hasPrefix("water_heater.") || eid.hasPrefix("valve.") else { return false }
             let entity = entityById[eid]
-            guard entity?.disabled_by == nil, entity?.hidden_by == nil else { continue }
-            if let deviceId = entity?.device_id, registeredDeviceIds.contains(deviceId) { continue }
+            guard entity?.disabled_by == nil, entity?.hidden_by == nil else { return false }
+            if let deviceId = entity?.device_id, devicePositionById[deviceId] != nil { return false }
+            return true
+        }
 
+        func orphanCard(for eid: String, states: [String: HAEntityState]) -> HACard? {
+            guard let state = states[eid], isOrphanCandidate(eid) else { return nil }
+            let entity = entityById[eid]
             let areaId = entity?.area_id ?? "other"
             let roomName = normalizeRoomName(areaNameById[areaId] ?? "全屋")
             let name = entity?.name ?? state.attributes["friendly_name"]?.stringValue ?? entity?.original_name ?? eid
@@ -457,67 +530,76 @@ public enum DeviceSynthesizer {
             let orphanRoomId = normalizedRoomId(for: roomName, fallback: areaId)
             let orphanEntities = [entity ?? HAEntityEntry(entity_id: eid)]
             var claimed: Set<String> = []
-            if let built = applyingSafetyObservations(
+            guard let built = applyingSafetyObservations(
                 buildSmartDevice(
                     deviceId: eid, name: orphanName, deviceNames: [name, orphanName], roomId: orphanRoomId, roomName: roomName,
                     model: "", entities: orphanEntities, states: states, claimed: &claimed
                 ),
                 deviceId: eid, name: orphanName, roomId: orphanRoomId, roomName: roomName,
                 model: "", entities: orphanEntities, states: states
-            ) {
-                if case .sensor = built.kind {
-                    claimed.formUnion(orphanEntities.filter { safetyKind(of: $0, states: states) != nil }.map(\.entity_id))
-                }
-                recordBuilt(built, registry: nil, entities: orphanEntities, claimed: claimed)
+            ) else { return nil }
+            if case .sensor = built.kind {
+                claimed.formUnion(orphanEntities.filter { safetyKind(of: $0, states: states) != nil }.map(\.entity_id))
             }
+            return card(built, registry: nil, entities: orphanEntities, claimed: claimed, states: states)
         }
 
-        for device in smartDevices {
-            if let reading = device.environmentReading {
-                envReadings.append(reading)
+        func orphanCards(states: [String: HAEntityState]) -> [String: HACard] {
+            var cards: [String: HACard] = [:]
+            for eid in states.keys {
+                if let card = orphanCard(for: eid, states: states) { cards[eid] = card }
             }
+            return cards
         }
 
-        // Synthesize HA scenes and scripts
-        var synthesizedScenes: [HomeScene] = []
-        var seenSceneEntityIds: Set<String> = []
-        let appendScene = { (eid: String, rawTitle: String) in
-            let cleanTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            synthesizedScenes.append(
-                HomeScene(
-                    id: eid,
-                    name: cleanTitle,
-                    entityId: eid,
-                    iconName: sceneSymbol(for: cleanTitle)
+        /// Home Assistant scenes and scripts, by name.
+        func scenes(states: [String: HAEntityState]) -> [HomeScene] {
+            var synthesizedScenes: [HomeScene] = []
+            var seenSceneEntityIds: Set<String> = []
+            let appendScene = { (eid: String, rawTitle: String) in
+                let cleanTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                synthesizedScenes.append(
+                    HomeScene(
+                        id: eid,
+                        name: cleanTitle,
+                        entityId: eid,
+                        iconName: sceneSymbol(for: cleanTitle)
+                    )
                 )
-            )
+            }
+            for entity in sceneEntities {
+                let eid = entity.entity_id
+                seenSceneEntityIds.insert(eid)
+                guard entity.disabled_by == nil && entity.hidden_by == nil else { continue }
+                if let st = states[eid], !st.isAvailable { continue }
+                let friendly = states[eid]?.attributes["friendly_name"]?.stringValue
+                    ?? entity.name
+                    ?? entity.original_name
+                    ?? eid
+                appendScene(eid, friendly)
+            }
+            // Sorted so that two scenes with one name keep one order between launches.
+            for eid in states.keys.filter({ Self.isSceneOrScript($0) && !seenSceneEntityIds.contains($0) }).sorted() {
+                guard let st = states[eid], st.isAvailable else { continue }
+                appendScene(eid, st.attributes["friendly_name"]?.stringValue ?? eid)
+            }
+            synthesizedScenes.sort { $0.name < $1.name }
+            return synthesizedScenes
         }
-        for entity in entities {
-            let eid = entity.entity_id
-            guard eid.hasPrefix("scene.") || eid.hasPrefix("script.") else { continue }
-            seenSceneEntityIds.insert(eid)
-            guard entity.disabled_by == nil && entity.hidden_by == nil else { continue }
-            if let st = states[eid], !st.isAvailable { continue }
-            let friendly = states[eid]?.attributes["friendly_name"]?.stringValue
-                ?? entity.name
-                ?? entity.original_name
-                ?? eid
-            appendScene(eid, friendly)
-        }
-        for (eid, st) in states where (eid.hasPrefix("scene.") || eid.hasPrefix("script.")) && !seenSceneEntityIds.contains(eid) && st.isAvailable {
-            let friendly = st.attributes["friendly_name"]?.stringValue ?? eid
-            appendScene(eid, friendly)
-        }
-        synthesizedScenes.sort { $0.name < $1.name }
+    }
 
+    /// `cards` in the order their sources were read: registry devices first, then orphans by id.
+    static func assembleHome(cards: [HACard], scenes: [HomeScene], roomNameOrder: [String: Int]) -> SynthesizedHome {
         var home = assembleHome(
-            devices: smartDevices,
-            readings: envReadings,
-            scenes: synthesizedScenes,
-            roomNameOrder: roomNameOrder(from: areas.map(\.name))
+            devices: cards.map(\.device),
+            readings: cards.compactMap(\.device.environmentReading),
+            scenes: scenes,
+            roomNameOrder: roomNameOrder
         )
-        home.deviceIdentities = identities
-        home.deviceFacets = deviceFacets
+        for card in cards {
+            home.deviceIdentities[card.device.id] = card.identity
+            if !card.facets.isEmpty { home.deviceFacets[card.device.id] = card.facets }
+        }
         return home
     }
 
@@ -1786,6 +1868,8 @@ extension DeviceSynthesizer {
                 ?? (cardIds.contains(entity.entity_id) ? [entity.entity_id] : [])
             for owner in owners { result[owner, default: []].append(entity) }
         }
+        // A card no row feeds is an entity the registry does not list, built from its state alone.
+        for id in cardIds where result[id] == nil { result[id] = [HAEntityEntry(entity_id: id)] }
         return result
     }
 
