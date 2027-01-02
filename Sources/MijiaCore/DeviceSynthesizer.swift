@@ -1868,6 +1868,8 @@ extension DeviceSynthesizer {
                 ?? (cardIds.contains(entity.entity_id) ? [entity.entity_id] : [])
             for owner in owners { result[owner, default: []].append(entity) }
         }
+        // A card no row feeds is an entity the registry does not list, built from its state alone.
+        for id in cardIds where result[id] == nil { result[id] = [HAEntityEntry(entity_id: id)] }
         return result
     }
 

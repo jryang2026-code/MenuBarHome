@@ -280,7 +280,10 @@ struct HAIncrementalSynthesisTests {
                     areas: world.areas, devices: world.devices, entities: world.entities, states: live.states
                 )
                 guard let home else {
+                    // Nothing was synthesized, so nothing may have changed.
                     skipped += 1
+                    scratch.devicePollCapturedEpochs = last?.devicePollCapturedEpochs ?? [:]
+                    if let difference = Self.difference(last, scratch) { failure = "\(step) skipped a change: \(difference)" }
                     return
                 }
                 scratch.devicePollCapturedEpochs = home.devicePollCapturedEpochs

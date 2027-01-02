@@ -179,6 +179,31 @@ struct HAHomeSnapshotTests {
         let updated = try #require(try projection.receive(stateChanged("light.visible", "off", attributes: ["friendly_name": .string("Desk light")])))
         #expect(updated.devices.first?.isActiveOn == false)
     }
+
+    @Test("A door sensor the entity registry does not list still updates its card")
+    func unregisteredSensorFollowsItsState() throws {
+        func door(_ state: String) -> JSONValue {
+            .object([
+                "entity_id": .string("binary_sensor.door"), "state": .string(state),
+                "attributes": .object(["device_class": .string("door")]),
+            ])
+        }
+        func isOpen(_ home: SynthesizedHome) -> Bool? {
+            guard case .sensor(let sensor) = home.devices.first?.kind else { return nil }
+            return sensor.observations.first?.alarming
+        }
+        var projection = HAHomeSnapshot()
+        for id in 1...3 { _ = try projection.receive(Self.reply(id, .array([]))) }
+        let initial = try #require(try projection.receive(Self.reply(4, .array([door("on")]))))
+        #expect(isOpen(initial) == true)
+
+        let closing: [String: JSONValue] = ["type": .string("event"), "event": .object([
+            "event_type": .string("state_changed"),
+            "data": .object(["entity_id": .string("binary_sensor.door"), "new_state": door("off")]),
+        ])]
+        let closed = try #require(try projection.receive(closing), "the door closing changed nothing on screen")
+        #expect(isOpen(closed) == false)
+    }
 }
 
 /// Deterministic fuzz pass over Home Assistant WebSocket frames (#186). A frame is untrusted
