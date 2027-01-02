@@ -139,6 +139,22 @@ struct DualSourceRetryLANTests {
         })
         #expect(secondMerged.devices.map(\.id) == ["ha-lamp"])
 
+        // The first merge after a replacement may still settle the canonical registry.
+        // Subsequent brightness changes reuse the layout, including its source IDs.
+        for brightness in [70, 80] {
+            var updated = haSnap
+            updated.devices[0].kind = .light(LightSpec(
+                entityId: "light.desk_lamp", isOn: true, brightnessPercent: brightness
+            ))
+            await ha.emit(.snapshotUpdated(updated))
+            _ = try #require(await Self.nextSnapshot(from: &iterator) { home in
+                guard case .light(let light) = home.devices.first?.kind else { return false }
+                return light.brightnessPercent == brightness
+            })
+            #expect(dual.canonicalID(forSourceID: "mi-current", backend: .xiaomiCloud) == "ha-lamp")
+            #expect(dual.canonicalID(forSourceID: "mi-old", backend: .xiaomiCloud) == "ha-lamp")
+        }
+
         await dual.retryLAN(deviceId: "ha-lamp")
 
         #expect(await mi.retriedDeviceIDs == ["mi-current"])
