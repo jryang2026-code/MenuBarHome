@@ -36,7 +36,50 @@ public enum ViewPreferenceKeys {
 }
 
 public enum DevicePreferenceIndex {
+    private static let arrays = [
+        ViewPreferenceKeys.favoriteDeviceIds, ViewPreferenceKeys.favoriteOrder,
+        ViewPreferenceKeys.hiddenDeviceIds, ViewPreferenceKeys.switchesMarkedAsLights,
+    ]
+    private static let dictionaries = [
+        ViewPreferenceKeys.allOffOverrides, ViewPreferenceKeys.cameraStreamURLs, ViewPreferenceKeys.pinnedDeviceSources,
+    ]
+    private static let jsonCollections = [
+        ViewPreferenceKeys.customOrder, ViewPreferenceKeys.deviceAliases, ViewPreferenceKeys.groupMap,
+    ]
+    fileprivate static let observedKeys = arrays + dictionaries + jsonCollections + [
+        ViewPreferenceKeys.tileSizes, ViewPreferenceKeys.lastManualLightId, ViewPreferenceKeys.menuBarTargetId,
+        ViewPreferenceKeys.menuBarPinnedReadouts, LocalLightGroupStorage.storageKey,
+    ]
+
     public static func referencedIDs(defaults: UserDefaults = .standard) -> Set<String> {
+        referencedIDs(in: Inputs(defaults))
+    }
+
+    /// A defaults notification does not identify the edited key. Compare just the values that
+    /// contribute IDs before decoding any JSON. For dictionaries only the keys matter.
+    fileprivate struct Inputs: Equatable {
+        let lists: [[String]]
+        let keys: [Set<String>]
+        let collections: [String]
+        let tiles: String?
+        let lastLight: String?
+        let target: String?
+        let readouts: [String]
+        let groups: Data?
+
+        init(_ defaults: UserDefaults) {
+            lists = arrays.compactMap { defaults.stringArray(forKey: $0) }
+            keys = dictionaries.compactMap { defaults.dictionary(forKey: $0).map { Set($0.keys) } }
+            collections = jsonCollections.compactMap { defaults.string(forKey: $0) }
+            tiles = defaults.string(forKey: ViewPreferenceKeys.tileSizes)
+            lastLight = defaults.string(forKey: ViewPreferenceKeys.lastManualLightId)
+            target = defaults.string(forKey: ViewPreferenceKeys.menuBarTargetId)
+            readouts = defaults.stringArray(forKey: ViewPreferenceKeys.menuBarPinnedReadouts) ?? []
+            groups = LocalLightGroupStorage.data(defaults: defaults)
+        }
+    }
+
+    fileprivate static func referencedIDs(in inputs: Inputs) -> Set<String> {
         var ids: Set<String> = []
 
         func add(_ raw: String?) {
@@ -45,16 +88,8 @@ public enum DevicePreferenceIndex {
             ids.insert(value)
         }
 
-        func addArray(_ key: String) {
-            defaults.stringArray(forKey: key)?.forEach { add($0) }
-        }
-
-        func addDictionaryKeys(_ key: String) {
-            defaults.dictionary(forKey: key)?.keys.forEach { add($0) }
-        }
-
-        func jsonKeys(_ key: String) -> [String] {
-            guard let raw = defaults.string(forKey: key), let data = raw.data(using: .utf8) else { return [] }
+        func jsonKeys(_ raw: String?) -> [String] {
+            guard let data = raw?.data(using: .utf8) else { return [] }
             if let values = try? JSONDecoder().decode([String].self, from: data) {
                 return values
             }
@@ -64,36 +99,125 @@ public enum DevicePreferenceIndex {
             return []
         }
 
-        addArray(ViewPreferenceKeys.favoriteDeviceIds)
-        addArray(ViewPreferenceKeys.favoriteOrder)
-        addArray(ViewPreferenceKeys.hiddenDeviceIds)
-        addArray(ViewPreferenceKeys.switchesMarkedAsLights)
-        addDictionaryKeys(ViewPreferenceKeys.allOffOverrides)
-        addDictionaryKeys(ViewPreferenceKeys.cameraStreamURLs)
-        addDictionaryKeys(ViewPreferenceKeys.pinnedDeviceSources)
-        jsonKeys(ViewPreferenceKeys.customOrder).forEach { add($0) }
-        jsonKeys(ViewPreferenceKeys.deviceAliases).forEach { add($0) }
-        jsonKeys(ViewPreferenceKeys.groupMap).forEach { add($0) }
-        for scopedKey in jsonKeys(ViewPreferenceKeys.tileSizes) {
+        for list in inputs.lists { list.forEach { add($0) } }
+        for keys in inputs.keys { keys.forEach { add($0) } }
+        for raw in inputs.collections { jsonKeys(raw).forEach { add($0) } }
+        for scopedKey in jsonKeys(inputs.tiles) {
             let id = scopedKey.split(separator: "|").last.map(String.init) ?? scopedKey
             add(id)
         }
-        add(defaults.string(forKey: ViewPreferenceKeys.lastManualLightId))
-        if let target = defaults.string(forKey: ViewPreferenceKeys.menuBarTargetId) {
+        add(inputs.lastLight)
+        if let target = inputs.target {
             for prefix in ["temp:", "temp_hum:"] where target.hasPrefix(prefix) {
                 add(String(target.dropFirst(prefix.count)))
             }
         }
-        if let pinned = defaults.stringArray(forKey: ViewPreferenceKeys.menuBarPinnedReadouts) {
-            for token in pinned {
-                add(MenuBarPinnedReadout.extractReferencedID(token))
-            }
+        for token in inputs.readouts {
+            add(MenuBarPinnedReadout.extractReferencedID(token))
         }
-        for group in LocalLightGroupStorage.load(defaults: defaults) {
+        for group in LocalLightGroupStorage.decode(inputs.groups) {
             for memberId in group.memberIds {
                 add(memberId)
             }
         }
         return ids
+    }
+}
+
+/// Each composite provider reads the persisted index on its first merge and after a defaults write.
+/// The UI can change pins before persistence succeeds, so the in-memory pins are always read live.
+final class MergePreferences: NSObject, @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let pinBox: DeviceSourcePinBox?
+
+    init(defaults: UserDefaults, pinBox: DeviceSourcePinBox?) {
+        self.defaults = defaults
+        self.pinBox = pinBox
+        super.init()
+        #if canImport(ObjectiveC)
+        guard observesDefaults else { return }
+        // Key observation covers edits from outside the process.
+        for key in DevicePreferenceIndex.observedKeys {
+            defaults.addObserver(self, forKeyPath: key, options: [], context: nil)
+        }
+        // Replacing a domain via any instance of its suite posts only the general notification.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(defaultsChanged(_:)), name: UserDefaults.didChangeNotification, object: nil
+        )
+        #endif
+    }
+
+    #if canImport(ObjectiveC)
+    // Custom stores can override the setters without sending Foundation's notifications.
+    private var observesDefaults: Bool { type(of: defaults) == UserDefaults.self }
+    private let lock = NSLock()
+    private var revision: UInt64 = 0
+    private final class Index {
+        let revision: UInt64
+        let inputs: DevicePreferenceIndex.Inputs
+        let ids: Set<String>
+
+        init(revision: UInt64, defaults: UserDefaults, previous: Index?) {
+            self.revision = revision
+            inputs = DevicePreferenceIndex.Inputs(defaults)
+            if let previous, previous.inputs == inputs {
+                ids = previous.ids
+            } else {
+                ids = DevicePreferenceIndex.referencedIDs(in: inputs)
+            }
+        }
+    }
+    private var index: Index?
+
+    deinit {
+        guard observesDefaults else { return }
+        NotificationCenter.default.removeObserver(self)
+        for key in DevicePreferenceIndex.observedKeys {
+            defaults.removeObserver(self, forKeyPath: key)
+        }
+    }
+
+    override func observeValue(
+        forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
+    ) {
+        invalidate()
+    }
+
+    @objc private func defaultsChanged(_ notification: Notification) {
+        invalidate()
+    }
+
+    private func invalidate() {
+        lock.withLock { revision &+= 1 }
+    }
+    #endif
+
+    private func persistedIDs() -> Set<String> {
+        #if canImport(ObjectiveC)
+        if observesDefaults {
+            let (current, start) = lock.withLock { (index, revision) }
+            if let current, current.revision == start { return current.ids }
+            // A writer can notify while holding a defaults lock. Never enter defaults under ours,
+            // and never publish a read that raced a notification for use by the next merge.
+            let loaded = Index(revision: start, defaults: defaults, previous: current)
+            lock.withLock {
+                if revision == start { index = loaded }
+            }
+            return loaded.ids
+        }
+        #endif
+        return DevicePreferenceIndex.referencedIDs(defaults: defaults)
+    }
+
+    func referencedIDs() -> Set<String> {
+        var result = persistedIDs()
+        if let pinBox {
+            for id in pinBox.get().keys where !result.contains(id) { result.insert(id) }
+        }
+        return result
+    }
+
+    func pinnedBackends() -> [String: HomeBackend] {
+        pinBox?.get() ?? DeviceSourcePinStorage.load(defaults: defaults)
     }
 }

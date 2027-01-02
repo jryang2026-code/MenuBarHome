@@ -343,6 +343,84 @@ struct DualSourceIntegrationTests {
         #expect(DeviceIdentityNormalizer.normalizedRoomName(" 客厅 ") == "客厅")
     }
 
+    @Test("The next merge sees a pin before it is saved and forgets it when cleared")
+    func mergeReadsLivePins() {
+        let defaults = InMemoryUserDefaults()
+        let pins = DeviceSourcePinBox()
+        let preferences = MergePreferences(defaults: defaults, pinBox: pins)
+        #expect(preferences.referencedIDs().isEmpty)
+        pins.set(["mi": .xiaomiCloud])
+        #expect(preferences.referencedIDs() == ["mi"])
+        #expect(preferences.pinnedBackends() == ["mi": .xiaomiCloud])
+        defaults.set(["ha"], forKey: ViewPreferenceKeys.hiddenDeviceIds)
+        pins.set([:])
+        #expect(preferences.referencedIDs() == ["ha"])
+        #expect(preferences.pinnedBackends().isEmpty)
+    }
+
+    #if canImport(ObjectiveC)
+    @Test("A live merge index follows edits through another defaults instance, including removals")
+    func mergeTracksPreferenceEdits() throws {
+        let suite = "test.merge.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let writer = try #require(UserDefaults(suiteName: suite))
+        let preferences = MergePreferences(defaults: defaults, pinBox: nil)
+        let groups = [LocalLightGroup(name: "Desk", memberIds: ["a", "b"])]
+        let cases: [(String, Any)] = [
+            (ViewPreferenceKeys.favoriteDeviceIds, ["a"]),
+            (ViewPreferenceKeys.favoriteOrder, ["a"]),
+            (ViewPreferenceKeys.hiddenDeviceIds, ["a"]),
+            (ViewPreferenceKeys.switchesMarkedAsLights, ["a"]),
+            (ViewPreferenceKeys.allOffOverrides, ["a": true]),
+            (ViewPreferenceKeys.cameraStreamURLs, ["a": "test"]),
+            (ViewPreferenceKeys.pinnedDeviceSources, ["a": HomeBackend.xiaomiCloud.rawValue]),
+            (ViewPreferenceKeys.customOrder, #"["a"]"#),
+            (ViewPreferenceKeys.deviceAliases, #"{"a":"Desk"}"#),
+            (ViewPreferenceKeys.groupMap, #"{"a":"g1"}"#),
+            (ViewPreferenceKeys.tileSizes, #"{"all|a":"full"}"#),
+            (ViewPreferenceKeys.lastManualLightId, " a "),
+            (ViewPreferenceKeys.menuBarTargetId, "temp:a"),
+            (ViewPreferenceKeys.menuBarPinnedReadouts, ["hum:a"]),
+            (ViewPreferenceKeys.localLightGroups, try JSONEncoder().encode(groups)),
+        ]
+        #expect(preferences.referencedIDs().isEmpty)
+        for (key, value) in cases {
+            writer.set(value, forKey: key)
+            #expect(preferences.referencedIDs().contains("a"), "missing change to \(key)")
+            #expect(preferences.referencedIDs() == DevicePreferenceIndex.referencedIDs(defaults: defaults))
+            writer.removeObject(forKey: key)
+            #expect(preferences.referencedIDs().isEmpty, "missed removal of \(key)")
+        }
+    }
+
+    @Test("A merge sees a domain replacement and a background write without waiting on the run loop")
+    func mergeTracksDomainChanges() async throws {
+        let suite = "test.merge.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pins = DeviceSourcePinBox()
+        let preferences = MergePreferences(defaults: defaults, pinBox: pins)
+        let key = ViewPreferenceKeys.favoriteDeviceIds
+        #expect(preferences.referencedIDs().isEmpty)
+        let other = try #require(UserDefaults(suiteName: suite))
+        other.setPersistentDomain([key: ["one"]], forName: suite)
+        #expect(preferences.referencedIDs() == ["one"])
+        pins.set(["live": .homeAssistant])
+        #expect(preferences.referencedIDs() == ["one", "live"])
+        pins.set([:])
+        #expect(preferences.referencedIDs() == ["one"])
+        let writer = UncheckedUserDefaults(defaults)
+        await Task.detached {
+            writer.defaults.set(["two"], forKey: key)
+            writer.defaults.set(["three"], forKey: key)
+        }.value
+        #expect(preferences.referencedIDs() == ["three"])
+        defaults.removePersistentDomain(forName: suite)
+        #expect(preferences.referencedIDs().isEmpty)
+    }
+    #endif
+
     @Test("Preference index sees every view preference key that holds a device id")
     func preferenceIndexReadsViewPreferences() throws {
         let defaults = InMemoryUserDefaults()
