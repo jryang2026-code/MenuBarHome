@@ -1,5 +1,20 @@
 # 更新记录
 
+## [1.5.6] - 2027-01-02
+
+### 新功能
+
+- **Home Assistant 双地址自动故障转移**（[#733](https://github.com/jryang2026-code/MenuBarHome/pull/733)，[#734](https://github.com/jryang2026-code/MenuBarHome/pull/734)）：双端均可填写可选的远程 / 备用地址。Home Assistant 默认优先连接本地地址，局域网不可达时自动切换到备用地址，并在重连或手动刷新时重新探测本地地址；登录被拒绝、连接已停用、明文 HTTP 未获授权或地址不在允许范围内时不会切换，避免重复下发控制指令。设置页、连接状态与诊断信息会显示当前使用的地址；断开连接时会一并清理备用地址及其网络授权。
+
+### 性能优化
+
+- **macOS Home Assistant 消息解析与增量合成**（[#735](https://github.com/jryang2026-code/MenuBarHome/pull/735)，[#736](https://github.com/jryang2026-code/MenuBarHome/pull/736)）：改用一遍读完的 UTF-8 JSON 解析器，解析同样的数据指令数减少约 9 倍；每条状态变化只重新合成受影响的设备卡片，300 台设备、1,990 个实体的模拟家庭中，单条状态变化的合成指令数从约 3.80 亿降至 110 万。同时修复了未登记在实体注册表中的门磁、烟感等实体状态变化后卡片不刷新的问题。
+- **macOS 双来源合并、灯组与米家回读**（[#737](https://github.com/jryang2026-code/MenuBarHome/pull/737)–[#741](https://github.com/jryang2026-code/MenuBarHome/pull/741)）：合并布局与卡片内容分离，布局不变时只重填发生变化的卡片；跳过未改动的设备偏好解码和重复写入来源编号；Home Assistant 与米家增量合成把变化位置和采集时间传递到账号合并与双源去重，仅在受影响的灯组上重算状态；设备列表不变的米家手动刷新复用拓扑。2,000 对模拟设备下单灯回读到双源输出的中位耗时从 72.81 毫秒降至约 0.30 毫秒（Apple M6 Release 实测，不含真实网络与界面渲染）。
+
+### 内部
+
+- **CI、测试与本地构建**（[#719](https://github.com/jryang2026-code/MenuBarHome/pull/719)–[#732](https://github.com/jryang2026-code/MenuBarHome/pull/732)）：macOS 测试拆分到两台机器并支持复用同一代码树已通过的 Release 测试结果；本地安装默认编译单架构；Windows 测试与安装包构建提速；删除无法失败的测试并为曾捕获缺陷的测试加注说明。
+
 ## [1.5.5] - 2026-12-25
 
 ### 新功能
