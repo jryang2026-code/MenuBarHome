@@ -1502,6 +1502,19 @@ public struct SmartDevice: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// Whether `other` sorts where this device does and puts a reading in the same place, so it can
+    /// take this device's place in a home that `DeviceSynthesizer.assembleHome` has put in order.
+    func hasSamePlacement(as other: SmartDevice) -> Bool {
+        id == other.id
+            && isOnline == other.isOnline
+            && kind.tag == other.kind.tag
+            && kind.environmentReadingPriority == other.kind.environmentReadingPriority
+            && name == other.name
+            && roomId == other.roomId
+            && roomName == other.roomName
+            && (environmentReading == nil) == (other.environmentReading == nil)
+    }
+
     /// Ambient temperature / humidity reading exposed by this device for the menu bar and status strip (#103).
     /// Offline devices or devices without a live reading are excluded.
     public var environmentReading: EnvironmentReading? {

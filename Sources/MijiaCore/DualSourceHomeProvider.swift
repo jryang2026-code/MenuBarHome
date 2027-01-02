@@ -364,6 +364,8 @@ public actor DualSourceHomeProvider: HomeProvider {
     private var haLocalNetworkBlocks: Set<LocalNetworkBlockedFeature> = []
     private var miLocalNetworkBlocks: Set<LocalNetworkBlockedFeature> = []
     private var lastEmittedLocalNetworkBlocks: Set<LocalNetworkBlockedFeature> = []
+    /// What the last merge decided, so a merge that only refreshes what cards show keeps it.
+    private var mergeMemo: DeviceDeduplicator.Memo?
     private var lastStatus: ConnectionStatus?
 
     private var canonical: CanonicalDeviceRegistry
@@ -1703,7 +1705,8 @@ public actor DualSourceHomeProvider: HomeProvider {
             canonical: canonical,
             rooms: rooms,
             knownPreferenceIDs: knownPreferenceIDs(),
-            pinnedBackends: pinnedBackends()
+            pinnedBackends: pinnedBackends(),
+            reusing: &mergeMemo
         )
         scheduleFallbackRecheckIfNeeded(now: now)
         adoptCanonicalRegistry(result.canonical)
