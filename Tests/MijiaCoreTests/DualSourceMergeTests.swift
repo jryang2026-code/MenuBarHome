@@ -1282,6 +1282,43 @@ struct DualSourceMergeTests {
         #expect(!groupCard.isActiveOn)
     }
 
+    @Test("A Home Assistant light group that has lost its members shows offline and off while Mi still shows them on")
+    func pairedVirtualLightGroupFollowsItsOwnMembers() throws {
+        let haGroup = makeLight(id: "ha-group-3", name: "客厅灯", roomId: "ha-living", roomName: "客厅", model: "mijia.light.group3", isOnline: true, isOn: true)
+        let haMember = makeLight(id: "ha-m1-lost", name: "客厅大吸顶灯", roomId: "ha-living", roomName: "客厅", model: "yeelink.light.ceiling19", isOnline: false, isOn: true)
+        let haHome = makeHome(
+            devices: [haGroup, haMember],
+            identities: [
+                haGroup.id: makeIdentity(dids: DeviceIdentityNormalizer.didCandidates(from: ["cn_group_777777"]), model: "mijia.light.group3", name: "客厅灯", roomName: "客厅", kind: .light),
+                haMember.id: makeIdentity(dids: ["2220001"], model: haMember.model, name: haMember.name, roomName: "客厅", kind: .light),
+            ]
+        )
+
+        let miGroup = makeLight(id: "group.777777", name: "客厅灯", roomId: "mi-living", roomName: "客厅", model: "mijia.light.group3", isOnline: false, isOn: false)
+        let miMember = makeLight(id: "2220001", name: "客厅大吸顶灯", roomId: "mi-living", roomName: "客厅", model: "yeelink.light.ceiling19", isOnline: true, isOn: true)
+        var miHome = makeHome(
+            devices: [miGroup, miMember],
+            identities: [
+                miGroup.id: makeIdentity(dids: ["group.777777"], model: "mijia.light.group3", name: "客厅灯", roomName: "客厅", kind: .light),
+                miMember.id: makeIdentity(dids: ["2220001"], model: miMember.model, name: miMember.name, roomName: "客厅", kind: .light),
+            ]
+        )
+        miHome.lightGroupOwners = ["2220001": "group.777777"]
+
+        let result = DeviceDeduplicator.merge(homeAssistant: haHome, xiaomiCloud: miHome)
+        let groupCard = try #require(result.home.devices.first(where: { $0.name == "客厅灯" }))
+        let memberCard = try #require(result.home.devices.first(where: { $0.name == "客厅大吸顶灯" }))
+        #expect(result.routes[groupCard.id]?.backend == .homeAssistant)
+        #expect(!groupCard.isOnline)
+        guard case .light(let group) = groupCard.kind else {
+            Issue.record("the group card is not a light")
+            return
+        }
+        #expect(!group.isOn)
+        #expect(result.routes[memberCard.id]?.backend == .xiaomiCloud)
+        #expect(memberCard.isActiveOn)
+    }
+
     @Test("Two HA entities sharing one DID with a single Mi device keep the unpaired HA entity visible (#25)")
     func sharedDIDWithSingleMiDeviceDoesNotSuppressSecondHAEntity() {
         let haLight1 = makeLight(id: "ha-sub-1", name: "一路灯", roomId: "living", roomName: "客厅", model: "lumi.switch.b2lacn02")

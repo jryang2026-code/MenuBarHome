@@ -625,33 +625,27 @@ public enum DeviceSynthesizer {
         }
     }
 
-    static func reconcileLightGroupDevice(
-        _ groupDevice: inout SmartDevice,
-        memberStates: [(isOnline: Bool, isOn: Bool)],
-        forceOfflineAndOff: Bool = false
-    ) {
-        if forceOfflineAndOff {
-            setLightGroupOfflineAndOff(&groupDevice)
-            return
-        }
-        guard !memberStates.isEmpty else { return }
-        if memberStates.allSatisfy({ !$0.isOnline }) {
-            setLightGroupOfflineAndOff(&groupDevice)
-            return
-        }
-        let onlineMembers = memberStates.filter(\.isOnline)
-        if !onlineMembers.isEmpty,
-           onlineMembers.allSatisfy({ !$0.isOn }),
-           case .light(var spec) = groupDevice.kind,
-           spec.isOn {
-            spec.isOn = false
-            groupDevice.kind = .light(spec)
-        }
+    /// What a light group's members say about the group card.
+    enum LightGroupVerdict {
+        case keep
+        case off
+        case offlineAndOff
     }
 
-    static func setLightGroupOfflineAndOff(_ groupDevice: inout SmartDevice) {
-        groupDevice.isOnline = false
-        if case .light(var spec) = groupDevice.kind {
+    static func lightGroupVerdict(memberStates: [(isOnline: Bool, isOn: Bool)]) -> LightGroupVerdict {
+        guard !memberStates.isEmpty else { return .keep }
+        if memberStates.allSatisfy({ !$0.isOnline }) { return .offlineAndOff }
+        return memberStates.filter(\.isOnline).allSatisfy({ !$0.isOn }) ? .off : .keep
+    }
+
+    static func reconcileLightGroupDevice(
+        _ groupDevice: inout SmartDevice,
+        memberStates: [(isOnline: Bool, isOn: Bool)]
+    ) {
+        let verdict = lightGroupVerdict(memberStates: memberStates)
+        guard verdict != .keep else { return }
+        if verdict == .offlineAndOff { groupDevice.isOnline = false }
+        if case .light(var spec) = groupDevice.kind, spec.isOn {
             spec.isOn = false
             groupDevice.kind = .light(spec)
         }
