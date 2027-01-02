@@ -12,6 +12,8 @@ struct JSONValueParserTests {
         try? JSONValueParser.parse(Data(text.utf8))
     }
 
+    // The parser it took over from is Apple's; Foundation on Linux has another, with its own quirks.
+    #if canImport(Darwin)
     /// What `JSONSerialization` reads, converted the way the app converted it before.
     private static func systemValue(_ data: Data) -> JSONValue? {
         guard let raw = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return nil }
@@ -28,6 +30,7 @@ struct JSONValueParserTests {
         if let array = raw as? [Any] { return .array(array.map(bridged)) }
         return .null
     }
+    #endif
 
     /// `==` calls 0.0 and -0.0 equal, and two strings equal when they only normalize alike.
     private static func identical(_ lhs: JSONValue?, _ rhs: JSONValue?) -> Bool {
@@ -86,7 +89,9 @@ struct JSONValueParserTests {
     func repeatedKey() {
         let text = #"{"a":1,"b":2,"a":3,"b":{"a":4}}"#
         #expect(Self.parse(text) == .object(["a": .number(1), "b": .number(2)]))
+        #if canImport(Darwin)
         #expect(Self.systemValue(Data(text.utf8)) == Self.parse(text))
+        #endif
     }
 
     @Test("A string keeps a leading U+FEFF, raw or escaped")
@@ -96,6 +101,7 @@ struct JSONValueParserTests {
         #expect(Self.identical(Self.parse("{\"\u{FEFF}k\":\"\\ufeff\"}"), .object(["\u{FEFF}k": .string("\u{FEFF}")])))
     }
 
+    #if canImport(Darwin)
     @Test("Every recorded payload reads exactly as the system parser reads it")
     func recordedPayloads() throws {
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -115,6 +121,7 @@ struct JSONValueParserTests {
         }
         #expect(compared > 0)
     }
+    #endif
 
     // MARK: Rejected text
 
@@ -212,10 +219,14 @@ struct JSONValueParserTests {
             switch iteration % 6 {
             case 0: digits = String(rng.next())
             case 1: digits = String(rng.next() >> UInt64(rng.int(in: 0...11)))
-            case 2: digits = String((1 << 53) + UInt64(rng.int(in: 0...63)) - 32)
+            case 2:
+                let nearLimit: UInt64 = (1 << 53) - 32 + UInt64(rng.int(in: 0...63))
+                digits = String(nearLimit)
             case 3:
                 // An odd integer past 2^53 sits exactly between two doubles.
-                digits = String(((rng.next() >> 11) | (1 << 52)) * 2 + 1) + String(repeating: "0", count: rng.int(in: 0...2))
+                let half: UInt64 = (rng.next() >> 11) | (1 << 52)
+                let odd: UInt64 = half * 2 + 1
+                digits = String(odd) + String(repeating: "0", count: rng.int(in: 0...2))
             case 4: digits = String(1_767_225_600 + rng.int(in: 0...99_999_999)) + String(rng.int(in: 0...9_999_999))
             default: digits = String(rng.int(in: 0...999_999_999_999_999_999))
             }
@@ -348,6 +359,7 @@ struct JSONValueParserTests {
         }
     }
 
+    #if canImport(Darwin)
     @Test("A damaged document is never read as something the system parser reads differently")
     func damagedDocuments() {
         let seed = Self.seed ^ 0x03
@@ -377,6 +389,7 @@ struct JSONValueParserTests {
         // Enough damaged documents must still be JSON for the comparison to mean something.
         #expect(bothRead > 400)
     }
+    #endif
 
     @Test("The UTF-8 check agrees with the standard library's decoder")
     func utf8WellFormedness() {
