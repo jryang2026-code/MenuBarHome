@@ -1,5 +1,46 @@
 import Foundation
 
+/// A change set describes exactly one step of HA synthesis, in the device order shared by both
+/// homes. Keep the two identities alive, never the homes or a chain of previous changes.
+struct HARevision: Sendable, Equatable {
+    struct Changes: Sendable {
+        var devices: [Int] = []
+        var captures: [Int] = []
+        var isEmpty: Bool { devices.isEmpty && captures.isEmpty }
+    }
+
+    private final class Identity: Sendable {}
+    private let current: Identity?
+    private let base: Identity?
+    private let changes: Changes
+    private let deviceBuffer: UInt
+
+    /// Homes from other providers and copies edited outside synthesis have no known identity.
+    init() {
+        current = nil
+        base = nil
+        changes = Changes()
+        deviceBuffer = 0
+    }
+
+    init(after previous: HARevision?, changes: Changes = Changes(), deviceBuffer: UInt) {
+        current = Identity()
+        base = previous?.current
+        self.changes = changes
+        self.deviceBuffer = deviceBuffer
+    }
+
+    func changes(since previous: HARevision, deviceBuffer: UInt, previousDeviceBuffer: UInt) -> Changes? {
+        guard let previousID = previous.current else { return nil }
+        guard self.deviceBuffer == deviceBuffer, previous.deviceBuffer == previousDeviceBuffer else { return nil }
+        if previousID === current { return Changes() }
+        return previousID === base ? changes : nil
+    }
+
+    // Provenance is not part of a home's value. A fresh synthesis can produce the same home.
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
 struct HAHomeSnapshot {
     enum ReadError: LocalizedError {
         case rejected
@@ -136,6 +177,9 @@ struct HAHomeSnapshot {
         guard var home = synthesizeCurrent() else { return nil }
         if let pollCapturedEpoch {
             home.devicePollCapturedEpochs = home.devicePollCapturedEpochs.mapValues { min($0, pollCapturedEpoch) }
+            // The poll boundary rewrites capture metadata after synthesis. Do not let the merge
+            // reuse a change list whose capture values were produced before that clamp.
+            home.haRevision = HARevision()
         }
         return home
     }
@@ -369,6 +413,7 @@ struct HAHomeSnapshot {
                 for key in keys { readers[key, default: []].insert(device.id) }
                 home.devicePollCapturedEpochs[device.id] = keys.compactMap { captureEpochs[$0] }.max()
             }
+            home.haRevision = HARevision(after: nil, deviceBuffer: home.haDeviceBufferIdentity)
         }
 
         /// Rebuilds the cards fed by `changed` and restamps the ones fed by `recaptured`.
@@ -385,6 +430,8 @@ struct HAHomeSnapshot {
                 if DeviceSynthesizer.RegistryIndex.isSceneOrScript(entityId) { scenesChanged = true }
                 if let source = index.source(of: entityId) { sources.insert(source) }
             }
+            let previous = home.haRevision
+            var changes = HARevision.Changes()
             var inPlace = true
             for source in sources {
                 let old: [Card]
@@ -402,7 +449,7 @@ struct HAHomeSnapshot {
                     new = card.map { [$0] } ?? []
                     orphanCards[entityId] = card
                 }
-                inPlace = inPlace && replace(old, with: new)
+                inPlace = inPlace && replace(old, with: new, changes: &changes)
             }
             guard inPlace else {
                 assemble(entities: entities, states: states, captureEpochs: captureEpochs)
@@ -415,15 +462,24 @@ struct HAHomeSnapshot {
             for entityId in recaptured {
                 for cardId in readers[entityId] ?? [] {
                     let epoch = readKeys[cardId]?.compactMap { captureEpochs[$0] }.max()
-                    if home.devicePollCapturedEpochs[cardId] != epoch { home.devicePollCapturedEpochs[cardId] = epoch }
+                    guard home.devicePollCapturedEpochs[cardId] != epoch else { continue }
+                    guard let position = devicePositions?[cardId] else {
+                        assemble(entities: entities, states: states, captureEpochs: captureEpochs)
+                        return
+                    }
+                    home.devicePollCapturedEpochs[cardId] = epoch
+                    changes.captures.append(position)
                 }
             }
+            home.haRevision = HARevision(
+                after: previous, changes: changes, deviceBuffer: home.haDeviceBufferIdentity
+            )
         }
 
         /// Puts `new` where `old` sat in the home. False when a card appeared, went away, moved in
         /// the order or between rooms, or reads other states than before, so the home has to be
         /// assembled again.
-        private mutating func replace(_ old: [Card], with new: [Card]) -> Bool {
+        private mutating func replace(_ old: [Card], with new: [Card], changes: inout HARevision.Changes) -> Bool {
             guard let devicePositions, old.count == new.count,
                   zip(old, new).allSatisfy({ $0.hasSamePlacement(as: $1) }) else { return false }
             for card in new {
@@ -432,10 +488,13 @@ struct HAHomeSnapshot {
                     for: card.device, entities: cardEntities[id] ?? [], facets: card.facets
                 )
                 guard let position = devicePositions[id], keys == readKeys[id] else { return false }
-                home.devices[position] = card.device
-                if let reading = card.device.environmentReading {
-                    guard let readingPosition = readingPositions[id] else { return false }
-                    home.environmentReadings[readingPosition] = reading
+                if home.devices[position] != card.device {
+                    changes.devices.append(position)
+                    home.devices[position] = card.device
+                    if let reading = card.device.environmentReading {
+                        guard let readingPosition = readingPositions[id] else { return false }
+                        home.environmentReadings[readingPosition] = reading
+                    }
                 }
                 if home.deviceIdentities[id] != card.identity { home.deviceIdentities[id] = card.identity }
                 let facets = card.facets.isEmpty ? nil : card.facets

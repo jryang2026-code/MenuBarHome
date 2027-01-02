@@ -102,6 +102,44 @@ struct DeviceMergeLayoutTests {
         #expect(renamed.home.devices.map(\.name) == ["阳台温湿度计"])
     }
 
+    @Test("HA change provenance rejects stale and externally modified snapshots")
+    func haChangeProvenance() {
+        var world = World()
+        world.ha.devices = [
+            SmartDevice(
+                id: "ha1", name: "设备", roomId: "living", roomName: "客厅", model: "model",
+                isOnline: true, kind: .sensor(SensorSpec(temperature: 21))
+            )
+        ]
+        let firstCapture = ContinuousClock.now
+        world.ha.devicePollCapturedEpochs["ha1"] = firstCapture
+        world.ha.haRevision = HARevision(after: nil, deviceBuffer: world.ha.haDeviceBufferIdentity)
+
+        var memo: DeviceDeduplicator.Memo?
+        _ = world.merged(reusing: &memo)
+        let initialRevision = world.ha.haRevision
+
+        world.ha.devices[0].kind = .sensor(SensorSpec(temperature: 22))
+        let secondCapture = firstCapture.advanced(by: .milliseconds(1))
+        world.ha.devicePollCapturedEpochs["ha1"] = secondCapture
+        world.ha.haRevision = HARevision(
+            after: initialRevision,
+            changes: .init(devices: [0], captures: [0]),
+            deviceBuffer: world.ha.haDeviceBufferIdentity
+        )
+        let refilled = world.merged(reusing: &memo)
+        #expect(memo?.refills == 1)
+        #expect(refilled == world.mergedFromNothing())
+        #expect(refilled.home.devicePollCapturedEpochs["ha1"] == secondCapture)
+
+        var edited = world.ha
+        edited.devices[0].name = "外部改写"
+        world.ha = edited
+        let rebuilt = world.merged(reusing: &memo)
+        #expect(memo?.refills == 0)
+        #expect(rebuilt == world.mergedFromNothing())
+    }
+
     @Test("What a device is lays the home out again, even with as many features as before")
     func theLayoutFollowsWhatADeviceIs() {
         // Mi's water heater card wins over Home Assistant's climate card, and loses to its sensor card.
