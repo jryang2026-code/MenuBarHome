@@ -145,49 +145,14 @@ public enum JSONValue: Codable, Equatable, Sendable {
         }
     }
 
+    /// Reads UTF-8 JSON text; a top-level string, number, `true`, `false` or `null` is allowed.
     public static func decode(from data: Data) throws -> JSONValue {
-        let raw = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-        return fromFoundation(raw)
+        try JSONValueParser.parse(data)
     }
 
     public static func decodeObject(from data: Data) -> [String: JSONValue]? {
-        guard let raw = try? JSONSerialization.jsonObject(with: data, options: []),
-              case .object(let dict) = fromFoundation(raw) else { return nil }
+        guard case .object(let dict)? = try? JSONValueParser.parse(data) else { return nil }
         return dict
-    }
-
-    private static let nsBooleanTypeID = ObjectIdentifier(type(of: NSNumber(value: true)))
-
-    public static func fromFoundation(_ raw: Any) -> JSONValue {
-        if raw is NSNull { return .null }
-        if let s = raw as? String { return .string(s) }
-        if type(of: raw) == Bool.self, let b = raw as? Bool { return .bool(b) }
-        #if canImport(CoreFoundation) && !os(Linux)
-        if let num = raw as? NSNumber {
-            if CFGetTypeID(num) == CFBooleanGetTypeID() { return .bool(num.boolValue) }
-            return .number(num.doubleValue)
-        }
-        #else
-        if let num = raw as? NSNumber {
-            if ObjectIdentifier(type(of: num)) == nsBooleanTypeID { return .bool(num.boolValue) }
-            return .number(num.doubleValue)
-        }
-        if let i = raw as? Int { return .number(Double(i)) }
-        if let d = raw as? Double { return .number(d) }
-        #endif
-        if let dict = raw as? [String: Any] {
-            var out: [String: JSONValue] = [:]
-            out.reserveCapacity(dict.count)
-            for (k, v) in dict { out[k] = fromFoundation(v) }
-            return .object(out)
-        }
-        if let arr = raw as? [Any] {
-            var out: [JSONValue] = []
-            out.reserveCapacity(arr.count)
-            for item in arr { out.append(fromFoundation(item)) }
-            return .array(out)
-        }
-        return .null
     }
 
     public func encode(to encoder: Encoder) throws {
