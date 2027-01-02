@@ -95,20 +95,28 @@ public enum MiotSynthesizer {
         specs: [String: MiotDeviceSpec],
         values: [MiotPropKey: JSONValue]
     ) -> SynthesizedHome {
+        let splitParents = Set(devices.compactMap(\.splitParentDid))
+        return assemble(
+            records: devices.filter { !splitParents.contains($0.did) }, rooms: rooms,
+            roomByDid: roomIndex(rooms), specs: specs, values: values
+        )
+    }
+
+    private static func roomIndex(_ rooms: [MiRoom]) -> [String: MiRoom] {
         var roomByDid: [String: MiRoom] = [:]
         for room in rooms {
             for did in room.dids where roomByDid[did] == nil { roomByDid[did] = room }
         }
 
-        // A panel whose keys are listed as split devices is shown through those keys only.
-        let splitParents = Set(devices.compactMap(\.splitParentDid))
+        return roomByDid
+    }
 
-        var smartDevices: [SmartDevice] = []
-        var readings: [EnvironmentReading] = []
-        var identities: [String: DeviceSourceIdentity] = [:]
-        var facetsByDevice: [String: [FacetControl]] = [:]
-
-        for record in devices where !splitParents.contains(record.did) {
+    private static func render(
+        _ devices: [MiDeviceRecord], roomByDid: [String: MiRoom],
+        specs: [String: MiotDeviceSpec], values: [MiotPropKey: JSONValue],
+        emit: (MiDeviceRecord, SmartDevice, [FacetControl]?) -> Void
+    ) {
+        for record in devices {
             guard let spec = specs[record.model] else { continue }
             let scopedSpec = specForRecord(record, spec: spec)
 
@@ -137,16 +145,7 @@ public enum MiotSynthesizer {
                     kind: .generic(generic.spec),
                     isSharedHome: room?.isSharedHome ?? false
                 )
-                smartDevices.append(device)
-                identities[device.id] = DeviceSourceIdentity(
-                    dids: [record.did],
-                    macAddresses: record.splitParentDid == nil ? [record.mac].compactMap { $0 } : [],
-                    model: record.model,
-                    name: device.name,
-                    roomName: roomName,
-                    kindTag: .generic
-                )
-                facetsByDevice[device.id] = generic.facets
+                emit(record, device, generic.facets)
                 continue
             }
 
@@ -165,20 +164,6 @@ public enum MiotSynthesizer {
                     kind: record.isOnline ? kind : Self.redactOfflineLockClaim(kind),
                     isSharedHome: room?.isSharedHome ?? false
                 )
-                smartDevices.append(device)
-                identities[device.id] = DeviceSourceIdentity(
-                    dids: [record.did],
-                    macAddresses: record.splitParentDid == nil ? [record.mac].compactMap { $0 } : [],
-                    model: record.model,
-                    name: device.name,
-                    roomName: roomName,
-                    kindTag: kind.tag
-                )
-
-                if let reading = device.environmentReading {
-                    readings.append(reading)
-                }
-
                 // A split key or a dual-track motor gets only its own service; everything else
                 // may offer controls from sibling services (fresh air, floor heat, …).
                 let facetSpec = splitPerService
@@ -193,10 +178,32 @@ public enum MiotSynthesizer {
                     excluding: reader.consumed,
                     model: record.model
                 )
-                if !facets.isEmpty {
-                    facetsByDevice[device.id] = facets
-                }
+                emit(record, device, facets.isEmpty ? nil : facets)
             }
+        }
+    }
+
+    private static func assemble(
+        records: [MiDeviceRecord], rooms: [MiRoom], roomByDid: [String: MiRoom],
+        specs: [String: MiotDeviceSpec], values: [MiotPropKey: JSONValue]
+    ) -> SynthesizedHome {
+        var smartDevices: [SmartDevice] = []
+        var readings: [EnvironmentReading] = []
+        var identities: [String: DeviceSourceIdentity] = [:]
+        var facetsByDevice: [String: [FacetControl]] = [:]
+
+        render(records, roomByDid: roomByDid, specs: specs, values: values) { record, device, facets in
+            smartDevices.append(device)
+            identities[device.id] = DeviceSourceIdentity(
+                dids: [record.did],
+                macAddresses: record.splitParentDid == nil ? [record.mac].compactMap { $0 } : [],
+                model: record.model,
+                name: device.name,
+                roomName: device.roomName,
+                kindTag: device.kind.tag
+            )
+            if let facets { facetsByDevice[device.id] = facets }
+            if let reading = device.environmentReading { readings.append(reading) }
         }
 
         var roomIDsByName: [String: Set<String>] = [:]
@@ -229,6 +236,58 @@ public enum MiotSynthesizer {
         home.deviceIdentities = identities
         home.deviceFacets = facetsByDevice
         return home
+    }
+
+    /// One fixed topology. Several split keys can read one physical DID, and one record can
+    /// publish several curtain tracks. Never infer the reader from a card's display id.
+    struct Synthesis: Sendable {
+        private let recordsByDid: [String: [MiDeviceRecord]]
+        private let roomByDid: [String: MiRoom]
+        private var positions: [String: Int] = [:]
+        private var readings: [String: Int] = [:]
+        private(set) var home: SynthesizedHome
+
+        init(devices: [MiDeviceRecord], rooms: [MiRoom], specs: [String: MiotDeviceSpec],
+             values: [MiotPropKey: JSONValue]) {
+            let parents = Set(devices.compactMap(\.splitParentDid))
+            let records = devices.filter { !parents.contains($0.did) }
+            recordsByDid = Dictionary(grouping: records, by: \.miotDid)
+            roomByDid = roomIndex(rooms)
+            home = assemble(records: records, rooms: rooms, roomByDid: roomByDid, specs: specs, values: values)
+            for (i, device) in home.devices.enumerated() { positions[device.id] = i }
+            for (i, reading) in home.environmentReadings.enumerated() { readings[reading.id] = i }
+        }
+
+        /// A record's plan and facet definitions depend only on topology. A reading appearing
+        /// or disappearing can change sort order, so the caller must reassemble on failure.
+        mutating func update(
+            changed: Set<String>, specs: [String: MiotDeviceSpec], values: [MiotPropKey: JSONValue]
+        ) -> [Int]? {
+            guard positions.count == home.devices.count else { return nil }
+            var indices: [Int] = []
+            var valid = true
+            for did in changed {
+                guard let records = recordsByDid[did] else { continue }
+                render(records, roomByDid: roomByDid, specs: specs, values: values) { _, device, facets in
+                    guard let i = positions[device.id] else { valid = false; return }
+                    var device = device
+                    // Global ambiguity resolution already chose the room id for this record.
+                    device.roomId = home.devices[i].roomId
+                    guard home.devices[i].hasSamePlacement(as: device) else { valid = false; return }
+                    if home.devices[i] != device {
+                        guard home.devices[i].miotCommandDids == device.miotCommandDids else { valid = false; return }
+                        home.devices[i] = device
+                        indices.append(i)
+                        if let j = readings[device.id], let reading = device.environmentReading {
+                            home.environmentReadings[j] = reading
+                        }
+                    }
+                    if home.deviceFacets[device.id] != facets { home.deviceFacets[device.id] = facets }
+                }
+                if !valid { return nil }
+            }
+            return indices
+        }
     }
 
     /// The (did, siid, piid) triples the synthesizer reads for this device; poll exactly these.

@@ -230,7 +230,7 @@ public struct HomeOption: Equatable, Sendable, Identifiable {
 
 public struct SynthesizedHome: Equatable, Sendable {
     public var rooms: [RoomArea]
-    public var devices: [SmartDevice]
+    public var devices: [SmartDevice] { didSet { revision = SnapshotRevision() } }
     public var environmentReadings: [EnvironmentReading]
     public var scenes: [HomeScene]
     /// Homes on the account (empty for backends without the concept).
@@ -254,8 +254,8 @@ public struct SynthesizedHome: Equatable, Sendable {
     /// home's first Mi snapshot (so Home Assistant updates can keep rendering without ending the
     /// Mi home-switch loading state prematurely).
     public var hasXiaomiSnapshotForGeneration: Bool = true
-    var devicePollCapturedEpochs: [String: ContinuousClock.Instant] = [:]
-    var facetPollCapturedEpochs: [String: ContinuousClock.Instant] = [:]
+    var devicePollCapturedEpochs: [String: ContinuousClock.Instant] = [:] { didSet { revision = SnapshotRevision() } }
+    var facetPollCapturedEpochs: [String: ContinuousClock.Instant] = [:] { didSet { revision = SnapshotRevision() } }
     /// A Mi Cloud refresh emits the last values before the poll returns. That snapshot must not
     /// close the away gap, because the door may have opened while polling was paused.
     public var closesAwayGap: Bool = true
@@ -285,13 +285,9 @@ public struct SynthesizedHome: Equatable, Sendable {
     public var deviceFacets: [String: [FacetControl]] = [:]
     public var deviceTransportDiagnostics: [String: DeviceTransportDiagnostics] = [:]
     public var localNetworkBlockedFeatures: Set<LocalNetworkBlockedFeature> = []
-    var haRevision = HARevision()
+    // External edits, including in-place writes on a unique buffer, break provenance.
+    var revision = SnapshotRevision()
 
-    var haDeviceBufferIdentity: UInt {
-        devices.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map { UInt(bitPattern: $0) } ?? 0
-        }
-    }
     /// Paired cards whose other source's id also carries stored view preferences: canonical card
     /// id → the orphaned source id. The store merges the orphan's hidden / favorite / alias / tile
     /// preferences onto the canonical id (#24). Empty on single-source snapshots.
@@ -607,21 +603,61 @@ public enum DeviceSynthesizer {
     /// offline, the group card cannot actually turn anything on and becomes offline/off; if every
     /// online member is off while the group still claims on, the group's power state clears to off.
     public static func reconcileLightGroups(_ home: inout SynthesizedHome) {
-        guard !home.lightGroupOwners.isEmpty else { return }
-        var memberIndicesByGroup: [String: [Int]] = [:]
-        for idx in home.devices.indices {
-            guard let groupID = home.lightGroupOwners[home.devices[idx].id] else { continue }
-            memberIndicesByGroup[groupID, default: []].append(idx)
-        }
-        for groupIdx in home.devices.indices {
-            guard let memberIndices = memberIndicesByGroup[home.devices[groupIdx].id],
-                  !memberIndices.isEmpty else { continue }
-            let memberStates: [(isOnline: Bool, isOn: Bool)] = memberIndices.compactMap { idx in
-                let member = home.devices[idx]
-                guard case .light(let spec) = member.kind else { return nil }
-                return (member.isOnline, spec.isOn)
+        var groups = LightGroups(home)
+        groups.reconcile(&home)
+    }
+
+    /// Keep the reported group separately from its displayed state. When the last off member
+    /// turns back on the group's original power claim becomes visible again.
+    struct LightGroups: Sendable {
+        private var members: [Int: [Int]] = [:]
+        private var owners: [Int: Int] = [:]
+        private var reported: [Int: SmartDevice] = [:]
+        private var nested = false
+
+        init(_ home: SynthesizedHome) {
+            guard !home.lightGroupOwners.isEmpty else { return }
+            var byID: [String: [Int]] = [:]
+            for (i, device) in home.devices.enumerated() {
+                if let id = home.lightGroupOwners[device.id] { byID[id, default: []].append(i) }
             }
-            reconcileLightGroupDevice(&home.devices[groupIdx], memberStates: memberStates)
+            for (i, device) in home.devices.enumerated() {
+                guard let indices = byID[device.id] else { continue }
+                members[i] = indices
+                reported[i] = device
+                for index in indices { owners[index] = i }
+                if home.lightGroupOwners[device.id] != nil { nested = true }
+            }
+        }
+
+        @discardableResult
+        mutating func reconcile(_ home: inout SynthesizedHome, changed: [Int]? = nil) -> [Int] {
+            guard !members.isEmpty else { return [] }
+            var affected = Set<Int>()
+            if let changed {
+                for i in changed {
+                    if let owner = owners[i] { affected.insert(owner) }
+                    if members[i] != nil {
+                        reported[i] = home.devices[i]
+                        affected.insert(i)
+                    }
+                }
+                guard !affected.isEmpty else { return [] }
+            }
+            // Nested groups read each other in panel order. Replay that order from raw claims.
+            let groups = changed == nil || nested ? members.keys.sorted() : Array(affected)
+            if changed != nil {
+                for i in groups { home.devices[i] = reported[i]! }
+            }
+            for i in groups {
+                let states: [(isOnline: Bool, isOn: Bool)] = members[i]!.compactMap { index in
+                    let member = home.devices[index]
+                    guard case .light(let light) = member.kind else { return nil }
+                    return (member.isOnline, light.isOn)
+                }
+                reconcileLightGroupDevice(&home.devices[i], memberStates: states)
+            }
+            return groups
         }
     }
 

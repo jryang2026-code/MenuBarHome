@@ -482,6 +482,40 @@ struct MiAccountsProviderTests {
         await provider.shutdown()
     }
 
+    @Test("A member read-back restores group power and carries capture-only changes through accounts")
+    func groupReadBack() async throws {
+        let member = MiotFixtures.lightRecord
+        var group = member
+        group.did = "group.cn"
+        let power = MiotFixtures.key(member.did, 2, 1)
+        let cn = StubMiCloudAPI(devices: [group, member], rooms: [], values: [
+            power: .bool(false), MiotFixtures.key(group.did, 2, 1): .bool(true)
+        ])
+        await cn.setGroupMembers([group.did: [member.did]])
+        let de = StubMiCloudAPI(devices: [member], rooms: [], values: [power: .bool(true)])
+        let provider = Self.makeProvider([Self.cn, Self.de], cnAPI: cn, deAPI: de)
+        let (log, task) = consume(provider)
+        defer { task.cancel() }
+        #expect(await log.wait { await $0.snapshots.last?.freshAccountIds.count == 2 })
+        let first = try #require(await log.snapshots.last)
+        #expect(first.devices.count == 2)
+        #expect(first.devices.allSatisfy { !$0.isActiveOn })
+        await cn.setValue(power, .bool(true))
+        _ = await provider.readBack(deviceId: member.did)
+        #expect(await log.wait { await $0.snapshots.last?.devices.allSatisfy(\.isActiveOn) == true })
+        let second = try #require(await log.snapshots.last)
+        let captured = second.devicePollCapturedEpochs[member.did]
+        #expect(second.devicePollCapturedEpochs[group.did] == first.devicePollCapturedEpochs[group.did])
+        _ = await provider.readBack(deviceId: member.did)
+        #expect(await log.wait { await $0.snapshots.last?.devicePollCapturedEpochs[member.did] != captured })
+        let third = try #require(await log.snapshots.last)
+        let changes = try #require(third.revision.changes(since: second.revision))
+        #expect(changes.devices.isEmpty)
+        #expect(changes.captures.map { third.devices[$0].id } == [member.did])
+        #expect(third.revision.changes(since: first.revision) == nil)
+        await provider.shutdown()
+    }
+
     @Test("Light-group owners merge across accounts only for cards that survived the merge")
     func groupOwnersMergeAcrossAccounts() async throws {
         let cnApi = StubMiCloudAPI(

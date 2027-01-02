@@ -134,6 +134,13 @@ public actor MiAccountsProvider: HomeProvider {
     private var children: [(account: MiAccount, provider: MiCloudProvider)] = []
     private var forwardTasks: [String: Task<Void, Never>] = [:]
     private var snapshots: [String: SynthesizedHome] = [:]
+    private struct AccountLayout {
+        var home: SynthesizedHome
+        let winners: [String: String]
+        let positions: [String: Int]
+        let readings: [String: Int]
+    }
+    private var layout: AccountLayout?
     private var cachedHomesByAccount: [String: [HomeOption]] = [:]
     private var statuses: [String: ConnectionStatus] = [:]
     private var disconnectedStatuses: [String: ConnectionStatus] = [:]
@@ -339,6 +346,7 @@ public actor MiAccountsProvider: HomeProvider {
                 removedProviders.append(entry.provider)
             }
         }
+        layout = nil
         accounts = nextAccounts
         scopeBox.update(accounts: nextAccounts, removing: removedChildIds)
         children = keptChildren
@@ -438,6 +446,7 @@ public actor MiAccountsProvider: HomeProvider {
 
     public func switchMiHome(generation: UInt64) async {
         guard !isShutDown, generation >= homeGeneration else { return }
+        layout = nil
         homeGeneration = generation
         for (accountId, snap) in snapshots where (snap.miHomeGeneration ?? 0) < generation {
             snapshots.removeValue(forKey: accountId)
@@ -537,6 +546,8 @@ public actor MiAccountsProvider: HomeProvider {
             if let snapGen = home.miHomeGeneration, snapGen < homeGeneration {
                 return
             }
+            let previous = snapshots[accountId]
+            let wasLive = !isDisconnected(accountId)
             snapshots[accountId] = home
             if !home.homes.isEmpty || cachedHomesByAccount[accountId] == nil {
                 cachedHomesByAccount[accountId] = home.homes
@@ -562,8 +573,14 @@ public actor MiAccountsProvider: HomeProvider {
             } else {
                 freshAccounts.remove(accountId)
             }
-            rebuildDeviceOwners()
-            publishSnapshot()
+            if wasLive, accountIsLive, let previous, layout != nil,
+               let changes = home.revision.changes(since: previous.revision),
+               changes.devices.allSatisfy({ home.devices[$0].isOnline == previous.devices[$0].isOnline }) {
+                refill(accountId: accountId, home: home, changes: changes)
+            } else {
+                rebuildDeviceOwners()
+                publishSnapshot()
+            }
         }
     }
 
@@ -654,7 +671,59 @@ public actor MiAccountsProvider: HomeProvider {
         return bestRank
     }
 
+    /// The child's revision guarantees stable topology, command addresses and reading positions.
+    /// An online transition can change which account wins a shared device and takes the full path.
+    private func refill(accountId: String, home: SynthesizedHome, changes: SnapshotRevision.Changes) {
+        guard var current = layout else { return }
+        var merged = current.home
+        var delta = SnapshotRevision.Changes()
+        if accounts.count == 1 {
+            merged.devices = home.devices
+            merged.environmentReadings = home.environmentReadings
+            merged.deviceFacets = home.deviceFacets
+            merged.devicePollCapturedEpochs = home.devicePollCapturedEpochs
+            merged.facetPollCapturedEpochs = home.facetPollCapturedEpochs
+            merged.deviceTransportDiagnostics = home.deviceTransportDiagnostics
+            delta = changes
+        } else {
+            for i in changes.devices {
+                let device = home.devices[i]
+                guard current.winners[device.id] == accountId, let position = current.positions[device.id] else { continue }
+                merged.devices[position] = device
+                delta.devices.append(position)
+                if let j = current.readings[device.id], let reading = device.environmentReading {
+                    merged.environmentReadings[j] = reading
+                }
+            }
+            for i in changes.captures {
+                let id = home.devices[i].id
+                guard current.winners[id] == accountId, let position = current.positions[id] else { continue }
+                merged.devicePollCapturedEpochs[id] = home.devicePollCapturedEpochs[id]
+                merged.facetPollCapturedEpochs[id] = home.facetPollCapturedEpochs[id]
+                if merged.deviceFacets[id] != home.deviceFacets[id] { merged.deviceFacets[id] = home.deviceFacets[id] }
+                if merged.deviceTransportDiagnostics[id] != home.deviceTransportDiagnostics[id] {
+                    merged.deviceTransportDiagnostics[id] = home.deviceTransportDiagnostics[id]
+                }
+                delta.captures.append(position)
+            }
+        }
+        merged.revision = SnapshotRevision(after: current.home.revision, changes: delta)
+        merged.freshAccountIds = freshAccounts
+        merged.miAccountsEpoch = configEpoch
+        merged.accountStatuses[accountId] = statuses[accountId]
+        merged.localNetworkBlockedFeatures = lastLocalNetworkBlocks
+        merged.closesAwayGap = snapshots.values.allSatisfy(\.closesAwayGap) && allFreshAfterWake
+        current.home = merged
+        layout = current
+        continuation?.yield(.snapshotUpdated(merged))
+    }
+
+    private var allFreshAfterWake: Bool {
+        accounts.allSatisfy { freshAccounts.contains($0.id) || isDisconnectedWithNoDevices($0.id) }
+    }
+
     private func publishSnapshot() {
+        layout = nil
         let orderedAccounts = accounts.filter { !isDisconnected($0.id) }
             + accounts.filter { isDisconnected($0.id) && !expiredAccounts.contains($0.id) }
             + accounts.filter { expiredAccounts.contains($0.id) }
@@ -812,13 +881,15 @@ public actor MiAccountsProvider: HomeProvider {
         }
         // A partially reported panel or a pre-sleep cached snapshot from another account must not
         // close an away gap: the missing account may hold the door sensor that changed while asleep.
-        let allFreshAfterWake = accounts.allSatisfy {
-            freshAccounts.contains($0.id) || isDisconnectedWithNoDevices($0.id)
-        }
         merged.closesAwayGap = closesAwayGap && allFreshAfterWake
         merged.isInitialLoadComplete = accounts.allSatisfy {
             snapshots[$0.id] != nil || isDisconnected($0.id)
         }
+        merged.revision = SnapshotRevision(after: nil)
+        layout = AccountLayout(
+            home: merged, winners: winningAccountByDeviceId, positions: deviceIndexById,
+            readings: Dictionary(uniqueKeysWithValues: readings.enumerated().map { ($0.element.id, $0.offset) })
+        )
         continuation?.yield(.snapshotUpdated(merged))
     }
 
