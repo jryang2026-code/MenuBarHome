@@ -57,7 +57,7 @@ public enum DevicePreferenceIndex {
 
     /// A defaults notification does not identify the edited key. Compare just the values that
     /// contribute IDs before decoding any JSON. For dictionaries only the keys matter.
-    fileprivate struct Inputs: Equatable {
+    struct Inputs: Equatable {
         let lists: [[String]]
         let keys: [Set<String>]
         let collections: [String]
@@ -157,9 +157,9 @@ final class MergePreferences: NSObject, @unchecked Sendable {
         let inputs: DevicePreferenceIndex.Inputs
         let ids: Set<String>
 
-        init(revision: UInt64, defaults: UserDefaults, previous: Index?) {
+        init(revision: UInt64, inputs: DevicePreferenceIndex.Inputs, previous: Index?) {
             self.revision = revision
-            inputs = DevicePreferenceIndex.Inputs(defaults)
+            self.inputs = inputs
             if let previous, previous.inputs == inputs {
                 ids = previous.ids
             } else {
@@ -192,21 +192,29 @@ final class MergePreferences: NSObject, @unchecked Sendable {
     }
     #endif
 
-    private func persistedIDs() -> Set<String> {
+    func persistedIDs(
+        readInputs: (UserDefaults) -> DevicePreferenceIndex.Inputs = DevicePreferenceIndex.Inputs.init
+    ) -> Set<String> {
         #if canImport(ObjectiveC)
-        if observesDefaults {
+        var previousAttempt: Index?
+        while observesDefaults {
             let (current, start) = lock.withLock { (index, revision) }
             if let current, current.revision == start { return current.ids }
-            // A writer can notify while holding a defaults lock. Never enter defaults under ours,
-            // and never publish a read that raced a notification for use by the next merge.
-            let loaded = Index(revision: start, defaults: defaults, previous: current)
-            lock.withLock {
-                if revision == start { index = loaded }
+            // A writer may notify under a defaults lock, so read outside ours. The current
+            // merge can persist a canonical ID, so only return a read that survived validation.
+            let loaded = Index(revision: start, inputs: readInputs(defaults), previous: previousAttempt ?? current)
+            let accepted = lock.withLock {
+                guard revision == start else { return false }
+                index = loaded
+                return true
             }
-            return loaded.ids
+            if accepted { return loaded.ids }
+            // Re-read every input. An unrelated notification can spare us another JSON decode
+            // only if the fresh inputs match the previous attempt.
+            previousAttempt = loaded
         }
         #endif
-        return DevicePreferenceIndex.referencedIDs(defaults: defaults)
+        return DevicePreferenceIndex.referencedIDs(in: readInputs(defaults))
     }
 
     func referencedIDs() -> Set<String> {

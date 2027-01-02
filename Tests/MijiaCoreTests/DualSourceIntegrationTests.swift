@@ -359,6 +359,28 @@ struct DualSourceIntegrationTests {
     }
 
     #if canImport(ObjectiveC)
+    @Test("The current merge retries a preference read invalidated before it can choose a card ID")
+    func mergeRetriesInvalidatedPreferenceRead() throws {
+        let suite = "test.merge.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let writer = try #require(UserDefaults(suiteName: suite))
+        let preferences = MergePreferences(defaults: defaults, pinBox: nil)
+        #expect(preferences.referencedIDs().isEmpty)
+        let key = ViewPreferenceKeys.favoriteDeviceIds
+        writer.set(["old"], forKey: key)
+
+        // Write after each of the first two reads, before the merge can use its result.
+        var edits = [["intermediate"], ["mi-lamp"]].makeIterator()
+        let ids = preferences.persistedIDs { store in
+            let inputs = DevicePreferenceIndex.Inputs(store)
+            if let edit = edits.next() { writer.set(edit, forKey: key) }
+            return inputs
+        }
+        #expect(ids == ["mi-lamp"])
+        #expect(preferences.referencedIDs() == ["mi-lamp"])
+    }
+
     @Test("A live merge index follows edits through another defaults instance, including removals")
     func mergeTracksPreferenceEdits() throws {
         let suite = "test.merge.\(UUID().uuidString)"
