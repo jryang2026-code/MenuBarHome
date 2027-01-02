@@ -1026,7 +1026,15 @@ public actor DualSourceHomeProvider: HomeProvider {
             miAccountOfflineSince.removeValue(forKey: expiredID)
             miAccountPreDropDevices.removeValue(forKey: expiredID)
         }
-        let knownIDs = knownXiaomiAccountIDs(in: home).union(disabledAccountIDs)
+        // Account composition starts a new revision chain when owners or order change.
+        // Keep the last connected copies current without recopying a whole account per event.
+        let changed = miSnapshot.flatMap { previous -> [SmartDevice]? in
+            guard !home.accountStatuses.isEmpty, home.deviceAccountIDs == previous.deviceAccountIDs,
+                  home.homes == previous.homes, home.deviceIdentities == previous.deviceIdentities,
+                  let delta = home.revision.changes(since: previous.revision) else { return nil }
+            return delta.devices.map { home.devices[$0] }
+        }
+        lazy var knownIDs = knownXiaomiAccountIDs(in: home).union(disabledAccountIDs)
         if home.accountStatuses.isEmpty {
             if !miExpiredAccountIDs.isEmpty {
                 var deviceOwners = Set(
@@ -1076,11 +1084,15 @@ public actor DualSourceHomeProvider: HomeProvider {
                     miExpiredAccountIDs.remove(accountID)
                     miAccountStatuses[accountID] = nextAccStatus
                     miAccountOfflineSince.removeValue(forKey: accountID)
-                    var owned: [String: PreDropXiaomiDevice] = [:]
-                    for device in home.devices {
+                    let updates = prevAccStatus?.isConnected == true && miAccountPreDropDevices[accountID] != nil
+                        ? changed : nil
+                    if updates == nil { miAccountPreDropDevices[accountID] = [:] }
+                    for device in updates ?? home.devices {
                         let identity = home.deviceIdentities[device.id]
-                        if Self.resolvedXiaomiAccountID(for: device, knownAccountIDs: knownIDs) == accountID {
-                            owned[device.id] = PreDropXiaomiDevice(
+                        let owner = device.accountId?.isEmpty == false ? device.accountId
+                            : Self.resolvedXiaomiAccountID(for: device, knownAccountIDs: knownIDs)
+                        if owner == accountID {
+                            miAccountPreDropDevices[accountID]?[device.id] = PreDropXiaomiDevice(
                                 device: device,
                                 identity: identity,
                                 wasPrimaryOwner: true
@@ -1091,14 +1103,15 @@ public actor DualSourceHomeProvider: HomeProvider {
                             if let label = Self.accountLabel(for: accountID, in: home) {
                                 copy.accountLabel = label
                             }
-                            owned[device.id] = PreDropXiaomiDevice(
+                            miAccountPreDropDevices[accountID]?[device.id] = PreDropXiaomiDevice(
                                 device: copy,
                                 identity: identity,
                                 wasPrimaryOwner: false
                             )
+                        } else if updates != nil {
+                            miAccountPreDropDevices[accountID]?.removeValue(forKey: device.id)
                         }
                     }
-                    miAccountPreDropDevices[accountID] = owned
                 } else if case .connecting = nextAccStatus,
                           !snapshotExpiredIDs.contains(accountID),
                           miExpiredAccountIDs.contains(accountID) {
@@ -1178,16 +1191,21 @@ public actor DualSourceHomeProvider: HomeProvider {
               var snapshot = miSnapshot else {
             return (nil, [])
         }
+        if disabledAccountIDs.isEmpty, miExpiredAccountIDs.isEmpty, snapshot.expiredAccountIDs.isEmpty,
+           snapshot.accountStatuses.values.allSatisfy(\.isConnected) {
+            return (snapshot, [])
+        }
         let knownIDs = knownXiaomiAccountIDs(in: snapshot).union(disabledAccountIDs)
         if !disabledAccountIDs.isEmpty {
             snapshot.accountStatuses = snapshot.accountStatuses.filter { !disabledAccountIDs.contains($0.key) }
             snapshot.expiredAccountIDs.subtract(disabledAccountIDs)
             snapshot.freshAccountIds.subtract(disabledAccountIDs)
+            let deviceAccountIDs = snapshot.deviceAccountIDs
             snapshot.devices.removeAll { device in
                 if let ownerID = Self.resolvedXiaomiAccountID(for: device, knownAccountIDs: knownIDs) {
                     return disabledAccountIDs.contains(ownerID)
                 }
-                if let owners = snapshot.deviceAccountIDs[device.id], !owners.isEmpty {
+                if let owners = deviceAccountIDs[device.id], !owners.isEmpty {
                     return owners.allSatisfy { disabledAccountIDs.contains($0) }
                 }
                 return false

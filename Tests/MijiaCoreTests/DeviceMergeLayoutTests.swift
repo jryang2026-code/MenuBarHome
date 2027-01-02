@@ -113,19 +113,18 @@ struct DeviceMergeLayoutTests {
         ]
         let firstCapture = ContinuousClock.now
         world.ha.devicePollCapturedEpochs["ha1"] = firstCapture
-        world.ha.haRevision = HARevision(after: nil, deviceBuffer: world.ha.haDeviceBufferIdentity)
+        world.ha.revision = SnapshotRevision(after: nil)
 
         var memo: DeviceDeduplicator.Memo?
         _ = world.merged(reusing: &memo)
-        let initialRevision = world.ha.haRevision
+        let initialRevision = world.ha.revision
 
         world.ha.devices[0].kind = .sensor(SensorSpec(temperature: 22))
         let secondCapture = firstCapture.advanced(by: .milliseconds(1))
         world.ha.devicePollCapturedEpochs["ha1"] = secondCapture
-        world.ha.haRevision = HARevision(
+        world.ha.revision = SnapshotRevision(
             after: initialRevision,
-            changes: .init(devices: [0], captures: [0]),
-            deviceBuffer: world.ha.haDeviceBufferIdentity
+            changes: .init(devices: [0], captures: [0])
         )
         let refilled = world.merged(reusing: &memo)
         #expect(memo?.refills == 1)

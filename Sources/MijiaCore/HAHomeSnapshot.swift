@@ -1,8 +1,8 @@
 import Foundation
 
-/// A change set describes exactly one step of HA synthesis, in the device order shared by both
+/// A change set describes exactly one step of synthesis, in the device order shared by both
 /// homes. Keep the two identities alive, never the homes or a chain of previous changes.
-struct HARevision: Sendable, Equatable {
+struct SnapshotRevision: Sendable, Equatable {
     struct Changes: Sendable {
         var devices: [Int] = []
         var captures: [Int] = []
@@ -13,26 +13,22 @@ struct HARevision: Sendable, Equatable {
     private let current: Identity?
     private let base: Identity?
     private let changes: Changes
-    private let deviceBuffer: UInt
 
     /// Homes from other providers and copies edited outside synthesis have no known identity.
     init() {
         current = nil
         base = nil
         changes = Changes()
-        deviceBuffer = 0
     }
 
-    init(after previous: HARevision?, changes: Changes = Changes(), deviceBuffer: UInt) {
+    init(after previous: SnapshotRevision?, changes: Changes = Changes()) {
         current = Identity()
         base = previous?.current
         self.changes = changes
-        self.deviceBuffer = deviceBuffer
     }
 
-    func changes(since previous: HARevision, deviceBuffer: UInt, previousDeviceBuffer: UInt) -> Changes? {
+    func changes(since previous: SnapshotRevision) -> Changes? {
         guard let previousID = previous.current else { return nil }
-        guard self.deviceBuffer == deviceBuffer, previous.deviceBuffer == previousDeviceBuffer else { return nil }
         if previousID === current { return Changes() }
         return previousID === base ? changes : nil
     }
@@ -177,9 +173,6 @@ struct HAHomeSnapshot {
         guard var home = synthesizeCurrent() else { return nil }
         if let pollCapturedEpoch {
             home.devicePollCapturedEpochs = home.devicePollCapturedEpochs.mapValues { min($0, pollCapturedEpoch) }
-            // The poll boundary rewrites capture metadata after synthesis. Do not let the merge
-            // reuse a change list whose capture values were produced before that clamp.
-            home.haRevision = HARevision()
         }
         return home
     }
@@ -413,7 +406,7 @@ struct HAHomeSnapshot {
                 for key in keys { readers[key, default: []].insert(device.id) }
                 home.devicePollCapturedEpochs[device.id] = keys.compactMap { captureEpochs[$0] }.max()
             }
-            home.haRevision = HARevision(after: nil, deviceBuffer: home.haDeviceBufferIdentity)
+            home.revision = SnapshotRevision(after: nil)
         }
 
         /// Rebuilds the cards fed by `changed` and restamps the ones fed by `recaptured`.
@@ -430,8 +423,8 @@ struct HAHomeSnapshot {
                 if DeviceSynthesizer.RegistryIndex.isSceneOrScript(entityId) { scenesChanged = true }
                 if let source = index.source(of: entityId) { sources.insert(source) }
             }
-            let previous = home.haRevision
-            var changes = HARevision.Changes()
+            let previous = home.revision
+            var changes = SnapshotRevision.Changes()
             var inPlace = true
             for source in sources {
                 let old: [Card]
@@ -471,15 +464,13 @@ struct HAHomeSnapshot {
                     changes.captures.append(position)
                 }
             }
-            home.haRevision = HARevision(
-                after: previous, changes: changes, deviceBuffer: home.haDeviceBufferIdentity
-            )
+            home.revision = SnapshotRevision(after: previous, changes: changes)
         }
 
         /// Puts `new` where `old` sat in the home. False when a card appeared, went away, moved in
         /// the order or between rooms, or reads other states than before, so the home has to be
         /// assembled again.
-        private mutating func replace(_ old: [Card], with new: [Card], changes: inout HARevision.Changes) -> Bool {
+        private mutating func replace(_ old: [Card], with new: [Card], changes: inout SnapshotRevision.Changes) -> Bool {
             guard let devicePositions, old.count == new.count,
                   zip(old, new).allSatisfy({ $0.hasSamePlacement(as: $1) }) else { return false }
             for card in new {

@@ -18,7 +18,9 @@ public actor MiCloudProvider: HomeProvider {
     private let specSource: any MiotSpecSource
     private let localClient: LocalMiIOClient?
     private let topologyCache: MiTopologyCache?
-    private var manualScenes: [MiCloudScene] = []
+    private var manualScenes: [MiCloudScene] = [] {
+        didSet { if manualScenes != oldValue { synthesis = nil } }
+    }
     private var lastSceneRefresh: Date?
     private var runningScenes: Set<String> = []
     private let lanFailureThreshold: Int
@@ -81,14 +83,14 @@ public actor MiCloudProvider: HomeProvider {
     private var lastReportedConnected = false
     private var loopTask: Task<Void, Never>?
     private var api: (any MiCloudAPI)?
-    private var session: MiSession?
+    private var session: MiSession? { didSet { synthesis = nil } }
     /// A rejection is reported once; later failures must not re-open the re-auth prompt.
     private var didReportSessionExpired = false
     /// The credential the cloud already refused. A Mi service token has no client-side refresh, so
     /// another request with it can only 401 again, and a repeated write would reach the device twice.
     /// Polling, wake refreshes and commands stay off until `serviceToken` changes (a new scan) or the
     /// account signs out.
-    private var rejectedSession: MiSession?
+    private var rejectedSession: MiSession? { didSet { synthesis = nil } }
     private var followUpTasks: [UUID: Task<Void, Never>] = [:]
     private var lanHealthByDid: [String: LANHealthState] = [:]
     private var lanBindingsByDid: [String: LANEndpointBinding] = [:]
@@ -109,18 +111,34 @@ public actor MiCloudProvider: HomeProvider {
     private var everObservedPropDids: Set<String> = []
     private var hasLiveTopologyRefresh = false
 
-    private var devices: [MiDeviceRecord] = []
-    private var rooms: [MiRoom] = []
+    private var devices: [MiDeviceRecord] = [] {
+        didSet { if devices != oldValue { invalidateTopology() } }
+    }
+    private var rooms: [MiRoom] = [] {
+        didSet { if rooms != oldValue { invalidateTopology() } }
+    }
     /// Light-group did → member dids, refreshed with the device list (#189).
-    private var groupMembersByGroup: [String: [String]] = [:]
-    private var specsByModel: [String: MiotDeviceSpec] = [:]
+    private var groupMembersByGroup: [String: [String]] = [:] {
+        didSet { if groupMembersByGroup != oldValue { synthesis = nil } }
+    }
+    private var specsByModel: [String: MiotDeviceSpec] = [:] { didSet { invalidateTopology() } }
     /// Models currently served by the read-only fallback; retried on every device-list refresh (#30).
     private var fallbackSpecModels: Set<String> = []
     private var values: [MiotPropKey: JSONValue] = [:]
     private var propertyCaptureEpochs: [MiotPropKey: ContinuousClock.Instant] = [:]
+    private var synthesis: MiotSynthesizer.Synthesis?
+    private var synthesisSelection: String?
+    private var synthesisLanguage = L10n.currentLanguage
+    private var changedDids: Set<String> = []
+    private var refreshedDids: Set<String> = []
+    private var published = SynthesizedHome()
+    private var lightGroups = DeviceSynthesizer.LightGroups(SynthesizedHome())
+    private var addresses: [[String]] = []
+    private var readers: [String: [Int]] = [:]
+    private var capturesByDid: [String: ContinuousClock.Instant] = [:]
     private var cacheCreatedEpoch = ContinuousClock.now
     /// Lights whose `mode` write the cloud rejected as unsupported; their scene chips are hidden.
-    private var effectsUnsupported: Set<String> = []
+    private var effectsUnsupported: Set<String> = [] { didSet { synthesis = nil } }
 
     private var pollingContext = PollingContext()
     private var lastFullPollAt: ContinuousClock.Instant?
@@ -456,6 +474,7 @@ public actor MiCloudProvider: HomeProvider {
             state.cooldownUntil = nil
             state.consecutiveFailures = 0
             state.localMiotUnsupported = false
+            refreshedDids.insert(did)
             lanHealthByDid[did] = state
         }
     }
@@ -479,8 +498,7 @@ public actor MiCloudProvider: HomeProvider {
         lastWakePollAt = nil
         prepareLocalNetworkRetryOnRefresh()
 
-        let scopedDevices = scopedDevicesAndRooms().devices
-        let targetKeys = propKeys(of: scopedDevices, dids: targetDids)
+        let targetKeys = pollPlan().keys(for: targetDids)
         if !targetKeys.isEmpty, hasActiveLANEndpointInScope(dids: targetDids) {
             try await poll(api, dids: targetDids, allowBroadcastSweepOnFailure: true, expectedEpoch: expectedEpoch)
             return
@@ -554,6 +572,7 @@ public actor MiCloudProvider: HomeProvider {
             manualScenes = []
             values = [:]
             propertyCaptureEpochs.removeAll()
+            capturesByDid.removeAll()
             cacheCreatedEpoch = .now
             emitSnapshot()
             return
@@ -901,6 +920,7 @@ public actor MiCloudProvider: HomeProvider {
         sharedHomeDids.removeAll()
         values = [:]
         propertyCaptureEpochs.removeAll()
+        capturesByDid.removeAll()
         cacheCreatedEpoch = .now
         emitSnapshot()
     }
@@ -1269,8 +1289,8 @@ public actor MiCloudProvider: HomeProvider {
         } else {
             allowCooldownSweep = false
         }
-        let scopedDevices = scopedDevicesAndRooms().devices
-        let keys = propKeys(of: scopedDevices, dids: dids)
+        let plan = pollPlan()
+        let keys = plan.keys(for: dids)
         var freshKeys: Set<MiotPropKey> = []
         func markFullPollCompleted() {
             lastFullPollAt = .now
@@ -1286,17 +1306,19 @@ public actor MiCloudProvider: HomeProvider {
             let outcome = try await fetchPropsHybrid(
                 api: api,
                 keys: keys,
-                scopedDevices: scopedDevices,
+                recordByDid: plan.records,
                 allowCooldownSweep: allowCooldownSweep,
                 allowBroadcastSweepOnFailure: allowBroadcastSweepOnFailure
             )
             try ensurePollCurrent(expectedEpoch)
             if dids == nil {
                 lanSucceededDids = outcome.lanSucceededDids
+                refreshedDids.formUnion(lanTransportSucceededDids.symmetricDifference(outcome.lanTransportSucceededDids))
                 lanTransportSucceededDids = outcome.lanTransportSucceededDids
             } else if let dids {
                 lanSucceededDids.subtract(dids)
                 lanSucceededDids.formUnion(outcome.lanSucceededDids)
+                refreshedDids.formUnion(dids)
                 lanTransportSucceededDids.subtract(dids)
                 lanTransportSucceededDids.formUnion(outcome.lanTransportSucceededDids)
             }
@@ -1305,14 +1327,17 @@ public actor MiCloudProvider: HomeProvider {
             }
             freshKeys = Set(freshValues.keys)
             everObservedPropDids.formUnion(outcome.values.keys.map(\.did))
-            let requestedLocks = doorStateKeys(requested: outcome.completedKeys).filter {
+            let requestedLocks = outcome.completedKeys.filter(plan.lockKeys.contains).filter {
                 propertyCaptureEpochs[$0].map { $0 <= pollCapturedEpoch } ?? true
             }
             for key in freshKeys.union(requestedLocks) {
                 propertyCaptureEpochs[key] = pollCapturedEpoch
+                refreshedDids.insert(key.did)
+                capturesByDid[key.did] = max(capturesByDid[key.did] ?? pollCapturedEpoch, pollCapturedEpoch)
             }
             let clearedCachedLock = requestedLocks.contains { outcome.values[$0] == nil && values[$0] != nil }
-            Self.applyPropRead(&values, fresh: freshValues, requestedLockKeys: requestedLocks)
+            // Keep changes across awaits and partial failures until an emission consumes them.
+            changedDids.formUnion(Self.applyPropRead(&values, fresh: freshValues, requestedLockKeys: requestedLocks))
             if let cloudError = outcome.cloudError {
                 if lanSucceededDids.isEmpty {
                     if !outcome.values.isEmpty || clearedCachedLock {
@@ -1326,6 +1351,7 @@ public actor MiCloudProvider: HomeProvider {
             }
         } else if dids == nil {
             lanSucceededDids = []
+            refreshedDids.formUnion(lanTransportSucceededDids)
             lanTransportSucceededDids = []
         }
         if dids == nil,
@@ -1337,7 +1363,7 @@ public actor MiCloudProvider: HomeProvider {
         if dids == nil {
             if isCloudAllowed {
                 clearCloudBackoff()
-                try await pollDoorbellEvents(api, scopedDevices: scopedDevices)
+                try await pollDoorbellEvents(api, scopedDevices: plan.devices)
                 try ensurePollCurrent(expectedEpoch)
             }
             markFullPollCompleted()
@@ -1350,7 +1376,7 @@ public actor MiCloudProvider: HomeProvider {
     private func fetchPropsHybrid(
         api: any MiCloudAPI,
         keys: [MiotPropKey],
-        scopedDevices: [MiDeviceRecord],
+        recordByDid: [String: MiDeviceRecord],
         allowCooldownSweep: Bool = false,
         allowBroadcastSweepOnFailure: Bool = false
     ) async throws -> HybridPropReadOutcome {
@@ -1380,14 +1406,6 @@ public actor MiCloudProvider: HomeProvider {
                 scheduleCloudBackoff(for: error)
                 throw error
             }
-        }
-
-        var recordByDid: [String: MiDeviceRecord] = [:]
-        for record in scopedDevices {
-            if let existing = recordByDid[record.miotDid], existing.splitParentDid == nil {
-                continue
-            }
-            recordByDid[record.miotDid] = record
         }
 
         var lanEndpoints: [String: MiIODeviceEndpoint] = [:]
@@ -1441,6 +1459,7 @@ public actor MiCloudProvider: HomeProvider {
                             var state = lanHealthByDid[did] ?? LANHealthState()
                             state.lastErrorWasLocalNetworkDenied = true
                             state.cooldownUntil = nil
+                            refreshedDids.insert(did)
                             lanHealthByDid[did] = state
                             lanSucceededDids.remove(did)
                             lanTransportSucceededDids.remove(did)
@@ -1707,6 +1726,7 @@ public actor MiCloudProvider: HomeProvider {
                       let token = record.token?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
                 lanBindingsByDid[did] = LANEndpointBinding(cloudIP: record.localIp?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", discoveredIP: newIP, token: token)
             }
+            refreshedDids.insert(did)
             lanHealthByDid[did] = LANHealthState()
         }
         persistTopologyIfNeeded()
@@ -1715,7 +1735,10 @@ public actor MiCloudProvider: HomeProvider {
     private func updateLocalNetworkDenied(_ denied: Bool) {
         if !denied {
             for (did, var state) in lanHealthByDid where state.lastErrorWasLocalNetworkDenied {
-                state.cooldownUntil = nil; state.lastErrorWasLocalNetworkDenied = false; lanHealthByDid[did] = state
+                state.cooldownUntil = nil
+                state.lastErrorWasLocalNetworkDenied = false
+                refreshedDids.insert(did)
+                lanHealthByDid[did] = state
             }
         }
         guard isLocalNetworkDenied != denied else { return }
@@ -1727,6 +1750,7 @@ public actor MiCloudProvider: HomeProvider {
         guard isLocalNetworkDenied else { return }
         for (did, var state) in lanHealthByDid where state.cooldownUntil != nil {
             state.cooldownUntil = nil
+            refreshedDids.insert(did)
             lanHealthByDid[did] = state
         }
     }
@@ -1734,6 +1758,7 @@ public actor MiCloudProvider: HomeProvider {
     private func reconcileLANEndpoints(_ records: [MiDeviceRecord], seededDiscoveredIPs: [String: String] = [:]) {
         sharedHomeDids = Set(rooms.lazy.filter(\.isSharedHome).flatMap(\.dids))
         let activeDids = Set(records.map(\.miotDid))
+        refreshedDids.formUnion(activeDids)
         for did in Array(lanBindingsByDid.keys) where !activeDids.contains(did) {
             lanBindingsByDid.removeValue(forKey: did)
             lanHealthByDid.removeValue(forKey: did)
@@ -1792,6 +1817,7 @@ public actor MiCloudProvider: HomeProvider {
 
     private func recordLANSuccess(did: String, rttMs: Int? = nil, allowClearingDenied: Bool = true) {
         let quantized = rttMs.map(DeviceTransportDiagnostics.quantizeRTT) ?? lanHealthByDid[did]?.lastRTTMs
+        refreshedDids.insert(did)
         lanHealthByDid[did] = LANHealthState(consecutiveFailures: 0, cooldownUntil: nil, lastRTTMs: quantized, lastErrorWasLocalNetworkDenied: false, localMiotUnsupported: false)
         lanTransportSucceededDids.insert(did)
         if allowClearingDenied, isLocalNetworkDenied {
@@ -1835,6 +1861,7 @@ public actor MiCloudProvider: HomeProvider {
                 logger.notice("LAN cooldown activated for \(did, privacy: .public) after \(state.consecutiveFailures, privacy: .public) failures: \(error.localizedDescription, privacy: .public)")
             }
         }
+        refreshedDids.insert(did)
         lanHealthByDid[did] = state
         lanSucceededDids.remove(did)
         lanTransportSucceededDids.remove(did)
@@ -1965,49 +1992,79 @@ public actor MiCloudProvider: HomeProvider {
 
     /// Successful reads replace cached values. A requested `door-state` that this round did not
     /// return is removed, so a per-item failure cannot keep rendering the previous security claim.
+    @discardableResult
     static func applyPropRead(
         _ values: inout [MiotPropKey: JSONValue],
         fresh: [MiotPropKey: JSONValue],
         requestedLockKeys: [MiotPropKey]
-    ) {
-        values.merge(fresh) { _, new in new }
+    ) -> Set<String> {
+        var changed: Set<String> = []
+        for (key, value) in fresh {
+            if values.updateValue(value, forKey: key) != value { changed.insert(key.did) }
+        }
         for key in requestedLockKeys where fresh[key] == nil {
-            values.removeValue(forKey: key)
+            if values.removeValue(forKey: key) != nil { changed.insert(key.did) }
+        }
+        return changed
+    }
+
+    /// Read addresses come from discovery and specs, even when a poll only returns one value.
+    private struct PollPlan {
+        let selection: String?
+        let devices: [MiDeviceRecord]
+        var records: [String: MiDeviceRecord] = [:]
+        var lockKeys: Set<MiotPropKey> = []
+        var keys: [MiotPropKey] = []
+        var byDid: [String: [MiotPropKey]] = [:]
+
+        func keys(for dids: Set<String>?) -> [MiotPropKey] {
+            guard let dids else { return keys }
+            if dids.count == 1, let did = dids.first { return byDid[did] ?? [] }
+            return keys.filter { dids.contains($0.did) }
         }
     }
 
-    private func doorStateKeys(requested: [MiotPropKey]) -> [MiotPropKey] {
-        let requestedSet = Set(requested)
-        var keys: [MiotPropKey] = []
+    private var currentPlan: PollPlan?
+
+    private func invalidateTopology() {
+        currentPlan = nil
+        synthesis = nil
+    }
+
+    private func pollPlan() -> PollPlan {
+        let selection = selectedHomeLoader()
+        if let currentPlan, currentPlan.selection == selection { return currentPlan }
+        let scoped = scopedDevicesAndRooms(selection: selection).devices
+        var plan = PollPlan(selection: selection, devices: scoped)
         for device in devices {
             guard let spec = specsByModel[device.model] else { continue }
-            for key in MiotSynthesizer.doorStateKeys(for: device, spec: spec) where requestedSet.contains(key) {
-                keys.append(key)
-            }
+            plan.lockKeys.formUnion(MiotSynthesizer.doorStateKeys(for: device, spec: spec))
         }
-        return keys
-    }
-
-    private func propKeys(of scoped: [MiDeviceRecord], dids: Set<String>?) -> [MiotPropKey] {
-        let onlineDids = Set(scoped.filter(\.isOnline).map(\.miotDid))
-        var keys: [MiotPropKey] = []
+        let online = Set(scoped.filter(\.isOnline).map(\.miotDid))
         for record in scoped {
-            guard onlineDids.contains(record.miotDid), dids?.contains(record.miotDid) ?? true,
-                  let spec = specsByModel[record.model] else { continue }
-            keys.append(contentsOf: MiotSynthesizer.requiredProps(for: record, spec: spec))
-            keys.append(contentsOf: MiotSynthesizer.facetProps(for: record, spec: spec))
+            let did = record.miotDid
+            if plan.records[did] == nil || plan.records[did]?.splitParentDid != nil { plan.records[did] = record }
+            guard online.contains(did), let spec = specsByModel[record.model] else { continue }
+            plan.keys += MiotSynthesizer.requiredProps(for: record, spec: spec)
+            plan.keys += MiotSynthesizer.facetProps(for: record, spec: spec)
         }
-        return keys
+        plan.byDid = Dictionary(grouping: plan.keys, by: \.did)
+        currentPlan = plan
+        return plan
     }
 
     private func hasValuesForScope() -> Bool {
-        propKeys(of: scopedDevicesAndRooms().devices, dids: nil).allSatisfy { values[$0] != nil }
+        pollPlan().keys.allSatisfy { values[$0] != nil }
     }
 
     /// The selected home's rooms and devices, plus parents of included split keys so their spec and
     /// values stay available. Everything when no (known) home is selected.
     private func scopedDevicesAndRooms() -> (devices: [MiDeviceRecord], rooms: [MiRoom]) {
-        guard let selected = selectedHomeLoader() else {
+        scopedDevicesAndRooms(selection: selectedHomeLoader())
+    }
+
+    private func scopedDevicesAndRooms(selection: String?) -> (devices: [MiDeviceRecord], rooms: [MiRoom]) {
+        guard let selected = selection else {
             return (devices, rooms)
         }
         if selected == Self.otherAccountHomeSentinel {
@@ -2065,14 +2122,55 @@ public actor MiCloudProvider: HomeProvider {
     }
 
     private func emitSnapshot(closesAwayGap: Bool = true, markAllTelemetryStale: Bool = false) {
-        let (visibleDevices, visibleRooms) = scopedDevicesAndRooms()
-        let cloudBackingOff = cloudRetryNotBefore != nil
-        var home = MiotSynthesizer.synthesize(
-            devices: backingOffRecords(visibleDevices),
-            rooms: visibleRooms,
-            specs: specsByModel,
-            values: values
-        )
+        let selection = selectedHomeLoader()
+        let language = L10n.currentLanguage
+        let canReuse = cloudRetryNotBefore == nil && !markAllTelemetryStale && rejectedSession == nil
+        if canReuse, selection == synthesisSelection, language == synthesisLanguage,
+           let changed = synthesis?.update(changed: changedDids, specs: specsByModel, values: values) {
+            let previous = published.revision
+            let raw = synthesis!.home
+            published.environmentReadings = raw.environmentReadings
+            published.deviceFacets = raw.deviceFacets
+            for i in changed {
+                published.devices[i] = displayDevice(raw.devices[i])
+            }
+            let groups = lightGroups.reconcile(&published, changed: changed)
+            var indices = Set(changed)
+            for did in refreshedDids {
+                if let positions = readers[did] { indices.formUnion(positions) }
+            }
+            refreshedDids.removeAll(keepingCapacity: true)
+            refreshMetadata(indices, markAllTelemetryStale: false)
+            let devices = groups.isEmpty ? changed : Array(Set(changed).union(groups))
+            published.revision = SnapshotRevision(
+                after: previous, changes: .init(devices: devices, captures: Array(indices))
+            )
+        } else {
+            let (visibleDevices, visibleRooms) = scopedDevicesAndRooms(selection: selection)
+            let next = MiotSynthesizer.Synthesis(
+                devices: backingOffRecords(visibleDevices), rooms: visibleRooms, specs: specsByModel, values: values
+            )
+            synthesis = canReuse ? next : nil
+            synthesisSelection = selection
+            synthesisLanguage = language
+            published = initialSnapshot(next.home, visibleDevices: visibleDevices, visibleRooms: visibleRooms)
+            lightGroups = DeviceSynthesizer.LightGroups(published)
+            lightGroups.reconcile(&published)
+            refreshedDids.removeAll(keepingCapacity: true)
+            refreshMetadata(published.devices.indices, markAllTelemetryStale: markAllTelemetryStale)
+            published.revision = SnapshotRevision(after: nil)
+        }
+        changedDids.removeAll(keepingCapacity: true)
+        published.closesAwayGap = closesAwayGap
+        published.miHomeGeneration = homeGeneration
+        published.localNetworkBlockedFeatures = isLocalNetworkDenied ? [.xiaomiLAN] : []
+        continuation?.yield(.snapshotUpdated(published))
+    }
+
+    private func initialSnapshot(
+        _ raw: SynthesizedHome, visibleDevices: [MiDeviceRecord], visibleRooms: [MiRoom]
+    ) -> SynthesizedHome {
+        var home = raw
         home.outOfScopeIdentities = Self.outOfScopeIdentities(
             allDevices: devices,
             allRooms: rooms,
@@ -2090,48 +2188,71 @@ public actor MiCloudProvider: HomeProvider {
                 return HomeScene(id: id, name: name, entityId: id)
             }
         }
-        home.closesAwayGap = closesAwayGap
-        home.miHomeGeneration = homeGeneration
         home.homes = Self.homeOptions(from: rooms)
         home.lightGroupOwners = Self.deviceGroupOwners(membersByGroup: groupMembersByGroup, devices: visibleDevices)
-        home.localNetworkBlockedFeatures = isLocalNetworkDenied ? [.xiaomiLAN] : []
         if let rejected = rejectedSession, isRejected(session ?? currentSession()) {
             home.expiredAccountIDs = [MiAccount(session: rejected).id]
         }
-        DeviceSynthesizer.reconcileLightGroups(&home)
-        let capturesByDid = propertyCaptureEpochs.reduce(into: [String: ContinuousClock.Instant]()) { captures, item in
-            captures[item.key.did] = max(captures[item.key.did] ?? item.value, item.value)
-        }
-        let currentNow = now()
-        // Light groups advertise `mode` but their members reject it; hide scenes there too.
+        let miotDids = Dictionary(visibleDevices.map { ($0.did, $0.miotDid) }, uniquingKeysWith: { first, _ in first })
+        addresses = []
+        readers = [:]
         for i in home.devices.indices {
-            let recordMiotDid = visibleDevices.first(where: { $0.did == home.devices[i].id })?.miotDid
-            let candidateDids = ([recordMiotDid].compactMap { $0 })
-                + home.devices[i].miotCommandDids
-                + [home.devices[i].id]
+            let device = home.devices[i]
+            let dids = [miotDids[device.id]].compactMap { $0 } + device.miotCommandDids + [device.id]
+            addresses.append(dids)
+            for did in Set(dids) { readers[did, default: []].append(i) }
+            home.devices[i] = displayDevice(device)
+        }
+        return stamp(home)
+    }
+
+    private func refreshMetadata(
+        _ indices: some Sequence<Int>, markAllTelemetryStale: Bool
+    ) {
+        let currentNow = now()
+        for i in indices {
+            let id = published.devices[i].id
+            let candidateDids = addresses[i]
             let captured = candidateDids.compactMap { capturesByDid[$0] }.min() ?? cacheCreatedEpoch
-            home.devicePollCapturedEpochs[home.devices[i].id] = captured
-            home.facetPollCapturedEpochs[home.devices[i].id] = captured
-            let primaryMiotDid = recordMiotDid ?? home.devices[i].miotCommandDids.first ?? home.devices[i].id
+            if published.devicePollCapturedEpochs[id] != captured {
+                published.devicePollCapturedEpochs[id] = captured
+                published.facetPollCapturedEpochs[id] = captured
+            }
+            let primaryMiotDid = candidateDids[0]
             let health = lanHealthByDid[primaryMiotDid]
             let route: DeviceTransportRoute = if health?.lastErrorWasLocalNetworkDenied == true { .localNetworkBlocked }
                 else if let cooldownUntil = health?.cooldownUntil, currentNow < cooldownUntil { .cooldown }
                 else if candidateDids.contains(where: { lanTransportSucceededDids.contains($0) }) { .lan }
                 else { .cloud }
-            home.deviceTransportDiagnostics[home.devices[i].id] = DeviceTransportDiagnostics(
+            // A cooldown can end without another read. Revisit it on the next emission.
+            if route == .cooldown { refreshedDids.insert(primaryMiotDid) }
+            let diagnostics = DeviceTransportDiagnostics(
                 route: route, rttMs: route == .lan ? health?.lastRTTMs : nil,
                 consecutiveFailures: health?.consecutiveFailures ?? 0,
                 usedBroadcastRecovery: lanBindingsByDid[primaryMiotDid]?.usedBroadcastRecovery ?? false
             )
-            if markAllTelemetryStale || (cloudBackingOff && !candidateDids.contains(where: { lanSucceededDids.contains($0) })) {
-                home.devices[i].telemetryStale = true
+            if published.deviceTransportDiagnostics[id] != diagnostics {
+                published.deviceTransportDiagnostics[id] = diagnostics
             }
-            guard case .light(var spec) = home.devices[i].kind,
-                  home.devices[i].id.hasPrefix("group.") || effectsUnsupported.contains(home.devices[i].id) else { continue }
-            spec.availableEffects = []
-            home.devices[i].kind = .light(spec)
+            if markAllTelemetryStale || (cloudRetryNotBefore != nil && !candidateDids.contains(where: lanSucceededDids.contains)) {
+                published.devices[i].telemetryStale = true
+            }
         }
-        continuation?.yield(.snapshotUpdated(stamp(home)))
+    }
+
+    private func displayDevice(_ raw: SmartDevice) -> SmartDevice {
+        var device = raw
+        if let account {
+            device.roomId = "\(account.id)/" + device.roomId
+            device.accountId = account.id
+            device.accountLabel = account.maskedUserId
+        }
+        // Light groups advertise mode but their members reject it.
+        if case .light(var spec) = device.kind, device.id.hasPrefix("group.") || effectsUnsupported.contains(device.id) {
+            spec.availableEffects = []
+            device.kind = .light(spec)
+        }
+        return device
     }
 
     /// During cloud backoff a device the cloud has not confirmed since wake keeps its last cached
@@ -2157,25 +2278,10 @@ public actor MiCloudProvider: HomeProvider {
             let room = stamped.rooms[i]
             stamped.rooms[i] = RoomArea(id: prefix + room.id, name: room.name, sortOrder: room.sortOrder)
         }
-        stamped.devices = stampDevices(stamped.devices)
         for i in stamped.homes.indices {
             stamped.homes[i].id = prefix + stamped.homes[i].id
             stamped.homes[i].accountId = account.id
             stamped.homes[i].accountLabel = account.maskedUserId
-        }
-        return stamped
-    }
-
-    /// The same account tags for devices that travel outside a snapshot: the hidden ones a closed
-    /// type keeps for enabled alerts, so their rooms and names still belong to this account.
-    private func stampDevices(_ devices: [SmartDevice]) -> [SmartDevice] {
-        guard let account else { return devices }
-        let prefix = "\(account.id)/"
-        var stamped = devices
-        for i in stamped.indices {
-            stamped[i].roomId = prefix + stamped[i].roomId
-            stamped[i].accountId = account.id
-            stamped[i].accountLabel = account.maskedUserId
         }
         return stamped
     }
