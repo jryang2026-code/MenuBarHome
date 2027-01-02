@@ -45,8 +45,9 @@ public struct DeviceMergeResult: Equatable, Sendable {
 /// winning source per card, and canonical ids that keep the user's prefs across source handoffs.
 ///
 /// A merge has two steps. `layout` decides which cards exist, which source wins each and what each
-/// is called, and is given only the `Shape` of every source device. `fill` then gives each card what
-/// its winning device shows.
+/// is called, and is given only the `Shape` of every source device. `Memo` then fills each card with
+/// what its winning device shows. While the shapes stay the same, the next merge keeps the layout
+/// and refills only the cards whose device changed.
 public enum DeviceDeduplicator {
     public static func merge(
         homeAssistant: SynthesizedHome?,
@@ -59,15 +60,40 @@ public enum DeviceDeduplicator {
         pinnedBackends: [String: HomeBackend] = [:],
         registryNow: Date = Date()
     ) -> DeviceMergeResult {
+        var memo: Memo?
+        return merge(
+            homeAssistant: homeAssistant, xiaomiCloud: xiaomiCloud, haConnected: haConnected, miConnected: miConnected,
+            canonical: canonical, rooms: rooms, knownPreferenceIDs: knownPreferenceIDs, pinnedBackends: pinnedBackends,
+            registryNow: registryNow, reusing: &memo
+        )
+    }
+
+    /// The same merge, starting from what the last one left in `memo` and leaving its own there.
+    static func merge(
+        homeAssistant: SynthesizedHome?,
+        xiaomiCloud: SynthesizedHome?,
+        haConnected: Bool = true,
+        miConnected: Bool = true,
+        canonical: CanonicalDeviceRegistry = CanonicalDeviceRegistry(),
+        rooms: RoomIdentityRegistry = RoomIdentityRegistry(),
+        knownPreferenceIDs: Set<String> = [],
+        pinnedBackends: [String: HomeBackend] = [:],
+        registryNow: Date = Date(),
+        reusing memo: inout Memo?
+    ) -> DeviceMergeResult {
         var canonical = canonical
         canonical.purgeExpired(at: registryNow)
         let lightGroupOwners = xiaomiCloud?.lightGroupOwners ?? [:]
+        let tracksLightPower = !lightGroupOwners.isEmpty
         let sources = Sources(
             homeAssistant: homeAssistant, xiaomiCloud: xiaomiCloud, haConnected: haConnected, miConnected: miConnected
         )
+        let changes = memo?.changes(to: sources) ?? Changes()
         let inputs = LayoutInputs(
-            homeAssistant: shapes(in: sources, backend: .homeAssistant, tracksLightPower: !lightGroupOwners.isEmpty),
-            xiaomiCloud: shapes(in: sources, backend: .xiaomiCloud, tracksLightPower: !lightGroupOwners.isEmpty),
+            homeAssistant: memo?.shapes(.homeAssistant, in: sources, changed: changes.homeAssistant, tracksLightPower: tracksLightPower)
+                ?? shapes(in: sources, backend: .homeAssistant, tracksLightPower: tracksLightPower),
+            xiaomiCloud: memo?.shapes(.xiaomiCloud, in: sources, changed: changes.xiaomiCloud, tracksLightPower: tracksLightPower)
+                ?? shapes(in: sources, backend: .xiaomiCloud, tracksLightPower: tracksLightPower),
             witnesses: xiaomiCloud?.outOfScopeIdentities ?? [],
             lightGroupOwners: lightGroupOwners,
             haScope: homeAssistant?.homeAssistantScope,
@@ -78,14 +104,18 @@ public enum DeviceDeduplicator {
             knownPreferenceIDs: knownPreferenceIDs,
             pinnedBackends: pinnedBackends
         )
-        return fill(layout(inputs, registryNow: registryNow), from: sources)
+        if let result = memo?.refill(inputs: inputs, sources: sources, changes: changes) { return result }
+        var next = Memo(inputs: inputs, layout: layout(inputs, registryNow: registryNow), sources: sources)
+        let result = next.result()
+        memo = next
+        return result
     }
 
     // MARK: - Layout
 
     /// What deciding the cards reads of one source device. Two devices of one shape pair, win and are
     /// named alike; whatever else differs between them shows only on their own card.
-    struct Shape {
+    struct Shape: Equatable, Sendable {
         let id: String
         var name: String
         var model: String
@@ -104,8 +134,8 @@ public enum DeviceDeduplicator {
         let identity: DeviceSourceIdentity?
     }
 
-    /// Everything `layout` reads.
-    struct LayoutInputs {
+    /// Everything `layout` reads. Equal inputs lay out the same cards.
+    struct LayoutInputs: Equatable, Sendable {
         let homeAssistant: [Shape]
         let xiaomiCloud: [Shape]
         let witnesses: [DeviceSourceIdentity]
@@ -120,8 +150,8 @@ public enum DeviceDeduplicator {
     }
 
     /// The cards of the merged home, each without what its winning device shows.
-    struct Layout {
-        struct Card {
+    struct Layout: Sendable {
+        struct Card: Sendable {
             fileprivate let winner: Candidate
             let id: String
             let name: String
@@ -146,6 +176,8 @@ public enum DeviceDeduplicator {
         /// Mi source did → the card id it merges into, so group ownership survives pairing with HA.
         var miCanonicalIDs: [String: String] = [:]
         var lightGroupOwners: [String: String] = [:]
+        /// True when the layout left the registry of canonical ids as it was given.
+        var keepsRegistry = false
     }
 
     private static func shapes(in sources: Sources, backend: HomeBackend, tracksLightPower: Bool) -> [Shape] {
@@ -576,13 +608,17 @@ public enum DeviceDeduplicator {
                   usedCanonicalIDs.contains(groupID) else { return }
             owners[memberID] = groupID
         }
+        // A registry that comes out as it went in is handed back in the copy that was given, so
+        // that whoever keeps it sees at a glance that it has not changed.
+        layout.keepsRegistry = layout.canonical == inputs.canonical
+        if layout.keepsRegistry { layout.canonical = inputs.canonical }
         return layout
     }
 
     // MARK: - Filling the cards
 
     /// The two source homes of one merge.
-    struct Sources {
+    struct Sources: Sendable {
         let homeAssistant: SynthesizedHome?
         let xiaomiCloud: SynthesizedHome?
         let haConnected: Bool
@@ -610,17 +646,145 @@ public enum DeviceDeduplicator {
         }
     }
 
-    /// The merged home: every card of `layout` with what its winning device shows, and what the
-    /// sources keep beside their devices under the card ids.
-    private static func fill(_ layout: Layout, from sources: Sources) -> DeviceMergeResult {
-        let homeAssistant = sources.homeAssistant
-        let xiaomiCloud = sources.xiaomiCloud
-        var mergedDevices: [SmartDevice] = []
-        mergedDevices.reserveCapacity(layout.cards.count)
-        var routes: [String: DeviceMergeRoute] = [:]
-        for card in layout.cards {
+    /// The places in each source's home of the devices that are not what they were in the last
+    /// merge. Nil for a source whose devices cannot be matched to the last ones one by one.
+    fileprivate struct Changes {
+        var homeAssistant: [Int]?
+        var xiaomiCloud: [Int]?
+    }
+
+    /// What one merge decided and built, for the next merge to start from.
+    struct Memo: Sendable {
+        private var inputs: LayoutInputs
+        private let layout: Layout
+        private var sources: Sources
+        /// The merged home before its light groups are reconciled, which is the home the cards are
+        /// placed in.
+        private var home: SynthesizedHome
+        private var routes: [String: DeviceMergeRoute] = [:]
+        /// The source device that fills each card, which is all of a route the layout decides.
+        private var winners: [String: (backend: HomeBackend, sourceID: String)] = [:]
+        /// Where each card and each reading sits; nil when two cards share an id.
+        private let positions: [String: Int]?
+        private let readingPositions: [String: Int]
+        /// The card each source's device fills, by the device's place in its source's home.
+        private var haCards: [Int: Int] = [:]
+        private var miCards: [Int: Int] = [:]
+        /// How many merges have kept this layout.
+        private(set) var refills = 0
+
+        fileprivate init(inputs: LayoutInputs, layout: Layout, sources: Sources) {
+            self.inputs = inputs
+            self.layout = layout
+            self.sources = sources
+            var devices: [SmartDevice] = []
+            devices.reserveCapacity(layout.cards.count)
+            for (index, card) in layout.cards.enumerated() {
+                let content = Self.content(of: card, in: sources)
+                devices.append(content.device)
+                routes[card.id] = content.route
+                winners[card.id] = (card.winner.backend, card.winner.shape.id)
+                if card.winner.backend == .homeAssistant { haCards[card.winner.index] = index } else { miCards[card.winner.index] = index }
+            }
+            home = DeviceSynthesizer.assembleHome(
+                devices: devices,
+                readings: devices.compactMap(\.environmentReading),
+                scenes: [],
+                roomNameOrder: layout.roomNameOrder
+            )
+            var positions: [String: Int] = [:]
+            for (position, device) in home.devices.enumerated() { positions[device.id] = position }
+            self.positions = positions.count == home.devices.count ? positions : nil
+            var readingPositions: [String: Int] = [:]
+            for (position, reading) in home.environmentReadings.enumerated() { readingPositions[reading.id] = position }
+            self.readingPositions = readingPositions
+            home.deviceBackends = layout.deviceBackends
+            home.deviceIdentities = layout.identities
+            home.pairedDeviceIDs = layout.pairedDeviceIDs
+            home.preferenceAdoptions = layout.preferenceAdoptions
+            home.lightGroupOwners = layout.lightGroupOwners
+            fillTables(after: nil)
+        }
+
+        fileprivate func changes(to next: Sources) -> Changes {
+            func changed(_ backend: HomeBackend) -> [Int]? {
+                let devices = next.home(backend)?.devices ?? [], last = sources.home(backend)?.devices ?? []
+                guard devices.count == last.count else { return nil }
+                // A source that has nothing new sends the devices it sent before, in one piece.
+                if devices.withUnsafeBufferPointer({ new in last.withUnsafeBufferPointer { new.baseAddress == $0.baseAddress } }) {
+                    return []
+                }
+                return devices.indices.filter { devices[$0] != last[$0] }
+            }
+            return Changes(homeAssistant: changed(.homeAssistant), xiaomiCloud: changed(.xiaomiCloud))
+        }
+
+        /// The shapes of one source's devices: the last merge's, with the changed devices shaped
+        /// again. Nil when the last shapes do not stand for these devices.
+        fileprivate func shapes(_ backend: HomeBackend, in next: Sources, changed: [Int]?, tracksLightPower: Bool) -> [Shape]? {
+            guard let changed, let home = next.home(backend), let last = sources.home(backend),
+                  tracksLightPower == !inputs.lightGroupOwners.isEmpty,
+                  next.isConnected(backend) == sources.isConnected(backend),
+                  home.deviceIdentities == last.deviceIdentities,
+                  home.accountStatuses == last.accountStatuses else { return nil }
+            var shapes = backend == .homeAssistant ? inputs.homeAssistant : inputs.xiaomiCloud
+            for index in changed {
+                let shape = DeviceDeduplicator.shape(
+                    of: home.devices[index], in: home, backend: backend,
+                    isBackendConnected: next.isConnected(backend), tracksLightPower: tracksLightPower
+                )
+                if shape != shapes[index] { shapes[index] = shape }
+            }
+            return shapes
+        }
+
+        /// The merge of `sources` when `inputs` lay out the same cards as last time: the same home
+        /// with the cards whose device changed filled again. Nil when the cards have to be laid out
+        /// again.
+        fileprivate mutating func refill(inputs: LayoutInputs, sources: Sources, changes: Changes) -> DeviceMergeResult? {
+            // A registry the last layout changed is not the one it would be given again.
+            guard let positions, layout.keepsRegistry,
+                  let changedHA = changes.homeAssistant, let changedMi = changes.xiaomiCloud,
+                  inputs == self.inputs else { return nil }
+            for (changed, cards) in [(changedHA, haCards), (changedMi, miCards)] {
+                // A device that lost its card, or shows none, fills nothing.
+                for card in changed.compactMap({ cards[$0] }).map({ layout.cards[$0] }) {
+                    let content = Self.content(of: card, in: sources)
+                    guard let position = positions[card.id],
+                          content.device.hasSamePlacement(as: home.devices[position]) else { return nil }
+                    home.devices[position] = content.device
+                    routes[card.id] = content.route
+                    if let reading = content.device.environmentReading {
+                        guard let readingPosition = readingPositions[card.id] else { return nil }
+                        home.environmentReadings[readingPosition] = reading
+                    }
+                }
+            }
+            let last = self.sources
+            // The same inputs, in the copy the next merge is likely to be given again.
+            self.inputs = inputs
+            self.sources = sources
+            refills += 1
+            fillTables(after: last)
+            return result()
+        }
+
+        fileprivate func result() -> DeviceMergeResult {
+            var home = home
+            DeviceSynthesizer.reconcileLightGroups(&home)
+            return DeviceMergeResult(
+                home: home,
+                routes: routes,
+                canonical: layout.canonical,
+                rooms: layout.rooms,
+                haCanonicalIDs: layout.haCanonicalIDs,
+                miCanonicalIDs: layout.miCanonicalIDs
+            )
+        }
+
+        private static func content(of card: Layout.Card, in sources: Sources) -> (device: SmartDevice, route: DeviceMergeRoute) {
             let source = sources.device(card.winner)
-            mergedDevices.append(SmartDevice(
+            let device = SmartDevice(
                 id: card.id,
                 name: card.name,
                 roomId: card.roomId,
@@ -633,88 +797,93 @@ public enum DeviceDeduplicator {
                 accountLabel: card.accountLabel,
                 telemetryStale: source.telemetryStale,
                 auxiliarySafetyObservations: source.auxiliarySafetyObservations
-            ))
-            routes[card.id] = DeviceMergeRoute(backend: card.winner.backend, sourceDeviceID: source.id, sourceDevice: source)
+            )
+            return (device, DeviceMergeRoute(backend: card.winner.backend, sourceDeviceID: source.id, sourceDevice: source))
         }
 
-        var home = DeviceSynthesizer.assembleHome(
-            devices: mergedDevices,
-            readings: mergedDevices.compactMap(\.environmentReading),
-            scenes: (homeAssistant?.scenes ?? []) + (xiaomiCloud?.scenes ?? []),
-            roomNameOrder: layout.roomNameOrder
-        )
-        home.homes = xiaomiCloud?.homes ?? []
-        home.accountStatuses = xiaomiCloud?.accountStatuses ?? [:]
-        home.freshAccountIds = xiaomiCloud?.freshAccountIds ?? []
-        home.miAccountsEpoch = xiaomiCloud?.miAccountsEpoch
-        home.closesAwayGap = (homeAssistant?.closesAwayGap ?? true) && (xiaomiCloud?.closesAwayGap ?? true)
-        home.isInitialLoadComplete = (homeAssistant?.isInitialLoadComplete ?? true) && (xiaomiCloud?.isInitialLoadComplete ?? true)
-        var activeBackends: Set<HomeBackend> = []
-        if homeAssistant != nil && sources.haConnected {
-            activeBackends.insert(.homeAssistant)
-            home.homeAssistantScope = homeAssistant?.homeAssistantScope
-        }
-        if xiaomiCloud != nil && sources.miConnected { activeBackends.insert(.xiaomiCloud) }
-        home.activeBackends = activeBackends
-        home.deviceBackends = layout.deviceBackends
-        home.deviceIdentities = layout.identities
-        home.pairedDeviceIDs = layout.pairedDeviceIDs
-        home.preferenceAdoptions = layout.preferenceAdoptions
-        let mergedIDs = Set(mergedDevices.map(\.id))
-        // Facets arrive keyed by each source's own device id. Translate both sides to the merged
-        // card id, then keep the winning source's rows. The other source is a fallback because a
-        // facet write is routed by `FacetTarget` (MIoT property vs HA entity), not by card source.
-        var haFacets: [String: [FacetControl]] = [:]
-        for (sourceID, controls) in homeAssistant?.deviceFacets ?? [:] {
-            let cardID = layout.haCanonicalIDs[sourceID] ?? sourceID
-            guard mergedIDs.contains(cardID) else { continue }
-            haFacets[cardID] = controls
-        }
-        var miFacets: [String: [FacetControl]] = [:]
-        var miFacetCaptures: [String: ContinuousClock.Instant] = [:]
-        for (sourceID, controls) in xiaomiCloud?.deviceFacets ?? [:] {
-            let cardID = layout.miCanonicalIDs[sourceID] ?? sourceID
-            guard mergedIDs.contains(cardID) else { continue }
-            miFacets[cardID] = controls
-            miFacetCaptures[cardID] = xiaomiCloud?.facetPollCapturedEpochs[sourceID]
-        }
-        var mergedFacets: [String: [FacetControl]] = [:]
-        for cardID in mergedIDs {
-            let preferred: [FacetControl]?
-            switch routes[cardID]?.backend {
-            case .homeAssistant:
-                preferred = haFacets[cardID] ?? miFacets[cardID]
-            case .xiaomiCloud:
-                preferred = miFacets[cardID] ?? haFacets[cardID]
-            case .demo, .none:
-                preferred = miFacets[cardID] ?? haFacets[cardID]
+        /// Everything in the home that is neither a card nor decided by the layout: what the sources
+        /// say about themselves, and the tables they keep by their own device ids. `last` is what
+        /// the tables were filled from before; a table is filled again only when what it is made
+        /// from is not the same.
+        private mutating func fillTables(after last: Sources?) {
+            let homeAssistant = sources.homeAssistant
+            let xiaomiCloud = sources.xiaomiCloud
+            home.scenes = (homeAssistant?.scenes ?? []) + (xiaomiCloud?.scenes ?? [])
+            home.homes = xiaomiCloud?.homes ?? []
+            home.accountStatuses = xiaomiCloud?.accountStatuses ?? [:]
+            home.freshAccountIds = xiaomiCloud?.freshAccountIds ?? []
+            home.miAccountsEpoch = xiaomiCloud?.miAccountsEpoch
+            home.closesAwayGap = (homeAssistant?.closesAwayGap ?? true) && (xiaomiCloud?.closesAwayGap ?? true)
+            home.isInitialLoadComplete = (homeAssistant?.isInitialLoadComplete ?? true) && (xiaomiCloud?.isInitialLoadComplete ?? true)
+            var activeBackends: Set<HomeBackend> = []
+            home.homeAssistantScope = nil
+            if homeAssistant != nil && sources.haConnected {
+                activeBackends.insert(.homeAssistant)
+                home.homeAssistantScope = homeAssistant?.homeAssistantScope
             }
-            if let preferred, !preferred.isEmpty { mergedFacets[cardID] = preferred }
-        }
-        home.deviceFacets = mergedFacets
-        for (id, route) in routes {
-            let source = route.backend == .homeAssistant ? homeAssistant : xiaomiCloud
-            home.devicePollCapturedEpochs[id] = source?.devicePollCapturedEpochs[route.sourceDeviceID]
-            if route.backend == .xiaomiCloud || haFacets[id] == nil {
-                home.facetPollCapturedEpochs[id] = miFacetCaptures[id]
-            }
-        }
-        for (sourceID, diag) in xiaomiCloud?.deviceTransportDiagnostics ?? [:] {
-            let cardID = layout.miCanonicalIDs[sourceID] ?? sourceID
-            if mergedIDs.contains(cardID), routes[cardID]?.backend == .xiaomiCloud { home.deviceTransportDiagnostics[cardID] = diag }
-        }
-        home.localNetworkBlockedFeatures = (homeAssistant?.localNetworkBlockedFeatures ?? []).union(xiaomiCloud?.localNetworkBlockedFeatures ?? [])
-        home.lightGroupOwners = layout.lightGroupOwners
-        DeviceSynthesizer.reconcileLightGroups(&home)
+            if xiaomiCloud != nil && sources.miConnected { activeBackends.insert(.xiaomiCloud) }
+            home.activeBackends = activeBackends
+            home.localNetworkBlockedFeatures = (homeAssistant?.localNetworkBlockedFeatures ?? []).union(xiaomiCloud?.localNetworkBlockedFeatures ?? [])
 
-        return DeviceMergeResult(
-            home: home,
-            routes: routes,
-            canonical: layout.canonical,
-            rooms: layout.rooms,
-            haCanonicalIDs: layout.haCanonicalIDs,
-            miCanonicalIDs: layout.miCanonicalIDs
-        )
+            let lastHA = last?.homeAssistant, lastMi = last?.xiaomiCloud
+            if last == nil || homeAssistant?.deviceFacets != lastHA?.deviceFacets || xiaomiCloud?.deviceFacets != lastMi?.deviceFacets
+                || xiaomiCloud?.facetPollCapturedEpochs != lastMi?.facetPollCapturedEpochs {
+                fillFacets()
+            }
+            if last == nil || homeAssistant?.devicePollCapturedEpochs != lastHA?.devicePollCapturedEpochs
+                || xiaomiCloud?.devicePollCapturedEpochs != lastMi?.devicePollCapturedEpochs {
+                let haCaptures = homeAssistant?.devicePollCapturedEpochs, miCaptures = xiaomiCloud?.devicePollCapturedEpochs
+                var captures: [String: ContinuousClock.Instant] = [:]
+                captures.reserveCapacity(winners.count)
+                for (id, winner) in winners {
+                    captures[id] = (winner.backend == .homeAssistant ? haCaptures : miCaptures)?[winner.sourceID]
+                }
+                home.devicePollCapturedEpochs = captures
+            }
+            if last == nil || xiaomiCloud?.deviceTransportDiagnostics != lastMi?.deviceTransportDiagnostics {
+                var diagnostics: [String: DeviceTransportDiagnostics] = [:]
+                for (sourceID, diag) in xiaomiCloud?.deviceTransportDiagnostics ?? [:] {
+                    let cardID = layout.miCanonicalIDs[sourceID] ?? sourceID
+                    if layout.deviceBackends[cardID] == .xiaomiCloud { diagnostics[cardID] = diag }
+                }
+                home.deviceTransportDiagnostics = diagnostics
+            }
+        }
+
+        /// Facets arrive keyed by each source's own device id. Translate both sides to the merged
+        /// card id, then keep the winning source's rows. The other source is a fallback because a
+        /// facet write is routed by `FacetTarget` (MIoT property vs HA entity), not by card source.
+        private mutating func fillFacets() {
+            let xiaomiCloud = sources.xiaomiCloud
+            var haFacets: [String: [FacetControl]] = [:]
+            haFacets.reserveCapacity(sources.homeAssistant?.deviceFacets.count ?? 0)
+            for (sourceID, controls) in sources.homeAssistant?.deviceFacets ?? [:] {
+                let cardID = layout.haCanonicalIDs[sourceID] ?? sourceID
+                guard layout.deviceBackends[cardID] != nil else { continue }
+                haFacets[cardID] = controls
+            }
+            var miFacets: [String: [FacetControl]] = [:]
+            var miFacetCaptures: [String: ContinuousClock.Instant] = [:]
+            miFacets.reserveCapacity(xiaomiCloud?.deviceFacets.count ?? 0)
+            for (sourceID, controls) in xiaomiCloud?.deviceFacets ?? [:] {
+                let cardID = layout.miCanonicalIDs[sourceID] ?? sourceID
+                guard layout.deviceBackends[cardID] != nil else { continue }
+                miFacets[cardID] = controls
+                miFacetCaptures[cardID] = xiaomiCloud?.facetPollCapturedEpochs[sourceID]
+            }
+            var mergedFacets: [String: [FacetControl]] = [:]
+            var facetCaptures: [String: ContinuousClock.Instant] = [:]
+            mergedFacets.reserveCapacity(haFacets.count + miFacets.count)
+            for (id, winner) in winners {
+                let isHA = winner.backend == .homeAssistant
+                if let preferred = isHA ? haFacets[id] ?? miFacets[id] : miFacets[id] ?? haFacets[id], !preferred.isEmpty {
+                    mergedFacets[id] = preferred
+                }
+                if !isHA || haFacets[id] == nil { facetCaptures[id] = miFacetCaptures[id] }
+            }
+            home.deviceFacets = mergedFacets
+            home.facetPollCapturedEpochs = facetCaptures
+        }
     }
 
     /// Counts the control and reading features a whole card would keep, so a richer side wins a tie
@@ -835,7 +1004,7 @@ public enum DeviceDeduplicator {
     // MARK: - Candidates, Cards & Winners
 
     /// One source device as `layout` sees it: where it is in its source's home, and its shape.
-    fileprivate struct Candidate {
+    fileprivate struct Candidate: Sendable {
         let backend: HomeBackend
         let index: Int
         var shape: Shape

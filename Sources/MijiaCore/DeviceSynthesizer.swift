@@ -330,14 +330,7 @@ public enum DeviceSynthesizer {
         /// Whether `other` sorts to the same place in the same room, so it can take this card's place
         /// without the home being sorted again.
         func hasSamePlacement(as other: HACard) -> Bool {
-            device.id == other.device.id
-                && device.isOnline == other.device.isOnline
-                && device.kind.tag == other.device.kind.tag
-                && device.kind.environmentReadingPriority == other.device.kind.environmentReadingPriority
-                && device.name == other.device.name
-                && device.roomId == other.device.roomId
-                && device.roomName == other.device.roomName
-                && (device.environmentReading == nil) == (other.device.environmentReading == nil)
+            device.hasSamePlacement(as: other.device)
         }
     }
 
