@@ -1034,23 +1034,13 @@ extension HomeStore {
                 box.defaults.set(registry.assignments, forKey: ViewPreferenceKeys.canonicalDeviceIds)
             }
         }
+        let preferences = MergePreferences(defaults: defaults, pinBox: pinBox)
         return DualSourceHomeProvider(
             homeAssistant: homeAssistant,
             xiaomiCloud: xiaomiCloud,
             initialRegistry: registry,
-            knownPreferenceIDs: {
-                var ids = DevicePreferenceIndex.referencedIDs(defaults: box.defaults)
-                if let pinBox {
-                    ids.formUnion(pinBox.get().keys)
-                }
-                return ids
-            },
-            pinnedBackends: {
-                if let pinBox {
-                    return pinBox.get()
-                }
-                return DeviceSourcePinStorage.load(defaults: box.defaults)
-            },
+            knownPreferenceIDs: { preferences.referencedIDs() },
+            pinnedBackends: { preferences.pinnedBackends() },
             persistCanonicalIDs: save,
             graceNow: { SuspendingClock.now },
             fallbackRecheckTimer: DispatchFallbackRecheckTimer(),

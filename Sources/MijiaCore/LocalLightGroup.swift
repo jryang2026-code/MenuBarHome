@@ -325,12 +325,17 @@ public enum LocalLightGroupStorage {
     public static let storageKey = ViewPreferenceKeys.localLightGroups
 
     public static func load(defaults: UserDefaults = .standard) -> [LocalLightGroup] {
-        let data: Data?
+        decode(data(defaults: defaults))
+    }
+
+    static func data(defaults: UserDefaults) -> Data? {
         if let raw = defaults.string(forKey: storageKey) {
-            data = raw.data(using: .utf8)
-        } else {
-            data = defaults.data(forKey: storageKey)
+            return raw.data(using: .utf8)
         }
+        return defaults.data(forKey: storageKey)
+    }
+
+    static func decode(_ data: Data?) -> [LocalLightGroup] {
         guard let data,
               let decoded = try? JSONDecoder().decode([LocalLightGroup].self, from: data) else {
             return []

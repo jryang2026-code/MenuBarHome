@@ -1660,6 +1660,7 @@ public actor DualSourceHomeProvider: HomeProvider {
     private func recompute(allowEmpty: Bool = false, now overrideNow: SuspendingClock.Instant? = nil) {
         guard !isShutDown else { return }
         guard allowEmpty || haSnapshot != nil || miSnapshot != nil else {
+            mergeMemo = nil
             haGraceActiveInLastRecompute = false
             miGraceActiveInLastRecompute = false
             miGracedAccountsInLastRecompute.removeAll()
@@ -1713,7 +1714,11 @@ public actor DualSourceHomeProvider: HomeProvider {
         rooms = result.rooms
         routes = result.routes
         latestMiCanonicalIDs = result.miCanonicalIDs
-        canonicalSourceIDs.merge(haCanonicalIDs: result.haCanonicalIDs, miCanonicalIDs: result.miCanonicalIDs)
+        // Both source maps belong to the layout. A refill keeps them and the canonical registry,
+        // so the last layout already installed these entries in the shared lookup table.
+        if mergeMemo?.refills == 0 {
+            canonicalSourceIDs.merge(haCanonicalIDs: result.haCanonicalIDs, miCanonicalIDs: result.miCanonicalIDs)
+        }
         for (deviceID, activeRoute) in activeCameraRoutes {
             let nextRoute = result.routes[deviceID]
             if nextRoute?.backend != activeRoute.backend || nextRoute?.sourceDeviceID != activeRoute.sourceDeviceID {
