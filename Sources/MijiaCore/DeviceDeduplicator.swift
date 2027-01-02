@@ -651,6 +651,7 @@ public enum DeviceDeduplicator {
     fileprivate struct Changes {
         var homeAssistant: [Int]?
         var xiaomiCloud: [Int]?
+        var homeAssistantCaptureIndices: [Int]?
     }
 
     /// What one merge decided and built, for the next merge to start from.
@@ -707,7 +708,19 @@ public enum DeviceDeduplicator {
         }
 
         fileprivate func changes(to next: Sources) -> Changes {
+            var knownHACaptures: [Int]?
             func changed(_ backend: HomeBackend) -> [Int]? {
+                if backend == .homeAssistant,
+                   let nextHome = next.home(backend),
+                   let lastHome = sources.home(backend),
+                   let changes = nextHome.haRevision.changes(
+                       since: lastHome.haRevision,
+                       deviceBuffer: nextHome.haDeviceBufferIdentity,
+                       previousDeviceBuffer: lastHome.haDeviceBufferIdentity
+                   ) {
+                    knownHACaptures = Array(Set(changes.devices + changes.captures))
+                    return changes.devices
+                }
                 let devices = next.home(backend)?.devices ?? [], last = sources.home(backend)?.devices ?? []
                 guard devices.count == last.count else { return nil }
                 // A source that has nothing new sends the devices it sent before, in one piece.
@@ -716,7 +729,13 @@ public enum DeviceDeduplicator {
                 }
                 return devices.indices.filter { devices[$0] != last[$0] }
             }
-            return Changes(homeAssistant: changed(.homeAssistant), xiaomiCloud: changed(.xiaomiCloud))
+            let haChanges = changed(.homeAssistant)
+            let miChanges = changed(.xiaomiCloud)
+            return Changes(
+                homeAssistant: haChanges,
+                xiaomiCloud: miChanges,
+                homeAssistantCaptureIndices: knownHACaptures
+            )
         }
 
         /// The shapes of one source's devices: the last merge's, with the changed devices shaped
@@ -765,7 +784,7 @@ public enum DeviceDeduplicator {
             self.inputs = inputs
             self.sources = sources
             refills += 1
-            fillTables(after: last)
+            fillTables(after: last, captureChanges: changes)
             return result()
         }
 
@@ -805,7 +824,7 @@ public enum DeviceDeduplicator {
         /// say about themselves, and the tables they keep by their own device ids. `last` is what
         /// the tables were filled from before; a table is filled again only when what it is made
         /// from is not the same.
-        private mutating func fillTables(after last: Sources?) {
+        private mutating func fillTables(after last: Sources?, captureChanges: Changes? = nil) {
             let homeAssistant = sources.homeAssistant
             let xiaomiCloud = sources.xiaomiCloud
             home.scenes = (homeAssistant?.scenes ?? []) + (xiaomiCloud?.scenes ?? [])
@@ -830,8 +849,34 @@ public enum DeviceDeduplicator {
                 || xiaomiCloud?.facetPollCapturedEpochs != lastMi?.facetPollCapturedEpochs {
                 fillFacets()
             }
-            if last == nil || homeAssistant?.devicePollCapturedEpochs != lastHA?.devicePollCapturedEpochs
-                || xiaomiCloud?.devicePollCapturedEpochs != lastMi?.devicePollCapturedEpochs {
+            func updateCaptures(_ backend: HomeBackend, indices: [Int], source: SynthesizedHome?) -> Bool {
+                guard let source else { return false }
+                let devices = source.devices
+                for index in indices {
+                    guard devices.indices.contains(index) else { return false }
+                    let sourceID = devices[index].id
+                    let cardID: String
+                    switch backend {
+                    case .homeAssistant:
+                        cardID = layout.haCanonicalIDs[sourceID] ?? sourceID
+                    case .xiaomiCloud:
+                        cardID = layout.miCanonicalIDs[sourceID] ?? sourceID
+                    default:
+                        cardID = sourceID
+                    }
+                    guard let winner = winners[cardID], winner.backend == backend, winner.sourceID == sourceID else { continue }
+                    home.devicePollCapturedEpochs[cardID] = source.devicePollCapturedEpochs[sourceID]
+                }
+                return true
+            }
+
+            let canUpdateHACaptures = captureChanges?.homeAssistantCaptureIndices.map {
+                updateCaptures(.homeAssistant, indices: $0, source: homeAssistant)
+            } ?? false
+            let needsFullCaptureUpdate = last == nil
+                || (!canUpdateHACaptures && homeAssistant?.devicePollCapturedEpochs != lastHA?.devicePollCapturedEpochs)
+                || xiaomiCloud?.devicePollCapturedEpochs != lastMi?.devicePollCapturedEpochs
+            if needsFullCaptureUpdate {
                 let haCaptures = homeAssistant?.devicePollCapturedEpochs, miCaptures = xiaomiCloud?.devicePollCapturedEpochs
                 var captures: [String: ContinuousClock.Instant] = [:]
                 captures.reserveCapacity(winners.count)
